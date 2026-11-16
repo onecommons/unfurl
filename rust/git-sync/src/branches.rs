@@ -10,7 +10,7 @@ use crate::db::store::Store;
 use crate::db::tables::FileRow;
 use crate::db::{self, on_pool};
 use crate::error::{Error, Result};
-use crate::model::{BatchOp, BatchOutcome, Forked, TxnMeta};
+use crate::model::{BatchOp, BatchOutcome, Forked, Rebased, TxnMeta};
 use crate::{fork, git, segments, SyncedRepo};
 
 impl SyncedRepo {
@@ -236,6 +236,56 @@ impl SyncedRepo {
         on_pool!(self.db(), pool => crate::scan::commit_in_pool(self, pool, &carried).await)
     }
 
+    /// Bring the family's worktree on `branch`, which has no checkout, up to
+    /// `onto`, a commit whose history holds the branch's: its head rebuilt
+    /// there (§4.8), its draft kept, re-linked over the new chain, so an
+    /// edit pending at a place `onto` changed wins there. Its ref, if it has
+    /// one, fast-forwards. This is how a branch takes in main after main
+    /// merged it, as a branch with a checkout does with git.
+    ///
+    /// [`Rebased::FastForward`] when done, [`Rebased::Ahead`] when `onto` is
+    /// in the branch's history already, and [`Rebased::Refused`], with
+    /// nothing changed, when the branch's commit isn't in `onto`'s: the
+    /// rebuild keeps only the draft, so its commits would drop out.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Other`] when there is no such worktree in the family, or
+    /// more than one; when a worktree of the repository has the branch
+    /// checked out; when its ref names a commit that isn't its own or
+    /// before it; or when its commit moved meanwhile.
+    pub async fn rebase_branch(&self, branch: &str, onto: CommitId) -> Result<Rebased> {
+        let w = self.branch_worktree(branch).await?;
+        let repo = self.repo()?;
+        refuse_checked_out(&repo, branch)?;
+        let Some(base) = db::worktree::get(self.db(), w).await?.commit_id else {
+            return Err(Error::Other(format!("{branch}: no commit to rebase")));
+        };
+        if base == onto || git::is_ancestor(&repo, onto, base)? {
+            return Ok(Rebased::Ahead);
+        }
+        if !git::is_ancestor(&repo, base, onto)? {
+            return Ok(Rebased::Refused(format!(
+                "{branch}'s commit {base} isn't in {onto}'s history: merge it there first"
+            )));
+        }
+        catch_up_ref(&repo, branch, base)?;
+        let files = self
+            .sibling_unscoped(w)
+            .head_files(&repo, Some(onto), &Default::default(), false)?
+            .files;
+        let mut history =
+            crate::ids::History::open(self.formats(), self.repo()?, self.db(), self.family_id())
+                .await?;
+        let family = self.family_id();
+        let move_to = Move { w, base, onto };
+        on_pool!(self.db(), pool => branch_onto_in_pool(pool, &mut history, family, &move_to, &files).await)?;
+        if git::branch_tip(&repo, branch)?.is_some() {
+            git::move_branch(&repo, branch, base, onto)?;
+        }
+        Ok(Rebased::FastForward)
+    }
+
     /// The worktree of `branch` in this family: [`Error::Other`] for none,
     /// or more than one. A family's members needn't share an origin: a
     /// checkout with no remote has its path for one.
@@ -261,6 +311,37 @@ impl SyncedRepo {
             .set_push_pending(self.worktree_id(), pending)
             .await
     }
+}
+
+/// A branch's worktree `w`, at `base`, rebuilt onto `onto`.
+struct Move {
+    w: i64,
+    base: CommitId,
+    onto: CommitId,
+}
+
+/// [`SyncedRepo::rebase_branch`]'s transaction: under the family's lock,
+/// while the branch is still at its base, its head rebuilt on `onto`, whose
+/// tree's files are `files`, and what that leaves unused compacted.
+async fn branch_onto_in_pool<DB: Store>(
+    pool: &sqlx::Pool<DB>,
+    history: &mut crate::ids::History<'_>,
+    family: i64,
+    m: &Move,
+    files: &[crate::scan::HeadFile],
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    DB::lock_family(&mut tx, family).await?;
+    if DB::head_commit(&mut tx, m.w).await? != Some(m.base) {
+        return Err(Error::Other(format!(
+            "worktree {}: its commit moved from {} meanwhile",
+            m.w, m.base
+        )));
+    }
+    fork::onto(&mut tx, history, family, m.w, m.onto, files).await?;
+    DB::compact(&mut tx, family).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Point `branch`'s ref at `commit`, made on `base`: made at it, or moved

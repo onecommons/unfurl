@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Adam Souzis
 // SPDX-License-Identifier: MIT
 //! A branch with no checkout, as `fork_branch` makes, written through
-//! `apply_batch_on` and committed through `commit_branch`, on both
-//! backends.
+//! `apply_batch_on`, committed through `commit_branch` and brought up to
+//! main through `rebase_branch`, on both backends.
 
 mod common;
 
 use common::crud_test;
 use tempfile::TempDir;
 use unfurl_git_sync::{
-    BatchOp, Error, FormatRegistry, OpenOptions, RecordQuery, ScanOptions, SyncedRepo, TxnMeta,
-    WorktreeFilter,
+    BatchOp, CommitId, Error, FormatRegistry, OpenOptions, Rebased, RecordQuery, ScanOptions,
+    SyncedRepo, TxnMeta, WorktreeFilter,
 };
 
 const SECTION: &str = "/repositories";
@@ -311,3 +311,160 @@ async fn main_merges_the_branch_with_its_ids(sync: &SyncedRepo, tmp: &TempDir) {
     assert_eq!(id(sync.worktree_id()).await, on_branch);
 }
 crud_test!(main_merges_the_branch_with_its_ids);
+
+const PREFIX: &str = "submitted/acme/app/";
+const OTHER: &str = "git://example.com/acme/other.git";
+
+fn commit_id(text: &str) -> CommitId {
+    text.parse().expect("a commit id")
+}
+
+/// `key`'s live rows in main's read with branch `sub` over it, owning
+/// [`PREFIX`]: `(worktree, name)`.
+async fn layered(
+    sync: &SyncedRepo,
+    sub: i64,
+    key: &str,
+) -> unfurl_git_sync::Result<Vec<(i64, String)>> {
+    let q = RecordQuery::default().path(SECTION).key(key);
+    Ok(sync
+        .layers(&[sub])
+        .find_records(&q)
+        .await?
+        .into_iter()
+        .filter(|r| !r.deleted)
+        .map(|r| {
+            let name = r.json["name"].as_str().unwrap_or("").to_string();
+            (r.worktree_id, name)
+        })
+        .collect())
+}
+
+/// Branch `sub`, owning [`PREFIX`], submits [`KEY`] and commits it, and
+/// main merges it with the reviewer's change: the branch is stale.
+async fn merged_with_a_change(sync: &SyncedRepo, tmp: &TempDir) -> i64 {
+    let sub = a_branch(sync).await;
+    sync.set_owned_prefix("sub", Some(PREFIX))
+        .await
+        .expect("own");
+    write(sync, KEY, "submitted").await;
+    sync.commit_branch("sub", "submit")
+        .await
+        .expect("commit")
+        .expect("a commit");
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-commit", "sub"],
+    );
+    common::rename_name_in(tmp, SUBMITTED, "submitted", "reviewed");
+    git(tmp.path(), &["commit", "-qam", "merge, reviewed"]);
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    sub
+}
+
+/// After main merged it with a change, the branch takes main in: fresh
+/// again, with the reviewer's value, its pending edit kept, its ref at
+/// main's commit.
+async fn a_merged_branch_takes_main_in(sync: &SyncedRepo, tmp: &TempDir) {
+    let sub = merged_with_a_change(sync, tmp).await;
+    let stale = layered(sync, sub, KEY).await;
+    assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");
+    write(sync, OTHER, "pending").await;
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    let rebased = sync
+        .rebase_branch("sub", commit_id(&main))
+        .await
+        .expect("rebase");
+    assert_eq!(rebased, Rebased::FastForward);
+    let reviewed = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(reviewed, [(sub, "reviewed".to_string())]);
+    let pending = layered(sync, sub, OTHER).await.expect("fresh");
+    assert_eq!(pending, [(sub, "pending".to_string())]);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
+}
+crud_test!(a_merged_branch_takes_main_in);
+
+/// A branch main hasn't merged is refused, its ref where it was; one whose
+/// history holds the target is ahead.
+async fn an_unmerged_branch_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    let fork = git(tmp.path(), &["rev-parse", "HEAD"]);
+    write(sync, KEY, "submitted").await;
+    let committed = sync
+        .commit_branch("sub", "submit")
+        .await
+        .expect("commit")
+        .expect("a commit")
+        .to_string();
+    let ahead = sync.rebase_branch("sub", commit_id(&fork)).await;
+    assert_eq!(ahead.expect("rebase"), Rebased::Ahead);
+    sync.upsert_record(
+        Some(MAIN_FILE),
+        SECTION,
+        "git://example.com/m.git",
+        serde_json::json!({"name": "m"}),
+        None,
+        false,
+    )
+    .await
+    .expect("main's write");
+    let elsewhere = sync
+        .commit_repository("main's", Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit");
+    let refused = sync.rebase_branch("sub", elsewhere).await.expect("rebase");
+    assert!(matches!(refused, Rebased::Refused(_)), "{refused:?}");
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), committed);
+}
+crud_test!(an_unmerged_branch_is_refused);
+
+/// The rebuild answers an older cursor over the stack with `Reset`.
+async fn a_rebase_resets_an_old_cursor(sync: &SyncedRepo, tmp: &TempDir) {
+    let sub = merged_with_a_change(sync, tmp).await;
+    let both = WorktreeFilter {
+        ids: Some(vec![sync.worktree_id(), sub]),
+        ..Default::default()
+    };
+    let since = sync.watermark(Some(&both)).await.expect("watermark");
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    sync.rebase_branch("sub", commit_id(&main))
+        .await
+        .expect("rebase");
+    let q = RecordQuery::default().since_version(since);
+    let read = sync.layers(&[sub]).find_records(&q).await;
+    assert!(matches!(read, Err(Error::Reset { .. })), "{read:?}");
+}
+crud_test!(a_rebase_resets_an_old_cursor);
+
+/// A branch never committed takes main's later commit in, its pending
+/// edit kept, and still has no ref.
+async fn a_branch_never_committed_takes_main_in(sync: &SyncedRepo, tmp: &TempDir) {
+    let sub = a_branch(sync).await;
+    write(sync, KEY, "pending").await;
+    sync.upsert_record(
+        Some(MAIN_FILE),
+        SECTION,
+        OTHER,
+        serde_json::json!({"name": "main's"}),
+        None,
+        false,
+    )
+    .await
+    .expect("main's write");
+    let later = sync
+        .commit_repository("main's", Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit");
+    let rebased = sync.rebase_branch("sub", later).await.expect("rebase");
+    assert_eq!(rebased, Rebased::FastForward);
+    assert!(!has_ref(tmp.path(), "sub"));
+    assert_eq!(name_in(sync, sub, OTHER).await.as_deref(), Some("main's"));
+    assert_eq!(name_in(sync, sub, KEY).await.as_deref(), Some("pending"));
+}
+crud_test!(a_branch_never_committed_takes_main_in);
