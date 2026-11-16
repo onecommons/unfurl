@@ -3154,6 +3154,123 @@ def test_sandbox_private_package_imports(tmp_path):
         tosca.loader._clear_private_modules()
 
 
+def test_conversion_leaves_shared_classes_scope(tmp_path):
+    """Converting a module sets the scope that the project's classes resolve
+    type names in, but leaves the tosca and unfurl classes every conversion
+    shares, and the field types they resolve."""
+    import unfurl
+    import unfurl.tosca_plugins.k8s
+
+    shared = [
+        tosca.nodes.Database,  # a template's class
+        tosca.TopologyInputs,  # a class the module imports
+        unfurl.nodes.LocalRepository,  # the global artifacts' template
+    ]
+    saved = {cls: cls.__dict__["_globals"] for cls in shared if "_globals" in cls.__dict__}
+    pending: list = [tosca._tosca.ToscaObject]
+    visited = set()
+    type_infos = []
+    while pending:
+        cls = pending.pop()
+        if cls in visited:
+            continue
+        visited.add(cls)
+        pending.extend(cls.__subclasses__())
+        for field in getattr(cls, "__dataclass_fields__", {}).values():
+            if hasattr(field, "_type_info"):
+                type_infos.append((field, field._type_info))
+    host = tosca.nodes.Database.__dataclass_fields__["host"]
+    lib = tmp_path / "tosca_repositories" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text(
+        "import tosca\nclass Mine(tosca.nodes.Root):\n    pass\n"
+    )
+    namespace: dict = {}
+    tosca.loader.install(None, str(tmp_path))
+    try:
+        for cls in saved:
+            del cls._globals
+        host._type_info = None  # so this conversion resolves it
+        python_src_to_yaml_obj(
+            "import tosca\n"
+            "from tosca import TopologyInputs\n"
+            "from tosca_repositories.lib import Mine\n"
+            "from unfurl.tosca_plugins import k8s\n"
+            "class relationships:\n"
+            "    class HostedOn(tosca.relationships.HostedOn):\n"
+            "        _type_name = 'FromTheConvertedModule'\n"
+            "db = tosca.nodes.Database('db', host=tosca.nodes.DBMS('dbms'))\n"
+            "mine = Mine('mine')\n"
+            "k8s_namespace = k8s.unfurl_nodes_K8sNamespace('k8s_namespace')\n"
+            "artifact = tosca.artifacts.Root(file='f.txt')\n",
+            namespace,
+            str(tmp_path),
+            safe_mode=True,
+            modules=get_allowed_modules(),
+        )
+        _to_python(
+            "topology_template:\n"
+            "  node_templates:\n"
+            "    db:\n"
+            "      type: tosca.nodes.Database\n"
+        )
+        for cls in shared:
+            assert "_globals" not in cls.__dict__, cls
+        assert tosca.relationships.HostedOn in host.get_type_info().types
+        assert namespace["Mine"]._globals is namespace
+        # safe mode loads its own copy of this module
+        copy = namespace["k8s"].unfurl_nodes_K8sNamespace
+        assert copy is not unfurl.tosca_plugins.k8s.unfurl_nodes_K8sNamespace
+        assert copy._globals is namespace
+        # outside safe mode the private module is in sys.modules
+        namespace = {}
+        python_src_to_yaml_obj(
+            "from tosca_repositories.lib import Mine\nmine = Mine('mine')\n",
+            namespace,
+            str(tmp_path),
+        )
+        assert namespace["Mine"]._globals is namespace
+    finally:
+        tosca.loader._clear_private_modules()
+        for cls in shared:
+            if cls in saved:
+                cls._globals = saved[cls]
+            elif "_globals" in cls.__dict__:
+                del cls._globals
+        for field, type_info in type_infos:
+            field._type_info = type_info
+
+
+def test_tosca_and_unfurl_classes_count_as_shared():
+    """The converters leave a shared class's scope alone, so every class a
+    tosca or unfurl module defines must count as shared."""
+    from tosca.loader import _is_shared_class
+
+    checked = set()
+    unshared = []
+    for module_name, module in list(sys.modules.items()):
+        if module is None or module_name.partition(".")[0] not in ("tosca", "unfurl"):
+            continue
+        pending = list(vars(module).values())
+        visited = set()
+        while pending:
+            value = pending.pop()
+            if (
+                not isinstance(value, type)
+                or value in visited
+                or value.__module__ != module_name
+            ):
+                continue
+            visited.add(value)
+            pending.extend(vars(value).values())
+            if issubclass(value, tosca._tosca.ToscaObject):
+                checked.add(value)
+                if not _is_shared_class(value):
+                    unshared.append(f"{module_name}.{value.__qualname__}")
+    assert tosca.nodes.Database in checked
+    assert not unshared
+
+
 def test_sandbox_guards_what_the_policy_doesnt_see():
     """Writes, and names and attributes in annotation strings, follow the
     safe-mode rules without the compile-time policy."""

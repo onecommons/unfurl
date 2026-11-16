@@ -318,7 +318,8 @@ class Imports:
     ) -> Tuple[str, Union[None, Type[_tosca.ToscaType], Type[_tosca.ValueType]]]:
         qname, ref = self._imports.get(tosca_type_name, ("", None))
         if ref:
-            ref._globals = self._globals
+            if not loader._is_shared_class(ref):
+                ref._globals = self._globals
             parts = qname.split(".")
             # qname in namespace, import it
             if len(parts) > 1 and parts[0] not in ["tosca", "unfurl"]:  # in prelude

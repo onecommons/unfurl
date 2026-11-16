@@ -52,6 +52,7 @@ from ._tosca import (
 )
 from .loader import (
     _clear_private_modules,
+    _is_shared_class,
     restricted_exec,
     get_module_path,
     get_allowed_modules,
@@ -336,6 +337,11 @@ class PythonToYaml:
             }
         }
 
+    def _set_globals(self, cls: Type[ToscaObject]) -> None:
+        # every conversion in the process uses a shared class
+        if not _is_shared_class(cls):
+            cls._globals = self.globals
+
     def _type2yaml(self, name: str, obj: Type[ToscaType], seen) -> None:
         section = obj._type_section
         if id(obj) in seen:
@@ -346,7 +352,7 @@ class PythonToYaml:
                 return
         else:
             seen.add(id(obj))
-            obj._globals = self.globals  # type: ignore
+            self._set_globals(obj)
             _docstrings = self.docstrings.get(name)
             if isinstance(_docstrings, dict):
                 obj._docstrings = _docstrings  # type: ignore
@@ -428,7 +434,7 @@ class PythonToYaml:
                                 obj._type_section,
                             )
                         continue
-                    obj.__class__._globals = self.globals  # type: ignore
+                    self._set_globals(obj.__class__)
                     self.add_template(obj, name, False)
                     if name == "__root__":
                         topology_sections.setdefault(
@@ -446,7 +452,7 @@ class PythonToYaml:
                         continue
                     if isinstance(obj, type):
                         if issubclass(obj, (ValueType, Interface)):
-                            obj._globals = self.globals  # type: ignore
+                            self._set_globals(obj)
                             _docstrings = self.docstrings.get(name)
                             if isinstance(_docstrings, dict):
                                 obj._docstrings = _docstrings  # type: ignore
@@ -476,7 +482,6 @@ class PythonToYaml:
         obj = unfurl.nodes.LocalRepository(GLOBAL_ARTIFACTS_TEMPLATE_NAME)
         for artifact in self._global_artifacts.values():
             setattr(obj, artifact._name, artifact)
-        obj.__class__._globals = self.globals  # type: ignore
         self.add_template(obj, "", False)
 
     def _import_module(self, module_path: Optional[str], module_name: str) -> None:

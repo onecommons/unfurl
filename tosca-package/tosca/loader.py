@@ -1253,6 +1253,21 @@ def _clear_private_modules():
             del sys.modules[name]
 
 
+def _is_shared_class(cls: type) -> bool:
+    """Whether ``cls`` is a tosca or unfurl class that every conversion in the process uses."""
+    if cls.__module__.partition(".")[0] not in ("tosca", "unfurl"):
+        return False
+    module = sys.modules.get(cls.__module__)
+    if module is None:
+        return False
+    # not a copy that a safe-mode conversion loaded for itself
+    namespace = vars(module)
+    for name in cls.__qualname__.split("."):
+        found = namespace.get(name)
+        namespace = getattr(found, "__dict__", {})
+    return found is cls
+
+
 def install(import_resolver_: Optional[ImportResolver], base_dir=None) -> str:
     # insert the path hook ahead of other path hooks
     global import_resolver
