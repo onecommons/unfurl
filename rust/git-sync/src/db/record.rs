@@ -1135,6 +1135,13 @@ async fn find_sqlite(
     rows.into_iter().map(Record::try_from).collect()
 }
 
+/// The URLs of a record's discovery sources, as `idx_record_sources_gin`
+/// (migration 13) indexes them. The planner uses the index only for this
+/// exact expression.
+#[cfg(feature = "postgres")]
+const SOURCE_URLS: &str =
+    "jsonb_path_query_array(r.json, 'strict $.metadata.discovery.sources.keyvalue().key', '{}', true)";
+
 /// Postgres twin of [`push_filter_sql_sqlite`]: append the shared
 /// record-filter clauses to `sql`, numbering placeholders from `*idx`
 /// in exactly the order [`add_filter_args_pg`] encodes their values.
@@ -1182,11 +1189,8 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         // mode (the default) unwraps arrays and wraps scalars, so `[*]` covers
         // both.
         if jq.indexed_key().is_some() {
-            // the key-existence `?` the sources index serves; the path is the
-            // constant the index was built over, or the planner won't use it
-            sql.push_str(&format!(
-                " AND r.json #> '{{metadata,discovery,sources}}' ? ${idx}"
-            ));
+            // the key-existence `?` the sources index serves
+            sql.push_str(&format!(" AND {SOURCE_URLS} ? ${idx}"));
             *idx += 1;
         } else if jq.is_exact() {
             // Exact array match. `#>` equality is structural but can't use an
@@ -2373,4 +2377,139 @@ pub(crate) async fn list_conflicts(
             .filter(|r| r.conflict.is_some())
             .collect::<Vec<_>>()
     })
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod source_urls {
+    use super::{add_filter_args_pg, push_filter_sql_pg, SOURCE_URLS};
+    use crate::db::{Db, DbConfig};
+    use crate::error::Result;
+    use crate::model::{JsonQuery, RecordQuery};
+    use serde_json::{json, Value};
+    use sqlx::{Arguments, Executor};
+
+    const CLAIMED: &str = "git://example.com/acme/x.git";
+    const ANALYZER: &str =
+        "git://github.com/onecommons/unfurl.git#v1.4.0:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer";
+
+    fn having_source(url: &str) -> RecordQuery {
+        let tokens = ["metadata", "discovery", "sources", url].map(str::to_string);
+        RecordQuery::default().json_queries([JsonQuery::exists(tokens.to_vec()).expect("query")])
+    }
+
+    /// [`SOURCE_URLS`] of a record whose json is `json`.
+    async fn source_urls(pool: &sqlx::PgPool, json: Value) -> Value {
+        let sql = format!("SELECT {SOURCE_URLS} FROM (SELECT $1::jsonb AS json) r");
+        sqlx::query_scalar(&sql)
+            .bind(json)
+            .fetch_one(pool)
+            .await
+            .expect("source urls")
+    }
+
+    /// Whether `json` passes [`push_filter_sql_pg`]'s filter for a record
+    /// with the source `url`.
+    async fn has_source(pool: &sqlx::PgPool, json: Value, url: &str) -> bool {
+        let query = having_source(url);
+        let mut sql = String::from(
+            "SELECT count(*) FROM (SELECT $1::jsonb AS json, FALSE AS deleted, \
+             NULL AS conflict) r WHERE TRUE",
+        );
+        let mut idx = 2;
+        push_filter_sql_pg(&mut sql, &query, &mut idx);
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(json).expect("bind the record");
+        add_filter_args_pg(&mut args, &query).expect("bind the filter");
+        let (found,): (i64,) = sqlx::query_as_with(&sql, args)
+            .fetch_one(pool)
+            .await
+            .expect("filter");
+        found == 1
+    }
+
+    /// Only a source's URL is a source, not what its type reference names;
+    /// a record whose discovery or sources is `null`, missing or not an
+    /// object has none, as on SQLite.
+    #[tokio::test]
+    async fn a_source_is_a_key_of_the_sources_map() {
+        let Ok(url) = std::env::var("UNFURL_TEST_PG_URL") else {
+            eprintln!("skip: UNFURL_TEST_PG_URL not set");
+            return;
+        };
+        let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+        let claimed = json!({"metadata": {"discovery": {"sources": {CLAIMED: {
+            "cloudmap.artifacts.CloudMapAnalyzer": {"instantiated_by": {ANALYZER: null}}
+        }}}}});
+        assert_eq!(source_urls(&pool, claimed.clone()).await, json!([CLAIMED]));
+        assert!(has_source(&pool, claimed.clone(), CLAIMED).await);
+        assert!(!has_source(&pool, claimed.clone(), ANALYZER).await);
+        assert!(!has_source(&pool, claimed, "cloudmap.artifacts.CloudMapAnalyzer").await);
+        for json in [
+            json!({"metadata": {"discovery": null}}),
+            json!({"metadata": {"discovery": {"sources": null}}}),
+            json!({"metadata": {"discovery": {}}}),
+            json!({"metadata": {}}),
+            json!({}),
+            json!({"metadata": {"discovery": {"sources": [{CLAIMED: null}]}}}),
+            json!({"metadata": [{"discovery": {"sources": {CLAIMED: null}}}]}),
+        ] {
+            assert!(!has_source(&pool, json.clone(), CLAIMED).await, "{json}");
+        }
+    }
+
+    /// The plan of [`push_filter_sql_pg`]'s sources clause alone, on a
+    /// database migrated as `config` says.
+    async fn plan(config: &DbConfig) -> Result<Vec<String>> {
+        let Db::Postgres(pool) = Db::connect(config).await? else {
+            unreachable!("a postgres config")
+        };
+        // only the sources clause, so no other index can serve the query
+        let mut query = having_source(CLAIMED).include_deleted(true);
+        query.include_conflicts = true;
+        let mut sql = String::from("EXPLAIN SELECT r.id FROM record r WHERE TRUE");
+        push_filter_sql_pg(&mut sql, &query, &mut 1);
+        let mut args = sqlx::postgres::PgArguments::default();
+        add_filter_args_pg(&mut args, &query)?;
+        let mut conn = pool.acquire().await?;
+        // an empty table is cheaper to read whole than through an index
+        conn.execute("SET enable_seqscan = off").await?;
+        let plan = sqlx::query_scalar_with(&sql, args)
+            .fetch_all(&mut *conn)
+            .await?;
+        drop(conn);
+        pool.close().await;
+        Ok(plan)
+    }
+
+    /// The sources filter is the expression the sources index is built over.
+    #[tokio::test]
+    async fn the_sources_filter_plans_as_an_index_scan() {
+        let Ok(base) = std::env::var("UNFURL_TEST_PG_URL") else {
+            eprintln!("skip: UNFURL_TEST_PG_URL not set");
+            return;
+        };
+        let schema = format!("unfurl_test_{}", uuid::Uuid::new_v4().simple());
+        let admin = sqlx::PgPool::connect(&base).await.expect("connect");
+        admin
+            .execute(format!("CREATE SCHEMA \"{schema}\"").as_str())
+            .await
+            .expect("create schema");
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let plan = plan(&DbConfig::Postgres {
+            url: format!("{base}{sep}options=-c%20search_path%3D{schema}"),
+            max_connections: Some(1),
+        })
+        .await;
+        admin
+            .execute(format!("DROP SCHEMA \"{schema}\" CASCADE").as_str())
+            .await
+            .expect("drop schema");
+        let plan = plan.expect("plan");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_record_sources_gin")),
+            "{}",
+            plan.join("\n")
+        );
+    }
 }
