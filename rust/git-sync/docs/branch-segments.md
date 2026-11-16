@@ -3757,28 +3757,25 @@ times `:w0`'s alone: the two views share every segment below the fork.
 
 ### C.24 Whether the branch is stale
 
-C.23 hides `:w0`'s rows under the prefix, so they must be the rows `:u`'s
-view was made from: its base, the state of its head segment's parent.
-`:u` is stale when the two sets of live rows under the prefix differ by
-`(file_path, path, key, content_hash)`, or either has a row with no
-`content_hash`:
+C.23 hides `:w0`'s rows under the prefix, so `:w0` must have changed
+nothing there since a state `:u`'s view descends from: a merge base of
+the two, the latest segments both histories hold through parents and
+merge edges, as C.7's rule finds them from the covered worktrees' graph.
+`:u` is stale when, for every merge base, the live rows under the prefix
+of `:w0`'s view and of the base's state (`:state`, its segment and their
+parents) differ by `(file_path, path, key, content_hash)`, or either has
+one with no `content_hash`:
 
 ```sql
-WITH RECURSIVE base(segment_id) AS (
-    SELECT s.parent_id
-    FROM worktree w JOIN segment s ON s.id = w.head_segment_id
-    WHERE w.id = :u AND s.parent_id IS NOT NULL
-    UNION ALL
-    SELECT s.parent_id FROM segment s JOIN base b ON s.id = b.segment_id
-    WHERE s.parent_id IS NOT NULL
-),
+-- the base's segments, as rows (VALUES (s1), (s2), ...), joined as :w0's
+-- view is, so each one's rows come by uq_record_path
+WITH bs(segment_id) AS (VALUES :state),
 -- the files under the prefix, from the two worktrees' file rows: a few,
 -- so the rows come by uq_record_path, not a scan of :w0's view
 files AS MATERIALIZED (
     SELECT DISTINCT f.path FROM file f
     WHERE f.worktree_id IN (:w0, :u)
-      AND substr(f.path, 1, (SELECT length(owned_prefix) FROM worktree WHERE id = :u))
-          = (SELECT owned_prefix FROM worktree WHERE id = :u)
+      AND substr(f.path, 1, length(:prefix)) = :prefix
 ),
 mv AS (
     SELECT segment_id FROM worktree_segment WHERE worktree_id = :w0
@@ -3795,10 +3792,10 @@ main_rows AS (
 ),
 base_rows AS (
     SELECT r.file_path, r.path, r.key, r.content_hash
-    FROM record r JOIN base b ON b.segment_id = r.segment_id
+    FROM record r JOIN bs ON bs.segment_id = r.segment_id
     WHERE r.conflict IS NULL AND NOT r.deleted
       AND r.file_path IN (SELECT path FROM files)
-      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN base bx ON bx.segment_id = x.segment_id
+      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN bs bx ON bx.segment_id = x.segment_id
                       WHERE x.record_id = r.id)
 )
 SELECT EXISTS (SELECT * FROM main_rows EXCEPT SELECT * FROM base_rows)
@@ -3807,8 +3804,20 @@ SELECT EXISTS (SELECT * FROM main_rows EXCEPT SELECT * FROM base_rows)
     OR EXISTS (SELECT 1 FROM base_rows WHERE content_hash IS NULL) AS stale;
 ```
 
+Before the first merge the merge base is the fork point, where `:w0`
+holds nothing under the prefix. When `:w0` merges `:u`, or `:u` takes
+`:w0` in, by a merge, a fast-forward or a rebase, the scan ends a segment
+at the commit it takes in and records the merge edge (§4.9), so the merge
+base moves there and the sets match again. The state of `:u`'s head's
+parent doesn't do: a fast-forward of `:u` onto `:w0` adds rows to its
+open head and leaves the parent where it was.
+
 Every live row is in a file its worktree has a file row for, and a file
-in the base under the prefix came from `:w0` or from `:u`'s own commits,
+in a base under the prefix came from `:w0` or from `:u`'s own commits,
 so the two worktrees' file rows name every file the check needs. The
 same filter as a `substr` over every row of `:w0`'s view took 20 ms on
-the bench; from the file rows it takes 1 ms (query 16).
+the bench; from the file rows the check took 1 ms (query 16, which takes
+the head's parent for its base, the merge base before any merge). The
+store's check, with the coverage that finds the merge bases, takes 5 ms
+on Postgres and 1.3 on SQLite (`bench.rs` read 17); the base's segments
+as an `IN` list instead of a CTE made it scan every row, 15 and 54.

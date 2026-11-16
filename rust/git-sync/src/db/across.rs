@@ -299,6 +299,24 @@ impl Covered {
         }
     }
 
+    /// The committed states of covered worktrees `a` and `b`'s merge bases,
+    /// each as its segments: none where they share no history, or either
+    /// isn't covered.
+    pub(crate) fn merge_base_states(&self, a: i64, b: i64) -> Vec<Vec<i64>> {
+        let n = self.worktrees.len();
+        let at = |w: i64| self.worktrees.iter().position(|x| x.id == w);
+        let (Some(i), Some(j)) = (at(a), at(b)) else {
+            return Vec::new();
+        };
+        match self.bases.pair[i * n + j] {
+            None => Vec::new(),
+            Some(c) => self.bases.classes[c]
+                .iter()
+                .map(|&base| self.bases.views[base].iter().copied().collect())
+                .collect(),
+        }
+    }
+
     /// Whether the rule can leave anything out: whether two covered
     /// worktrees have a merge base, as only a family's can.
     pub(crate) fn may_drop(&self) -> bool {

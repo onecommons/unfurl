@@ -30,6 +30,7 @@ use crate::CommitRef;
 /// `Conflict` always rolls back its enclosing transaction before being
 /// returned, so the database is left untouched.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A `sqlx` query, decode, or pool error.
     #[error("database error: {0}")]
@@ -229,6 +230,16 @@ pub enum Error {
         file_path: String,
         /// What it's outside, as the message names it.
         within: String,
+    },
+    /// A read over a branch that owns a path prefix ([`crate::Layers`])
+    /// can't take the branch's view there: main's rows under the prefix
+    /// aren't those the branch's view was made from, as after a merge that
+    /// changed them, or main's own edit there. Rebase the branch onto
+    /// main's head.
+    #[error("worktree {worktree_id} is stale: main's rows under its prefix changed")]
+    Stale {
+        /// The branch.
+        worktree_id: i64,
     },
     /// A pathspec given to [`crate::SyncedRepo::open_with`] doesn't parse,
     /// uses attribute magic, or reaches outside the working tree.

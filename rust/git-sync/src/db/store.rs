@@ -51,6 +51,47 @@ pub(crate) enum Filter<'a> {
     All,
 }
 
+/// C.24: whether `?1`'s live rows under `?3`, the prefix `?2` owns, differ
+/// from those of the committed state of a merge base of the two, `state`
+/// its segments as the rows of a `VALUES` list. The files under the prefix come from the two worktrees'
+/// file rows, so their rows come by `uq_record_path` rather than a scan of
+/// `?1`'s view.
+fn stale_against_sql(state: &str) -> String {
+    // the state's segments as a CTE, as main's view is, so each one's rows
+    // come by uq_record_path: an IN list of them read every row
+    format!(
+        "WITH bs(segment_id) AS (VALUES {state}), \
+        files AS MATERIALIZED ( \
+            SELECT DISTINCT f.path FROM file f WHERE f.worktree_id IN (?1, ?2) \
+              AND substr(f.path, 1, length(CAST(?3 AS TEXT))) = CAST(?3 AS TEXT)), \
+        mv(segment_id) AS ( \
+            SELECT segment_id FROM worktree_segment WHERE worktree_id = ?1 \
+            UNION ALL SELECT draft_segment_id FROM worktree WHERE id = ?1), \
+        main_rows AS ( \
+            SELECT r.file_path, r.path, r.key, r.content_hash \
+            FROM record r JOIN mv ON mv.segment_id = r.segment_id \
+            WHERE r.conflict IS NULL AND NOT r.deleted \
+              AND r.file_path IN (SELECT path FROM files) \
+              AND NOT EXISTS (SELECT 1 FROM superseded x \
+                              JOIN mv vx ON vx.segment_id = x.segment_id \
+                              WHERE x.record_id = r.id)), \
+        base_rows AS ( \
+            SELECT r.file_path, r.path, r.key, r.content_hash \
+            FROM record r JOIN bs ON bs.segment_id = r.segment_id \
+            WHERE r.conflict IS NULL AND NOT r.deleted \
+              AND r.file_path IN (SELECT path FROM files) \
+              AND NOT EXISTS (SELECT 1 FROM superseded x \
+                              JOIN bs bx ON bx.segment_id = x.segment_id \
+                              WHERE x.record_id = r.id)) \
+        SELECT CAST(CASE WHEN \
+            EXISTS (SELECT * FROM main_rows EXCEPT SELECT * FROM base_rows) \
+            OR EXISTS (SELECT * FROM base_rows EXCEPT SELECT * FROM main_rows) \
+            OR EXISTS (SELECT 1 FROM main_rows WHERE content_hash IS NULL) \
+            OR EXISTS (SELECT 1 FROM base_rows WHERE content_hash IS NULL) \
+            THEN 1 ELSE 0 END AS BIGINT)"
+    )
+}
+
 /// The view of worktree `?1`, as the CTE `v(segment_id, added_version)`. A
 /// draft's rows, and a segment's ancestors, count as always present.
 fn view_cte(scope: Scope) -> &'static str {
@@ -729,6 +770,23 @@ pub(crate) trait Store: sqlx::Database + Sized {
         tx: &mut sqlx::Transaction<'_, Self>,
         family: i64,
     ) -> impl Future<Output = Result<Vec<(i64, String, String)>>> + Send;
+
+    /// Worktree `worktree_id`'s family and the prefix it owns, if any.
+    fn family_and_prefix(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        worktree_id: i64,
+    ) -> impl Future<Output = Result<(i64, Option<String>)>> + Send;
+
+    /// Whether `base`'s live rows under `prefix`, which `upper` owns,
+    /// differ from those of the committed state made of `state`'s
+    /// segments, or either has one with no content hash (C.24).
+    fn stale_against(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        base: i64,
+        upper: i64,
+        prefix: &str,
+        state: &[i64],
+    ) -> impl Future<Output = Result<bool>> + Send;
 
     /// Worktree `worktree_id` owns `prefix`, or none.
     fn set_owned_prefix(
@@ -2439,6 +2497,36 @@ macro_rules! store_impl {
                      WHERE COALESCE(family_id, id) = ?1 AND owned_prefix IS NOT NULL ORDER BY id"
                 );
                 Ok(sqlx::query_as(&sql).bind(family).fetch_all(&mut **tx).await?)
+            }
+
+            async fn family_and_prefix(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                worktree_id: i64,
+            ) -> Result<(i64, Option<String>)> {
+                let sql = sql!(
+                    tx,
+                    "SELECT COALESCE(family_id, id), owned_prefix FROM worktree WHERE id = ?1"
+                );
+                Ok(sqlx::query_as(&sql).bind(worktree_id).fetch_one(&mut **tx).await?)
+            }
+
+            async fn stale_against(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                base: i64,
+                upper: i64,
+                prefix: &str,
+                state: &[i64],
+            ) -> Result<bool> {
+                let rows: Vec<String> = state.iter().map(|s| format!("({s})")).collect();
+                let text = stale_against_sql(&rows.join(", "));
+                let sql = db::spell(&*tx, text);
+                let (stale,): (i64,) = sqlx::query_as(&sql)
+                    .bind(base)
+                    .bind(upper)
+                    .bind(prefix)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                Ok(stale != 0)
             }
 
             async fn set_owned_prefix(

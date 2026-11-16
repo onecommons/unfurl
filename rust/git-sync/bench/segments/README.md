@@ -19,7 +19,7 @@ same database.
 | `queries.sql` | Appendix C's queries under `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`: design candidates, not the SQL the store emits. 8, 9 and 11 are layered reads, which production doesn't have until phase 3; 14 to 16 the owned-prefix read (C.23, C.24). |
 | `baseline.sql` | Today's layout, a full copy per worktree, built from the generated data for main and the forks. |
 | `baseline_queries.sql` | The single-view queries in today's form, against that copy. |
-| `../../src/db/bench.rs` | The store's own reads for queries 1–3, 5–8 and 10–13, on Postgres or the SQLite copy, each run six times warm, then once more (on Postgres, under `auto_explain`); then its writes, with the statements each took. |
+| `../../src/db/bench.rs` | The store's own reads for queries 1–3, 5–8 and 10–13, on Postgres or the SQLite copy, each run six times warm, then once more (on Postgres, under `auto_explain`); then its writes, with the statements each took; then reads 14–17, over a prefix a fork owns. |
 | `to_sqlite.py` | Copies the generated database into a SQLite file built from `migrations/sqlite`, for the store's SQLite path. |
 | `run.sh` | `run.sh generate\|queries\|all\|sqlite [var=value …]`. `generate` applies `migrations/postgres` and `generate.sql`, then makes the SQLite copy; `sqlite` makes the copy again on its own. Run it with no mode for the details. |
 
@@ -596,8 +596,31 @@ and the fork's views, which share every segment below the fork.
   The same filter as a `substr` over every row of `main`'s view took 20
   ms; naming the few files from the two worktrees' file rows lets
   `uq_record_path` find their rows, in 1 ms.
-- The store's own statements, and SQLite's, are timed by `bench.rs` once
-  the read is built.
+- **The store's reads** (`bench.rs` 14 to 17) run after its writes, so
+  the rows before them are as they were: the first fork owns
+  `submitted/bench/` with 200 records of its own under it. Release builds,
+  at the defaults, fastest of six warm calls, in ms, the machine's load
+  average 7 to 14; each read includes the staleness check, which 17 times
+  alone:
+
+  | Read | Postgres | SQLite |
+  |---|---|---|
+  | 2. find, JSON filter, one page, `main` alone | 5.7 | 36.0 |
+  | 14. the same over the fork's prefix | 9.8 | 45.9 |
+  | 5. facet by type, rolled up, `main` alone | 145 | 151 |
+  | 15. the same over the fork's prefix | 155 | 157 |
+  | 7. `list_changes` since a cursor, `main` alone | 11.4 | 1.5 |
+  | 16. the same over the fork's prefix | 30.4 | 11.0 |
+  | 17. the staleness check alone | 4.9 | 1.3 |
+
+- **The check finds the merge bases** from the two worktrees' coverage,
+  as a read across does, then compares main's rows under the prefix
+  with a base's. The base's segments joined as a CTE, as main's view
+  is, let `uq_record_path` find their rows; as an `IN` list, Postgres
+  and SQLite read every row, and the check took 15 and 54 ms.
+- **`list_changes` reads both worktrees' changes** since the cursor and
+  keeps each side's: the fork's whole view's, whose rows outside the
+  prefix it then drops.
 
 **Writes.** Each write's transaction reads the prefixes its family owns
 once, so a single write runs one statement more and a batch one more in

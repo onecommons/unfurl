@@ -243,6 +243,10 @@ pub struct RecordQuery {
     /// database's own. Turn it on to see both sides at once, and read
     /// [`Record::conflict`] to tell them apart.
     pub include_conflicts: bool,
+    /// For a read over a branch that owns a path prefix
+    /// ([`crate::Layers`]): that branch, whose rows under the prefix the
+    /// read takes, and the handle's worktree's elsewhere.
+    pub(crate) layered: Option<i64>,
 }
 
 /// Which worktrees in the database a read covers: those matching every

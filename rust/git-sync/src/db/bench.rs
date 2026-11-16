@@ -524,6 +524,78 @@ async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry
     owned(None).await;
 }
 
+/// Reads of main with [`FORK`] over it, owning a path prefix with records
+/// of its own under it ([`crate::Layers`]), after the writes, so the rows
+/// before them are as they were: each read checks the fork isn't stale.
+async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
+    const PREFIX: &str = "submitted/bench/";
+    let mut tx = pool.begin().await.expect("begin");
+    DB::set_owned_prefix(&mut tx, FORK, Some(PREFIX))
+        .await
+        .expect("own");
+    tx.commit().await.expect("commit");
+    let formats = FormatRegistry::with_builtins();
+    let writer = Writer {
+        worktree_id: FORK,
+        family_id: MAIN,
+        formats: &formats,
+        scope: None,
+    };
+    let ops = (0..200)
+        .map(|i| BatchOp::Upsert {
+            file_path: Some(format!("{PREFIX}cloudmap.yml")),
+            path: "/repositories".into(),
+            key: format!("git://bench.example.com/owned{i}.git"),
+            json: serde_json::json!({ "name": "owned", "tags": ["tag7"] }),
+            expected: None,
+            resolve: false,
+        })
+        .collect();
+    apply_batch_inner(writer, pool, ops, true, false, None)
+        .await
+        .expect("the fork's records");
+    let over = |query: RecordQuery| RecordQuery {
+        worktrees: Some(WorktreeFilter {
+            ids: Some(vec![MAIN, FORK]),
+            ..Default::default()
+        }),
+        layered: Some(FORK),
+        whole_groups: true,
+        ..query
+    };
+    let by_tag = over(RecordQuery {
+        json_queries: vec![tags("tag7")],
+        limit: Some(50),
+        ..Default::default()
+    });
+    bench(db, "14. find over a fork's prefix, one page", || {
+        record::find(db, MAIN, &by_tag)
+    })
+    .await;
+    let by_group = FacetSpec {
+        group: FacetPath::new(vec!["type".into()], true).expect("facet path"),
+        columns: vec![],
+    };
+    let everything = over(RecordQuery::default());
+    bench(
+        db,
+        "15. facet group counts by type over a fork's prefix",
+        || record::facet(db, MAIN, &everything, &by_group),
+    )
+    .await;
+    bench(
+        db,
+        "16. list_changes over a fork's prefix since a cursor",
+        || record::list_changes_layered(db, MAIN, FORK, Some(cursor.max(0)), false),
+    )
+    .await;
+    bench(db, "17. the fork's staleness check alone", || async {
+        let mut tx = pool.begin().await?;
+        crate::layers::check(&mut tx, MAIN, FORK).await
+    })
+    .await;
+}
+
 /// `n` places of live records in main's committed cloudmap.yaml.
 async fn main_places<DB: Store>(pool: &sqlx::Pool<DB>, n: usize) -> Vec<Place> {
     let mut tx = pool.begin().await.expect("begin");
@@ -674,6 +746,7 @@ async fn bench_segments_pg() {
         .expect("read the cursor");
     reads(&Db::Postgres(pool.clone()), cursor).await;
     writes(&pool).await;
+    owned_reads(&pool, &Db::Postgres(pool.clone()), cursor).await;
 }
 
 #[tokio::test]
@@ -701,4 +774,5 @@ async fn bench_segments_sqlite() {
         .expect("read the cursor");
     reads(&Db::Sqlite(pool.clone()), cursor).await;
     writes(&pool).await;
+    owned_reads(&pool, &Db::Sqlite(pool.clone()), cursor).await;
 }

@@ -440,14 +440,27 @@ async fn across_pages<DB: AcrossReads>(
     worktree_id: i64,
     query: &RecordQuery,
 ) -> Result<Vec<Record>> {
-    // twice a page, so the copies left out seldom need another
+    // twice a page, so the copies left out seldom need another; a read
+    // over a branch's prefix leaves none out
+    let layered = query.layered;
     let wide = RecordQuery {
-        limit: query.limit.map(|n| n.saturating_mul(2)),
+        limit: query
+            .limit
+            .map(|n| n.saturating_mul(if layered.is_some() { 1 } else { 2 })),
         ..query.clone()
     };
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
     let mut tx = snapshot(pool, Snapshot::Read).await?;
-    let first = DB::first_page(&mut tx, worktree_id, &wide).await?;
+    let first = match layered {
+        Some(upper) => {
+            crate::layers::check(&mut tx, worktree_id, upper).await?;
+            FirstPage {
+                records: DB::page(&mut tx, worktree_id, &wide).await?,
+                coverage: None,
+            }
+        }
+        None => DB::first_page(&mut tx, worktree_id, &wide).await?,
+    };
     let mut found = first.records;
     let mut covered = first.coverage.map(across::Covered::new);
     let mut out = Vec::new();
@@ -459,7 +472,10 @@ async fn across_pages<DB: AcrossReads>(
             file_path: Some(r.file_path.clone()),
             worktree_id: Some(r.worktree_id),
         });
-        out.extend(without_copies(&mut tx, &scope, found, &mut covered).await?);
+        match layered {
+            Some(_) => out.extend(found),
+            None => out.extend(without_copies(&mut tx, &scope, found, &mut covered).await?),
+        }
         let short = query.limit.is_some_and(|n| (out.len() as i64) < n);
         match next.filter(|_| full && short) {
             Some(after) => {
@@ -714,6 +730,20 @@ fn visible(pg: bool, ids: &str) -> String {
     )
 }
 
+/// [`RecordQuery::layered`]'s filter, after a statement's visibility test
+/// of `r` in view `v`: the branch's rows under the prefix it owns, the
+/// handle's worktree's elsewhere (C.23). Empty without one.
+fn layer_sql(query: &RecordQuery) -> String {
+    match query.layered {
+        None => String::new(),
+        Some(u) => format!(
+            " AND (v.worktree_id = {u}) = (substr(r.file_path, 1, \
+             (SELECT length(owned_prefix) FROM worktree WHERE id = {u})) \
+             = (SELECT owned_prefix FROM worktree WHERE id = {u}))"
+        ),
+    }
+}
+
 /// `query` with its `type_names` expanded by [`subtypes`], or `None` when
 /// it doesn't ask for that.
 async fn with_subtypes(
@@ -745,20 +775,23 @@ async fn subtypes(
     names: &[String],
 ) -> Result<Vec<String>> {
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    // a read across reads the types git's rule keeps, already in the file
-    let kept = match query.worktrees {
-        Some(_) => Some(id_in(
+    // a read across reads the types git's rule keeps, already in the file;
+    // one over a branch's prefix, its two views'
+    let kept = match (&query.worktrees, query.layered) {
+        (Some(_), None) => Some(id_in(
             "r.id",
             &kept_types(db, &scope, query.file_path.as_deref()).await?,
         )),
-        None => None,
+        _ => None,
     };
+    let layer = layer_sql(query);
     let (rows, at) = match &kept {
         Some(within) => (TypeRows::Kept(within), 1),
         None => (
             TypeRows::View {
                 ids: &scope.ids,
                 file: 4,
+                layer: &layer,
             },
             5,
         ),
@@ -818,8 +851,12 @@ async fn kept_types(db: &Db, scope: &WorktreeScope, file_path: Option<&str>) -> 
 enum TypeRows<'a> {
     /// Those visible in the [`WorktreeScope`] bound as parameters 1-3,
     /// `ids` its [`WorktreeFilter::ids_sql`], in the file bound as
-    /// parameter `file` (NULL for every file).
-    View { ids: &'a str, file: usize },
+    /// parameter `file` (NULL for every file), `layer` its [`layer_sql`].
+    View {
+        ids: &'a str,
+        file: usize,
+        layer: &'a str,
+    },
     /// Those a condition on `r` selects.
     Kept(&'a str),
 }
@@ -827,9 +864,9 @@ enum TypeRows<'a> {
 impl<'a> TypeRows<'a> {
     /// A facet call's: [`TypeRows::View`] in the file bound as parameter
     /// `file`, or with none, the rows in `facet_types`.
-    fn facet(ids: &'a str, file: Option<usize>) -> Self {
+    fn facet(ids: &'a str, file: Option<usize>, layer: &'a str) -> Self {
         match file {
-            Some(file) => TypeRows::View { ids, file },
+            Some(file) => TypeRows::View { ids, file, layer },
             None => TypeRows::Kept("r.id IN (SELECT id FROM facet_types)"),
         }
     }
@@ -843,10 +880,10 @@ fn type_edges_cte_sqlite(rows: TypeRows<'_>, materialized: bool) -> String {
     // members have text keys and a scalar's key is NULL.
     let materialized = if materialized { "MATERIALIZED " } else { "" };
     let (join, within) = match rows {
-        TypeRows::View { ids, file } => (
+        TypeRows::View { ids, file, layer } => (
             view_join(false, ids),
             format!(
-                "{} AND r.path = '/types' AND r.deleted = 0 AND r.conflict IS NULL \
+                "{}{layer} AND r.path = '/types' AND r.deleted = 0 AND r.conflict IS NULL \
                  AND (?{file} IS NULL OR r.file_path = ?{file})",
                 visible(false, ids)
             ),
@@ -864,10 +901,10 @@ fn type_edges_cte_sqlite(rows: TypeRows<'_>, materialized: bool) -> String {
 #[cfg(feature = "postgres")]
 fn type_edges_cte_pg(rows: TypeRows<'_>) -> String {
     let (join, within) = match rows {
-        TypeRows::View { ids, file } => (
+        TypeRows::View { ids, file, layer } => (
             view_join(true, ids),
             format!(
-                "{} AND r.path = '/types' AND r.deleted = FALSE AND r.conflict IS NULL \
+                "{}{layer} AND r.path = '/types' AND r.deleted = FALSE AND r.conflict IS NULL \
                  AND (${file}::text IS NULL OR r.file_path = ${file})",
                 visible(true, ids)
             ),
@@ -1072,6 +1109,7 @@ async fn find_sqlite(
     sql.push_str(&view_join(false, &ids));
     sql.push_str(" WHERE ");
     sql.push_str(&visible(false, &ids));
+    sql.push_str(&layer_sql(query));
     let mut idx: usize = 4;
     push_filter_sql_sqlite(&mut sql, query, &mut idx);
     if after.is_some() {
@@ -1421,6 +1459,7 @@ fn page_pg(worktree_id: i64, query: &RecordQuery) -> Result<PagePg> {
         true => sql.push_str(VISIBLE_ACROSS),
         false => sql.push_str(&visible(true, &ids)),
     }
+    sql.push_str(&layer_sql(query));
     let mut idx: usize = 4;
     push_filter_sql_pg(&mut sql, query, &mut idx);
     if after.is_some() {
@@ -1552,16 +1591,14 @@ async fn facet_sqlite(
     // dropped with the transaction, which nothing here commits
     let mut tx = snapshot(pool, Snapshot::Facet).await?;
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    let covered = match query.worktrees {
-        Some(_) => Some(load_covered(&mut tx, &scope).await?),
-        None => None,
-    };
+    let covered = facet_coverage(&mut tx, worktree_id, query, &scope).await?;
     // across separate repositories the rule leaves nothing out: each view's rows
     let resolve = covered.as_ref().is_some_and(across::Covered::may_drop);
     let mut sql = match resolve {
         true => facet_candidates_sql(false, &ids),
         false => facet_rows_sql(false, &ids),
     };
+    sql.push_str(&layer_sql(query));
     let mut idx: usize = 4;
     push_filter_sql_sqlite(&mut sql, query, &mut idx);
     let _ = idx;
@@ -1601,6 +1638,26 @@ async fn facet_sqlite(
         groups,
         columns,
     })
+}
+
+/// The worktrees a facet's rows are resolved over by git's rule: those a
+/// read across covers; none for one worktree's view, or for a read over a
+/// branch's prefix, which takes each side's rows once the branch is found
+/// fresh.
+async fn facet_coverage<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    worktree_id: i64,
+    query: &RecordQuery,
+    scope: &WorktreeScope,
+) -> Result<Option<across::Covered>> {
+    match (&query.worktrees, query.layered) {
+        (Some(_), None) => Ok(Some(load_covered(tx, scope).await?)),
+        (_, Some(upper)) => {
+            crate::layers::check(tx, worktree_id, upper).await?;
+            Ok(None)
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 /// The records visible in some worktree of the scope, each once, to which
@@ -1801,8 +1858,10 @@ async fn facet_aggregate_sqlite(
     use sqlx::Arguments;
     let group = &spec.group;
     let with_pairs = group.rollup || members.iter().any(|m| m.rollup);
-    // a read across reads its types from `facet_types`
-    let scoped = with_pairs && query.worktrees.is_none();
+    // a read across reads its types from `facet_types`; one over a branch's
+    // prefix, from its two views
+    let scoped = with_pairs && (query.worktrees.is_none() || query.layered.is_some());
+    let layer = layer_sql(query);
 
     // Placeholder allocation order is bind order: the worktree scope, which
     // only the types' CTE reads, group path, member paths, the types' file.
@@ -1827,7 +1886,7 @@ async fn facet_aggregate_sqlite(
 
     let mut sql = String::new();
     if with_pairs {
-        let rows = TypeRows::facet(&ids, types_file_idx);
+        let rows = TypeRows::facet(&ids, types_file_idx, &layer);
         // MATERIALIZED so the pairs are computed once and the planner
         // can build an automatic index for the joins below; the edges
         // too, or sqlite reruns them, visibility check and all, in each
@@ -1927,16 +1986,14 @@ async fn facet_pg(
     // dropped with the transaction, which nothing here commits
     let mut tx = snapshot(pool, Snapshot::Facet).await?;
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    let covered = match query.worktrees {
-        Some(_) => Some(load_covered(&mut tx, &scope).await?),
-        None => None,
-    };
+    let covered = facet_coverage(&mut tx, worktree_id, query, &scope).await?;
     // across separate repositories the rule leaves nothing out: each view's rows
     let resolve = covered.as_ref().is_some_and(across::Covered::may_drop);
     let mut sql = match resolve {
         true => facet_candidates_sql(true, &ids),
         false => facet_rows_sql(true, &ids),
     };
+    sql.push_str(&layer_sql(query));
     let mut idx: usize = 4;
     push_filter_sql_pg(&mut sql, query, &mut idx);
     let _ = idx;
@@ -1999,8 +2056,10 @@ async fn facet_aggregate_pg(
     use sqlx::Arguments;
     let group = &spec.group;
     let with_pairs = group.rollup || members.iter().any(|m| m.rollup);
-    // a read across reads its types from `facet_types`
-    let scoped = with_pairs && query.worktrees.is_none();
+    // a read across reads its types from `facet_types`; one over a branch's
+    // prefix, from its two views
+    let scoped = with_pairs && (query.worktrees.is_none() || query.layered.is_some());
+    let layer = layer_sql(query);
 
     // Placeholder allocation order is bind order: the worktree scope, which
     // only the types' CTE reads, group path, member paths, the types' file.
@@ -2025,7 +2084,7 @@ async fn facet_aggregate_pg(
 
     let mut sql = String::new();
     if with_pairs {
-        let rows = TypeRows::facet(&ids, types_file_idx);
+        let rows = TypeRows::facet(&ids, types_file_idx, &layer);
         sql.push_str(&format!(
             "WITH RECURSIVE {}, {TYPE_CLOSURE_CTE}, \
              rollup_pairs(decl, anc) AS MATERIALIZED (\
@@ -2329,26 +2388,71 @@ pub(crate) async fn list_changes(
         check_since(db, &WorktreeScope::new(worktree_id, None), since).await?;
     }
     on_pool!(db, pool => read(pool, async |tx| {
-        let d = Store::segs(tx, worktree_id).await?.draft;
-        let mut rows: Vec<RecordRow> = match since {
-            Some(v) => Store::visible(tx, worktree_id, Scope::Own, Filter::Since(v)).await?,
-            None => Store::rows_in(tx, d, None, false)
-                .await?
-                .into_iter()
-                .filter(RecordRow::is_edit)
-                .collect(),
-        };
-        if include_conflicts {
-            rows.extend(
-                Store::rows_in(tx, d, None, true)
-                    .await?
-                    .into_iter()
-                    .filter(|r| since.is_none_or(|v| r.version > v)),
-            );
-        }
+        let mut rows = changes_in(tx, worktree_id, since, include_conflicts).await?;
         rows.sort_by_key(|r| (r.version, r.id));
         Ok(rows.into_iter().map(|r| r.into_record(worktree_id)).collect())
     }).await)
+}
+
+/// [`list_changes`] of a read over branch `upper`, which owns a path
+/// prefix, from `base`: `upper`'s changes under the prefix and `base`'s
+/// elsewhere, in one snapshot.
+pub(crate) async fn list_changes_layered(
+    db: &Db,
+    base: i64,
+    upper: i64,
+    since: Option<i64>,
+    include_conflicts: bool,
+) -> Result<Vec<Record>> {
+    if let Some(since) = since {
+        let both = WorktreeFilter {
+            ids: Some(vec![base, upper]),
+            ..Default::default()
+        };
+        check_since(db, &WorktreeScope::new(base, Some(&both)), since).await?;
+    }
+    on_pool!(db, pool => read(pool, async |tx| {
+        let prefix = crate::layers::check(tx, base, upper).await?;
+        let mut rows = Vec::new();
+        for (w, under) in [(base, false), (upper, true)] {
+            let changed = changes_in(tx, w, since, include_conflicts).await?;
+            rows.extend(
+                changed
+                    .into_iter()
+                    .filter(|r| r.file_path.starts_with(&prefix) == under)
+                    .map(|r| (w, r)),
+            );
+        }
+        rows.sort_by_key(|(_, r)| (r.version, r.id));
+        Ok(rows.into_iter().map(|(w, r)| r.into_record(w)).collect())
+    }).await)
+}
+
+/// Worktree `w`'s rows [`list_changes`] returns, unsorted.
+async fn changes_in<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    w: i64,
+    since: Option<i64>,
+    include_conflicts: bool,
+) -> Result<Vec<RecordRow>> {
+    let d = Store::segs(tx, w).await?.draft;
+    let mut rows: Vec<RecordRow> = match since {
+        Some(v) => Store::visible(tx, w, Scope::Own, Filter::Since(v)).await?,
+        None => Store::rows_in(tx, d, None, false)
+            .await?
+            .into_iter()
+            .filter(RecordRow::is_edit)
+            .collect(),
+    };
+    if include_conflicts {
+        rows.extend(
+            Store::rows_in(tx, d, None, true)
+                .await?
+                .into_iter()
+                .filter(|r| since.is_none_or(|v| r.version > v)),
+        );
+    }
+    Ok(rows)
 }
 
 /// Every conflict row of the worktree, optionally narrowed to one file,

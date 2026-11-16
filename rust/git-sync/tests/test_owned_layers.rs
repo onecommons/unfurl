@@ -1,0 +1,462 @@
+// Copyright (c) 2026 Adam Souzis
+// SPDX-License-Identifier: MIT
+//! A read of main with a branch that owns a path prefix over it: the
+//! branch's rows under the prefix, main's elsewhere, refused while main's
+//! rows under the prefix aren't those of a merge base of the two
+//! (docs/branch-segments.md C.23, C.24), on both backends.
+
+mod common;
+
+use common::crud_test;
+use tempfile::TempDir;
+use unfurl_git_sync::{
+    Error, FacetPath, FacetSpec, FormatRegistry, Layers, RecordQuery, ScanOptions, SyncedRepo,
+    WorktreeFilter,
+};
+
+const PREFIX: &str = "submitted/acme/app/";
+const SUBMITTED: &str = "submitted/acme/app/cloudmap.yml";
+const MORE: &str = "submitted/acme/app/more.yml";
+const MAIN_FILE: &str = "cloudmap.yaml";
+const SECTION: &str = "/repositories";
+const BASE: &str = "git://example.com/base.git";
+const KEY: &str = "git://example.com/acme/lib.git";
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+async fn upsert(sync: &SyncedRepo, file: &str, key: &str, json: serde_json::Value) {
+    sync.upsert_record(Some(file), SECTION, key, json, None, false)
+        .await
+        .expect("write");
+}
+
+fn named(n: &str) -> serde_json::Value {
+    serde_json::json!({ "name": n })
+}
+
+/// A branch `feature` of `sync`'s repository, of its family, owning
+/// [`PREFIX`], its checkout at the returned path, held by the `TempDir`.
+async fn a_branch(sync: &SyncedRepo, tmp: &TempDir) -> (SyncedRepo, std::path::PathBuf, TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    // a commit git-sync makes, whose trailer names the family
+    upsert(sync, MAIN_FILE, BASE, named("base")).await;
+    let base = commit(sync, "base").await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("feature");
+    let at = path.to_str().expect("utf8");
+    git(
+        tmp.path(),
+        &["worktree", "add", "-q", "-b", "feature", at, &base],
+    );
+    let branch = SyncedRepo::open_on(
+        &path,
+        sync.db().clone(),
+        FormatRegistry::with_builtins(),
+        unfurl_git_sync::git::Trust::Full,
+        unfurl_git_sync::OpenOptions::default(),
+    )
+    .await
+    .expect("open");
+    scan(&branch).await;
+    sync.set_owned_prefix("feature", Some(PREFIX))
+        .await
+        .expect("own");
+    (branch, path, dir)
+}
+
+async fn scan(sync: &SyncedRepo) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+}
+
+async fn commit(sync: &SyncedRepo, message: &str) -> String {
+    sync.commit_repository(message, Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit")
+        .to_string()
+}
+
+fn over(sync: &SyncedRepo, branch: &SyncedRepo) -> Layers {
+    sync.layers(&[branch.worktree_id()])
+}
+
+/// `key`'s live rows in the layered read: `(worktree, file, name)`.
+async fn rows(layers: &Layers, key: &str) -> Vec<(i64, String, String)> {
+    layers
+        .find_records(&RecordQuery::default().path(SECTION).key(key))
+        .await
+        .expect("find")
+        .into_iter()
+        .filter(|r| !r.deleted)
+        .map(|r| {
+            let name = r.json["name"].as_str().unwrap_or("").to_string();
+            (r.worktree_id, r.file_path, name)
+        })
+        .collect()
+}
+
+fn stale(result: unfurl_git_sync::Result<impl std::fmt::Debug>) {
+    assert!(
+        matches!(result, Err(Error::Stale { .. })),
+        "expected Stale: {result:?}"
+    );
+}
+
+/// The branch submits [`KEY`] and commits it, and main merges it.
+async fn submitted_and_merged(sync: &SyncedRepo, tmp: &TempDir, branch: &SyncedRepo) {
+    upsert(branch, SUBMITTED, KEY, named("submitted")).await;
+    commit(branch, "submit").await;
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-edit", "feature"],
+    );
+    scan(sync).await;
+}
+
+/// A record main changes outside the prefix after the fork comes back
+/// once, main's: the branch's copy from before is its inherited one.
+async fn mains_change_outside_the_prefix_comes_back_once(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    upsert(sync, MAIN_FILE, BASE, named("main's")).await;
+    commit(sync, "main's").await;
+    let main = sync.worktree_id();
+    let expected = vec![(main, MAIN_FILE.to_string(), "main's".to_string())];
+    assert_eq!(rows(&over(sync, &branch), BASE).await, expected);
+    // a pending edit of main's too
+    upsert(sync, MAIN_FILE, BASE, named("pending")).await;
+    let expected = vec![(main, MAIN_FILE.to_string(), "pending".to_string())];
+    assert_eq!(rows(&over(sync, &branch), BASE).await, expected);
+}
+crud_test!(mains_change_outside_the_prefix_comes_back_once);
+
+/// A record main deletes outside the prefix is absent.
+async fn mains_deletion_outside_the_prefix_is_absent(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    sync.delete_record(Some(MAIN_FILE), SECTION, BASE, None, false)
+        .await
+        .expect("delete");
+    assert_eq!(rows(&over(sync, &branch), BASE).await, []);
+}
+crud_test!(mains_deletion_outside_the_prefix_is_absent);
+
+/// The branch's records in any file under its prefix come from it, and
+/// its edit of a record it committed shows once.
+async fn the_branchs_records_under_its_prefix_are_its_own(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    upsert(
+        &branch,
+        MORE,
+        "git://example.com/acme/more.git",
+        named("more"),
+    )
+    .await;
+    commit(&branch, "submit").await;
+    upsert(&branch, SUBMITTED, KEY, named("edited")).await;
+    let layers = over(sync, &branch);
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "edited".to_string())];
+    assert_eq!(rows(&layers, KEY).await, expected);
+    let more = rows(&layers, "git://example.com/acme/more.git").await;
+    assert_eq!(more, [(b, MORE.to_string(), "more".to_string())]);
+}
+crud_test!(the_branchs_records_under_its_prefix_are_its_own);
+
+/// After main merges the branch unchanged, the branch is fresh with no
+/// rebase, and its next edit of the accepted record shows once.
+async fn after_a_clean_merge_the_branchs_edit_shows_once(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    submitted_and_merged(sync, tmp, &branch).await;
+    let layers = over(sync, &branch);
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "submitted".to_string())];
+    assert_eq!(rows(&layers, KEY).await, expected);
+    upsert(&branch, SUBMITTED, KEY, named("resubmitted")).await;
+    let expected = vec![(b, SUBMITTED.to_string(), "resubmitted".to_string())];
+    assert_eq!(rows(&layers, KEY).await, expected);
+}
+crud_test!(after_a_clean_merge_the_branchs_edit_shows_once);
+
+/// After main fast-forwards onto the branch, the branch is fresh.
+async fn after_main_fast_forwards_the_branch_is_fresh(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    commit(&branch, "submit").await;
+    git(tmp.path(), &["merge", "-q", "--ff-only", "feature"]);
+    scan(sync).await;
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "submitted".to_string())];
+    assert_eq!(rows(&over(sync, &branch), KEY).await, expected);
+}
+crud_test!(after_main_fast_forwards_the_branch_is_fresh);
+
+/// A merge the reviewer changed is stale until the branch takes it in,
+/// here by a fast-forward onto main.
+async fn a_merge_the_reviewer_changed_is_stale_until_taken_in(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    commit(&branch, "submit").await;
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-commit", "feature"],
+    );
+    common::rename_name_in(tmp, SUBMITTED, "submitted", "reviewed");
+    git(tmp.path(), &["commit", "-qam", "merge, reviewed"]);
+    scan(sync).await;
+    let layers = over(sync, &branch);
+    stale(layers.find_records(&RecordQuery::default()).await);
+    let main = git(tmp.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&path, &["merge", "-q", "--ff-only", &main]);
+    scan(&branch).await;
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "reviewed".to_string())];
+    assert_eq!(rows(&layers, KEY).await, expected);
+}
+crud_test!(a_merge_the_reviewer_changed_is_stale_until_taken_in);
+
+/// A merge of main into the branch takes main's change in too: the branch,
+/// with a commit of its own since, is fresh again.
+async fn merging_main_into_the_branch_takes_its_change_in(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    commit(&branch, "submit").await;
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-commit", "feature"],
+    );
+    common::rename_name_in(tmp, SUBMITTED, "submitted", "reviewed");
+    git(tmp.path(), &["commit", "-qam", "merge, reviewed"]);
+    scan(sync).await;
+    upsert(
+        &branch,
+        MORE,
+        "git://example.com/acme/more.git",
+        named("more"),
+    )
+    .await;
+    commit(&branch, "more").await;
+    let layers = over(sync, &branch);
+    stale(layers.find_records(&RecordQuery::default()).await);
+    let main = git(tmp.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&path, &["merge", "-q", "--no-ff", "--no-edit", &main]);
+    scan(&branch).await;
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "reviewed".to_string())];
+    assert_eq!(rows(&layers, KEY).await, expected);
+}
+crud_test!(merging_main_into_the_branch_takes_its_change_in);
+
+/// A commit of main's own changing a file under the prefix makes the
+/// branch stale, for facets and changes too.
+async fn an_outside_commit_under_the_prefix_is_stale(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    submitted_and_merged(sync, tmp, &branch).await;
+    common::rename_name_in(tmp, SUBMITTED, "submitted", "by hand");
+    git(tmp.path(), &["commit", "-qam", "by hand"]);
+    scan(sync).await;
+    let layers = over(sync, &branch);
+    stale(layers.find_records(&RecordQuery::default()).await);
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["name".into()], false).expect("path"),
+        columns: vec![],
+    };
+    stale(layers.facet_records(&RecordQuery::default(), &spec).await);
+    stale(layers.list_changes(None, false).await);
+}
+crud_test!(an_outside_commit_under_the_prefix_is_stale);
+
+/// A fork splitting main's head, where the merge's rows are, leaves the
+/// branch fresh.
+async fn a_split_of_mains_head_leaves_the_branch_fresh(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    submitted_and_merged(sync, tmp, &branch).await;
+    let merge = git(tmp.path(), &["rev-parse", "HEAD"]);
+    upsert(sync, MAIN_FILE, BASE, named("later")).await;
+    commit(sync, "later").await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("other");
+    let at = path.to_str().expect("utf8");
+    git(
+        tmp.path(),
+        &["worktree", "add", "-q", "-b", "other", at, &merge],
+    );
+    let other = SyncedRepo::open_on(
+        &path,
+        sync.db().clone(),
+        FormatRegistry::with_builtins(),
+        unfurl_git_sync::git::Trust::Full,
+        unfurl_git_sync::OpenOptions::default(),
+    )
+    .await
+    .expect("open");
+    scan(&other).await;
+    let b = branch.worktree_id();
+    let expected = vec![(b, SUBMITTED.to_string(), "submitted".to_string())];
+    assert_eq!(rows(&over(sync, &branch), KEY).await, expected);
+}
+crud_test!(a_split_of_mains_head_leaves_the_branch_fresh);
+
+/// A prefix matches its own text: `_` in it is no wildcard.
+async fn a_prefix_matches_its_text_only(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    sync.set_owned_prefix("feature", Some("submitted/a_b/"))
+        .await
+        .expect("own");
+    let file = "submitted/axb/cloudmap.yml";
+    upsert(sync, file, KEY, named("main's")).await;
+    let main = sync.worktree_id();
+    let expected = vec![(main, file.to_string(), "main's".to_string())];
+    assert_eq!(rows(&over(sync, &branch), KEY).await, expected);
+}
+crud_test!(a_prefix_matches_its_text_only);
+
+/// A record held under the prefix and in main's file is two rows, both on
+/// a page of one.
+async fn a_record_in_both_is_two_rows_on_one_page(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, BASE, named("changed")).await;
+    let page = over(sync, &branch)
+        .find_records(&RecordQuery::default().path(SECTION).key(BASE).limit(1))
+        .await
+        .expect("find");
+    let mut files: Vec<String> = page.into_iter().map(|r| r.file_path).collect();
+    files.sort();
+    assert_eq!(files, [MAIN_FILE, SUBMITTED]);
+}
+crud_test!(a_record_in_both_is_two_rows_on_one_page);
+
+/// A facet counts a record held in both once in a cell both land in.
+async fn a_facet_counts_a_record_held_twice_once(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let tiered = |n: &str| serde_json::json!({ "name": n, "tier": "gold" });
+    upsert(sync, MAIN_FILE, BASE, tiered("main's")).await;
+    upsert(&branch, SUBMITTED, BASE, tiered("the branch's")).await;
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["tier".into()], false).expect("path"),
+        columns: vec![],
+    };
+    let facets = over(sync, &branch)
+        .facet_records(&RecordQuery::default().path(SECTION), &spec)
+        .await
+        .expect("facet");
+    let gold = facets
+        .groups
+        .iter()
+        .find(|(v, _)| v == &serde_json::json!("gold"))
+        .map(|(_, n)| *n);
+    assert_eq!(gold, Some(1), "{facets:?}");
+}
+crud_test!(a_facet_counts_a_record_held_twice_once);
+
+/// A cursor over the stack sees both sides' later writes, each side's
+/// own: main's outside the prefix, the branch's under it.
+async fn a_cursor_sees_both_sides_later_writes(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let both = WorktreeFilter {
+        ids: Some(vec![sync.worktree_id(), branch.worktree_id()]),
+        ..Default::default()
+    };
+    let since = sync.watermark(Some(&both)).await.expect("watermark");
+    upsert(sync, MAIN_FILE, BASE, named("later")).await;
+    upsert(&branch, SUBMITTED, KEY, named("later")).await;
+    let layers = over(sync, &branch);
+    let changed = |records: Vec<unfurl_git_sync::Record>| {
+        let mut seen: Vec<(i64, String)> = records
+            .into_iter()
+            .map(|r| (r.worktree_id, r.key))
+            .collect();
+        seen.sort();
+        seen
+    };
+    let (main, b) = (sync.worktree_id(), branch.worktree_id());
+    let expected = vec![(main, BASE.to_string()), (b, KEY.to_string())];
+    let listed = layers.list_changes(Some(since), false).await.expect("list");
+    assert_eq!(changed(listed), expected);
+    let found = layers
+        .find_records(&RecordQuery::default().path(SECTION).since_version(since))
+        .await
+        .expect("find");
+    assert_eq!(changed(found), expected);
+}
+crud_test!(a_cursor_sees_both_sides_later_writes);
+
+/// A rebuild of the branch answers an older cursor with `Reset`.
+async fn a_rebuild_of_the_branch_resets_a_cursor(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, path, _dir) = a_branch(sync, tmp).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    commit(&branch, "submit").await;
+    let both = WorktreeFilter {
+        ids: Some(vec![sync.worktree_id(), branch.worktree_id()]),
+        ..Default::default()
+    };
+    let since = sync.watermark(Some(&both)).await.expect("watermark");
+    git(&path, &["reset", "-q", "--hard", "HEAD~1"]);
+    scan(&branch).await;
+    let read = over(sync, &branch)
+        .find_records(&RecordQuery::default().since_version(since))
+        .await;
+    assert!(matches!(read, Err(Error::Reset { .. })), "{read:?}");
+}
+crud_test!(a_rebuild_of_the_branch_resets_a_cursor);
+
+/// A stack of none, of main itself, of a branch with no prefix, or of
+/// another family's worktree is refused, as is a query naming worktrees.
+async fn a_stack_is_refused_where_it_cant_be_read(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let q = RecordQuery::default();
+    let other = |r: unfurl_git_sync::Result<Vec<unfurl_git_sync::Record>>, what: &str| {
+        assert!(matches!(r, Err(Error::Other(_))), "{what}: {r:?}");
+    };
+    other(sync.layers(&[]).find_records(&q).await, "none");
+    other(
+        sync.layers(&[sync.worktree_id()]).find_records(&q).await,
+        "main",
+    );
+    let head = common::head_commit(sync).await;
+    let forked = sync.fork_branch("plain", head).await.expect("fork");
+    other(
+        sync.layers(&[forked.worktree_id]).find_records(&q).await,
+        "no prefix",
+    );
+    let named_worktrees = q.clone().worktrees(WorktreeFilter::default());
+    other(
+        over(sync, &branch).find_records(&named_worktrees).await,
+        "worktrees",
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    common::init_repo_with_fixture(dir.path()).await;
+    let elsewhere = SyncedRepo::open_on(
+        dir.path(),
+        sync.db().clone(),
+        FormatRegistry::with_builtins(),
+        unfurl_git_sync::git::Trust::Full,
+        unfurl_git_sync::OpenOptions::default(),
+    )
+    .await
+    .expect("open");
+    scan(&elsewhere).await;
+    let read = sync
+        .layers(&[elsewhere.worktree_id()])
+        .find_records(&q)
+        .await;
+    assert!(
+        matches!(read, Err(Error::CursorAcrossFamilies { .. })),
+        "{read:?}"
+    );
+}
+crud_test!(a_stack_is_refused_where_it_cant_be_read);

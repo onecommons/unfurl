@@ -72,6 +72,7 @@ pub mod format;
 pub mod formats;
 pub mod git;
 mod ids;
+mod layers;
 mod merge;
 pub mod model;
 mod owned;
@@ -98,6 +99,8 @@ pub use format::{
 };
 #[doc(inline)]
 pub use formats::cloudmap::CloudMapFormat;
+#[doc(inline)]
+pub use layers::Layers;
 #[doc(inline)]
 pub use model::{
     canonical_facet_key, canonical_json_text, Applied, BatchOp, BatchOutcome, CommitOptions,
