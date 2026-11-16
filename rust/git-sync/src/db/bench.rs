@@ -495,7 +495,10 @@ async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let json = serde_json::json!({ "name": "owned" });
-    for (what, w) in [("single write, owner", FORK), ("single write, to the owner", MAIN)] {
+    for (what, w) in [
+        ("single write, owner", FORK),
+        ("single write, to the owner", MAIN),
+    ] {
         let writer = Writer {
             worktree_id: w,
             family_id: MAIN,

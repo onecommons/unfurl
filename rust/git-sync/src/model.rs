@@ -1239,7 +1239,9 @@ pub struct WriteOutcome {
     pub version: i64,
     /// The worktree whose draft the write landed in: the writer's, or the
     /// branch owning the prefix it wrote under
-    /// ([`crate::SyncedRepo::set_owned_prefix`]).
+    /// ([`crate::SyncedRepo::set_owned_prefix`]). For an owner's write of a
+    /// record its family's root holds with the same content, which makes
+    /// no copy, the root, and `id` the root's record.
     pub worktree_id: i64,
 }
 

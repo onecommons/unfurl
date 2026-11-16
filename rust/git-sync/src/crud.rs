@@ -197,6 +197,11 @@ async fn write_in_tx<DB: Store>(
         return Err(refused);
     }
     check_token(&place, request.expected, live.as_ref())?;
+    if let Some(out) =
+        unchanged_copy(writer, tx, owners, &request, &place, live.as_ref(), version).await?
+    {
+        return Ok(out);
+    }
     let live_record = live.as_ref().map(|r| r.key_id);
     let mut around = None;
     let draft = match draft {
@@ -274,6 +279,46 @@ async fn for_owner<DB: Store>(
     #[cfg(debug_assertions)]
     draft.assert_current(tx).await?;
     Ok(out)
+}
+
+/// An owner's write that would make, at `place` under its prefix, where its
+/// view holds nothing (`live`), a copy of a record the family's root holds
+/// with the same content: none is made, and the outcome names the root's
+/// record, at the version drawn for the write.
+async fn unchanged_copy<DB: Store>(
+    writer: Writer<'_>,
+    tx: &mut sqlx::Transaction<'_, DB>,
+    owners: &Owners,
+    request: &Request<'_>,
+    place: &Place,
+    live: Option<&RecordRow>,
+    version: i64,
+) -> Result<Option<WriteOutcome>> {
+    let (Some(json), None) = (&request.json, live) else {
+        return Ok(None);
+    };
+    if !owners.owns(writer.worktree_id) {
+        return Ok(None);
+    }
+    let mut prepared = json.clone();
+    prepare_record(writer.formats, place.as_at(), None, &mut prepared, false)?;
+    let hash = crate::db::content_hash(&prepared);
+    let root = writer.family_id;
+    let held = DB::visible(
+        tx,
+        root,
+        Scope::Own,
+        Filter::PathKey(&place.path, &place.key),
+    )
+    .await?;
+    Ok(held
+        .into_iter()
+        .find(|r| !r.deleted && crate::db::content_hash(&r.json) == hash)
+        .map(|r| WriteOutcome {
+            id: r.key_id,
+            version,
+            worktree_id: root,
+        }))
 }
 
 /// `request` against the view: its place, the live record there, and the

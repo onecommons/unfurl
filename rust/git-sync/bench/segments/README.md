@@ -601,19 +601,23 @@ and the fork's views, which share every segment below the fork.
 
 **Writes.** Each write's transaction reads the prefixes its family owns
 once, so a single write runs one statement more and a batch one more in
-all. `bench.rs`'s last two rows write under a prefix the first fork owns:
-its own writes, and main's, which go to the fork's draft. Release
-builds, at the defaults, on the SQLite copy, statements per write and ms
-per write:
+all. An owner's write of a key new to its view also looks the key up in
+main's, where a record with the same content makes the write a no-op.
+`bench.rs`'s last two rows write under a prefix
+the first fork owns: its own writes, and main's, which go to the fork's
+draft. Release builds, at the defaults, on fresh SQLite copies,
+statements per write; "before" is the section "Single writes" above:
 
-| Write | n | statements before | after | SQLite ms |
-|---|---|---|---|---|
-| single update | 10 | 12.0 | 13.0 | 1.46 |
-| single delete | 10 | 11.0 | 12.0 | 1.37 |
-| batch update | 1,000 | 8.0 | 8.0 | 0.41 |
-| single write, the owner's | 10 | | 11.1 | 1.04 |
-| single write, main's to the owner | 10 | | 12.0 | 1.08 |
+| Write | n | statements before | after |
+|---|---|---|---|
+| single update | 10 | 12.0 | 13.0 |
+| single delete | 10 | 11.0 | 12.0 |
+| batch update | 1,000 | 8.0 | 8.0 |
+| single write, the owner's | 10 | | 12.1 |
+| single write, main's to the owner | 10 | | 12.0 |
 
-Postgres runs one statement more per transaction. "Before" is the
-section "Single writes" above. Main's write to the owner checks the key
-again in the owner's view, one statement more than the owner's own.
+Postgres runs one statement more per transaction. Main's write to the
+owner checks the key again in the owner's view, as the owner's own
+looks it up in main's. Times aren't recorded: the machine's load average
+was 15 to 20, and two runs of the same build put the ten-write rows 1.3
+to 3.7 ms a write apart. The nightly times them against its baseline.

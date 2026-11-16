@@ -54,6 +54,11 @@ impl Owners {
         })
     }
 
+    /// Whether worktree `w` owns a prefix.
+    pub(crate) fn owns(&self, w: i64) -> bool {
+        self.prefixes.iter().any(|(o, ..)| *o == w)
+    }
+
     /// Where worktree `writer`'s write to `file_path` goes.
     pub(crate) fn route(&self, writer: i64, file_path: &str) -> Route {
         if let Some((_, _, own)) = self.prefixes.iter().find(|(w, ..)| *w == writer) {

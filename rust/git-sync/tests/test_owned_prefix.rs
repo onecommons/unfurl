@@ -354,3 +354,50 @@ async fn clearing_the_prefix_returns_its_files(sync: &SyncedRepo, tmp: &TempDir)
     assert_eq!(out.worktree_id, sync.worktree_id());
 }
 crud_test!(clearing_the_prefix_returns_its_files);
+
+/// The live keys `sync`'s view holds in `file`.
+async fn keys_in(sync: &SyncedRepo, file: &str) -> Vec<String> {
+    let found = sync
+        .find_records(&RecordQuery::default().file_path(file))
+        .await
+        .expect("find");
+    found
+        .into_iter()
+        .filter(|r| !r.deleted)
+        .map(|r| r.key)
+        .collect()
+}
+
+/// The owner's write of a record main holds with the same content makes
+/// no copy, alone or in a batch: its outcome names main's record. A write
+/// that changes it makes one.
+async fn an_owners_unchanged_copy_of_mains_record_isnt_made(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _dir) = a_branch(sync, tmp).await;
+    // main's, from a_branch
+    let base = "git://example.com/base.git";
+    let out = upsert(&branch, Some(SUBMITTED), base, "base", None)
+        .await
+        .expect("unchanged");
+    assert_eq!(out.worktree_id, sync.worktree_id());
+    assert!(keys_in(&branch, SUBMITTED).await.is_empty());
+    let op = |key: &str, n: &str| BatchOp::Upsert {
+        file_path: Some(SUBMITTED.to_string()),
+        path: SECTION.to_string(),
+        key: key.to_string(),
+        json: named(n),
+        expected: None,
+        resolve: false,
+    };
+    let ops = vec![op(base, "base"), op(KEY, "new")];
+    let outcome = branch.apply_batch(ops, true, None).await.expect("batch");
+    assert_eq!(outcome.applied.len(), 2, "{outcome:?}");
+    assert_eq!(keys_in(&branch, SUBMITTED).await, [KEY]);
+    let out = upsert(&branch, Some(SUBMITTED), base, "changed", None)
+        .await
+        .expect("a copy");
+    assert_eq!(out.worktree_id, branch.worktree_id());
+    let mut keys = keys_in(&branch, SUBMITTED).await;
+    keys.sort();
+    assert_eq!(keys, [KEY, base]);
+}
+crud_test!(an_owners_unchanged_copy_of_mains_record_isnt_made);
