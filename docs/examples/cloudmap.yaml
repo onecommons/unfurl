@@ -1,3 +1,5 @@
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
 repositories:
   git://unfurl.cloud/onecommons/blueprints/mediawiki.git:
     path: onecommons/blueprints/mediawiki

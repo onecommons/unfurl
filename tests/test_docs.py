@@ -10,6 +10,7 @@ import pytest
 
 from .test_dsl import _to_yaml
 from toscaparser.tosca_template import ToscaTemplate
+from unfurl.cloudmap.db import CloudMapDB
 from unfurl.localenv import LocalConfig
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.util import _basepath
@@ -41,6 +42,7 @@ class DocsTest(unittest.TestCase):
         path = os.path.join(basedir, "service-template.yaml")
         serviceTemplate = YamlConfig(path=path)
         assert ToscaSpec(serviceTemplate.config, path=path)
+        assert CloudMapDB(os.path.join(basedir, "cloudmap.yaml")).repositories
 
     def test_python_snippets(self):
         # examples generated like:
