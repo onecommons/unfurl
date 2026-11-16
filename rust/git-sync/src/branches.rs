@@ -145,6 +145,97 @@ impl SyncedRepo {
         on_pool!(self.db(), pool => apply_batch_inner(writer, pool, ops, atomic, false, meta).await)
     }
 
+    /// Commit the draft of the family's worktree on `branch`, which has no
+    /// checkout, onto the commit it's at: its edits rendered onto that
+    /// commit's files, with the rollup a commit carries. The branch's ref
+    /// then names the commit, made if the branch has none. `None` when no
+    /// edit is pending, or none changes a file.
+    ///
+    /// A call that stopped after the database took the commit, before the
+    /// ref moved, is finished by the next: a ref behind the branch's
+    /// commit moves up to it first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Other`] when there is no such worktree in the family, or
+    /// more than one; when a worktree of the repository has the branch
+    /// checked out, to commit with [`Self::commit_repository`] there; or
+    /// when the branch's ref names a commit that isn't the branch's or
+    /// before it.
+    pub async fn commit_branch(&self, branch: &str, message: &str) -> Result<Option<CommitId>> {
+        let w = self.branch_worktree(branch).await?;
+        let repo = self.repo()?;
+        refuse_checked_out(&repo, branch)?;
+        let Some(base) = db::worktree::get(self.db(), w).await?.commit_id else {
+            return Err(Error::Other(format!("{branch}: no commit to commit onto")));
+        };
+        catch_up_ref(&repo, branch, base)?;
+        let (watermark, edits) = self.pending_edits(w).await?;
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        let sib = self.sibling_unscoped(w);
+        let files: std::collections::BTreeSet<String> =
+            edits.iter().map(|e| e.file_path.clone()).collect();
+        let changed = sib.render_at(&repo, base, edits.into_iter().map(|e| e.into_record(w)))?;
+        let (rollup, named) = sib.rollup_for(&files, watermark).await?;
+        let commit = match changed.is_empty() {
+            true => base,
+            false => {
+                let message = crate::rollup::build_commit_message(message, &rollup);
+                git::commit_files_onto(&repo, base, &changed, &message)?
+            }
+        };
+        sib.fold_into(&repo, commit, &files, watermark, &named)
+            .await?;
+        if commit == base {
+            return Ok(None);
+        }
+        point_ref(&repo, branch, base, commit)?;
+        Ok(Some(commit))
+    }
+
+    /// Worktree `w`'s family's next version, and the edits in `w`'s draft
+    /// written below it, oldest first: those written from then on aren't
+    /// rendered, so the fold leaves them.
+    async fn pending_edits(&self, w: i64) -> Result<(i64, Vec<crate::db::tables::RecordRow>)> {
+        let watermark = db::worktree::next_version(self.db(), w).await?;
+        let edits = on_pool!(self.db(), pool => crate::export::draft_edits_in_pool(pool, w).await)?
+            .into_iter()
+            .filter(|e| e.version < watermark)
+            .collect();
+        Ok((watermark, edits))
+    }
+
+    /// Fold this worktree's draft rows below `watermark` in `files` into
+    /// its head at `commit`, which carries them (C.12), with the ids
+    /// `named` by its rollup.
+    async fn fold_into(
+        &self,
+        repo: &gix::Repository,
+        commit: CommitId,
+        files: &std::collections::BTreeSet<String>,
+        watermark: i64,
+        named: &std::collections::BTreeMap<crate::db::tables::Place, i64>,
+    ) -> Result<()> {
+        let known: std::collections::HashMap<String, crate::model::File> =
+            db::file::list(self.db(), self.worktree_id())
+                .await?
+                .into_iter()
+                .map(|f| (f.path.clone(), f))
+                .collect();
+        let head_side = self.head_files(repo, Some(commit), &known, false)?;
+        let carried = crate::scan::Carried {
+            commit,
+            files,
+            removed: &[],
+            watermark,
+            head_files: &head_side.files,
+            named,
+        };
+        on_pool!(self.db(), pool => crate::scan::commit_in_pool(self, pool, &carried).await)
+    }
+
     /// The worktree of `branch` in this family: [`Error::Other`] for none,
     /// or more than one. A family's members needn't share an origin: a
     /// checkout with no remote has its path for one.
@@ -169,6 +260,43 @@ impl SyncedRepo {
         self.db()
             .set_push_pending(self.worktree_id(), pending)
             .await
+    }
+}
+
+/// Point `branch`'s ref at `commit`, made on `base`: made at it, or moved
+/// from `base`.
+fn point_ref(repo: &gix::Repository, branch: &str, base: CommitId, commit: CommitId) -> Result<()> {
+    match git::branch_tip(repo, branch)? {
+        None => git::set_ref(repo, &format!("refs/heads/{branch}"), commit),
+        Some(_) => git::move_branch(repo, branch, base, commit),
+    }
+}
+
+/// [`Error::Other`] when a worktree of the repository has `branch` checked
+/// out: moving its ref would leave that working tree behind.
+fn refuse_checked_out(repo: &gix::Repository, branch: &str) -> Result<()> {
+    match git::checked_out(repo, branch)? {
+        true => Err(Error::Other(format!(
+            "{branch} is checked out in a worktree: work on it there"
+        ))),
+        false => Ok(()),
+    }
+}
+
+/// Bring `branch`'s ref up to `commit`, the branch's in the database, where
+/// it names one before it, as a commit that stopped before moving it
+/// leaves it; [`Error::Other`] where it names any other. A ref that doesn't
+/// exist yet is left for the commit to make.
+fn catch_up_ref(repo: &gix::Repository, branch: &str, commit: CommitId) -> Result<()> {
+    match git::branch_tip(repo, branch)? {
+        None => Ok(()),
+        Some(tip) if tip == commit => Ok(()),
+        Some(tip) if git::is_ancestor(repo, tip, commit)? => {
+            git::move_branch(repo, branch, tip, commit)
+        }
+        Some(tip) => Err(Error::Other(format!(
+            "{branch}: its ref names {tip}, which isn't its commit {commit} or before it"
+        ))),
     }
 }
 

@@ -188,6 +188,14 @@ impl SyncedRepo {
         }
     }
 
+    /// [`Self::sibling`], taking in every file rather than this handle's
+    /// pathspecs'.
+    pub(crate) fn sibling_unscoped(&self, worktree_id: i64) -> SyncedRepo {
+        SyncedRepo {
+            dir: self.dir.sibling_unscoped(worktree_id),
+        }
+    }
+
     /// [`Self::open_with`], on `db`, an open database whose pool other
     /// handles share.
     ///

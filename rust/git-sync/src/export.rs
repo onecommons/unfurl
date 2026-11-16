@@ -243,7 +243,7 @@ impl SyncedRepo {
 
     /// `records`, edits, rendered onto their files at `base`: each file
     /// they change there, with its new bytes.
-    fn render_at(
+    pub(crate) fn render_at(
         &self,
         repo: &gix::Repository,
         base: CommitId,
@@ -453,7 +453,10 @@ async fn conflicted_in_pool<DB: Store>(
 }
 
 /// The edits in `n`'s draft, oldest first.
-async fn draft_edits_in_pool<DB: Store>(pool: &sqlx::Pool<DB>, n: i64) -> Result<Vec<RecordRow>> {
+pub(crate) async fn draft_edits_in_pool<DB: Store>(
+    pool: &sqlx::Pool<DB>,
+    n: i64,
+) -> Result<Vec<RecordRow>> {
     let mut tx = pool.begin().await?;
     let d = DB::segs(&mut tx, n).await?.draft;
     let mut edits: Vec<RecordRow> = DB::rows_in(&mut tx, d, None, false)

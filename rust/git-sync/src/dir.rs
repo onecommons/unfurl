@@ -461,6 +461,20 @@ impl SyncedDir {
     /// A handle on `worktree_id`, a worktree of this one's family with no
     /// checkout: see [`SyncedRepo::sibling`].
     pub(crate) fn sibling(&self, worktree_id: i64) -> SyncedDir {
+        self.sibling_scoped(worktree_id, self.inner.scope.clone())
+    }
+
+    /// [`Self::sibling`], taking in every file rather than this handle's
+    /// pathspecs': a branch's own files needn't be in them.
+    pub(crate) fn sibling_unscoped(&self, worktree_id: i64) -> SyncedDir {
+        self.sibling_scoped(worktree_id, None)
+    }
+
+    fn sibling_scoped(
+        &self,
+        worktree_id: i64,
+        scope: Option<Arc<crate::scope::Scope>>,
+    ) -> SyncedDir {
         SyncedDir {
             inner: Arc::new(SyncedDirInner {
                 db: self.inner.db.clone(),
@@ -470,7 +484,7 @@ impl SyncedDir {
                 worktree_id,
                 family_id: self.inner.family_id,
                 unrecognized: Default::default(),
-                scope: self.inner.scope.clone(),
+                scope,
                 walked_head: Default::default(),
             }),
         }

@@ -1,14 +1,15 @@
 // Copyright (c) 2026 Adam Souzis
 // SPDX-License-Identifier: MIT
 //! A branch with no checkout, as `fork_branch` makes, written through
-//! `apply_batch_on`, on both backends.
+//! `apply_batch_on` and committed through `commit_branch`, on both
+//! backends.
 
 mod common;
 
 use common::crud_test;
 use tempfile::TempDir;
 use unfurl_git_sync::{
-    BatchOp, Error, FormatRegistry, OpenOptions, RecordQuery, ScanOptions, SyncedRepo,
+    BatchOp, Error, FormatRegistry, OpenOptions, RecordQuery, ScanOptions, SyncedRepo, TxnMeta,
     WorktreeFilter,
 };
 
@@ -126,3 +127,187 @@ async fn an_unknown_branch_is_refused(sync: &SyncedRepo, _tmp: &TempDir) {
     assert!(matches!(read, Err(Error::Other(_))), "{read:?}");
 }
 crud_test!(an_unknown_branch_is_refused);
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Whether branch `name` has a ref in the repository at `dir`.
+fn has_ref(dir: &std::path::Path, name: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+        .current_dir(dir)
+        .output()
+        .expect("git")
+        .status
+        .success()
+}
+
+async fn write(sync: &SyncedRepo, key: &str, name: &str) {
+    let meta = TxnMeta {
+        author: Some("Analyzer <a@example.com>".into()),
+        message: Some("analysis".into()),
+    };
+    sync.apply_batch_on("sub", vec![upsert(SUBMITTED, key, name)], true, Some(meta))
+        .await
+        .expect("write");
+}
+
+/// The commit carries the branch's draft, onto the commit it forked at,
+/// with the batch's author in its rollup; the ref is made; the draft is
+/// folded, so a second call makes none.
+async fn a_commit_carries_the_branchs_draft(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    let fork = git(tmp.path(), &["rev-parse", "HEAD"]);
+    write(sync, KEY, "submitted").await;
+    let commit = sync
+        .commit_branch("sub", "submit")
+        .await
+        .expect("commit")
+        .expect("a commit")
+        .to_string();
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), commit);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub^"]), fork);
+    let file = git(tmp.path(), &["show", &format!("sub:{SUBMITTED}")]);
+    assert!(file.contains(KEY), "{file}");
+    let body = git(tmp.path(), &["log", "-1", "--format=%B", "sub"]);
+    assert!(body.starts_with("submit"), "{body}");
+    assert!(body.contains("Analyzer <a@example.com>"), "{body}");
+    let again = sync.commit_branch("sub", "again").await.expect("commit");
+    assert_eq!(again, None);
+}
+crud_test!(a_commit_carries_the_branchs_draft);
+
+/// A second commit is made on the first, and the ref moves to it.
+async fn a_second_commit_moves_the_ref(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    write(sync, KEY, "first").await;
+    let first = sync.commit_branch("sub", "first").await.expect("commit");
+    write(sync, KEY, "second").await;
+    let second = sync.commit_branch("sub", "second").await.expect("commit");
+    let (first, second) = (first.expect("first"), second.expect("second"));
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), second.to_string());
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub^"]), first.to_string());
+}
+crud_test!(a_second_commit_moves_the_ref);
+
+/// With nothing pending there's no commit, and no ref.
+async fn nothing_pending_makes_no_commit(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    let none = sync.commit_branch("sub", "nothing").await.expect("commit");
+    assert_eq!(none, None);
+    assert!(!has_ref(tmp.path(), "sub"));
+}
+crud_test!(nothing_pending_makes_no_commit);
+
+/// A branch a worktree has checked out is refused, main's included.
+async fn a_checked_out_branch_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    let main = git(tmp.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let refused = sync.commit_branch(&main, "x").await;
+    assert!(matches!(refused, Err(Error::Other(_))), "{refused:?}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("feature");
+    let at = path.to_str().expect("utf8");
+    git(tmp.path(), &["worktree", "add", "-q", "-b", "feature", at]);
+    let feature = SyncedRepo::open_on(
+        &path,
+        sync.db().clone(),
+        FormatRegistry::with_builtins(),
+        unfurl_git_sync::git::Trust::Full,
+        OpenOptions::default(),
+    )
+    .await
+    .expect("open");
+    feature
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    let refused = sync.commit_branch("feature", "x").await;
+    assert!(matches!(refused, Err(Error::Other(_))), "{refused:?}");
+}
+crud_test!(a_checked_out_branch_is_refused);
+
+/// A ref someone moved off the branch's line is refused; one left behind
+/// it, as a commit that stopped before moving it leaves it, is brought up
+/// first.
+async fn a_ref_off_the_line_is_refused_and_one_behind_caught_up(sync: &SyncedRepo, tmp: &TempDir) {
+    a_branch(sync).await;
+    let fork = git(tmp.path(), &["rev-parse", "HEAD"]);
+    write(sync, KEY, "first").await;
+    let first = sync
+        .commit_branch("sub", "first")
+        .await
+        .expect("commit")
+        .expect("a commit")
+        .to_string();
+    git(tmp.path(), &["branch", "-f", "sub", &fork]);
+    write(sync, KEY, "second").await;
+    let second = sync
+        .commit_branch("sub", "second")
+        .await
+        .expect("caught up");
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub^"]), first);
+    assert_eq!(
+        git(tmp.path(), &["rev-parse", "sub"]),
+        second.expect("a commit").to_string()
+    );
+    sync.upsert_record(
+        Some(MAIN_FILE),
+        SECTION,
+        "git://example.com/m.git",
+        serde_json::json!({"name": "m"}),
+        None,
+        false,
+    )
+    .await
+    .expect("main's write");
+    let elsewhere = sync
+        .commit_repository("main's", Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit")
+        .to_string();
+    git(tmp.path(), &["branch", "-f", "sub", &elsewhere]);
+    write(sync, KEY, "third").await;
+    let refused = sync.commit_branch("sub", "third").await;
+    assert!(matches!(refused, Err(Error::Other(_))), "{refused:?}");
+}
+crud_test!(a_ref_off_the_line_is_refused_and_one_behind_caught_up);
+
+/// Main merges the committed branch and keeps its record's id.
+async fn main_merges_the_branch_with_its_ids(sync: &SyncedRepo, tmp: &TempDir) {
+    let sub = a_branch(sync).await;
+    write(sync, KEY, "submitted").await;
+    sync.commit_branch("sub", "submit")
+        .await
+        .expect("commit")
+        .expect("a commit");
+    let id = |w: i64| async move {
+        let only = WorktreeFilter {
+            ids: Some(vec![w]),
+            ..Default::default()
+        };
+        let q = RecordQuery::default()
+            .path(SECTION)
+            .key(KEY)
+            .worktrees(only);
+        sync.find_records(&q).await.expect("find")[0].id
+    };
+    let on_branch = id(sub).await;
+    git(tmp.path(), &["merge", "-q", "--no-edit", "sub"]);
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(id(sync.worktree_id()).await, on_branch);
+}
+crud_test!(main_merges_the_branch_with_its_ids);

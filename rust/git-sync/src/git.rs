@@ -677,6 +677,24 @@ pub fn remote_default_branch(repo: &gix::Repository, remote: &str) -> Result<Opt
         }))
 }
 
+/// Whether a worktree of the repository has branch `name` checked out: the
+/// `HEAD` of its main worktree, unless it's bare, or of a linked one names
+/// it.
+pub(crate) fn checked_out(repo: &gix::Repository, name: &str) -> Result<bool> {
+    let wanted = format!("ref: refs/heads/{name}");
+    let common = repo.common_dir();
+    let mut heads = Vec::new();
+    if !repo.is_bare() {
+        heads.push(common.join("HEAD"));
+    }
+    if let Ok(linked) = std::fs::read_dir(common.join("worktrees")) {
+        heads.extend(linked.flatten().map(|entry| entry.path().join("HEAD")));
+    }
+    Ok(heads
+        .iter()
+        .any(|head| std::fs::read_to_string(head).is_ok_and(|text| text.trim() == wanted)))
+}
+
 /// The commit branch `name` names, if it exists.
 pub fn branch_tip(repo: &gix::Repository, name: &str) -> Result<Option<CommitId>> {
     Ok(repo
