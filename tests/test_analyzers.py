@@ -1966,10 +1966,25 @@ class RecordBuilder(URLAnalyzer):
 def test_analyze_url(tmp_path):
     """Test CloudMap.analyze_url() correctly identifies and creates Repository, Artifact, and Service records."""
 
+    # without a host, Unfurl calls GitHub unauthenticated: 60 calls an hour
+    github_host = (
+        """environments:
+  defaults:
+    cloudmaps:
+      hosts:
+        github:
+          type: github
+          url: https://github.com
+          password:
+            get_env: UNFURL_TEST_GITHUB_KEY
+"""
+        if UNFURL_TEST_GITHUB_KEY
+        else ""
+    )
     unfurl_yaml = tmp_path / "unfurl.yaml"
     unfurl_yaml.write_text(f"""apiVersion: {API_VERSION}
 kind: Project
-""")
+{github_host}""")
 
     # Create a minimal cloudmap YAML file in a temp directory
     cloudmap_file = tmp_path / "cloudmap.yaml"
