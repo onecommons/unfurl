@@ -610,7 +610,7 @@ and the fork's views, which share every segment below the fork.
   | 5. facet by type, rolled up, `main` alone | 145 | 151 |
   | 15. the same over the fork's prefix | 155 | 157 |
   | 7. `list_changes` since a cursor, `main` alone | 11.4 | 1.5 |
-  | 16. the same over the fork's prefix | 30.4 | 11.0 |
+  | 16. the same over the fork's prefix, reading every change | 30.4 | 11.0 |
   | 17. the staleness check alone | 4.9 | 1.3 |
 
 - **The check finds the merge bases** from the two worktrees' coverage,
@@ -619,8 +619,12 @@ and the fork's views, which share every segment below the fork.
   is, let `uq_record_path` find their rows; as an `IN` list, Postgres
   and SQLite read every row, and the check took 15 and 54 ms.
 - **`list_changes` reads both worktrees' changes** since the cursor and
-  keeps each side's: the fork's whole view's, whose rows outside the
-  prefix it then drops.
+  keeps each side's. The fork's are read only in its files under the
+  prefix, which its file rows name, as the staleness check reads them:
+  read 16 then took 22.2 ms on Postgres against read 7's 15.1 in one run,
+  1.5 times where reading every change of the fork's took 2.7, and 5.1
+  ms on SQLite against 1.6. That run's load average was 24, so its times
+  aren't the table's.
 
 **Writes.** Each write's transaction reads the prefixes its family owns
 once, so a single write runs one statement more and a batch one more in

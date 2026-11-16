@@ -363,16 +363,23 @@ async fn a_facet_counts_a_record_held_twice_once(sync: &SyncedRepo, tmp: &TempDi
 }
 crud_test!(a_facet_counts_a_record_held_twice_once);
 
-/// A cursor over the stack sees both sides' later writes, each side's
-/// own: main's outside the prefix, the branch's under it.
+/// A cursor over the stack sees both sides' later changes, each side's
+/// own: main's outside the prefix, though the branch has taken it in too,
+/// and the branch's under it.
 async fn a_cursor_sees_both_sides_later_writes(sync: &SyncedRepo, tmp: &TempDir) {
-    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (branch, path, _dir) = a_branch(sync, tmp).await;
     let both = WorktreeFilter {
         ids: Some(vec![sync.worktree_id(), branch.worktree_id()]),
         ..Default::default()
     };
     let since = sync.watermark(Some(&both)).await.expect("watermark");
     upsert(sync, MAIN_FILE, BASE, named("later")).await;
+    commit(sync, "later").await;
+    // main's commit in the branch's view too, outside its prefix: main's
+    // change, not the branch's
+    let main = git(tmp.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&path, &["merge", "-q", "--ff-only", &main]);
+    scan(&branch).await;
     upsert(&branch, SUBMITTED, KEY, named("later")).await;
     let layers = over(sync, &branch);
     let changed = |records: Vec<unfurl_git_sync::Record>| {

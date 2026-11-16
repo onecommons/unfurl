@@ -2388,7 +2388,7 @@ pub(crate) async fn list_changes(
         check_since(db, &WorktreeScope::new(worktree_id, None), since).await?;
     }
     on_pool!(db, pool => read(pool, async |tx| {
-        let mut rows = changes_in(tx, worktree_id, since, include_conflicts).await?;
+        let mut rows = changes_in(tx, worktree_id, since, include_conflicts, None).await?;
         rows.sort_by_key(|r| (r.version, r.id));
         Ok(rows.into_iter().map(|r| r.into_record(worktree_id)).collect())
     }).await)
@@ -2414,34 +2414,41 @@ pub(crate) async fn list_changes_layered(
     on_pool!(db, pool => read(pool, async |tx| {
         let prefix = crate::layers::check(tx, base, upper).await?;
         let mut rows = Vec::new();
-        for (w, under) in [(base, false), (upper, true)] {
-            let changed = changes_in(tx, w, since, include_conflicts).await?;
-            rows.extend(
-                changed
-                    .into_iter()
-                    .filter(|r| r.file_path.starts_with(&prefix) == under)
-                    .map(|r| (w, r)),
-            );
-        }
+        let mains = changes_in(tx, base, since, include_conflicts, None).await?;
+        rows.extend(
+            mains
+                .into_iter()
+                .filter(|r| !r.file_path.starts_with(&prefix))
+                .map(|r| (base, r)),
+        );
+        let theirs = changes_in(tx, upper, since, include_conflicts, Some(&prefix)).await?;
+        rows.extend(theirs.into_iter().map(|r| (upper, r)));
         rows.sort_by_key(|(_, r)| (r.version, r.id));
         Ok(rows.into_iter().map(|(w, r)| r.into_record(w)).collect())
     }).await)
 }
 
-/// Worktree `w`'s rows [`list_changes`] returns, unsorted.
+/// Worktree `w`'s rows [`list_changes`] returns, unsorted: with `under`,
+/// only those in files under that prefix, which a cursor's read filters in
+/// its statement.
 async fn changes_in<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     w: i64,
     since: Option<i64>,
     include_conflicts: bool,
+    under: Option<&str>,
 ) -> Result<Vec<RecordRow>> {
+    let in_prefix = |r: &RecordRow| under.is_none_or(|p| r.file_path.starts_with(p));
     let d = Store::segs(tx, w).await?.draft;
-    let mut rows: Vec<RecordRow> = match since {
-        Some(v) => Store::visible(tx, w, Scope::Own, Filter::Since(v)).await?,
-        None => Store::rows_in(tx, d, None, false)
+    let mut rows: Vec<RecordRow> = match (since, under) {
+        (Some(v), Some(prefix)) => {
+            Store::visible(tx, w, Scope::Own, Filter::SinceUnder(v, prefix)).await?
+        }
+        (Some(v), None) => Store::visible(tx, w, Scope::Own, Filter::Since(v)).await?,
+        (None, _) => Store::rows_in(tx, d, None, false)
             .await?
             .into_iter()
-            .filter(RecordRow::is_edit)
+            .filter(|r| r.is_edit() && in_prefix(r))
             .collect(),
     };
     if include_conflicts {
@@ -2449,7 +2456,7 @@ async fn changes_in<DB: Store>(
             Store::rows_in(tx, d, None, true)
                 .await?
                 .into_iter()
-                .filter(|r| since.is_none_or(|v| r.version > v)),
+                .filter(|r| since.is_none_or(|v| r.version > v) && in_prefix(r)),
         );
     }
     Ok(rows)

@@ -48,6 +48,9 @@ pub(crate) enum Filter<'a> {
     /// Rows changed since a cursor: written after it, or in a segment that
     /// joined the view after it (§4.10).
     Since(i64),
+    /// Those of [`Filter::Since`] in the worktree's files under a prefix:
+    /// the files its file rows name, so their rows come by index.
+    SinceUnder(i64, &'a str),
     All,
 }
 
@@ -904,6 +907,11 @@ macro_rules! store_impl {
                     Filter::File(_) => "AND r.file_path = ?2",
                     Filter::KeyId(_) => "AND r.key_id = ?2",
                     Filter::Since(_) => "AND (r.version > ?2 OR v.added_version > ?2)",
+                    Filter::SinceUnder(..) => {
+                        "AND (r.version > ?2 OR v.added_version > ?2) \
+                         AND r.file_path IN (SELECT f.path FROM file f WHERE f.worktree_id = ?1 \
+                             AND substr(f.path, 1, length(CAST(?3 AS TEXT))) = CAST(?3 AS TEXT))"
+                    }
                     Filter::All => "",
                 };
                 let text = format!(
@@ -921,6 +929,7 @@ macro_rules! store_impl {
                     Filter::PathKey(path, key) => q.bind(path).bind(key),
                     Filter::File(f) => q.bind(f),
                     Filter::KeyId(id) | Filter::Since(id) => q.bind(id),
+                    Filter::SinceUnder(since, prefix) => q.bind(since).bind(prefix),
                     Filter::All => q,
                 };
                 let mut rows = q
