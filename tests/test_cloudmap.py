@@ -4576,6 +4576,36 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
         }
 
 
+class TestAFailedFetchThroughAHost(_GitlabHostFixture):
+    """A repository the host can't fetch isn't analyzed, so ``--analyze yes``
+    retracts nothing."""
+
+    def test_the_sweep_is_skipped(self, tmp_path):
+        from unfurl.cloudmap.provenance import discovery_sources
+
+        source = CloudMap._canonical_source(self.SENT)
+        db = self.memory_store({})
+        db.add_record(
+            Artifact(
+                url="pkg:generic/null",
+                metadata=ArtifactMetadata(discovery=Discovery(sources={source: None})),
+            )
+        )
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+        ), patch.object(
+            GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
+        ) as fetch, patch.object(
+            GitlabManager, "git_url_with_auth", return_value=self.SENT
+        ):
+            cloud_map.analyze_url(self.SENT, "yes")
+        assert fetch.called
+        record = db.get_artifact("pkg:generic/null")
+        assert record and discovery_sources(record) == [source]
+
+
 class TestAnalyzeMetadata(_GitlabHostFixture):
     """``CloudMap.analyze_url(url, "metadata")`` refreshes a repository record
     from its host without cloning it."""

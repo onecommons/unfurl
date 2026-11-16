@@ -1812,6 +1812,9 @@ class CloudMap:
                         "Cannot analyze %s because the repository is not cloned locally.",
                         repo_url,
                     )
+                    if analyze == "yes":
+                        # so the sweep doesn't retract what this run never analyzed
+                        context._mark_failed()
 
             else:
                 download = True
@@ -1855,6 +1858,8 @@ class CloudMap:
                             download=download,
                         )
                 except Exception as e:
+                    if analyze == "yes":
+                        context._mark_failed()
                     self.logger.error(
                         "Failed to import project URL %s",
                         sanitize_url(repo_url),
@@ -1910,6 +1915,7 @@ class CloudMap:
         if file_path and analyze == "yes":
             local_repo = self.directory.find_repo(repo_info.url, "")
             if not local_repo:
+                context._mark_failed()
                 self.logger.warning(
                     "Cannot analyze %s because the repository is not cloned locally.",
                     url,

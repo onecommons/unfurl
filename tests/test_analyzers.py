@@ -1509,6 +1509,96 @@ class TestAnalyzeUrlPipelineRuns:
         assert len(cm.directory.store.instantiations) == 0
 
 
+class TestAFailedFetchRetractsNothing:
+    """``analyze_url(url, "yes")`` on a repository it can't fetch or analyze
+    leaves the url on the records that list it."""
+
+    URL = "git://example.com/owner/repo.git"
+    NULL = "pkg:generic/null"
+
+    def _cloudmap(
+        self, tmp_path: Path, host: MagicMock, source: str, clone_root: bool = True
+    ) -> CloudMap:
+        """A cloud map with the repository's record, and a record from before
+        claims that an earlier analysis of ``source`` produced."""
+        unfurl_yaml = tmp_path / "unfurl.yaml"
+        unfurl_yaml.write_text(f"apiVersion: {API_VERSION}\nkind: Project\n")
+        local_env = LocalEnv(str(unfurl_yaml), can_be_empty=True)
+        with patch.object(CloudMap, "get_host", return_value=host):
+            cm = CloudMap(
+                repo=None,
+                host_branch="main",
+                path=str(tmp_path / "cloudmap.yaml"),
+                local_env=local_env,
+                localrepo_root=str(tmp_path / "clones") if clone_root else "",
+            )
+        db = cm.directory.store
+        db.add_record(Repository(url=self.URL, path="owner/repo", name="repo"))
+        db.add_record(
+            Artifact(
+                url=self.NULL,
+                metadata=ArtifactMetadata(discovery=Discovery(sources={source: None})),
+            )
+        )
+        return cm
+
+    def _host(self) -> MagicMock:
+        host = MagicMock(spec=RepositoryHost)
+        host.canonize.side_effect = lambda url: url
+        host.import_project_url.return_value = Repository(
+            url=self.URL, path="owner/repo", name="repo"
+        )
+        host.get_pipeline_runs.return_value = []
+        return host
+
+    def _analyze(self, cm: CloudMap, host: MagicMock, url: str) -> None:
+        with patch.object(CloudMap, "get_host", return_value=host):
+            cm.analyze_url(url, "yes")
+
+    def _kept(self, cm: CloudMap, source: str) -> None:
+        assert _sources(cm.directory.store.artifacts[self.NULL]) == [source]
+
+    def test_an_import_that_raises(self, tmp_path: Path) -> None:
+        host = self._host()
+        host.import_project_url.side_effect = RuntimeError("boom")
+        cm = self._cloudmap(tmp_path, host, self.URL)
+        self._analyze(cm, host, self.URL)
+        assert host.import_project_url.called
+        self._kept(cm, self.URL)
+
+    def test_a_repository_not_cloned_with_no_clone_folder(self, tmp_path: Path) -> None:
+        host = self._host()
+        cm = self._cloudmap(tmp_path, host, self.URL, clone_root=False)
+        self._analyze(cm, host, self.URL)
+        # nothing to download, so nothing is imported
+        assert not host.import_project_url.called
+        self._kept(cm, self.URL)
+
+    def test_a_file_of_a_repository_not_cloned(self, tmp_path: Path) -> None:
+        file = f"{self.URL}#:f.yaml"
+        host = self._host()
+        cm = self._cloudmap(tmp_path, host, file)
+        self._analyze(cm, host, file)
+        assert host.import_project_url.call_args.kwargs["download"] is True
+        self._kept(cm, file)
+
+    def test_a_lookup_that_fails_fails_no_analyzer(self, tmp_path: Path) -> None:
+        """An analyzer's nested lookup of a repository the host can't import,
+        which analyzes nothing, isn't a failure of the analysis."""
+        from unfurl.cloudmap.provenance import AnalyzerRef
+
+        host = self._host()
+        host.import_project_url.side_effect = RuntimeError("boom")
+        cm = self._cloudmap(tmp_path, host, self.URL)
+        context = cm.directory.context
+        with patch.object(CloudMap, "get_host", return_value=host):
+            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+                with context._tracking_analyzer(AnalyzerRef("git://e.com/a.git#:a.py#A")):
+                    cm.analyze_url("git://example.com/owner/other.git", "no")
+        assert host.import_project_url.called
+        assert (provenance.failed, provenance.errors) == (set(), 0)
+
+
 # Integration tests
 
 

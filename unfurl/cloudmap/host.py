@@ -416,6 +416,8 @@ class RepositoryHost:
                     # local has commits the remote doesn't: leave it, detach
                     repo.repo.git.checkout(remote_branch)
         except Exception:
+            # the analysis this fetch was for can't run
+            directory.context._mark_failed()
             self.logger.error("Error retrieving content for %s", r.url, exc_info=True)
         else:
             directory.maybe_analyze(
