@@ -3298,6 +3298,24 @@ def test_an_analyzer_s_own_type_references_under_a_source_stay(tmp_path: Path) -
     }
 
 
+def test_reanalyzing_an_unchanged_url_changes_nothing(tmp_path: Path) -> None:
+    def emits() -> Dict[str, list]:
+        # built afresh each time, as analyzers do
+        return {
+            "stub:one": [
+                Artifact(url="pkg:generic/one"),
+                Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title="T")),
+            ]
+        }
+
+    cm = _stub_cloudmap(tmp_path, emits())
+    cm.analyze_url("stub:one", "yes")
+    first = {record_identity(r): r.asdict() for r in cm.directory.store.records()}
+    _StubURLAnalyzer.emits = emits()
+    cm.analyze_url("stub:one", "yes")
+    assert {record_identity(r): r.asdict() for r in cm.directory.store.records()} == first
+
+
 def test_a_claim_under_a_subtype_is_updated_there(tmp_path: Path) -> None:
     """A claim under a type that extends ``CloudMapAnalyzer``, directly or
     not, is read and updated under that type, and one the record carries under
@@ -3726,11 +3744,11 @@ def test_analyze_url_replace_matches_repository_file_sources(tmp_path):
 
 
 def test_analyzer_failure_marks_the_run_incomplete(tmp_path):
-    """A swallowed analyzer error has to reach the run's error count.
+    """A swallowed analyzer error has to mark the analyzer failed.
 
     `Directory.analyze` logs and continues when an analyzer raises, so without
-    this the run looks like "produced nothing" and `--add --analyze yes` would delete
-    every record attributed to the url.
+    this the analyzer looks like it produced nothing and `--add --analyze yes`
+    would retract its claims.
     """
 
     class _Boom(RepositoryAnalyzer):
@@ -3751,7 +3769,10 @@ def test_analyzer_failure_marks_the_run_incomplete(tmp_path):
         with cm.directory.context._tracking_provenance("git://example.com/org/repo.git") as provenance:
             cm.directory.analyze(repo_info, mock_repo)
 
-    assert provenance.errors == 1, "the swallowed exception must be counted"
+    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}, (
+        "the swallowed exception must be counted"
+    )
+    assert provenance.errors == 0, "a failed analyzer doesn't stop the whole sweep"
 
 
 class _FileAnalyzer(RepositoryAnalyzer):
@@ -3929,9 +3950,9 @@ def test_pipeline_run_analyzer_records_are_attributed(tmp_path):
     assert _claim(added, "git://example.com/org/repo.git")["instantiated_by"] == {
         cm.analyzer_ref(_Enricher).url: None
     }
-    assert record_identity(seen) in provenance.touched, (
-        "a lookup marks the record in use"
-    )
+    assert (record_identity(seen), cm.analyzer_ref(_Enricher).identity) in (
+        provenance.touched
+    ), "a lookup marks the record in use, for the analyzer in effect"
 
 
 def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
@@ -3958,7 +3979,31 @@ def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
             ".github/workflows/ci.yml",
         )
 
-    assert provenance.errors == 1, "the swallowed exception must be counted"
+    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}, (
+        "the swallowed exception must be counted"
+    )
+
+
+def test_a_before_analysis_analyzer_failure_fails_only_it(tmp_path):
+    """A before-analysis analyzer that raises is counted as failed, which
+    leaves the rest of the sweep to run."""
+    from unfurl.cloudmap import LoadedAnalyzer
+
+    class _Boom(RepositoryAnalyzer):
+        def analyze(self, directory, repo_info, root_path):
+            raise RuntimeError("boom")
+
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.custom_analyzers = [_Boom]
+    cm.analyzer_config = {_Boom: LoadedAnalyzer(_Boom, "before-analysis", {})}
+    repo_info = Repository(url="git://example.com/org/repo.git", path="org/repo")
+    with cm.directory.context._tracking_provenance(
+        "git://example.com/org/repo.git", new_analysis=True
+    ) as provenance:
+        cm.directory.before_analysis(repo_info)
+
+    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}
+    assert provenance.errors == 0
 
 
 def test_flush_commits_a_local_cloudmap_left_uncommitted(tmp_path):

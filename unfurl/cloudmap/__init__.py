@@ -66,6 +66,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Iterable,
     Iterator,
     Mapping,
     NamedTuple,
@@ -127,7 +128,7 @@ from ..localenv import LocalEnv
 from ..logs import getLogger
 from .db import CloudMapDB
 from .db import CloudMapStore
-from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref
+from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref, unfurl_ref
 from .upstream import compare_with_upstream, save_local_clones
 from .github import GithubManager
 from .gitlab import GitlabManager
@@ -208,10 +209,13 @@ class AnalyzerRegistry:
         # in registration order; the first ``init()`` returning a non-None
         # instance wins.
         self.generic: List[Type[RepositoryAnalyzer]] = []
+        # every class registered, including those another's files override
+        self.classes: List[Type[RepositoryAnalyzer]] = []
         for n in notables:
             self.add_notable_class(n)
 
     def add_notable_class(self, cls: Type[RepositoryAnalyzer]):
+        self.classes.append(cls)
         for file in cls.files:
             self.files[file] = cls
         for folder in cls.folders:
@@ -563,11 +567,13 @@ class Directory(_LocalGitRepos):
             if analyzer is None:
                 continue
             self.cloudmap.configure_analyzer(analyzer)
+            ref: Optional[AnalyzerRef] = None
             try:
-                with self.context._tracking_analyzer(self.cloudmap.analyzer_ref(cls)):
+                ref = self.cloudmap.analyzer_ref(cls)
+                with self.context._tracking_analyzer(ref):
                     analyzer.analyze(self.context, repo_info, "")
             except Exception:
-                self.context._mark_failed()
+                self.context._mark_failed(ref)
                 self.logger.error(
                     "%s failed for %s", cls.__name__, repo_info.url, exc_info=True
                 )
@@ -672,6 +678,9 @@ class Directory(_LocalGitRepos):
                 notables = self._analyze_notables(
                     repo_info, repo, analyze_queue, keep_existing
                 )
+            # so the claims of an analyzer that found no files are retracted,
+            # as are those of the fallback for files no analyzer matches
+            self._take_part([*self.analyzer.classes, RepositoryAnalyzer])
             repo_info.add_notables(notables)
             return notables
         analyze_queue = [
@@ -681,8 +690,15 @@ class Directory(_LocalGitRepos):
             or [RepositoryAnalyzer(*os.path.split(path))]
         ]
         notables = self._analyze_notables(repo_info, repo, analyze_queue, keep_existing)
+        self._take_part([])
         repo_info.update_notables(notables)
         return notables
+
+    def _take_part(self, classes: Iterable[Type[RepositoryAnalyzer]]) -> None:
+        """Have Unfurl and each of ``classes`` take part in the analysis in
+        progress, though they wrote nothing."""
+        for ref in [unfurl_ref(), *(self.cloudmap.analyzer_ref(c) for c in classes)]:
+            self.context._took_part(ref)
 
     def _analyze_notables(
         self,
@@ -694,11 +710,13 @@ class Directory(_LocalGitRepos):
         notables: List[RepositoryAnalyzer] = []
         context = self.context
         for n in analyze_queue:
+            ref: Optional[AnalyzerRef] = None
             try:
+                ref = self.cloudmap.analyzer_ref(type(n))
                 # so a record is discovered from the file that produced it as
                 # well as from the repository the file is in
                 self.cloudmap.configure_analyzer(n)
-                with context._tracking_analyzer(self.cloudmap.analyzer_ref(type(n))):
+                with context._tracking_analyzer(ref):
                     with context._tracking_provenance(repo_info.artifact_url(n.path)):
                         artifact = n.analyze(context, repo_info, repo.working_dir)
                     # looking an existing record up marks it as still in use
@@ -714,7 +732,7 @@ class Directory(_LocalGitRepos):
                         ):
                             self.cloudmap.analyze_url(url, "no")
             except Exception:
-                context._mark_failed()
+                context._mark_failed(ref)
                 self.logger.error(
                     "Unexpected error analyzing notable %s in %s.",
                     n.path,
@@ -1526,10 +1544,12 @@ class CloudMap:
         - Everything else → try URL analyzers, default to Service if no takers.
 
         Records added are attributed to ``url`` in their
-        ``metadata.discovery.sources``, so a later run can tell what this URL
-        contributed. With ``analyze="yes"``, unless another analysis is in
-        progress, the records ``url`` no longer produces then lose it from
-        their sources -- see
+        ``metadata.discovery.sources``, which name the analyzers that produced
+        them from it, so a later run can tell what this URL contributed. With
+        ``analyze="yes"``, unless another analysis is in progress, the
+        analyzers that took part and no longer produce a record then lose
+        their claims under ``url``, and the record loses ``url`` once none is
+        left -- see
         :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.replace_from_source`.
 
         Args:
@@ -1588,8 +1608,10 @@ class CloudMap:
         try:
             source = repo_info.source_url()
             with context._tracking_provenance(source, new_analysis=True) as provenance:
+                # a lookup that doesn't count as the analysis using the artifact
                 if paths and all(
-                    context.get_artifact(repo_info.artifact_url(path)) for path in paths
+                    context.get_record("artifacts", repo_info.artifact_url(path))
+                    for path in paths
                 ):
                     # records they no longer produce are retracted per file
                     replaced = [repo_info.artifact_url(path) for path in paths]

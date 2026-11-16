@@ -43,6 +43,7 @@ from ..tosca_plugins.cloudmap_defs import (
 
 if TYPE_CHECKING:
     from . import Directory
+    from .provenance import AnalyzerRef
 
 logger = getLogger("unfurl")
 
@@ -541,6 +542,7 @@ class RepositoryHost:
         root_path = repo.working_dir if repo else ""
         # Pipeline runs are only fetched while analyzing a url
         # (CloudMap._add_repository_record), so the context tracks provenance.
+        ref: Optional["AnalyzerRef"] = None
         try:
             ref = directory.cloudmap.analyzer_ref(analyzer_cls)
             analyzer = analyzer_cls()
@@ -550,7 +552,7 @@ class RepositoryHost:
                     directory.context, repo_info, instantiation, obj, root_path
                 )
         except Exception:
-            directory.context._mark_failed()
+            directory.context._mark_failed(ref)
             self.logger.error(
                 "Pipeline run analyzer failed for %s", repo_info.url, exc_info=True
             )

@@ -39,7 +39,7 @@ If repository host is remote, the import option will also pull the latest upstre
 
 Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use the `--sync` option described below.
 
-``unfurl cloudmap --add URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. If the URL no longer produces a record, Unfurl removes the URL from the record's ``metadata.discovery.sources`` and keeps the record.
+``unfurl cloudmap --add URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. Each URL in a record's ``metadata.discovery.sources`` lists, under ``instantiated_by``, the analyzers that produced the record from it. If an analyzer that ran no longer produces the record, Unfurl removes that analyzer from the URL's list. Unfurl removes the URL once the list is empty and the analysis neither read nor wrote the record. Unfurl keeps the record either way. An analyzer that failed, or that the project doesn't have, stays on the list.
 
 ### Update a repository host with a cloud map
 

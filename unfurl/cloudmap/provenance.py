@@ -25,6 +25,7 @@ import inspect
 import os
 from typing import (
     Any,
+    Callable,
     Dict,
     Generator,
     Iterable,
@@ -99,10 +100,16 @@ class AnalyzerRef:
     @property
     def identity(self) -> str:
         """``url`` without its revision."""
-        if not self.url:
-            return ""
-        repository, path, _revision, _commit = split_git_url_with_commit(self.url)
-        return f"{repository}#:{path}" if path else repository
+        return _identity(self.url)
+
+
+@functools.lru_cache(maxsize=None)
+def _identity(url: str) -> str:
+    """The analyzer url ``url`` without its revision."""
+    if not url:
+        return ""
+    repository, path, _revision, _commit = split_git_url_with_commit(url)
+    return f"{repository}#:{path}" if path else repository
 
 
 def unfurl_ref() -> AnalyzerRef:
@@ -201,18 +208,62 @@ def discovery_sources(record: "CloudMapRecord") -> List[str]:
     return [url for _, url in metadata.discovery.sources if url]
 
 
-def _replace_discovery_sources(record: "CloudMapRecord", sources: List[str]) -> None:
-    """Replace the record's discovery sources, leaving the ``applied`` entries
-    of the sources it removes dormant: only their own source reads them.
+def _retracted(
+    sources: Dict[Tuple[str, str], TypeRefs],
+    matches: Callable[[str], bool],
+    took_part: Set[str],
+    touched_by: Set[str],
+    complete: bool,
+    claim_types: "_ClaimTypes",
+) -> Optional[Dict[Tuple[str, str], TypeRefs]]:
+    """``sources`` without the claims, under the urls ``matches``, of the
+    analyzers in ``took_part`` that aren't in ``touched_by``. A url those
+    claims leave with none goes unless ``touched_by`` names any analyzer; a url
+    no analyzer is named under goes only if, too, the run was ``complete``.
+    None if that changes nothing.
 
-    The counterpart to :py:func:`discovery_sources`; a no-op when the record has
-    no discovery metadata, since there would be nothing to replace.
+    The ``applied`` entries of the urls it removes are left dormant: only their
+    own source reads them.
     """
-    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-    if discovery is not None:
-        discovery.sources = {
-            key: refs for key, refs in discovery.sources.items() if key[1] in sources
-        }
+    kept: Dict[Tuple[str, str], TypeRefs] = {}
+    changed = False
+    for key, refs in sources.items():
+        if not matches(key[1]):
+            kept[key] = refs
+            continue
+        types = dict(refs.types)
+        was_named = still_named = edited = False
+        for name in claim_types.keys(refs):
+            claim: TypeRefConstraint = types[name] or {}
+            named = claim.get("instantiated_by") or {}
+            if not named:
+                continue
+            was_named = True
+            left = {
+                url: value
+                for url, value in named.items()
+                if _identity(url) not in took_part or _identity(url) in touched_by
+            }
+            still_named = still_named or bool(left)
+            if len(left) == len(named):
+                continue
+            edited = True
+            if left:
+                retained = claim.copy()
+                retained["instantiated_by"] = left
+                types[name] = retained
+            else:
+                del types[name]
+        if not touched_by and not still_named and (was_named or complete):
+            changed = True
+        elif edited:
+            # a url left with no claim stays while the record is in use
+            changed = True
+            kept[key] = TypeRefs(types)
+            kept[key].metadata = refs.metadata
+        else:
+            kept[key] = refs
+    return kept if changed else None
 
 
 def _escape_pointer(token: str) -> str:
@@ -872,19 +923,29 @@ class Provenance:
     """What one analysis run produced.
 
     Attributes:
-        touched: :py:func:`~unfurl.tosca_plugins.cloudmap_defs.record_identity`
-            of every record the run added or confirmed is still in use.
-        errors: How many analyzers raised. Non-zero means the run is
-            incomplete, so records missing from ``touched`` can't be assumed
-            orphaned.
+        touched: The :py:func:`~unfurl.tosca_plugins.cloudmap_defs.record_identity`
+            of every record the run added or confirmed is still in use, with
+            the :py:attr:`AnalyzerRef.identity` of the analyzer that did.
+        analyzers: The identities of the analyzers that took part in the
+            outermost analysis.
+        failed: The identities of the analyzers that raised, or were running
+            when another did: their claims can't be assumed retracted.
+        errors: How many steps outside every analyzer raised. Non-zero means
+            the run is incomplete, so nothing it didn't touch can be assumed
+            no longer produced.
     """
 
     def __init__(self) -> None:
-        self.touched: Set[Tuple[str, str]] = set()
+        self.touched: Set[Tuple[Tuple[str, str], str]] = set()
+        self.analyzers: Set[str] = set()
+        self.failed: Set[str] = set()
         self.errors: int = 0
 
     def __repr__(self) -> str:
-        return f"Provenance(touched={len(self.touched)}, errors={self.errors})"
+        return (
+            f"Provenance(touched={len(self.touched)}, analyzers={len(self.analyzers)},"
+            f" failed={len(self.failed)}, errors={self.errors})"
+        )
 
 
 class AnalyzerLogFacade:
@@ -947,9 +1008,9 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # mangled, so a sandboxed analyzer can't reach it
         self.__claim_types = _ClaimTypes(context)
         self._sources: List[str] = []
-        # One per tracker, shared by every nested block: what a nested
-        # analysis touches counts for the enclosing one too, or the outer
-        # sweep would retract records the run just confirmed are in use.
+        # One per tracker, shared by every nested block, so the outermost
+        # analysis's sweep sees what a nested one touched: as Unfurl's touch,
+        # or the nested analyzer's.
         self.provenance = Provenance()
         # Each record as it was when first read through this context. Callers
         # modify the records they read before adding them back, so the store
@@ -1014,12 +1075,20 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     @contextmanager
     def _tracking_analyzer(self, ref: AnalyzerRef) -> Generator[None, None, None]:
-        """Claim what's written within this block for the analyzer ``ref``."""
+        """Claim what's written within this block for the analyzer ``ref``,
+        which takes part unless the block raises."""
         self._analyzers.append(ref)
         try:
             yield
         finally:
             self._analyzers.pop()
+        self._took_part(ref)
+
+    def _took_part(self, ref: AnalyzerRef) -> None:
+        """Count ``ref`` as taking part in the outermost analysis."""
+        # only the outermost analysis sweeps
+        if self._sources and len(self._analysis_starts) <= 1:
+            self.provenance.analyzers.add(ref.identity)
 
     @property
     def _claimant(self) -> AnalyzerRef:
@@ -1034,9 +1103,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
         return bool(self._sources)
 
     def _mark_seen(self, record: Optional[CloudMapRecord]) -> None:
-        """Note that ``record`` is still in use by the analysis in progress."""
+        """Note that ``record`` is still in use by the analyzer in effect."""
         if record is not None:
-            self.provenance.touched.add(record_identity(record))
+            ref = self._analyzers[-1] if self._analyzers else None
+            analyzer = ref.identity if ref else UNFURL_REPOSITORY
+            self.provenance.touched.add((record_identity(record), analyzer))
 
     def _read(self, record: Optional[CloudMapRecord]) -> None:
         """Note that ``record`` was looked up: it's still in use, and this is
@@ -1045,15 +1116,22 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self._mark_seen(record)
             self._snapshots.setdefault(record_identity(record), record.asdict())
 
-    def _mark_failed(self) -> None:
-        """Note that an analyzer raised, making this analysis incomplete.
+    def _mark_failed(self, ref: Optional[AnalyzerRef] = None) -> None:
+        """Note that the analyzer ``ref``, or a step with no analyzer of its
+        own, raised, failing the analyzers still running too, or, with none
+        running, the whole analysis.
 
         Analyzer errors are caught and logged rather than propagated, so
-        without this a failed run would look like "produced nothing" and
-        :py:meth:`replace_from_source` would drop the URL from every record
-        attributed to it.
+        without this a failed analyzer would look like it produced nothing and
+        :py:meth:`replace_from_source` would retract its claims.
         """
-        self.provenance.errors += 1
+        running = {a.identity for a in self._analyzers if a}
+        if ref is None and not running:
+            self.provenance.errors += 1
+            return
+        if ref is not None:
+            running.add(ref.identity)
+        self.provenance.failed.update(running)
 
     # --- AnalyzerContext methods: ---
 
@@ -1273,14 +1351,19 @@ class ProvenanceTrackingContext(AnalyzerContext):
         return self.__context.find_by_source(url)
 
     def replace_from_source(self, url: str, provenance: Provenance) -> None:
-        """Drop ``url`` from the sources of records it used to produce but no
-        longer does.
+        """Retract what ``url`` no longer produces: from each record found
+        under it, the claim of each analyzer that took part without raising but
+        didn't touch the record, and the url once no claim is left and nothing
+        touched the record. A url no analyzer is named under goes if nothing
+        failed and nothing touched the record.
 
-        Skipped when an analyzer failed or the analysis touched no record.
+        Skipped when a step outside every analyzer failed or the analysis
+        touched no record.
         """
         if provenance.errors:
             self.logger.warning(
-                "not replacing records discovered from %s: %s analyzer(s) failed",
+                "not replacing records discovered from %s: %s step(s) outside"
+                " any analyzer failed",
                 sanitize_url(url),
                 provenance.errors,
             )
@@ -1291,22 +1374,34 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 sanitize_url(url),
             )
             return
+        took_part = provenance.analyzers - provenance.failed
+        touched_by: Dict[Tuple[str, str], Set[str]] = {}
+        for touched, analyzer in provenance.touched:
+            touched_by.setdefault(touched, set()).add(analyzer)
+
+        def matches(source: str) -> bool:
+            # Symmetric, unlike find_by_source's exact match: a record analyzing
+            # `repo#:file.yaml` produced carries `repo` too, and that
+            # claim was made by this same analysis, so replacing the file
+            # retracts it as well. A record another file also produces keeps
+            # its own `repo#:other.yaml`, so it still survives.
+            return self.matches_source(source, url) or self.matches_source(url, source)
+
         for identity, record in self.find_by_source(url).items():
-            if identity in provenance.touched:
+            discovery = getattr(getattr(record, "metadata", None), "discovery", None)
+            if discovery is None:
                 continue
-            remaining = [
-                source
-                for source in discovery_sources(record)
-                # Symmetric, unlike find_by_source's exact match: a record analyzing
-                # `repo#:file.yaml` produced carries `repo` too, and that
-                # claim was made by this same analysis, so replacing the file
-                # drops it as well. A record another file also produces keeps
-                # its own `repo#:other.yaml`, so it still survives.
-                if not (
-                    self.matches_source(source, url) or self.matches_source(url, source)
-                )
-            ]
-            _replace_discovery_sources(record, remaining)
+            sources = _retracted(
+                discovery.sources,
+                matches,
+                took_part,
+                touched_by.get(identity, set()),
+                not provenance.failed,
+                self.__claim_types,
+            )
+            if sources is None:
+                continue
+            discovery.sources = sources
             # straight to the store: a store that sends only what's written
             # to it (CloudMapProxy) would miss the change made in place, and
             # this context's add_record would read it as a person's write
@@ -1314,7 +1409,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
             # what this context's next write compares with
             self._snapshots[identity] = record.asdict()
             self.logger.verbose(
-                "%s %s is no longer discovered from %s",
+                "%s %s: retracted what %s no longer produces",
                 identity[0],
                 identity[1],
                 sanitize_url(url),

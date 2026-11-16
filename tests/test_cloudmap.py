@@ -1913,11 +1913,139 @@ def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     assert find_garbage(db) == []
 
 
+def test_nested_analyses_fail_and_take_part_alone():
+    """A nested analysis's analyzers don't take part in the outer one, but an
+    analyzer running when one of them raises fails with it."""
+    from unfurl.cloudmap.provenance import AnalyzerRef
+
+    context = ProvenanceTrackingContext(
+        CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
+    )
+    outer = AnalyzerRef("git://e.com/a.git#v1:a.py#A")
+    nested = AnalyzerRef("git://e.com/n.git#v1:n.py#N")
+    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+        with context._tracking_analyzer(outer):
+            with context._tracking_provenance("stub:nested", new_analysis=True):
+                with context._tracking_analyzer(nested):
+                    pass
+                context._mark_failed(nested)
+    assert provenance.analyzers == {outer.identity}
+    assert provenance.failed == {outer.identity, nested.identity}
+    assert provenance.errors == 0
+
+    # a nested step with no analyzer of its own fails the outer analyzer only
+    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+        with context._tracking_analyzer(outer):
+            with context._tracking_provenance("stub:nested", new_analysis=True):
+                context._mark_failed()
+    assert (provenance.failed, provenance.errors) == ({outer.identity}, 0)
+    # with no analyzer running, the whole analysis
+    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+        context._mark_failed()
+    assert (provenance.failed, provenance.errors) == (set(), 1)
+    # outside any analysis, nothing takes part
+    context._took_part(outer)
+    assert provenance.analyzers == set()
+
+
+def test_a_sweep_retracts_claims_under_each_claim_type(memory_store: MemoryStore):
+    """A sweep retracts a claim under a subtype of ``CloudMapAnalyzer`` as it
+    does one under the type itself, and keeps a url left with no claim while
+    Unfurl, which holds none, still writes the record."""
+    from unfurl.cloudmap.provenance import AnalyzerRef
+
+    url = "git://e.com/repo.git"
+    took_part = AnalyzerRef("git://e.com/a.git#v1:a.py#A")
+    absent = "git://e.com/b.git#v1:b.py#B"
+    subtype = "example.MyAnalyzer"
+
+    def claimed(type_name: str, *analyzers: str) -> Dict[str, object]:
+        return {type_name: {"instantiated_by": {a: None for a in analyzers}}}
+
+    def sources(key: str) -> Dict[str, object]:
+        record = db.get_artifact(key)
+        assert record and record.metadata.discovery
+        return {
+            source: refs.types
+            for (_, source), refs in record.metadata.discovery.sources.items()
+        }
+
+    def artifact(claims: Dict[str, object]) -> Dict[str, object]:
+        return {"metadata": {"title": "t", "discovery": {"sources": {url: claims}}}}
+
+    two = {**claimed(EntitySchema.CloudMapAnalyzer, took_part.url), **claimed(subtype, absent)}
+
+    db = memory_store(
+        {
+            **CloudMapDB.make_empty_cloudmap(),
+            "types": {
+                subtype: {
+                    "name": subtype,
+                    "kind": "artifact",
+                    "extends": [EntitySchema.CloudMapAnalyzer],
+                }
+            },
+            "artifacts": {
+                "pkg:generic/lone": artifact(
+                    claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
+                ),
+                "pkg:generic/null": artifact({}),
+                "pkg:generic/other": artifact({}),
+                "pkg:generic/sub": artifact(claimed(subtype, took_part.url, absent)),
+                "pkg:generic/two": artifact(two),
+                "pkg:generic/written": artifact(
+                    claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
+                ),
+            },
+        }
+    )
+    db.logger = getLogger("unfurl")
+    context = ProvenanceTrackingContext(db)
+    with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context._took_part(took_part)
+        # Unfurl writes it back unchanged
+        written = context.get_artifact("pkg:generic/written")
+        assert written
+        context.add_record(written)
+        context.get_artifact("pkg:generic/null")
+        with context._tracking_analyzer(took_part):
+            context.get_artifact("pkg:generic/lone")
+    context.replace_from_source(url, provenance)
+    assert sources("pkg:generic/lone") == {
+        url: claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
+    }
+    assert sources("pkg:generic/written") == {url: {}}
+    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
+    assert sources("pkg:generic/two") == {url: claimed(subtype, absent)}
+
+    # a run that doesn't touch them, while another analyzer fails
+    with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context._took_part(took_part)
+        context._mark_failed(AnalyzerRef("git://e.com/c.git#v1:c.py#C"))
+        context.get_artifact("pkg:generic/other")
+    context.replace_from_source(url, provenance)
+    # a url whose last claim goes is retracted; one with none waits for a
+    # run in which nothing failed
+    assert sources("pkg:generic/lone") == {}
+    assert sources("pkg:generic/written") == {url: {}}
+    assert sources("pkg:generic/null") == {url: {}}
+    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
+
+    # and then one in which nothing did
+    with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context.get_artifact("pkg:generic/other")
+    context.replace_from_source(url, provenance)
+    assert sources("pkg:generic/written") == {}
+    assert sources("pkg:generic/null") == {}
+    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
+
+
 def test_backfill_dependent(memory_store: MemoryStore):
     """A record from before every record analysis created was marked gets
     ``dependent`` if a source other than its own URL wrote fields to it, and
     loses the sources of analyses in other repositories that only reached it."""
     from unfurl.cloudmap.provenance import (
+        UNFURL_REPOSITORY,
         Provenance,
         ProvenanceTrackingContext,
         backfill_dependent,
@@ -2017,11 +2145,15 @@ def test_backfill_dependent(memory_store: MemoryStore):
     # the blueprint no longer produces anything here
     db.logger = getLogger("unfurl")
     provenance = Provenance()
-    provenance.touched.add(("Artifact", "pkg:generic/elsewhere"))
+    provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), UNFURL_REPOSITORY))
     ProvenanceTrackingContext(db).replace_from_source(blueprint, provenance)
     assert found(db.get_repository(std)) == (False, [])
     assert found(db.get_artifact("pkg:generic/untracked")) == (False, [])
     assert found(db.get_artifact("pkg:generic/readded")) == (False, [])
+    # its claim is T's, which took no part
+    assert found(db.get_type("Blueprint")) == (True, [template])
+    provenance.analyzers.add("git://e.com/tools.git#:analyzers/t.py#T")
+    ProvenanceTrackingContext(db).replace_from_source(template, provenance)
     assert found(db.get_type("Blueprint")) == (True, []), "created by the blueprint"
 
 
@@ -4412,12 +4544,20 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
         checkout = Mock()
         checkout.repo.references = []
         checkout.working_dir = str(tmp_path)
-        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
-            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
-        ), patch.object(GitlabManager, "fetch_repo", return_value=(checkout, False)), patch.object(
-            GitlabManager, "git_url_with_auth", return_value=self.SENT
-        ), patch.object(Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]):
-            cloud_map.analyze_url(self.SENT, "yes")
+        def analyze() -> Dict[Tuple[str, str], dict]:
+            from unfurl.cloudmap.provenance import record_identity
+
+            with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+                GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+            ), patch.object(GitlabManager, "fetch_repo", return_value=(checkout, False)), patch.object(
+                GitlabManager, "git_url_with_auth", return_value=self.SENT
+            ), patch.object(Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]):
+                cloud_map.analyze_url(self.SENT, "yes")
+            return {record_identity(r): r.asdict() for r in db.records()}
+
+        first = analyze()
+        # analyzing it again changes nothing
+        assert analyze() == first
 
         repository = db.get_repository(self.CANONICAL)
         assert repository
@@ -4575,6 +4715,38 @@ def test_analyze_endpoint_clone_root():
         assert _analysis_clone_root(None) == "/srv/clones"
 
 
+class _Writes:
+    """A repository analyzer that adds the artifacts ``produces`` names for its
+    file, looks up those ``reads`` names, then raises if ``fails``."""
+
+    produces: Dict[str, List[str]] = {}
+    reads: List[str] = []
+    fails = False
+
+    @classmethod
+    def set(cls, produces: Dict[str, List[str]], reads: List[str] = [], fails: bool = False) -> None:
+        cls.produces, cls.reads, cls.fails = produces, reads, fails
+
+
+def _writing_analyzer(name: str, file: str) -> type:
+    from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer
+
+    def analyze(self, context, repo_info, root_path):
+        for url in type(self).produces.get(self.path, ()):
+            context.add_record(Artifact(url=url))
+        for url in type(self).reads:
+            context.get_artifact(url)
+        if type(self).fails:
+            raise RuntimeError("boom")
+        return None
+
+    return type(name, (_Writes, RepositoryAnalyzer), {"files": (file,), "analyze": analyze})
+
+
+_A = _writing_analyzer("_A", "a.txt")
+_B = _writing_analyzer("_B", "b.txt")
+
+
 class TestAnalyzeCheckout:
     """``CloudMap.analyze_checkout`` analyzes a checkout as it is."""
 
@@ -4593,11 +4765,208 @@ class TestAnalyzeCheckout:
         repo.index.commit("initial")
         return repo
 
-    def _analyze(self, db, repo, branch, paths):
+    def _analyze(self, db, repo, branch, paths, analyzers=()):
         from unfurl.repo import GitRepo
 
         cloud_map = CloudMap(None, "", db=db)
+        for cls in analyzers:
+            cloud_map.directory.analyzer.add_notable_class(cls)
         return cloud_map.analyze_checkout(self.URL, GitRepo(repo), branch, paths)
+
+    def _checkout_ab(self, tmp_path):
+        repo = git.Repo.init(tmp_path / "ab", initial_branch="main")
+        repo.create_remote("origin", "https://unfurl.cloud/group/project.git")
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / "ab" / name).write_text(name)
+        repo.index.add(["a.txt", "b.txt"])
+        repo.index.commit("initial")
+        return repo
+
+    def _claims(self, db, url: str) -> Dict[str, Set[str]]:
+        """The analyzers named under each of the artifact ``url``'s sources."""
+        record = db.get_artifact(url)
+        assert record
+        discovery = record.metadata.discovery
+        return {
+            source: set(
+                (refs.types.get(EntitySchema.CloudMapAnalyzer) or {}).get("instantiated_by")
+                or {}
+            )
+            for (_, source), refs in (discovery.sources.items() if discovery else ())
+        }
+
+    def _dump(self, db) -> Dict[Tuple[str, str], dict]:
+        from unfurl.cloudmap.provenance import record_identity
+
+        return {record_identity(r): r.asdict() for r in db.records()}
+
+    def test_reanalyzing_unchanged_files_changes_nothing(self, tmp_path):
+        db = self._db()
+        repo = self._checkout(tmp_path)
+        self._analyze(db, repo, "main", [])
+        first = self._dump(db)
+        self._analyze(db, repo, "main", [])
+        assert self._dump(db) == first
+        self._analyze(db, repo, "main", ["Dockerfile"])
+        assert self._dump(db) == first
+
+    def test_a_failed_analyzer_keeps_its_claims(self, tmp_path):
+        """The claims of an analyzer that raised stay; those of the others
+        that took part and no longer produce a record go."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        _A.set({"a.txt": ["pkg:generic/ra"]})
+        _B.set({"b.txt": ["pkg:generic/rb"]})
+        self._analyze(db, repo, "main", [], (_A, _B))
+        claimed = self._claims(db, "pkg:generic/rb")
+        assert claimed == {
+            self.URL: {CloudMap(None, "", db=db).analyzer_ref(_B).url},
+            f"{self.URL}#:b.txt": {CloudMap(None, "", db=db).analyzer_ref(_B).url},
+        }
+        assert self._claims(db, "pkg:generic/ra")
+        _A.set({})
+        _B.set({}, fails=True)
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/ra") == {}
+        assert self._claims(db, "pkg:generic/rb") == claimed
+
+    def test_an_analyzer_that_finds_no_files_retracts_its_claims(self, tmp_path):
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        _A.set({})
+        _B.set({"b.txt": ["pkg:generic/rb"]})
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/rb")
+        repo.index.remove(["b.txt"], working_tree=True)
+        repo.index.commit("drop b")
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/rb") == {}
+
+    def test_a_project_without_the_analyzer_keeps_its_claims(self, tmp_path):
+        """A record only a custom analyzer produced keeps its claim when a
+        project that lacks the analyzer analyzes the repository."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        _A.set({"a.txt": ["pkg:generic/ra"]})
+        self._analyze(db, repo, "main", [], (_A,))
+        claimed = self._claims(db, "pkg:generic/ra")
+        assert claimed
+        self._analyze(db, repo, "main", [])
+        assert self._claims(db, "pkg:generic/ra") == claimed
+
+    def test_a_deleted_generic_file_loses_its_claim(self, tmp_path):
+        """A file no analyzer matches is claimed by the fallback analyzer, which
+        takes part in analyzing the whole repository."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        generic = f"{self.URL}#:a.txt"
+        # already an artifact, so a push re-analyzes just this file
+        db.add_record(Artifact(url=generic))
+        self._analyze(db, repo, "main", ["a.txt"])
+        assert self._claims(db, generic) == {
+            self.URL: {
+                "git://github.com/onecommons/unfurl.git#v0.0.0-test:"
+                "unfurl/tosca_plugins/cloudmap_defs.py#RepositoryAnalyzer"
+            }
+        }
+        repo.index.remove(["a.txt"], working_tree=True)
+        repo.index.commit("drop a")
+        self._analyze(db, repo, "main", [])
+        assert self._claims(db, generic) == {}
+
+    def test_a_record_another_analyzer_reads_keeps_its_url(self, tmp_path):
+        """When the analyzer that claims a record no longer produces it but
+        another still looks it up, the claim goes and the url stays, until a
+        run that doesn't look it up."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        _A.set({"a.txt": ["pkg:generic/t"]})
+        _B.set({}, reads=["pkg:generic/t"])
+        self._analyze(db, repo, "main", [], (_A, _B))
+        a = CloudMap(None, "", db=db).analyzer_ref(_A).url
+        file = f"{self.URL}#:a.txt"
+        assert self._claims(db, "pkg:generic/t") == {self.URL: {a}, file: {a}}
+        _A.set({})
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/t") == {self.URL: set(), file: set()}
+        _B.set({})
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/t") == {}
+
+    def test_choosing_what_to_reanalyze_is_no_use_of_the_artifact(self, tmp_path):
+        """Looking a pushed file's artifact up, to tell whether to re-analyze
+        just the files, doesn't keep a url its analyzer no longer claims."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        file = f"{self.URL}#:a.txt"
+        _A.set({"a.txt": [file]})
+        self._analyze(db, repo, "main", [], (_A,))
+        assert self._claims(db, file) == {
+            self.URL: {CloudMap(None, "", db=db).analyzer_ref(_A).url}
+        }
+        _A.set({})
+        # b.txt isn't an artifact, so the whole repository is analyzed
+        self._analyze(db, repo, "main", ["a.txt", "b.txt"], (_A,))
+        assert self._claims(db, file) == {}
+
+    def test_a_failure_outside_every_analyzer_skips_the_sweep(self, tmp_path):
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        db.add_record(
+            Artifact(
+                url="pkg:generic/old",
+                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
+            )
+        )
+        with patch.object(Directory, "analyze_repo", side_effect=RuntimeError("boom")):
+            self._analyze(db, repo, "main", [])
+        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
+
+    def test_a_push_retracts_unfurl_s_claims(self, tmp_path):
+        """Unfurl takes part in a push analysis of paths."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        file = f"{self.URL}#:a.txt"
+        unfurl = "git://github.com/onecommons/unfurl.git#v0.0.0-test"
+        db.add_record(Artifact(url=file))
+        db.add_record(
+            Artifact(
+                url="pkg:generic/u",
+                metadata=ArtifactMetadata(
+                    discovery=Discovery(
+                        sources={
+                            file: {
+                                EntitySchema.CloudMapAnalyzer: {"instantiated_by": {unfurl: None}}
+                            }
+                        }
+                    )
+                ),
+            )
+        )
+        _A.set({})
+        self._analyze(db, repo, "main", ["a.txt"], (_A,))
+        assert self._claims(db, "pkg:generic/u") == {}
+
+    def test_a_url_no_analyzer_is_named_under_goes_as_before(self, tmp_path):
+        """Not while an analyzer failed, nor from a record the analysis
+        touched."""
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        for url in ("pkg:generic/old", "pkg:generic/read"):
+            db.add_record(
+                Artifact(
+                    url=url,
+                    metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
+                )
+            )
+        _A.set({}, reads=["pkg:generic/read"])
+        _B.set({}, fails=True)
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
+        _B.set({})
+        self._analyze(db, repo, "main", [], (_A, _B))
+        assert self._claims(db, "pkg:generic/old") == {}
+        assert self._claims(db, "pkg:generic/read") == {self.URL: set()}
 
     def _db(self):
         db = self.memory_store({})

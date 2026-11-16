@@ -154,15 +154,27 @@ def test_find_by_source_asks_once_and_keeps_what_is_staged() -> None:
 
 
 def test_a_sweep_sends_what_it_changes() -> None:
-    """A sweep through the proxy sends the sources it drops, and deletes
-    nothing."""
+    """A sweep through the proxy sends the sources and claims it drops, and
+    deletes nothing."""
     gone, other = "git://e.com/gone.git", "git://e.com/other.git"
+    took_part, absent = "git://e.com/a.git#:a.py#A", "git://e.com/b.git#:b.py#B"
 
-    def record(sources: List[str], dependent: bool = False) -> Dict[str, Any]:
-        discovery: Dict[str, Any] = {"sources": {s: None for s in sources}}
+    def record(
+        sources: List[str], dependent: bool = False, claims: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        discovery: Dict[str, Any] = {
+            "sources": {s: (claims or {}).get(s) for s in sources}
+        }
         if dependent:
             discovery["dependent"] = True
         return {"metadata": {"discovery": discovery}}
+
+    def claim(*analyzers: str) -> Dict[str, Any]:
+        return {
+            "cloudmap.artifacts.CloudMapAnalyzer": {
+                "instantiated_by": {a: None for a in analyzers}
+            }
+        }
 
     server = _response(
         {
@@ -170,13 +182,15 @@ def test_a_sweep_sends_what_it_changes() -> None:
                 "pkg:generic/shared": record([gone, other], True),
                 "pkg:generic/added": record([gone]),
                 "pkg:generic/created": record([gone], True),
+                "pkg:generic/claimed": record([gone], claims={gone: claim(took_part, absent)}),
             }
         }
     )
     proxy, _ = _make_proxy(get_returns=[_make_response(server)])
     proxy.logger = MagicMock()
     provenance = Provenance()
-    provenance.touched.add(("Artifact", "pkg:generic/elsewhere"))
+    provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), took_part))
+    provenance.analyzers.add(took_part)
     ProvenanceTrackingContext(proxy).replace_from_source(gone, provenance)
 
     staged = proxy._pending_writes["artifacts"]
@@ -188,6 +202,9 @@ def test_a_sweep_sends_what_it_changes() -> None:
     assert not created.get("unfurl.server.deleted")
     assert created["metadata"]["discovery"]["dependent"] is True
     assert "sources" not in created["metadata"]["discovery"]
+    # the claim of the analyzer that took part goes; the other's stays
+    claimed = staged["pkg:generic/claimed"]["metadata"]["discovery"]
+    assert claimed["sources"] == {gone: claim(absent)}
 
 
 def test_get_artifact_fetches_then_caches() -> None:
