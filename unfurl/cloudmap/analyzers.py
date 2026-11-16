@@ -113,6 +113,8 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         DefaultNames.HiddenProjectDirectory,
         DefaultNames.EnsembleDirectory,
     )
+    # the environment projects load in, which only Unfurl sets
+    local_env: Optional[LocalEnv] = None
 
     def __init__(
         self,
@@ -132,7 +134,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         localenv = LocalEnv(
             path,
             can_be_empty=True,
-            parent=context._local__env,
+            parent=self.local_env,
         )
         artifact: Optional[Artifact] = None
         analyze: Literal["yes", "no"] = "yes" if context.do_analysis else "no"

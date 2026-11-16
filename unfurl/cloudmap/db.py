@@ -132,10 +132,6 @@ class CloudMapStore(CloudMapWriter):
         """
         self.__cloudmap = cloudmap
 
-    @property
-    def _local__env(self) -> Optional["LocalEnv"]:
-        return self.__cloudmap.local_env if self.__cloudmap else None
-
     def analyze_url(
         self,
         url: str,

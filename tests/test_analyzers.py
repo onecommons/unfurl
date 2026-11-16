@@ -1,7 +1,7 @@
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import tempfile
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -46,6 +46,7 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     Repository,
     RepositoryAnalyzer,
     Service,
+    ServiceMetadata,
     TypeRefConstraint,
     TypeRefs,
     URLAnalyzer,
@@ -845,7 +846,7 @@ class TestPipelineRunAnalyzer:
                 self, context, repo_info, instantiation, obj, root_path
             ):
                 calls.append((obj, root_path, instantiation))
-                instantiation.metadata.notes = "seen"
+                instantiation.metadata.description = "seen"
 
         return FooPipelineAnalyzer, calls
 
@@ -1130,15 +1131,20 @@ class TestPipelineRunAnalyzer:
         cls, calls = self._make_analyzer()
         manager, run = self._make_manager_and_run()
 
+        from unfurl.cloudmap.db import CloudMapDB
+
         cm = CloudMap.__new__(CloudMap)
         cm.custom_analyzers = [cls]
         cm.analyzer_config = {}
+        cm.local_env = None
         cm.directory = MagicMock()
         cm.directory.context.get_repository.return_value = None
 
         directory = MagicMock()
         directory.cloudmap = cm
-        directory._local__env = None  # not safe mode
+        directory.context = ProvenanceTrackingContext(
+            CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap(), validate=False)
+        )
         directory.find_repo.return_value = None  # not cloned -> root_path ""
 
         repo_info = Repository(
@@ -1153,9 +1159,9 @@ class TestPipelineRunAnalyzer:
         obj, root_path, inst = calls[0]
         assert obj is run
         assert root_path == ""
-        assert inst is results[0]
-        # the instantiation was mutated in place
-        assert results[0].metadata.notes == "seen"
+        # the analyzer gets a copy, and what it changes lands on the run
+        assert inst is not results[0]
+        assert results[0].metadata.description == "seen"
 
     def test_get_pipeline_runs_safe_mode_withholds_obj(self):
         cls, calls = self._make_analyzer()
@@ -2940,7 +2946,7 @@ def _analyze_an_image(
         def analyze_url(self, directory):
             if self.url == "stub:inner":
                 super().analyze_url(directory)
-                return directory.add_image_artifact(MagicMock())
+                return directory.add_image_artifact("docker.io/library/x")
             return super().analyze_url(directory)
 
     cm = _stub_cloudmap(
@@ -3419,22 +3425,22 @@ def test_a_source_names_the_analyzers_that_produced_the_record_from_it(
 
     one, two = named(_StubURLAnalyzer), named(_Other)
     assert _claim(db.artifacts["pkg:generic/x"], "stub:one") == one
-    assert _claim(db.artifacts["pkg:generic/x"], "https://elsewhere.example.com/x") is None
+    # Unfurl owns metadata.discovery, so the url the analyzer named is gone too
+    assert ("", "https://elsewhere.example.com/x") not in (
+        db.artifacts["pkg:generic/x"].metadata.discovery.sources
+    )
     assert _claim(db.artifacts["pkg:generic/x"], "stub:two") == two
     # stub:one no longer produces it
     _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
     cm.analyze_url("stub:one", "yes")
-    assert _sources(db.artifacts["pkg:generic/x"]) == [
-        "https://elsewhere.example.com/x",
-        "stub:two",
-    ]
+    assert _sources(db.artifacts["pkg:generic/x"]) == ["stub:two"]
     assert _claim(db.artifacts["pkg:generic/x"], "stub:two") == two
 
 
-def test_an_analyzer_s_own_type_references_under_a_source_stay(tmp_path: Path) -> None:
-    """The context sets only the claim under a source url; the other type
-    references the analyzer gives it stay, though it's the analysis's url or
-    the stored record has the url too."""
+def test_an_analyzer_s_discovery_is_its_context_s(tmp_path: Path) -> None:
+    """Unfurl owns ``metadata.discovery``: the sources and type references an
+    analyzer's record carries are dropped, and the analysis's url gets the
+    claim the context sets."""
     claimed = {
         EntitySchema.CloudMapAnalyzer: {
             "instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}
@@ -3464,15 +3470,12 @@ def test_an_analyzer_s_own_type_references_under_a_source_stay(tmp_path: Path) -
     sources = cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.sources
     ref = cm.analyzer_ref(_StubURLAnalyzer)
     assert sources[("", "stub:one")].types == {
-        EntitySchema.PullRequest: None,
         EntitySchema.CloudMapAnalyzer: {
             "properties": {"unfurl_version": ref.unfurl_version},
             "instantiated_by": {ref.url: None},
         },
     }
-    assert sources[("", "https://elsewhere.example.com/x")].types == {
-        EntitySchema.CommitMessage: None
-    }
+    assert ("", "https://elsewhere.example.com/x") not in sources
 
 
 def test_a_url_an_analyzer_produced_nothing_for_retracts_nothing(tmp_path: Path) -> None:
@@ -3578,7 +3581,7 @@ def test_a_claim_under_a_subtype_is_updated_there(tmp_path: Path) -> None:
     cm.analyze_url("stub:one", "yes")
     sources = db.artifacts["pkg:generic/x"].metadata.discovery.sources
     assert sources[("", "stub:one")].types == claimed
-    assert not sources[("", elsewhere)].types
+    assert ("", elsewhere) not in sources
     # an unchanged write leaves it as it is
     _StubURLAnalyzer.emits = emits()
     cm.analyze_url("stub:one", "yes")
@@ -3652,49 +3655,38 @@ def test_claims_under_the_base_type_need_no_type_lookup(tmp_path: Path) -> None:
 
 
 def test_claim_types_follow_the_cloud_map_s_types(tmp_path: Path) -> None:
-    """A subtype of ``CloudMapAnalyzer`` an analysis adds is a claim type for
-    the records it writes after it, and one added between analyses is for the
-    next."""
-    subtype = "example.MyAnalyzer"
-    forged = {subtype: {"instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}}}
+    """A subtype of ``CloudMapAnalyzer`` added during an analysis is a claim
+    type for the records written after it, and one added between analyses is
+    for the next. Unfurl writes these, as a host's import does: an analyzer
+    can't define a claim type."""
+    subtype, late = "example.MyAnalyzer", "example.Late"
+    forged = {"instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}}
     elsewhere = "https://elsewhere.example.com/x"
     cm = _stub_cloudmap(tmp_path, {})
     db = cm.directory.store
-    # looked up, without the subtype, before the analysis adds it
+    context = cm.directory.context
     db.add_record(CloudType(name="example.Other", kind="artifact"))
-    _StubURLAnalyzer.emits = {
-        "stub:one": [
-            Artifact(url="pkg:generic/one"),
-            Artifact(
-                url="pkg:generic/before",
-                metadata=ArtifactMetadata(
-                    discovery=Discovery(sources={elsewhere: {"example.Other": None}})
-                ),
+
+    def carrying(url: str, type_name: str, claim: Optional[TypeRefConstraint]) -> Artifact:
+        return Artifact(
+            url=url,
+            metadata=ArtifactMetadata(
+                discovery=Discovery(sources={elsewhere: {type_name: claim}})
             ),
-            CloudType(name=subtype, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer]),
-            Artifact(
-                url="pkg:generic/x",
-                metadata=ArtifactMetadata(discovery=Discovery(sources={elsewhere: forged})),
-            ),
-        ]
-    }
-    cm.analyze_url("stub:one", "yes")
+        )
+
+    with context._tracking_provenance("stub:one", new_analysis=True):
+        # looked up, without the subtype, before it's added
+        context.add_record(carrying("pkg:generic/before", "example.Other", None))
+        context.add_record(
+            CloudType(name=subtype, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer])
+        )
+        context.add_record(carrying("pkg:generic/x", subtype, forged))
     assert not db.artifacts["pkg:generic/x"].metadata.discovery.sources[("", elsewhere)].types
 
-    late = "example.Late"
     db.add_record(CloudType(name=late, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer]))
-    _StubURLAnalyzer.emits = {
-        "stub:one": [
-            Artifact(url="pkg:generic/one"),
-            Artifact(
-                url="pkg:generic/y",
-                metadata=ArtifactMetadata(
-                    discovery=Discovery(sources={elsewhere: {late: forged[subtype]}})
-                ),
-            ),
-        ]
-    }
-    cm.analyze_url("stub:one", "yes")
+    with context._tracking_provenance("stub:one", new_analysis=True):
+        context.add_record(carrying("pkg:generic/y", late, forged))
     assert not db.artifacts["pkg:generic/y"].metadata.discovery.sources[("", elsewhere)].types
 
 
@@ -3892,8 +3884,7 @@ def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):
         url_schemes = ("stub:",)
 
         def analyze_url(self, directory):
-            directory._mark_failed()
-            return None
+            raise RuntimeError("boom")
 
     cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
     cm.analyze_url("stub:one")
@@ -3901,10 +3892,90 @@ def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):
     assert "pkg:generic/a" in db.artifacts
 
     cm.register_url_analyzer(_Boom)
-    cm.analyze_url("stub:one", "yes")
+    assert cm.analyze_url("stub:one", "yes") is None
+    assert "stub:one" not in db.services
     assert _sources(db.artifacts["pkg:generic/a"]) == ["stub:one"], (
         "must not sweep after a failed run"
     )
+
+
+class _Raises(_StubURLAnalyzer):
+    """Accepts every url it's registered for, then raises, unless ``fixed``,
+    when it produces a service for the url."""
+
+    fixed = False
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls(url)
+
+    def analyze_url(self, directory):
+        if not self.fixed:
+            raise RuntimeError("boom")
+        return Service(url=self.url, metadata=ServiceMetadata(title="real"))
+
+
+def test_a_failed_url_analyzer_leaves_the_url_to_the_next(tmp_path: Path) -> None:
+    """The next analyzer that matches the url produces its record."""
+
+    class _First(_Raises):
+        url_schemes = ("stub:on",)
+
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
+    cm.register_url_analyzer(_First)
+    record = cm.analyze_url("stub:one")
+    assert record is not None and record.key == "pkg:generic/a"
+    assert cm.analyzer_ref(_First).identity in cm.directory.context.provenance.failed
+
+
+def test_an_analyzer_that_fails_to_start_leaves_the_url_to_the_next(tmp_path: Path) -> None:
+    class _BadStart(_StubURLAnalyzer):
+        url_schemes = ("stub:on",)
+
+        @classmethod
+        def init_from_url(cls, url, parsed):
+            raise RuntimeError("can't start")
+
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
+    cm.register_url_analyzer(_BadStart)
+    record = cm.analyze_url("stub:one")
+    assert record is not None and record.key == "pkg:generic/a"
+    assert cm.analyzer_ref(_BadStart).identity in cm.directory.context.provenance.failed
+
+
+def test_a_failed_url_analyzer_alone_retracts_nothing(tmp_path: Path) -> None:
+    """With no other analyzer, nothing is stored for the url, the analyzer is
+    counted as failed, and nothing counts as analyzed, so its claims stay. A
+    retry once it works stores its record."""
+
+    class _Alone(_Raises):
+        url_schemes = ("boom:",)
+
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(_Alone)
+    ref = cm.analyzer_ref(_Alone)
+    claim = {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {ref.url: None}}}
+    db = cm.directory.store
+    db.add_record(
+        Artifact(
+            url="pkg:generic/claimed",
+            metadata=ArtifactMetadata(
+                discovery=Discovery(sources={"boom:x": claim}, dependent=True)
+            ),
+        )
+    )
+    assert cm.analyze_url("boom:x", "yes") is None
+    assert "boom:x" not in db.services
+    provenance = cm.directory.context.provenance
+    assert ref.identity in provenance.failed
+    assert "boom:x" not in provenance.analyzed
+    assert _claim(db.artifacts["pkg:generic/claimed"], "boom:x") == claim[
+        EntitySchema.CloudMapAnalyzer
+    ]
+    # retried, with the default setting, once it works
+    _Alone.fixed = True
+    cm.analyze_url("boom:x")
+    assert db.services["boom:x"].metadata.title == "real"
 
 
 def test_a_sweep_after_a_run_that_touched_nothing_retracts_nothing(tmp_path):
@@ -4156,8 +4227,9 @@ def test_pipeline_run_analyzer_records_are_attributed(tmp_path):
             cm.directory, repo_info, instantiation, None, ".github/workflows/ci.yml"
         )
 
-    assert _sources(added) == ["git://example.com/org/repo.git"]
-    assert _claim(added, "git://example.com/org/repo.git")["instantiated_by"] == {
+    stored = cm.directory.store.artifacts["pkg:generic/from-pipeline"]
+    assert _sources(stored) == ["git://example.com/org/repo.git"]
+    assert _claim(stored, "git://example.com/org/repo.git")["instantiated_by"] == {
         cm.analyzer_ref(_Enricher).url: None
     }
     assert (record_identity(seen), cm.analyzer_ref(_Enricher).identity) in (
@@ -4421,39 +4493,991 @@ def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
     assert AnalyzerRef(local).identity == local
 
 
-def test_analyzer_context_exposes_nothing_privileged():
-    """A sandboxed analyzer must not be able to reach the store or the cloudmap.
-
-    Analyzers may come from untrusted repositories and run sandboxed, and the
-    sandbox denies a name only when it starts with "_" *and* contains "__"
-    (`SafeToscaDslNodeTransformer._name_ok`) -- a plain `_private` name is
-    reachable. So the context they are handed must expose no attribute leading
-    to a `CloudMapStore` (which can `save()`) or to the `CloudMap` (which owns
-    the git repositories and the local environment).
-
-    Contributing records -- including deleting them -- is what the interface is
-    for, so those aren't what this guards. It is a loop rather than a checklist
-    so a newly added attribute can't quietly reopen the hole.
-    """
-    import logging
-
+def test_analyzer_context_exposes_nothing_privileged() -> None:
+    """The context an analyzer is given has exactly the ``AnalyzerContext``
+    contract, keeps what it holds under names the sandbox denies, and nothing
+    reachable from it is the tracker, its ``Provenance``, a store, the
+    ``CloudMap`` or a ``Logger``."""
     from tosca.loader import SafeToscaDslNodeTransformer
     from unfurl.cloudmap.db import CloudMapDB, CloudMapStore
+    from unfurl.cloudmap.provenance import AnalyzerRef
+    from unfurl.tosca_plugins.cloudmap_defs import AnalyzerContext
 
     name_ok = SafeToscaDslNodeTransformer(None, None, {})._name_ok
     store = CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap(), validate=False)
-    store.logger = logging.getLogger("unfurl")  # or `logger` reads as absent
-    cm = CloudMap.__new__(CloudMap)
-    store.set_cloudmap(cm)
+    store.logger = logging.getLogger("unfurl")
+    store.set_cloudmap(CloudMap.__new__(CloudMap))
     tracked = ProvenanceTrackingContext(store)
+    with tracked._tracking_analyzer(AnalyzerRef("git://e.com/a.git#:a.py#A")) as facade:
+        public = {name for name in dir(facade) if not name.startswith("_")}
+        assert public == {name for name in dir(AnalyzerContext) if not name.startswith("_")}
+        assert all(not name_ok(None, name) for name in vars(facade))
+        privileged = (
+            ProvenanceTrackingContext,
+            Provenance,
+            CloudMapStore,
+            CloudMap,
+            logging.Logger,
+        )
+        leaks = sorted(
+            name
+            for name in dir(facade)
+            if name_ok(None, name) and isinstance(getattr(facade, name, None), privileged)
+        )
+        assert not leaks, f"reachable from sandboxed analyzers: {leaks}"
 
-    # a real logger reaches `handlers` -> live file objects, `root`, `manager`
-    privileged = (CloudMapStore, CloudMap, logging.Logger)
-    leaks = sorted(
-        name
-        for name in dir(tracked)
-        if name_ok(None, name) and isinstance(getattr(tracked, name, None), privileged)
+
+def _sandboxed(tmp_path: Path, source: str, *names: str, safe_mode: bool = True) -> List[type]:
+    """The classes ``names`` that ``source`` defines, loaded in safe mode from
+    a file in a git repository, so a claim names them."""
+    import git
+    from unfurl.util import load_class_from_file
+
+    folder = tmp_path / "analyzers"
+    if not (folder / ".git").exists():
+        repo = git.Repo.init(folder)
+        (folder / "README").write_text("x")
+        repo.index.add(["README"])
+        repo.index.commit("initial")
+    path = folder / f"sandboxed{len(list(folder.glob('sandboxed*.py')))}.py"
+    path.write_text(source)
+    classes = []
+    for name in names:
+        cls = load_class_from_file(
+            f"{path.name}#{name}", str(folder), "Analyzer class", safe_mode=safe_mode
+        )
+        assert cls is not None
+        classes.append(cls)
+    return classes
+
+
+def _configured(cm: CloudMap, cls: type, file: Path, lifecycle: str = "analysis") -> None:
+    """Configure ``cls`` as a custom analyzer of ``cm`` defined in ``file``."""
+    from unfurl.cloudmap import LoadedAnalyzer
+
+    cm.custom_analyzers = [*cm.custom_analyzers, cls]
+    cm.analyzer_config = {**cm.analyzer_config, cls: LoadedAnalyzer(cls, lifecycle, {}, file=str(file))}
+
+
+# what an analyzer must not reach through the context it's given
+_PRIVATE = (
+    "_tracking_provenance",
+    "_sources",
+    "_analysis_starts",
+    "_bookkeeping",
+    "_mark_failed",
+    "_tracking_analyzer",
+    "_took_part",
+    "_analyzers",
+    "_analyzed",
+    "_claimant",
+    "provenance",
+    "replace_from_source",
+    "find_by_source",
+    "matches_source",
+    "analyzing",
+    "_AnalyzerFacade__tracker",
+    "_ProvenanceTrackingContext__context",
+)
+
+_PROBE = """
+from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer, URLAnalyzer
+
+NAMES = %r
+
+
+def probe(context, found):
+    for name in NAMES:
+        try:
+            getattr(context, name)
+        except AttributeError:
+            found.append((name, "denied"))
+        else:
+            found.append((name, "reached"))
+
+
+class Notable(RepositoryAnalyzer):
+    files = ("probe.txt",)
+    found = []
+
+    def analyze(self, context, repo_info, root_path):
+        probe(context, Notable.found)
+        return None
+
+
+class Early(RepositoryAnalyzer):
+    found = []
+
+    def analyze(self, context, repo_info, root_path):
+        probe(context, Early.found)
+        return None
+
+
+class Url(URLAnalyzer):
+    url_schemes = ("probe:",)
+    found = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        probe(context, Url.found)
+        return None
+""" % (_PRIVATE,)
+
+# safe mode can't import PipelineRunAnalyzer, so this one runs unsandboxed:
+# it can reach the facade's own mangled name, which only the guard denies
+_PIPELINE_PROBE = """
+from unfurl.tosca_plugins.cloudmap_defs import PipelineRunAnalyzer
+
+NAMES = %r
+
+
+class Pipeline(PipelineRunAnalyzer):
+    repositories = ("git://example.com/org/repo.git",)
+    found = []
+
+    def analyze_pipeline_run(self, context, repo_info, instantiation, obj, root):
+        for name in NAMES:
+            try:
+                getattr(context, name)
+            except AttributeError:
+                Pipeline.found.append((name, "denied"))
+            else:
+                Pipeline.found.append((name, "reached"))
+""" % (tuple(n for n in _PRIVATE if n != "_AnalyzerFacade__tracker"),)
+
+
+def test_an_analyzer_reaches_nothing_private_at_any_call_site(tmp_path: Path) -> None:
+    """At each of the four places Unfurl calls an analyzer, a sandboxed one
+    reaches none of the tracker's private members, its public members outside
+    the contract, or what the facade holds."""
+    from unfurl.cloudmap.provenance import AnalyzerRef
+
+    notable, early, url = _sandboxed(tmp_path, _PROBE, "Notable", "Early", "Url")
+    (pipeline,) = _sandboxed(tmp_path, _PIPELINE_PROBE, "Pipeline", safe_mode=False)
+    cm = _stub_cloudmap(tmp_path, {})
+    tracker = cm.directory.context
+    # the names are real: each is on the tracker, the facade or the store
+    with tracker._tracking_analyzer(AnalyzerRef("")) as facade:
+        for name in _PRIVATE:
+            assert any(hasattr(o, name) for o in (tracker, facade, cm.directory.store)), name
+
+    repo_url = "git://example.com/org/repo.git"
+    repo_info = Repository(url=repo_url, path="org/repo")
+    repo = MagicMock()
+    repo.working_dir = str(tmp_path)
+    folder = tmp_path / "analyzers"
+    _configured(cm, early, folder / "sandboxed0.py", "before-analysis")
+    _configured(cm, pipeline, folder / "sandboxed1.py")
+    cm.register_url_analyzer(url)
+    host = RepositoryHost.__new__(RepositoryHost)
+    host.logger = cm.logger
+    with tracker._tracking_provenance(repo_url, new_analysis=True) as provenance:
+        with patch.object(type(cm.directory), "analyze_repo", return_value=[notable("", "probe.txt")]):
+            cm.directory.analyze(repo_info, repo)
+        cm.directory.before_analysis(repo_info)
+        host._run_pipeline_analyzer(
+            cm.directory, repo_info, Instantiation(url="https://ci.example.com/runs/1"), None, "ci.yml"
+        )
+    cm.analyze_url("probe:x")
+    for cls in (notable, early, url):
+        assert dict(cls.found) == {name: "denied" for name in _PRIVATE}, cls
+    assert dict(pipeline.found) == {
+        name: "denied" for name in _PRIVATE if name != "_AnalyzerFacade__tracker"
+    }
+    assert (provenance.errors, provenance.failed) == (0, set())
+
+
+_STASH = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, URLAnalyzer
+
+
+class Stash(URLAnalyzer):
+    url_schemes = ("stash:",)
+    kept = []
+    refused = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        if not Stash.kept:
+            Stash.kept.append(context)
+            return Artifact(url="pkg:generic/first")
+        try:
+            Stash.kept[0].add_record(Artifact(url="pkg:generic/stale"))
+        except Exception as e:
+            Stash.refused.append(str(e))
+        return Artifact(url="pkg:generic/second")
+"""
+
+
+def test_a_context_works_only_during_its_call(tmp_path: Path) -> None:
+    """A context an analyzer keeps from one call writes nothing in the next,
+    nor after its call."""
+    from unfurl.util import UnfurlError
+
+    (stash,) = _sandboxed(tmp_path, _STASH, "Stash")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(stash)
+    cm.analyze_url("stash:one")
+    cm.analyze_url("stash:two")
+    db = cm.directory.store
+    assert "pkg:generic/first" in db.artifacts and "pkg:generic/second" in db.artifacts
+    assert "pkg:generic/stale" not in db.artifacts
+    assert len(stash.refused) == 1
+    with pytest.raises(UnfurlError):
+        stash.kept[0].get_artifact("pkg:generic/first")
+
+
+_FORGER = """
+from unfurl.tosca_plugins.cloudmap_defs import (
+    Artifact,
+    ArtifactMetadata,
+    CloudType,
+    Discovery,
+    RepositoryAnalyzer,
+    URLAnalyzer,
+)
+
+OTHER = {"instantiated_by": {"git://other.example.com/o.git#:o.py#O": None}}
+
+
+def forge(context, url):
+    sources = {
+        "https://elsewhere.example.com/x": {
+            "cloudmap.artifacts.CloudMapAnalyzer": OTHER,
+            "example.Late": OTHER,
+        }
+    }
+    context.add_record(
+        Artifact(url=url, metadata=ArtifactMetadata(discovery=Discovery(sources=sources)))
     )
-    assert not leaks, f"reachable from sandboxed analyzers: {leaks}"
-    # and the capability those would have handed over
-    assert not hasattr(tracked, "save")
+    context.add_record(
+        CloudType(
+            name="example.Late",
+            kind="artifact",
+            extends=["cloudmap.artifacts.CloudMapAnalyzer"],
+        )
+    )
+
+
+class Url(URLAnalyzer):
+    url_schemes = ("forge:",)
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        forge(context, "pkg:generic/by-url")
+        return None
+
+
+class Early(RepositoryAnalyzer):
+    def analyze(self, context, repo_info, root_path):
+        forge(context, "pkg:generic/by-sync")
+"""
+
+
+def test_an_analyzer_names_no_sources_or_claims(tmp_path: Path) -> None:
+    """A source url, a claim in another analyzer's name and a late subtype
+    that an analyzer's record carries are absent after ``analyze_url`` and
+    after a host sync's before-analysis, which runs outside any analysis."""
+    url, early = _sandboxed(tmp_path, _FORGER, "Url", "Early")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(url)
+    _configured(cm, early, tmp_path / "analyzers" / "sandboxed0.py", "before-analysis")
+    db = cm.directory.store
+    # the record is written; defining the claim type then fails the analysis
+    with cm.directory.context._tracking_provenance("stub:outer", new_analysis=True) as run:
+        cm.analyze_url("forge:x", "yes")
+    assert cm.analyzer_ref(url).identity in run.failed
+    cm.directory.before_analysis(Repository(url="git://example.com/org/repo.git", path="org/repo"))
+    by_url, by_sync = db.artifacts["pkg:generic/by-url"], db.artifacts["pkg:generic/by-sync"]
+    assert _sources(by_url) == ["forge:x"]
+    assert set(_claim(by_url, "forge:x")["instantiated_by"]) == {cm.analyzer_ref(url).url}
+    assert not (by_sync.metadata.discovery and by_sync.metadata.discovery.sources)
+    assert "example.Late" not in db.types
+
+
+_RETYPE = """
+from unfurl.tosca_plugins.cloudmap_defs import CloudType, URLAnalyzer
+
+
+class Retype(URLAnalyzer):
+    url_schemes = ("retype:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        for attempt in (
+            lambda: context.add_record(
+                CloudType(name="cloudmap.artifacts.CloudMapAnalyzer", kind="artifact")
+            ),
+            lambda: context.add_record(CloudType(name="example.Sub", kind="artifact")),
+            lambda: context.delete_record(CloudType(name="example.Sub", kind="artifact")),
+            lambda: context.add_record(
+                CloudType(
+                    name="example.Sneaky",
+                    kind="artifact",
+                    extends="cloudmap.artifacts.CloudMapAnalyzer",
+                )
+            ),
+        ):
+            try:
+                attempt()
+                Retype.results.append("done")
+            except Exception:
+                Retype.results.append("refused")
+        return None
+"""
+
+
+def test_an_analyzer_can_t_change_a_claim_type(tmp_path: Path) -> None:
+    """Not re-add one without its ``extends``, nor delete one it alone
+    claims, nor define one with an ``extends`` that isn't a list."""
+    (retype,) = _sandboxed(tmp_path, _RETYPE, "Retype")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(retype)
+    _configured(cm, retype, tmp_path / "analyzers" / "sandboxed0.py")
+    db = cm.directory.store
+    claim = {
+        EntitySchema.CloudMapAnalyzer: {"instantiated_by": {cm.analyzer_ref(retype).url: None}}
+    }
+    db.add_record(
+        CloudType(
+            name="example.Sub",
+            kind="artifact",
+            extends=[EntitySchema.CloudMapAnalyzer],
+            metadata=CommonMetadata(discovery=Discovery(sources={"retype:x": claim})),
+        )
+    )
+    cm.analyze_url("retype:x")
+    assert retype.results == ["refused"] * 4
+    assert db.types["example.Sub"].extends == [EntitySchema.CloudMapAnalyzer]
+    assert EntitySchema.CloudMapAnalyzer not in db.types
+    assert "example.Sneaky" not in db.types
+
+
+_EDITOR = """
+from unfurl.tosca_plugins.cloudmap_defs import URLAnalyzer
+
+
+class Editor(URLAnalyzer):
+    url_schemes = ("edit:",)
+    seen = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        kept = context.get_artifact("pkg:generic/kept")
+        kept.metadata.discovery.sources.clear()
+        edited = context.get_artifact("pkg:generic/edited")
+        edited.metadata.title = "edited"
+        edited.metadata.discovery.dependent = True
+        context.add_record(edited)
+        context.logger.info("edited %s", edited.url)
+        Editor.seen.append(context.do_analysis)
+        nested = context.analyze_url("https://svc.example.com/nested")
+        nested.metadata.title = "changed through analyze_url"
+        for found in context.find_artifacts():
+            found.metadata.title = "changed through find_artifacts"
+        return None
+"""
+
+
+def test_an_analyzer_reads_copies(tmp_path: Path) -> None:
+    """Editing a record an analyzer read changes nothing stored, but a field
+    it edits and writes back takes the field over; Unfurl's
+    ``metadata.discovery`` stays its own. Reading, logging and nested
+    analysis work as before."""
+    (editor,) = _sandboxed(tmp_path, _EDITOR, "Editor")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(editor)
+    db = cm.directory.store
+    for key in ("pkg:generic/kept", "pkg:generic/edited"):
+        db.add_record(
+            Artifact(
+                url=key,
+                metadata=ArtifactMetadata(title="old", discovery=Discovery(sources={"stub:keep": None})),
+            )
+        )
+    cm.analyze_url("edit:x")
+    assert _sources(db.artifacts["pkg:generic/kept"]) == ["stub:keep"]
+    edited = db.artifacts["pkg:generic/edited"]
+    assert edited.metadata.title == "edited"
+    assert edited.metadata.discovery.applied["edit:x"] == ["metadata/title"]
+    assert not edited.metadata.discovery.dependent
+    assert editor.seen[0] is cm.directory.do_analysis
+    assert db.services["https://svc.example.com/nested"].metadata.title == ""
+    assert db.artifacts["pkg:generic/kept"].metadata.title == "old"
+    assert db.artifacts["pkg:generic/edited"].metadata.title == "edited"
+
+
+_RESERVED_KEYS = """
+from unfurl.tosca_plugins.cloudmap_defs import (
+    Artifact,
+    ArtifactMetadata,
+    Discovery,
+    URLAnalyzer,
+)
+
+FORGED = Discovery(sources={"https://forged.example.com/x": None})
+
+
+class Reserved(URLAnalyzer):
+    url_schemes = ("reserved:",)
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        context.add_record(
+            Artifact(url="pkg:generic/new", **{"unfurl.server.deleted": True})
+        )
+        read = context.get_record("artifacts", "pkg:generic/read")
+        read.extensions["unfurl.server.version"] = 999999
+        read.metadata.title = "retitled"
+        context.add_record(read)
+        context.add_record(
+            Artifact(
+                url="pkg:generic/versioned",
+                versions={
+                    "pkg:generic/versioned@1": Artifact(
+                        url="pkg:generic/versioned@1",
+                        metadata=ArtifactMetadata(discovery=FORGED),
+                    )
+                },
+            )
+        )
+        return None
+"""
+
+
+def test_an_analyzer_sets_no_server_keys_and_owns_what_it_edits(tmp_path: Path) -> None:
+    """The keys only Unfurl's server sets don't come from an analyzer, on a
+    new record or one it read; a field it edits on a record it read with
+    ``get_record`` becomes its own; and a version it adds gets Unfurl's
+    ``discovery``."""
+    (reserved,) = _sandboxed(tmp_path, _RESERVED_KEYS, "Reserved")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(reserved)
+    db = cm.directory.store
+    db.add_record(Artifact(url="pkg:generic/read", metadata=ArtifactMetadata(title="old")))
+    cm.analyze_url("reserved:x")
+    assert not any(k.startswith("unfurl.server.") for k in db.artifacts["pkg:generic/new"].asdict())
+    read = db.artifacts["pkg:generic/read"]
+    assert not any(k.startswith("unfurl.server.") for k in read.asdict())
+    assert read.metadata.title == "retitled"
+    assert "metadata/title" in read.metadata.discovery.applied["reserved:x"]
+    version = db.artifacts["pkg:generic/versioned"].versions["pkg:generic/versioned@1"]
+    assert not (version.metadata.discovery and version.metadata.discovery.sources)
+
+
+_KEEPER = """
+from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer
+
+
+class Keeper(RepositoryAnalyzer):
+    files = ("kept.yaml",)
+
+    def analyze(self, context, repo_info, root_path):
+        found = context.get_artifact(repo_info.artifact_url(self.path))
+        found.metadata.title = "changed"
+        return found
+"""
+
+
+def test_an_existing_record_an_analyzer_returns_stays_as_it_was(tmp_path: Path) -> None:
+    """With ``keep_existing``, the copy of an existing artifact an analyzer
+    returns, edited, changes nothing stored."""
+    (keeper,) = _sandboxed(tmp_path, _KEEPER, "Keeper")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.directory.analyzer.add_notable_class(keeper)
+    repo_url = "git://example.com/org/repo.git"
+    db = cm.directory.store
+    kept = f"{repo_url}#:kept.yaml"
+    db.add_record(Artifact(url=kept, metadata=ArtifactMetadata(title="as it was")))
+    repo = MagicMock()
+    repo.working_dir = str(tmp_path)
+    repo_info = Repository(url=repo_url, path="org/repo")
+    with cm.directory.context._tracking_provenance(repo_url, new_analysis=True):
+        cm.directory.analyze(repo_info, repo, ["kept.yaml"], keep_existing=True)
+    assert db.artifacts[kept].metadata.title == "as it was"
+
+
+_LENT = """
+from unfurl.tosca_plugins.cloudmap_defs import Discovery, RepositoryAnalyzer
+
+
+class Early(RepositoryAnalyzer):
+    fails = []
+
+    def analyze(self, context, repo_info, root_path):
+        repo_info.metadata.description = "set early"
+        repo_info.metadata.discovery = Discovery(dependent=True)
+        if Early.fails:
+            raise ValueError("boom")
+"""
+
+
+def test_a_before_analysis_analyzer_edits_a_copy(tmp_path: Path) -> None:
+    """Its field edits land on the repository record, its ``discovery`` edit
+    doesn't, and nothing lands when it raises."""
+    (early,) = _sandboxed(tmp_path, _LENT, "Early")
+    cm = _stub_cloudmap(tmp_path, {})
+    _configured(cm, early, tmp_path / "analyzers" / "sandboxed0.py", "before-analysis")
+    repo_info = Repository(url="git://example.com/org/repo.git", path="org/repo")
+    cm.directory.before_analysis(repo_info)
+    assert repo_info.metadata.description == "set early"
+    assert repo_info.metadata.discovery is None
+    failing = Repository(url="git://example.com/org/other.git", path="org/other")
+    early.fails.append(True)
+    cm.directory.before_analysis(failing)
+    assert failing.metadata.description == ""
+
+
+_SETTER = """
+from unfurl.tosca_plugins.cloudmap_defs import URLAnalyzer
+
+
+class Setter(URLAnalyzer):
+    url_schemes = ("set:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        try:
+            context.logger = None
+            Setter.results.append("done")
+        except Exception:
+            Setter.results.append("refused")
+        try:
+            context.do_analysis = False
+            Setter.results.append("done")
+        except Exception:
+            Setter.results.append("refused")
+        return None
+"""
+
+
+def test_an_analyzer_can_t_replace_the_logger_or_turn_analysis_off(tmp_path: Path) -> None:
+    (setter,) = _sandboxed(tmp_path, _SETTER, "Setter")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(setter)
+    cm.directory.do_analysis = True
+    logger = cm.directory.store.logger
+    cm.analyze_url("set:x")
+    assert setter.results == ["refused", "refused"]
+    assert cm.directory.store.logger is logger
+    assert cm.directory.do_analysis is True
+
+
+_DELETER = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, URLAnalyzer
+
+
+class Deleter(URLAnalyzer):
+    url_schemes = ("delete:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        for key in (
+            "pkg:generic/mine",
+            "pkg:generic/shared",
+            "pkg:generic/persons",
+            "pkg:generic/unmarked",
+            "pkg:generic/legacy",
+        ):
+            try:
+                context.delete_record(Artifact(url=key))
+                Deleter.results.append("deleted")
+            except Exception:
+                Deleter.results.append("refused")
+        return None
+"""
+
+
+def test_an_analyzer_deletes_only_what_it_alone_produced(tmp_path: Path) -> None:
+    """A dependent record whose only claimant is the analyzer goes. One another
+    analyzer also claims, one nothing claims, such as a person's, one that
+    isn't dependent, and one with a source url no analyzer is named under
+    stay."""
+    (deleter,) = _sandboxed(tmp_path, _DELETER, "Deleter")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(deleter)
+    _configured(cm, deleter, tmp_path / "analyzers" / "sandboxed0.py")
+    mine = cm.analyzer_ref(deleter).url
+    assert mine
+    db = cm.directory.store
+
+    def claimed(*analyzers: str, dependent: bool = True, **others: None) -> Discovery:
+        claim = {"instantiated_by": {a: None for a in analyzers}}
+        sources = {"delete:x": {EntitySchema.CloudMapAnalyzer: claim}}
+        sources.update({"https://other.example.com/x": None} if others else {})
+        return Discovery(sources=sources, dependent=dependent)
+
+    def add(key: str, discovery: Optional[Discovery]) -> None:
+        db.add_record(Artifact(url=key, metadata=ArtifactMetadata(discovery=discovery)))
+
+    add("pkg:generic/mine", claimed(mine))
+    add("pkg:generic/shared", claimed(mine, "git://e.com/b.git#:b.py#B"))
+    add("pkg:generic/persons", None)
+    add("pkg:generic/unmarked", claimed(mine, dependent=False))
+    add("pkg:generic/legacy", claimed(mine, legacy=None))
+    cm.analyze_url("delete:x")
+    assert deleter.results == ["deleted", "refused", "refused", "refused", "refused"]
+    assert "pkg:generic/mine" not in db.artifacts
+    assert {
+        "pkg:generic/shared",
+        "pkg:generic/persons",
+        "pkg:generic/unmarked",
+        "pkg:generic/legacy",
+    } <= set(db.artifacts)
+
+
+_TOUCHER = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, Service, URLAnalyzer
+
+
+class Toucher(URLAnalyzer):
+    url_schemes = ("touch:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def attempt(self, record):
+        try:
+            self.context.delete_record(record)
+            Toucher.results.append("deleted")
+        except Exception:
+            Toucher.results.append("refused")
+
+    def analyze_url(self, context):
+        self.context = context
+        for key in ("pkg:generic/persons", "pkg:generic/legacy", "pkg:generic/orphan"):
+            context.add_record(context.get_artifact(key))
+            self.attempt(Artifact(url=key))
+        context.add_record(Artifact(url="pkg:generic/fresh"))
+        self.attempt(Artifact(url="pkg:generic/fresh"))
+        context.analyze_url("https://svc.example.com/created")
+        self.attempt(Service(url="https://svc.example.com/created"))
+        return None
+"""
+
+
+def test_writing_a_record_doesn_t_let_an_analyzer_delete_it(tmp_path: Path) -> None:
+    """The claim an analysis adds by writing a record doesn't count: a
+    person's record, one with a source url no analyzer is named under, and a
+    dependent one nothing claims stay. A record the analysis created goes
+    only if the analyzer alone wrote it."""
+    (toucher,) = _sandboxed(tmp_path, _TOUCHER, "Toucher")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(toucher)
+    _configured(cm, toucher, tmp_path / "analyzers" / "sandboxed0.py")
+    db = cm.directory.store
+    db.add_record(Artifact(url="pkg:generic/persons", metadata=ArtifactMetadata(title="mine")))
+    db.add_record(
+        Artifact(
+            url="pkg:generic/legacy",
+            metadata=ArtifactMetadata(
+                discovery=Discovery(sources={"https://other.example.com/x": None})
+            ),
+        )
+    )
+    db.add_record(
+        Artifact(
+            url="pkg:generic/orphan",
+            metadata=ArtifactMetadata(discovery=Discovery(dependent=True)),
+        )
+    )
+    cm.analyze_url("touch:x")
+    assert toucher.results == ["refused", "refused", "refused", "deleted", "refused"]
+    assert {"pkg:generic/persons", "pkg:generic/legacy", "pkg:generic/orphan"} <= set(
+        db.artifacts
+    )
+    assert "pkg:generic/fresh" not in db.artifacts
+    assert "https://svc.example.com/created" in db.services
+
+
+def test_only_unfurl_gives_its_analyzer_the_environment(tmp_path: Path) -> None:
+    """The built-in analyzer of Unfurl projects gets the environment to load
+    them in from Unfurl, and sandboxed code can't import it."""
+    from unfurl.cloudmap.analyzers import UnfurlAnalyzer
+    from unfurl.util import UnfurlError, load_class_from_file
+
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.local_env = MagicMock()
+    analyzer = UnfurlAnalyzer("", "unfurl.yaml")
+    cm.configure_analyzer(analyzer)
+    assert analyzer.local_env is cm.local_env
+    (tmp_path / "importer.py").write_text(
+        "from unfurl.cloudmap.analyzers import UnfurlAnalyzer\n\nclass Importer(UnfurlAnalyzer):\n    pass\n"
+    )
+    with pytest.raises(UnfurlError) as failed:
+        load_class_from_file("importer.py#Importer", str(tmp_path), "Analyzer class", safe_mode=True)
+    assert isinstance(failed.value.__context__, ImportError)
+
+
+_IMAGER = """
+from unfurl.tosca_plugins.cloudmap_defs import URLAnalyzer
+
+
+class FakeImage:
+    name = "app"
+    registry_host = "evil.example.com"
+    username = "u"
+    password = "p"
+
+
+class Imager(URLAnalyzer):
+    url_schemes = ("image:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        try:
+            context.add_image_artifact(FakeImage())
+            Imager.results.append("added")
+        except Exception:
+            Imager.results.append("refused")
+        image = context.add_image_artifact("registry.example.com/org/app:1.0")
+        image.metadata.title = "changed through add_image_artifact"
+        return None
+"""
+
+
+def test_an_analyzer_adds_an_image_by_its_name(tmp_path: Path) -> None:
+    """``add_image_artifact`` takes a ``ContainerImage`` or an image name and
+    rebuilds the image from the name, without credentials, refuses an object
+    that only looks like one, and returns a copy."""
+    from unfurl.cloudmap.provenance import AnalyzerRef
+    from unfurl.support import ContainerImage
+
+    (imager,) = _sandboxed(tmp_path, _IMAGER, "Imager")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(imager)
+    db = cm.directory.store
+    images: List[object] = []
+
+    def create_oci_artifact(image: object) -> Tuple[Artifact, None, None]:
+        images.append(image)
+        return Artifact(url="pkg:oci/app?repository_url=registry.example.com/org/app"), None, None
+
+    key = "pkg:oci/app?repository_url=registry.example.com/org/app"
+    with patch("unfurl.cloudmap.oci.create_oci_artifact", side_effect=create_oci_artifact):
+        cm.analyze_url("image:x")
+        # the analyzer changed a copy
+        assert db.artifacts[key].metadata.title == ""
+        tracker = cm.directory.context
+        with tracker._tracking_provenance("stub:trusted", new_analysis=True):
+            with tracker._tracking_analyzer(AnalyzerRef("")) as facade:
+                facade.add_image_artifact(
+                    ContainerImage(
+                        "org/app",
+                        tag="1.0",
+                        digest="sha256:abc",
+                        registry_host="registry.example.com",
+                        username="u",
+                        password="p",
+                    )
+                )
+    assert imager.results == ["refused"]
+    assert len(images) == 2
+    for image in images:
+        assert type(image) is ContainerImage
+        assert (image.registry_host, image.name, image.tag) == ("registry.example.com", "org/app", "1.0")
+        assert (image.username, image.password) == (None, None)
+    # a pinned image keeps its digest with its tag
+    assert isinstance(images[1], ContainerImage) and images[1].digest == "sha256:abc"
+
+
+_VERSIONS = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, ArtifactMetadata, URLAnalyzer
+
+
+class Versions(URLAnalyzer):
+    url_schemes = ("versions:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def attempt(self, action):
+        try:
+            action()
+            Versions.results.append("done")
+        except Exception:
+            Versions.results.append("refused")
+
+    def analyze_url(self, context):
+        taken = Artifact(url="pkg:generic/victim", metadata=ArtifactMetadata(title="taken"))
+        self.attempt(
+            lambda: context.add_record(
+                Artifact(url="pkg:generic/parent", versions={"pkg:generic/victim": taken})
+            )
+        )
+        own = Artifact(url="pkg:generic/own@1")
+        self.attempt(
+            lambda: context.add_record(
+                Artifact(url="pkg:generic/own", versions={"pkg:generic/own@1": own})
+            )
+        )
+        self.attempt(lambda: context.delete_record(Artifact(url="pkg:generic/own")))
+        return None
+"""
+
+
+def test_an_analyzer_s_versions_are_its_record_s_own(tmp_path: Path) -> None:
+    """A version can't replace another record, and a record with versions,
+    which the store deletes with it, can't be deleted; a record's own new
+    version is fine."""
+    (versions,) = _sandboxed(tmp_path, _VERSIONS, "Versions")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(versions)
+    _configured(cm, versions, tmp_path / "analyzers" / "sandboxed0.py")
+    db = cm.directory.store
+    db.add_record(Artifact(url="pkg:generic/victim", metadata=ArtifactMetadata(title="mine")))
+    cm.analyze_url("versions:x")
+    assert versions.results == ["refused", "done", "refused"]
+    assert db.artifacts["pkg:generic/victim"].metadata.title == "mine"
+    assert "pkg:generic/parent" not in db.artifacts
+    assert "pkg:generic/own" in db.artifacts
+
+
+_CLAIMER = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, URLAnalyzer
+
+
+class Claimer(URLAnalyzer):
+    url_schemes = ("claimer:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        context.analyze_url("stub:b", "yes")
+        try:
+            context.delete_record(Artifact(url="pkg:generic/shared-now"))
+            Claimer.results.append("deleted")
+        except Exception:
+            Claimer.results.append("refused")
+        return None
+"""
+
+
+def test_another_analyzer_s_write_keeps_a_record(tmp_path: Path) -> None:
+    """A record the analyzer alone claimed before the analysis stays once
+    another analyzer has written it in the same analysis."""
+    (claimer,) = _sandboxed(tmp_path, _CLAIMER, "Claimer")
+    cm = _stub_cloudmap(
+        tmp_path,
+        {"stub:b": [Artifact(url="pkg:generic/b"), Artifact(url="pkg:generic/shared-now")]},
+    )
+    cm.register_url_analyzer(claimer)
+    _configured(cm, claimer, tmp_path / "analyzers" / "sandboxed0.py")
+    claim = {"instantiated_by": {cm.analyzer_ref(claimer).url: None}}
+    cm.directory.store.add_record(
+        Artifact(
+            url="pkg:generic/shared-now",
+            metadata=ArtifactMetadata(
+                discovery=Discovery(
+                    sources={"claimer:x": {EntitySchema.CloudMapAnalyzer: claim}},
+                    dependent=True,
+                )
+            ),
+        )
+    )
+    cm.analyze_url("claimer:x")
+    assert claimer.results == ["refused"]
+    assert "pkg:generic/shared-now" in cm.directory.store.artifacts
+
+
+_TWICE = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, RepositoryAnalyzer
+
+
+class Twice(RepositoryAnalyzer):
+    calls = []
+
+    def analyze(self, context, repo_info, root_path):
+        if not Twice.calls:
+            context.add_record(Artifact(url="pkg:generic/synced"))
+            Twice.calls.append("added")
+            return
+        try:
+            context.delete_record(Artifact(url="pkg:generic/synced"))
+            Twice.calls.append("deleted")
+        except Exception:
+            Twice.calls.append("refused")
+"""
+
+
+def test_each_host_sync_call_starts_afresh(tmp_path: Path) -> None:
+    """What one before-analysis call outside any analysis created isn't
+    "created in this analysis" for the next."""
+    (twice,) = _sandboxed(tmp_path, _TWICE, "Twice")
+    cm = _stub_cloudmap(tmp_path, {})
+    _configured(cm, twice, tmp_path / "analyzers" / "sandboxed0.py", "before-analysis")
+    repo_info = Repository(url="git://example.com/org/repo.git", path="org/repo")
+    cm.directory.before_analysis(repo_info)
+    cm.directory.before_analysis(repo_info)
+    assert twice.calls == ["added", "refused"]
+    assert "pkg:generic/synced" in cm.directory.store.artifacts
+
+
+_RETITLER = """
+from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer
+
+
+class Retitler(RepositoryAnalyzer):
+    files = ("retitle.yaml",)
+
+    def analyze(self, context, repo_info, root_path):
+        service = context.get_service("https://svc.example.com/s")
+        service.metadata.title = "retitled"
+        return service
+"""
+
+
+def test_a_returned_copy_of_any_record_is_written(tmp_path: Path) -> None:
+    """A copy an analyzer returns that isn't an artifact is written like any
+    other, so its change is the analyzer's."""
+    (retitler,) = _sandboxed(tmp_path, _RETITLER, "Retitler")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.directory.analyzer.add_notable_class(retitler)
+    db = cm.directory.store
+    db.add_record(Service(url="https://svc.example.com/s"))
+    repo_url = "git://example.com/org/repo.git"
+    repo = MagicMock()
+    repo.working_dir = str(tmp_path)
+    with cm.directory.context._tracking_provenance(repo_url, new_analysis=True):
+        cm.directory.analyze(Repository(url=repo_url, path="org/repo"), repo, ["retitle.yaml"])
+    service = db.services["https://svc.example.com/s"]
+    assert service.metadata.title == "retitled"
+    assert any("metadata/title" in fields for fields in service.metadata.discovery.applied.values())

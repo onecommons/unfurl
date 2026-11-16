@@ -217,6 +217,7 @@ class RepositoryHost:
 
     MAX_GIT_REFS = 100
     DEFAULT_PIPELINE_LIMIT = 50
+
     @staticmethod
     def reported_record(
         fields: ReportedRepository,
@@ -549,9 +550,12 @@ class RepositoryHost:
             ref = directory.cloudmap.analyzer_ref(analyzer_cls)
             analyzer = analyzer_cls()
             directory.cloudmap.configure_analyzer(analyzer)
-            with directory.context._tracking_analyzer(ref):
+            context = directory.context
+            with context._tracking_analyzer(ref) as facade, context._lending(
+                repo_info
+            ) as lent_repo, context._lending(instantiation) as lent_run:
                 analyzer.analyze_pipeline_run(
-                    directory.context, repo_info, instantiation, obj, root_path
+                    facade, lent_repo, lent_run, obj, root_path
                 )
         except Exception:
             directory.context._mark_failed(ref)

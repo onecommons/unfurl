@@ -59,6 +59,7 @@ Currently you need manually push updates to cloudmap to the upstream cloudmap re
 from dataclasses import dataclass, field, asdict, InitVar
 from operator import attrgetter
 from pathlib import Path
+import copy
 import tempfile
 import os
 import os.path
@@ -570,8 +571,10 @@ class Directory(_LocalGitRepos):
             ref: Optional[AnalyzerRef] = None
             try:
                 ref = self.cloudmap.analyzer_ref(cls)
-                with self.context._tracking_analyzer(ref):
-                    analyzer.analyze(self.context, repo_info, "")
+                with self.context._tracking_analyzer(
+                    ref
+                ) as facade, self.context._lending(repo_info) as lent:
+                    analyzer.analyze(facade, lent, "")
             except Exception:
                 self.context._mark_failed(ref)
                 self.logger.error(
@@ -718,15 +721,30 @@ class Directory(_LocalGitRepos):
                 # so a record is discovered from the file that produced it as
                 # well as from the repository the file is in
                 self.cloudmap.configure_analyzer(n)
-                with context._tracking_analyzer(ref):
-                    with context._tracking_provenance(repo_info.artifact_url(n.path)):
-                        artifact = n.analyze(context, repo_info, repo.working_dir)
+                with context._tracking_analyzer(ref) as facade:
+                    with context._tracking_provenance(
+                        repo_info.artifact_url(n.path)
+                    ), context._lending(repo_info) as lent:
+                        found = n.analyze(facade, lent, repo.working_dir)
+                    # with keep_existing, a copy it returns of what exists stays
+                    # as it is
+                    artifact = (
+                        context._accept(found, write_back=not keep_existing)
+                        if found
+                        else None
+                    )
                     # looking an existing record up marks it as still in use
-                    if artifact and not (
-                        keep_existing and context.get_artifact(artifact.url)
+                    if artifact is not None and not (
+                        keep_existing
+                        and isinstance(artifact, Artifact)
+                        and context.get_artifact(artifact.url)
                     ):
                         context.add_record(artifact)
-                        url = artifact.metadata.source_url
+                        url = (
+                            artifact.metadata.source_url
+                            if isinstance(artifact, Artifact)
+                            else ""
+                        )
                         if (
                             url
                             and CloudMap._is_git_url(url)
@@ -1248,9 +1266,14 @@ class CloudMap:
         return analyzer_ref(cls, entry.file if entry else "")
 
     def configure_analyzer(self, analyzer: Analyzer) -> None:
-        """Give ``analyzer`` the options its config entry has."""
+        """Give ``analyzer`` the options its config entry has, and the
+        analyzer of Unfurl projects the environment to load them in."""
+        from .analyzers import UnfurlAnalyzer
+
         entry = self.analyzer_config.get(type(analyzer))
-        analyzer.set_options(entry.options if entry else {})
+        analyzer.set_options(copy.deepcopy(entry.options) if entry else {})
+        if isinstance(analyzer, UnfurlAnalyzer):
+            analyzer.local_env = self.local_env
 
     @staticmethod
     def _configured_path(local_env: "LocalEnv", value: Optional[str]) -> str:
@@ -1757,19 +1780,35 @@ class CloudMap:
         # longest-prefix-first order; we try each until one accepts
         # (init_from_url returning a non-None instance).
         accepted = False
+        raised = False
         for analyzer_cls in self.match_url_analyzer(url):
-            analyzer = analyzer_cls.init_from_url(url, parts)
-            if analyzer is None:
+            ref = self.analyzer_ref(analyzer_cls)
+            record: Optional[CloudMapRecord] = None
+            try:
+                analyzer = analyzer_cls.init_from_url(url, parts)
+                if analyzer is None:
+                    continue
+                accepted = True
+                self.configure_analyzer(analyzer)
+                self.logger.trace(
+                    "Analyzing %s with %s", sanitize_url(url), analyzer_cls.__name__
+                )
+                with context._tracking_analyzer(ref) as facade:
+                    found = analyzer.analyze_url(facade)
+                    record = context._accept(found) if found is not None else None
+                    if record is not None:
+                        context.add_record(record)
+            except Exception:
+                # counted as failed; the next analyzer tries
+                raised = True
+                context._mark_failed(ref)
+                self.logger.error(
+                    "%s failed for %s",
+                    analyzer_cls.__name__,
+                    sanitize_url(url),
+                    exc_info=True,
+                )
                 continue
-            accepted = True
-            self.configure_analyzer(analyzer)
-            self.logger.trace(
-                "Analyzing %s with %s", sanitize_url(url), analyzer_cls.__name__
-            )
-            with context._tracking_analyzer(self.analyzer_ref(analyzer_cls)):
-                record = analyzer.analyze_url(context)
-                if record is not None:
-                    context.add_record(record)
             if record is not None:
                 context._analyzed()
                 return record
@@ -1779,6 +1818,10 @@ class CloudMap:
                 "Analysis is adding a git repository: %s", sanitize_url(url)
             )
             return self._add_repository_record(context, url, analyze)
+
+        if raised:
+            # a placeholder would make a retry skip the url as already added
+            return None
 
         # Everything else → Service record
         service = Service(url=url)

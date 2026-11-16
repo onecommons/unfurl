@@ -19,9 +19,11 @@ reading or writing the document keeps the document's own vocabulary
 """
 
 from contextlib import contextmanager
+import copy
 import dataclasses
 import functools
 import inspect
+import json
 import os
 from typing import (
     Any,
@@ -32,8 +34,10 @@ from typing import (
     List,
     Optional,
     Sequence,
+    TYPE_CHECKING,
     Set,
     Tuple,
+    TypeVar,
     Union,
     cast,
 )
@@ -54,6 +58,7 @@ from ..tosca_plugins.cloudmap_defs import (
     TypeRefConstraint,
     TypeRefs,
     Instantiation,
+    RECORD_SECTIONS,
     Repository,
     Service,
     get_repository_url,
@@ -65,7 +70,10 @@ from .. import __version__
 from ..localenv import LocalEnv
 from .db import CloudMapStore, extends_children, subtype_closure
 from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit, sanitize_url
-from ..util import get_package_digest, is_relative_to, split_url_fragment
+from ..util import UnfurlError, get_package_digest, is_relative_to, split_url_fragment
+
+if TYPE_CHECKING:
+    from ..support import ContainerImage
 
 
 # Unfurl's repository: with a revision, it names a built-in analyzer, and alone
@@ -608,6 +616,16 @@ def _set_applied(record: "CloudMapRecord", applied: Dict[str, List[str]]) -> Non
     metadata.discovery.applied = applied
 
 
+def _own_discovery(
+    record: "CloudMapRecord", stored: Optional["CloudMapRecord"]
+) -> None:
+    """Give ``record`` a copy of ``stored``'s ``metadata.discovery``, or none."""
+    discovery = getattr(getattr(stored, "metadata", None), "discovery", None)
+    metadata = getattr(record, "metadata", None)
+    if metadata is not None:
+        metadata.discovery = copy.deepcopy(discovery)
+
+
 def _transplant(record: "CloudMapRecord", data: Dict[str, Any]) -> None:
     """Set ``record``'s fields to the serialized ``data``, keeping its own
     ``metadata.discovery``, without replacing the object callers may hold."""
@@ -624,6 +642,75 @@ def _transplant(record: "CloudMapRecord", data: Dict[str, Any]) -> None:
     for f in record_fields:
         setattr(record, f.name, getattr(rebuilt, f.name))
     record.extensions = rebuilt.extensions
+
+
+_SECTION_TYPES = {section: record_type for record_type, section in RECORD_SECTIONS}
+
+# keys only Unfurl's cloudmap server sets
+_RESERVED = "unfurl.server."
+
+R = TypeVar("R", bound="CloudMapRecord")
+
+
+def _plain(data: Dict[str, Any]) -> Dict[str, Any]:
+    """``data`` as plain JSON values, with nothing an analyzer defined in it."""
+    plain = json.loads(json.dumps(data))
+    if not isinstance(plain, dict):
+        raise TypeError("a record must serialize to a mapping")
+    return plain
+
+
+def _plain_str(value: object) -> str:
+    """``value``, which an analyzer passed, as a plain ``str``."""
+    if not isinstance(value, str):
+        raise TypeError(f"expected a string, not {type(value).__name__}")
+    return str.__str__(value)
+
+
+def _data(record: "CloudMapRecord") -> Dict[str, Any]:
+    """``record`` serialized to plain JSON values, its key included, without
+    the keys only Unfurl's server sets."""
+    key_field = "name" if isinstance(record, CloudType) else "url"
+    return _without_reserved(
+        _plain({**record.asdict(), key_field: _plain_str(record.key)})
+    )
+
+
+def _without_reserved(data: Dict[str, Any]) -> Dict[str, Any]:
+    """``data`` without the keys only Unfurl's server sets, in it or in its
+    ``versions``."""
+    kept = {k: v for k, v in data.items() if not k.startswith(_RESERVED)}
+    versions = kept.get("versions")
+    if isinstance(versions, dict):
+        kept["versions"] = {
+            url: _without_reserved(v) if isinstance(v, dict) else v
+            for url, v in versions.items()
+        }
+    return kept
+
+
+def _written_back(
+    record: "CloudMapRecord", lent: Dict[str, Any], returned: Dict[str, Any]
+) -> None:
+    """Write onto ``record`` the fields that differ between ``lent`` and
+    ``returned``, a copy of it as lent and as handed back, except its key and
+    ``metadata.discovery``."""
+    before, after = field_pointers(lent), field_pointers(returned)
+    changed = _changed(before, after)
+    if not changed:
+        return
+    fields = field_pointers(record.asdict())
+    for stale in [
+        q
+        for q in fields
+        for p in changed
+        if q == p or q.startswith(p + "/") or p.startswith(q + "/")
+    ]:
+        fields.pop(stale, None)
+    for pointer in changed:
+        if pointer in after:
+            fields[pointer] = after[pointer]
+    _transplant(record, _assemble(fields))
 
 
 def _canonical(url: str) -> Tuple[str, str]:
@@ -986,6 +1073,160 @@ class AnalyzerLogFacade:
         self.__logger.error(msg, *args, exc_info=exc_info)
 
 
+_ANALYZE: Dict[str, Literal["yes", "no", "save-only", "default"]] = {
+    "yes": "yes",
+    "no": "no",
+    "save-only": "save-only",
+    "default": "default",
+}
+
+
+class AnalyzerFacade(AnalyzerContext):
+    """The context one analyzer call is given.
+
+    It has the :py:class:`AnalyzerContext` contract and nothing more, and works
+    only while the call it was given to runs. Reads return copies of the
+    stored records, and writes go through
+    :py:meth:`ProvenanceTrackingContext._accept`.
+    """
+
+    def __init__(self, tracker: "ProvenanceTrackingContext", ref: AnalyzerRef) -> None:
+        # mangled, so the sandbox denies them
+        self.__tracker = tracker
+        self.__ref = ref
+
+    def __live(self) -> "ProvenanceTrackingContext":
+        """The tracker, if the call this facade was given to is still running."""
+        if not self.__tracker._running(self):
+            raise UnfurlError(
+                "an analyzer's context works only during the call it was given to"
+            )
+        return self.__tracker
+
+    # --- CloudMapView ---
+
+    def get_artifact(self, url: str) -> Optional[Artifact]:
+        tracker = self.__live()
+        found = tracker.get_artifact(_plain_str(url))
+        return tracker._lend(found) if found else None
+
+    def get_service(self, url: str) -> Optional[Service]:
+        tracker = self.__live()
+        found = tracker.get_service(_plain_str(url))
+        return tracker._lend(found) if found else None
+
+    def get_component(self, url: str) -> Optional[Component]:
+        tracker = self.__live()
+        found = tracker.get_component(_plain_str(url))
+        return tracker._lend(found) if found else None
+
+    def get_instantiation(self, url: str) -> Optional[Instantiation]:
+        tracker = self.__live()
+        found = tracker.get_instantiation(_plain_str(url))
+        return tracker._lend(found) if found else None
+
+    def get_type(self, name: str) -> Optional[CloudType]:
+        tracker = self.__live()
+        found = tracker.get_type(_plain_str(name))
+        return tracker._lend(found) if found else None
+
+    def get_repository(self, r: Union[str, Repository]) -> Optional[Repository]:
+        tracker = self.__live()
+        found = tracker.get_repository(
+            _plain_str(r.url if isinstance(r, Repository) else r)
+        )
+        return tracker._lend(found) if found else None
+
+    def find_artifacts(self, type: str = "") -> List[Artifact]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_artifacts(_plain_str(type))]
+
+    def find_services(self, type: str = "") -> List[Service]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_services(_plain_str(type))]
+
+    def find_components(self, type: str = "") -> List[Component]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_components(_plain_str(type))]
+
+    def find_instantiations(self, type: str = "") -> List[Instantiation]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_instantiations(_plain_str(type))]
+
+    def find_types(self) -> List[CloudType]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_types()]
+
+    def find_repositories(self) -> List[Repository]:
+        tracker = self.__live()
+        return [tracker._lend(r) for r in tracker.find_repositories()]
+
+    # --- CloudMapWriter ---
+
+    @property
+    def logger(self) -> AnalyzerLogger:
+        return self.__live().logger
+
+    @logger.setter
+    def logger(self, value: UnfurlLogger) -> None:
+        raise UnfurlError("an analyzer can't replace its context's logger")
+
+    @property
+    def do_analysis(self) -> bool:
+        return self.__live().do_analysis
+
+    @do_analysis.setter
+    def do_analysis(self, value: bool) -> None:
+        raise UnfurlError("an analyzer can't turn analysis on or off")
+
+    def get_record(self, section: str, key: str) -> Optional[CloudMapRecord]:
+        tracker = self.__live()
+        found = tracker.get_record(_plain_str(section), _plain_str(key))
+        return tracker._lend(found) if found else None
+
+    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
+        tracker = self.__live()
+        tracker.add_record(tracker._accept(record), dependent=dependent is not False)
+
+    def delete_record(self, record: CloudMapRecord) -> None:
+        """Delete the stored record ``record`` names, if this analyzer
+        produced it and it isn't a claim type."""
+        tracker = self.__live()
+        stored = tracker.get_record(section_of(record), _plain_str(record.key))
+        if stored is not None:
+            tracker._check_deletable(stored, self.__ref)
+            tracker.delete_record(stored)
+
+    def add_image_artifact(self, image: Union["ContainerImage", str]) -> Artifact:
+        """Add the artifact for ``image``, a ``ContainerImage`` or an image
+        name, rebuilt from its name alone."""
+        from ..support import ContainerImage
+
+        tracker = self.__live()
+        digest = ""
+        if isinstance(image, ContainerImage):
+            # its name leaves the digest out when there's a tag
+            digest = _plain_str(image.digest or "")
+            image = ContainerImage.get(image)
+        rebuilt = ContainerImage.make(_plain_str(image))
+        if rebuilt is None:
+            raise UnfurlError(f"not an image name: {image}")
+        if digest and not rebuilt.digest:
+            rebuilt.digest = digest
+        return tracker._lend(tracker.add_image_artifact(rebuilt))
+
+    # --- AnalyzerContext ---
+
+    def analyze_url(
+        self,
+        url: str,
+        analyze: Literal["yes", "no", "save-only", "default"] = "default",
+    ) -> Optional[CloudMapRecord]:
+        tracker = self.__live()
+        found = tracker.analyze_url(_plain_str(url), _ANALYZE[_plain_str(analyze)])
+        return tracker._lend(found) if found else None
+
+
 class ProvenanceTrackingContext(AnalyzerContext):
     """An :py:class:`AnalyzerContext` that attributes records to a source URL.
 
@@ -1004,7 +1245,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
     """
 
     def __init__(self, context: CloudMapStore) -> None:
-        # no cloudmap of its own: `analyze_url` and `_local__env` delegate to
+        # no cloudmap of its own: `analyze_url` delegates to
         # the store this wraps, which is the one that has it
         super().__init__()
         self.__context = context
@@ -1024,6 +1265,16 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._analysis_starts: List[int] = []
         # the analyzers running, innermost last; None where an analysis starts
         self._analyzers: List[Optional[AnalyzerRef]] = []
+        # alongside them, the facade each was given, and the copies lent
+        # during its call: by id, with the record each copies and its data
+        self._facades: List[Optional[AnalyzerFacade]] = []
+        self._lent: List[
+            Dict[int, Tuple[CloudMapRecord, CloudMapRecord, Dict[str, Any]]]
+        ] = []
+        # the records the analysis writes, as they were before it first wrote
+        # each (None for one it created), and who wrote each
+        self._before: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        self._writers: Dict[Tuple[str, str], Set[str]] = {}
 
     # --- Tracking ---
 
@@ -1064,9 +1315,13 @@ class ProvenanceTrackingContext(AnalyzerContext):
         if not self._sources:
             self.provenance = Provenance()
             self.__claim_types.forget()
+            self._before = {}
+            self._writers = {}
         if new_analysis:
             self._analysis_starts.append(len(self._sources))
             self._analyzers.append(None)
+            self._facades.append(None)
+            self._lent.append({})
         self._sources.append(source)
         try:
             yield self.provenance
@@ -1075,17 +1330,163 @@ class ProvenanceTrackingContext(AnalyzerContext):
             if new_analysis:
                 self._analysis_starts.pop()
                 self._analyzers.pop()
+                self._facades.pop()
+                self._lent.pop()
 
     @contextmanager
-    def _tracking_analyzer(self, ref: AnalyzerRef) -> Generator[None, None, None]:
+    def _tracking_analyzer(
+        self, ref: AnalyzerRef
+    ) -> Generator[AnalyzerFacade, None, None]:
         """Claim what's written within this block for the analyzer ``ref``,
-        which takes part unless the block raises."""
+        which takes part unless the block raises, and yield the context to
+        give it, which works until the block ends."""
+        facade = AnalyzerFacade(self, ref)
+        if not self._sources and not self._facades:
+            # a call outside any analysis, such as a host sync's
+            self._before = {}
+            self._writers = {}
         self._analyzers.append(ref)
+        self._facades.append(facade)
+        self._lent.append({})
         try:
-            yield
+            yield facade
         finally:
             self._analyzers.pop()
+            self._facades.pop()
+            self._lent.pop()
         self._took_part(ref)
+
+    def _running(self, facade: AnalyzerFacade) -> bool:
+        """Whether ``facade`` is the one the innermost analyzer call was given."""
+        return bool(self._facades) and self._facades[-1] is facade
+
+    def _lend(self, record: R) -> R:
+        """A copy of ``record`` for the analyzer in effect, which
+        :py:meth:`_accept` writes back onto ``record``."""
+        lent = copy.deepcopy(record)
+        self._lent[-1][id(lent)] = (lent, record, _data(lent))
+        identity = record_identity(record)
+        # what the write that follows compares with
+        self._snapshots.setdefault(identity, record.asdict())
+        self._before.setdefault(identity, record.asdict())
+        return lent
+
+    @contextmanager
+    def _lending(self, record: R) -> Generator[R, None, None]:
+        """Lend the analyzer in effect a copy of ``record``, and write the
+        fields it changes back onto ``record`` unless the block raises."""
+        lent = self._lend(record)
+        yield lent
+        self._accept(lent)
+
+    def _accept(
+        self, record: CloudMapRecord, *, write_back: bool = True
+    ) -> CloudMapRecord:
+        """The record to store for ``record``, which an analyzer hands over.
+
+        A copy it was lent is written back onto the record it copies, field by
+        field, unless not ``write_back``. Anything else is rebuilt from its
+        plain data, with the stored record's ``metadata.discovery``: Unfurl
+        owns that, so an analyzer can't name sources or claims.
+
+        Raises:
+            UnfurlError: if ``record`` is a claim type, or a type that extends
+                one, or has a version that would replace another record.
+        """
+        section = section_of(record)
+        data = _data(record)
+        if section == "types":
+            self._check_not_claim_type(data)
+        entry = self._lent[-1].get(id(record)) if self._lent else None
+        lent = entry if entry is not None and entry[0] is record else None
+        self._check_versions(section, lent[1].key if lent else "", data)
+        if lent is not None:
+            accepted = lent[1]
+            if write_back:
+                _written_back(accepted, lent[2], data)
+        else:
+            metadata = data.get("metadata")
+            if isinstance(metadata, dict):
+                metadata.pop("discovery", None)
+            accepted = _SECTION_TYPES[section](**data)
+            _own_discovery(accepted, self.__context.get_record(section, accepted.key))
+        for version in getattr(accepted, "versions", {}).values():
+            _own_discovery(version, self.__context.get_record(section, version.key))
+        return accepted
+
+    def _check_versions(self, section: str, key: str, data: Dict[str, Any]) -> None:
+        """Raise if a version in ``data``, the record an analyzer hands over,
+        would replace a stored record that isn't already a version of it."""
+        if "versions" not in data:
+            return
+        rebuilt = _SECTION_TYPES[section](**data)
+        stored = self.__context.get_record(section, key or rebuilt.key)
+        own = {v.key for v in getattr(stored, "versions", {}).values()}
+        for version in getattr(rebuilt, "versions", {}).values():
+            if version.key not in own and self.__context.get_record(
+                section, version.key
+            ):
+                raise UnfurlError(
+                    f"an analyzer's version can't replace the record {version.key}"
+                )
+
+    def _check_not_claim_type(self, data: Dict[str, Any]) -> None:
+        """Raise if the type ``data`` describes is a claim type or extends
+        one: an analyzer can't make a type reference a claim."""
+        name, extends = data.get("name"), data.get("extends", [])
+        if not (
+            isinstance(name, str)
+            and isinstance(extends, list)
+            and all(isinstance(e, str) for e in extends)
+        ):
+            raise UnfurlError("a type's extends must be a list of type names")
+        claim = [n for n in (name, *extends) if n in self.__claim_types]
+        if claim:
+            raise UnfurlError(
+                f"an analyzer can't define a type that is or extends {claim[0]}"
+            )
+
+    def _check_deletable(self, record: CloudMapRecord, ref: AnalyzerRef) -> None:
+        """Raise unless the analyzer ``ref`` may delete the stored ``record``,
+        which mustn't be a claim type or have versions. If the analysis wrote
+        it, ``ref`` alone must have. A record the analysis created must be no
+        more; any other, as it was before the analysis, must be ``dependent``
+        and claimed by ``ref`` alone."""
+        if isinstance(record, CloudType) and record.name in self.__claim_types:
+            raise UnfurlError(f"an analyzer can't delete the claim type {record.name}")
+        if getattr(record, "versions", None):
+            # the store deletes each version by its own url
+            raise UnfurlError(f"an analyzer can't delete {record.key}: it has versions")
+        identity = record_identity(record)
+        refused = UnfurlError(
+            f"an analyzer can delete only a record it alone produced, not {record.key}"
+        )
+        if not ref.identity or self._writers.get(identity, set()) - {ref.identity}:
+            raise refused
+        if identity in self._before and self._before[identity] is None:
+            if self._writers.get(identity) != {ref.identity}:
+                raise refused
+            return
+        before = self._before.get(identity) or record.asdict()
+        if not _dependent(before) or self._claimants(before) != {ref.identity}:
+            raise refused
+
+    def _claimants(self, record: Dict[str, Any]) -> Set[str]:
+        """The identities of the analyzers the claims in the serialized
+        ``record`` name, with "" for a source url or claim that names none."""
+        discovery = (record.get("metadata") or {}).get("discovery") or {}
+        claimants: Set[str] = set()
+        for types in (discovery.get("sources") or {}).values():
+            refs = TypeRefs(types or {})
+            names = self.__claim_types.keys(refs)
+            if not names:
+                claimants.add("")
+            for name in names:
+                claim: TypeRefConstraint = refs.types[name] or {}
+                claimants.update(
+                    _identity(url) for url in claim.get("instantiated_by") or {""}
+                )
+        return claimants
 
     def _analyzed(self, *urls: str) -> None:
         """Note that the analysis in progress analyzed ``urls``, and its own
@@ -1169,6 +1570,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
         previous = self._snapshots.get(identity)
         if previous is None and stored is not None:
             previous = stored.asdict()
+        self._before.setdefault(identity, stored.asdict() if stored else None)
+        writer = self._analyzers[-1] if self._analyzers else None
+        self._writers.setdefault(identity, set()).add(
+            writer.identity if writer else UNFURL_REPOSITORY
+        )
         if self._sources:
             # the url being analyzed, which can be the record's own
             source = self._sources[-1]
@@ -1336,10 +1742,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
     @do_analysis.setter
     def do_analysis(self, value: bool) -> None:
         self.__context.do_analysis = value
-
-    @property
-    def _local__env(self) -> Optional[LocalEnv]:
-        return self.__context._local__env
 
     # --- Retract a source from records it no longer produces ---
 

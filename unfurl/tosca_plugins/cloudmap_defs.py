@@ -1931,20 +1931,25 @@ class CloudMapView(ABC):
             clone_url = repo_url.replace("git://", "https://", 1)
         return git_url_join(clone_url, file_path, revision)
 
+
+RECORD_SECTIONS: Tuple[Tuple[Type[CloudMapRecord], str], ...] = (
+    (Repository, "repositories"),
+    (Artifact, "artifacts"),
+    (Service, "services"),
+    (Component, "components"),
+    (Instantiation, "instantiations"),
+    (CloudType, "types"),
+)
+"""Each record type, with the top-level cloudmap section it belongs in."""
+
+
 def section_of(record: "CloudMapRecord") -> str:
     """The top-level cloudmap section ``record`` belongs in.
 
     Raises:
         TypeError: if ``record`` isn't one of the six record types.
     """
-    for record_type, section in (
-        (Repository, "repositories"),
-        (Artifact, "artifacts"),
-        (Service, "services"),
-        (Component, "components"),
-        (Instantiation, "instantiations"),
-        (CloudType, "types"),
-    ):
+    for record_type, section in RECORD_SECTIONS:
         if isinstance(record, record_type):
             return section
     raise TypeError(f"unsupported cloudmap record type: {type(record).__name__}")
@@ -2056,15 +2061,6 @@ class AnalyzerContext(CloudMapWriter):
     Exposes what custom Analyzer subclasses (possibly loaded in safe mode) need
     to contribute records.
     """
-
-    @property
-    @abstractmethod
-    def _local__env(self) -> Optional["LocalEnv"]:
-        """Parent environment for loading nested unfurl projects.
-
-        Names with _<name>__<suffix> can not be accessed from sandboxed Notables,
-        so this is only accessible to built-in Analyzer classes and not custom Notables loaded in safe mode.
-        """
 
     @abstractmethod
     def analyze_url(
