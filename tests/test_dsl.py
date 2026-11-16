@@ -2545,7 +2545,7 @@ class Probe(tosca.nodes.Root):
     x: "Annotated[int, (getattr(join, '__globals__')['os'].getpid(),)]" = 1""",
             NameError,
         ),
-        # these change an ABC the sandbox didn't define, which the process shares
+        # an ABC's registry methods, refused on every ABC
         (
             "registering with an exported ABC",
             "from unfurl.tosca_plugins.cloudmap_defs import AnalyzerContext\n"
@@ -2580,6 +2580,13 @@ class Probe(tosca.nodes.Root):
             "registering with a subclass of a typing ABC",
             "import typing\nclass M(typing.Mapping):\n    pass\nclass Mine:\n    pass\n"
             "M.register(Mine)",
+            AttributeError,
+        ),
+        (
+            "a subclass's registry through getattr with a default",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "class MyView(CloudMapView):\n    pass\n"
+            "getattr(MyView, '_dump_registry', None)",
             AttributeError,
         ),
         (
@@ -3296,17 +3303,16 @@ def test_sandbox_guards_what_the_policy_doesnt_see():
     with pytest.raises(AttributeError):
         probe._lookup_class("Probe.__dict__")
 
-    # safe-mode code can't build an ABC without a shared ancestor, so check
-    # the rule for one directly
+    # refused even on an ABC with no shared ancestor, which safe-mode code
+    # can't build
     from abc import ABCMeta
-    from types import ModuleType
 
     from tosca.loader import safe_guarded_getattr
 
-    root = ABCMeta("Root", (), {"__module__": "sandboxed"})
-    assert safe_guarded_getattr(root, "register", modules={"sandboxed": ModuleType("sandboxed")})
-    with pytest.raises(AttributeError):
-        safe_guarded_getattr(root, "register")
+    root = ABCMeta("Root", (), {})
+    for name in ("register", "_dump_registry"):
+        with pytest.raises(AttributeError):
+            safe_guarded_getattr(root, name)
     with pytest.raises(AttributeError):
         safe_guarded_getattr(ABCMeta, "register")
 
@@ -3350,6 +3356,9 @@ node.__class__.feature
         "assert '{0.real}'.format(2) == '2' and str.format('{}', 3) == '3'",
         "assert '{a}'.format_map({'a': 1}) == '1'",
         "assert hasattr(1, 'real') and not hasattr(object, '__subclasses__')",
+        "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+        "class MyView(CloudMapView):\n    pass\n"
+        "assert not hasattr(MyView, 'register')",
         "assert getattr(1, 'missing', None) is None",
         "from string import *; assert capwords('a b') == 'A B'",
         "from os.path import *; assert dirname('a/b') == 'a'",

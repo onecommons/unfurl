@@ -937,45 +937,21 @@ def _guarded_build_class(
     return _not_a_metaclass(builtins.__build_class__(func, name, *bases, **kwargs))
 
 
-# what an ABC's registry of virtual subclasses is changed and read through
-_ABC_REGISTRY_METHODS = (ABCMeta.register, ABCMeta._dump_registry)
-
-
-def _reaches_a_shared_registry(
-    value: object, modules: Optional[Mapping[str, ModuleType]]
-) -> bool:
-    """Whether ``value`` is ``register`` or ``_dump_registry`` unbound, or
-    bound to an ABC with an ABC in its MRO that safe-mode code run as one of
-    ``modules`` didn't define: a class registered with a subclass is a
-    virtual subclass of its ancestors too."""
+def _is_abc_registry_method(value: object) -> bool:
+    """Whether ``value`` is ``ABCMeta.register`` or ``_dump_registry``, bound or not."""
     if type(value) is MethodType:
-        owner = value.__self__
-        if not (
-            issubclass(type(owner), ABCMeta) and isinstance(owner, ABCMeta)
-        ) or not any(value.__func__ is method for method in _ABC_REGISTRY_METHODS):
-            return False
-        return modules is None or not all(
-            _defined_in(cls, modules)
-            for cls in owner.__mro__
-            if isinstance(cls, ABCMeta)
-        )
-    return any(value is method for method in _ABC_REGISTRY_METHODS)
+        value = value.__func__
+    # every ABC safe-mode code reaches has an ancestor the process shares, and
+    # a class registered with an ABC is a virtual subclass of its ancestors too
+    return value is ABCMeta.register or value is ABCMeta._dump_registry
 
 
-def safe_guarded_getattr(
-    ob: object,
-    name: str,
-    default: object = _MISSING,
-    *,
-    modules: Optional[Mapping[str, ModuleType]] = None,
-) -> Any:
-    """``getattr`` for safe-mode code run as one of ``modules``, which is also
-    its ``_getattr_``.
+def safe_guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
+    """``getattr`` for safe-mode code, which is also its ``_getattr_``.
 
     Raises AttributeError, even with a ``default``, for a name the compile-time
     policy denies, a frame or code attribute, a typing object's ``evaluate``
-    methods, or the registry methods of an ABC with an ancestor that code
-    didn't define (without ``modules``, every ABC counts as one). It returns
+    methods, or an ABC's registry methods. It returns
     ``SafeType`` in place of a metaclass, such as ``__class__`` of a class,
     and in place of ``str``'s own ``format`` and ``format_map``, ones that
     look up fields with this function.
@@ -985,17 +961,15 @@ def safe_guarded_getattr(
     if not is_safe_name(name) or name in INSPECT_ATTRIBUTES or _evaluates(ob, name):
         raise AttributeError(f'"{name}" is not accessible in safe mode')
     value = getattr(ob, name) if default is _MISSING else getattr(ob, name, default)
-    if _reaches_a_shared_registry(value, modules):
+    if _is_abc_registry_method(value):
         raise AttributeError(f'"{name}" is not accessible in safe mode')
     return _safe_formatting(_without_metaclass(value))
 
 
-def safe_guarded_hasattr(
-    ob: object, name: str, *, modules: Optional[Mapping[str, ModuleType]] = None
-) -> bool:
-    """``hasattr`` for safe-mode code run as one of ``modules``."""
+def safe_guarded_hasattr(ob: object, name: str) -> bool:
+    """``hasattr`` for safe-mode code."""
     try:
-        safe_guarded_getattr(ob, name, modules=modules)
+        safe_guarded_getattr(ob, name)
     except AttributeError:
         return False
     return True
@@ -1390,17 +1364,9 @@ def restricted_exec(
         tosca_builtins[name] = getattr(builtins, name)
     getattr_: Callable[[object, str], Any] = default_guarded_getattr
     if safe_mode:
-        # closures, not partials: the code calls these, and could pass `modules`
-
-        def guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
-            return safe_guarded_getattr(ob, name, default, modules=modules)
-
-        def guarded_hasattr(ob: object, name: str) -> bool:
-            return safe_guarded_hasattr(ob, name, modules=modules)
-
-        getattr_ = guarded_getattr
-        tosca_builtins["getattr"] = guarded_getattr
-        tosca_builtins["hasattr"] = guarded_hasattr
+        getattr_ = safe_guarded_getattr
+        tosca_builtins["getattr"] = safe_guarded_getattr
+        tosca_builtins["hasattr"] = safe_guarded_hasattr
         tosca_builtins["type"] = SafeType
         tosca_builtins["__build_class__"] = _guarded_build_class
     namespace.update(
