@@ -22,10 +22,13 @@ from typing import (
     Protocol,
     Sequence,
     Tuple,
+    Type,
     runtime_checkable,
+    TypeVar,
+    Union,
 )
 from abc import ABCMeta
-from types import BuiltinMethodType, MethodType, ModuleType
+from types import BuiltinMethodType, FrameType, MethodType, ModuleType, resolve_bases
 import importlib._bootstrap
 from _ast import AnnAssign, Assign, ClassDef, Module, With, Expr
 from ast import Constant, Name
@@ -115,8 +118,9 @@ _STRING_SAFE = (
 )
 
 # the names safe-mode DSL in this repository and yaml2python's output use,
-# and other common annotations; never ones that evaluate strings, or, like
-# `final` and `runtime_checkable`, set attributes on what they decorate
+# and other common annotations; never ones that evaluate strings or return
+# `type` (`get_origin`). Of those that set attributes on what they decorate,
+# only `dataclass_transform`, which the DSL uses: only type checkers read it
 _TYPING_SAFE = (
     "AbstractSet",
     "Annotated",
@@ -148,7 +152,6 @@ _TYPING_SAFE = (
     "Generator",
     "Generic",
     "get_args",
-    "get_origin",
     "Hashable",
     "IO",
     "is_typeddict",
@@ -794,6 +797,122 @@ def _evaluates(ob: object, name: str) -> bool:
     return getattr(cls, "__module__", "") in _EVALUATING_MODULES
 
 
+def _is_metaclass(value: object) -> bool:
+    """Whether ``value`` is ``type`` or another metaclass: calling one creates
+    a class with whatever namespace it's given."""
+    # type() first: isinstance() alone falls back to `__class__`, which a
+    # DeniedModule raises on
+    return (
+        issubclass(type(value), type)
+        and isinstance(value, type)
+        and issubclass(value, type)
+    )
+
+
+class _SafeTypeMeta(type):
+    """The metaclass of safe mode's ``type``: ``isinstance`` and ``issubclass``
+    answer as for ``type``, and calling it creates classes only within the
+    names safe mode allows."""
+
+    def __call__(cls, *args: object, **kwargs: object) -> type:
+        if kwargs:
+            raise TypeError("type() takes no keyword arguments in safe mode")
+        if len(args) == 1:
+            return _without_metaclass(type(args[0]))
+        if len(args) != 3:
+            raise TypeError("type() takes 1 or 3 arguments")
+        name, bases, namespace = args
+        if not (
+            type(name) is str
+            and isinstance(bases, tuple)
+            and isinstance(namespace, dict)
+        ):
+            raise TypeError(
+                "type(name, bases, namespace) takes a str, a tuple and a dict"
+            )
+        attributes = dict(namespace)
+        for key in attributes:
+            # an exact str: is_safe_name() calls methods a subclass overrides
+            if type(key) is not str or key == "__class__" or not is_safe_name(key):
+                raise TypeError(f"a class can't define {key!r} in safe mode")
+        module = _caller_module()
+        if module:
+            # type() takes it from its caller's frame, which is this one
+            attributes.setdefault("__module__", module)
+        return _not_a_metaclass(type(name, bases, attributes))
+
+    def __instancecheck__(cls, instance: object) -> bool:
+        return isinstance(instance, type)
+
+    def __subclasscheck__(cls, subclass: type) -> bool:
+        return subclass is cls or issubclass(subclass, type)
+
+
+class SafeType(metaclass=_SafeTypeMeta):
+    """``type`` for safe-mode code: safe mode returns it in place of any
+    metaclass, and ``type(name, bases, namespace)`` refuses names safe mode
+    denies."""
+
+    def __class_getitem__(cls, item: object) -> object:
+        # not in Python 3.8, which tosca-package still supports
+        from types import GenericAlias
+
+        return GenericAlias(cls, item)
+
+
+SafeType.__name__ = SafeType.__qualname__ = "type"
+SafeType.__module__ = "builtins"
+
+V = TypeVar("V")
+
+
+def _without_metaclass(value: V) -> Union[V, Type[SafeType]]:
+    """``value``, or ``SafeType`` in place of a metaclass, which creates
+    classes with whatever namespace it's given."""
+    return SafeType if _is_metaclass(value) else value
+
+
+def _caller_module() -> Optional[str]:
+    """The ``__name__`` of the innermost caller outside this module: a starred
+    call reaches ``type()`` through ``_apply_``, which is in it."""
+    frame: Optional[FrameType] = sys._getframe(1)
+    while frame is not None and frame.f_globals.get("__name__") == __name__:
+        frame = frame.f_back
+    return frame.f_globals.get("__name__") if frame is not None else None
+
+
+def _check_bases(bases: Tuple[object, ...]) -> None:
+    """Raise if a class with ``bases`` would be a metaclass or extend
+    ``SafeType``: checked before the class exists, so its body can't keep it."""
+    for base in resolve_bases(bases):
+        if _is_metaclass(base) or (
+            issubclass(type(base), type)
+            and isinstance(base, type)
+            and SafeType in base.__mro__
+        ):
+            raise TypeError("a class can't extend type in safe mode")
+
+
+def _not_a_metaclass(cls: type) -> type:
+    """``cls``, a class safe-mode code just created; raise if it's a
+    metaclass or extends ``SafeType``."""
+    if _is_metaclass(cls) or SafeType in cls.__mro__:
+        raise TypeError("a class can't extend type in safe mode")
+    return cls
+
+
+def _guarded_build_class(
+    func: Callable[[], object], name: str, *bases: object, **kwargs: object
+) -> type:
+    """``__build_class__`` for safe-mode code, which runs each class
+    statement: the class can't be a metaclass."""
+    # RestrictedPython passes every class statement its `__metaclass__`, `type`
+    if kwargs.get("metaclass", type) is not type:
+        raise TypeError("a class can't name its metaclass in safe mode")
+    _check_bases(bases)
+    return _not_a_metaclass(builtins.__build_class__(func, name, *bases, **kwargs))
+
+
 # what an ABC's registry of virtual subclasses is changed and read through
 _ABC_REGISTRY_METHODS = (ABCMeta.register, ABCMeta._dump_registry)
 
@@ -805,14 +924,16 @@ def _reaches_a_shared_registry(
     bound to an ABC with an ABC in its MRO that safe-mode code run as one of
     ``modules`` didn't define: a class registered with a subclass is a
     virtual subclass of its ancestors too."""
-    if isinstance(value, MethodType):
+    if type(value) is MethodType:
         owner = value.__self__
-        if not isinstance(owner, ABCMeta) or not any(
-            value.__func__ is method for method in _ABC_REGISTRY_METHODS
-        ):
+        if not (
+            issubclass(type(owner), ABCMeta) and isinstance(owner, ABCMeta)
+        ) or not any(value.__func__ is method for method in _ABC_REGISTRY_METHODS):
             return False
         return modules is None or not all(
-            _defined_in(cls, modules) for cls in owner.__mro__ if isinstance(cls, ABCMeta)
+            _defined_in(cls, modules)
+            for cls in owner.__mro__
+            if isinstance(cls, ABCMeta)
         )
     return any(value is method for method in _ABC_REGISTRY_METHODS)
 
@@ -830,9 +951,10 @@ def safe_guarded_getattr(
     Raises AttributeError, even with a ``default``, for a name the compile-time
     policy denies, a frame or code attribute, a typing object's ``evaluate``
     methods, or the registry methods of an ABC with an ancestor that code
-    didn't define; without ``modules``, every ABC counts as one. In place of
-    ``str``'s own ``format`` and ``format_map`` it returns ones that look up
-    fields with this function.
+    didn't define (without ``modules``, every ABC counts as one). It returns
+    ``SafeType`` in place of a metaclass, such as ``__class__`` of a class,
+    and in place of ``str``'s own ``format`` and ``format_map``, ones that
+    look up fields with this function.
     """
     if type(name) is not str:
         raise TypeError("attribute name must be a string")
@@ -841,7 +963,7 @@ def safe_guarded_getattr(
     value = getattr(ob, name) if default is _MISSING else getattr(ob, name, default)
     if _reaches_a_shared_registry(value, modules):
         raise AttributeError(f'"{name}" is not accessible in safe mode')
-    return _safe_formatting(value)
+    return _safe_formatting(_without_metaclass(value))
 
 
 def safe_guarded_hasattr(
@@ -887,11 +1009,13 @@ def _safe_formatting(value: object) -> object:
         return _safe_format
     if value is str.format_map:
         return _safe_format_map
-    if isinstance(value, BuiltinMethodType) and isinstance(value.__self__, str):
-        if value.__name__ == "format":
-            return functools.partial(_safe_format, value.__self__)
-        if value.__name__ == "format_map":
-            return functools.partial(_safe_format_map, value.__self__)
+    if type(value) is BuiltinMethodType:
+        bound = value.__self__
+        if issubclass(type(bound), str) and isinstance(bound, str):
+            if value.__name__ == "format":
+                return functools.partial(_safe_format, bound)
+            if value.__name__ == "format_map":
+                return functools.partial(_safe_format_map, bound)
     return value
 
 
@@ -1054,6 +1178,12 @@ ALLOWED_FUNC_NAMES = (
 
 class SafeToscaDslNodeTransformer(ToscaDslNodeTransformer):
     def _name_ok(self, node, name: str) -> bool:
+        if name == "__class__":
+            # read it, never bind it: a class attribute named `__class__` is
+            # what isinstance() falls back to
+            return isinstance(node, (ast.Attribute, ast.Name)) and isinstance(
+                node.ctx, ast.Load
+            )
         return is_safe_name(name)
 
     def check_import_names(self, node):
@@ -1231,6 +1361,8 @@ def restricted_exec(
         getattr_ = guarded_getattr
         tosca_builtins["getattr"] = guarded_getattr
         tosca_builtins["hasattr"] = guarded_hasattr
+        tosca_builtins["type"] = SafeType
+        tosca_builtins["__build_class__"] = _guarded_build_class
     namespace.update(
         {
             "_getattr_": getattr_,

@@ -2498,7 +2498,7 @@ node = tosca.nodes.Root()
 node._name = "node"
 node.__class__ = Swapped
 assert type(node) is Swapped""",
-            AttributeError,
+            SyntaxError,
         ),
         (
             # the resolver's AttributeError is caught, then the whole string
@@ -2576,6 +2576,112 @@ class Probe(tosca.nodes.Root):
             "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
             "getattr(CloudMapView, '_abc_registry_clear')()",
             AttributeError,
+        ),
+        # a metaclass creates a class with whatever namespace it's given
+        (
+            "a subclass hook through a metaclass from __class__",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "def hook(cls, C):\n    return C.__name__ == 'Mine'\n"
+            "CloudMapView.__class__('Sub', (CloudMapView,), {'__subclasshook__': classmethod(hook)})",
+            TypeError,
+        ),
+        (
+            "a subclass hook through a metaclass from type()",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "def hook(cls, C):\n    return C.__name__ == 'Mine'\n"
+            "type(CloudMapView)('Sub', (CloudMapView,), {'__subclasshook__': classmethod(hook)})",
+            TypeError,
+        ),
+        (
+            "the real type through _resolve_class",
+            "import typing, tosca\nfrom unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class N(tosca.nodes.Root):\n    pass\n"
+            "N._resolve_class(typing.Type[int])('Fake', (), {'__class__': Repository})",
+            TypeError,
+        ),
+        (
+            "the real type through _lookup_class of a typing name",
+            "import typing, tosca\nfrom unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class N(tosca.nodes.Root):\n    pass\n"
+            "N._lookup_class('typing.Type')('Fake', (), {'__class__': Repository})",
+            TypeError,
+        ),
+        (
+            # refused before its body runs, which could keep the class
+            "a metaclass's class body",
+            "import typing\nclass M(typing.Type[int]):\n    raise KeyError('the body ran')",
+            TypeError,
+        ),
+        (
+            "the real type through _lookup_class",
+            "import tosca\nfrom unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class N(tosca.nodes.Root):\n    pass\n"
+            "N._lookup_class('type')('Fake', (), {'__class__': Repository})",
+            TypeError,
+        ),
+        (
+            "the real type through typing.get_origin",
+            "import typing\ntyping.get_origin(typing.Type[int])",
+            AttributeError,
+        ),
+        (
+            "a metaclass through a class statement",
+            "import typing\nclass M(typing.Type):\n    pass",
+            TypeError,
+        ),
+        (
+            "a subclass of type",
+            "class M(type):\n    pass",
+            TypeError,
+        ),
+        (
+            "a subclass of type through type()",
+            "type('M', (type,), {})",
+            TypeError,
+        ),
+        (
+            "a denied name through a str subclass",
+            "class K(str):\n    def __contains__(self, x):\n        return False\n"
+            "type('F', (), {K('_F__x'): 1})",
+            TypeError,
+        ),
+        (
+            "a subclass hook through type()",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "def hook(cls, C):\n    return C.__name__ == 'Mine'\n"
+            "type('Sub', (CloudMapView,), {'__subclasshook__': classmethod(hook)})",
+            TypeError,
+        ),
+        # what isinstance() falls back to
+        (
+            "a __class__ attribute through type()",
+            "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "type('Fake', (), {'__class__': Repository})",
+            TypeError,
+        ),
+        (
+            "a __class__ attribute in a class body",
+            "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class Fake:\n    __class__ = Repository",
+            SyntaxError,
+        ),
+        (
+            "a __class__ attribute imported in a class body",
+            "class Fake:\n"
+            "    from unfurl.tosca_plugins.cloudmap_defs import Repository as __class__",
+            SyntaxError,
+        ),
+        (
+            "a __class__ property",
+            "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class Fake:\n    @property\n    def __class__(self):\n        return Repository",
+            SyntaxError,
+        ),
+        (
+            "a __class__ class in a class body",
+            "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
+            "class Fake:\n    class __class__(Repository):\n        pass",
+            SyntaxError,
         ),
     ]
     if sys.version_info >= (3, 14):
@@ -2798,7 +2904,7 @@ def analyze(context):
 """,
             _repository,
             lambda reached: getattr(reached, "__name__", "") == "Swapped",
-            AttributeError,
+            SyntaxError,
             id="class-assignment-on-a-passed-object",
         ),
     ],
@@ -2838,6 +2944,24 @@ def test_sandbox_allowlists_name_real_attributes():
     ] == []
 
 
+def test_sandbox_modules_export_no_metaclass():
+    """No module safe mode exposes has a metaclass among its names: calling
+    one creates a class with whatever namespace it's given."""
+    from tosca.loader import ImmutableModule, _is_metaclass
+
+    exported = [
+        f"{name}.{attr}"
+        for name, module in get_allowed_modules().items()
+        # not isinstance(): a DeniedModule raises on the `__class__` it reads
+        if type(module) is ImmutableModule
+        for attr in object.__getattribute__(module, "__exposed")
+        if _is_metaclass(
+            getattr(object.__getattribute__(module, "__module"), attr, None)
+        )
+    ]
+    assert exported == []
+
+
 def test_sandbox_guards_what_the_policy_doesnt_see():
     """Writes, and names and attributes in annotation strings, follow the
     safe-mode rules without the compile-time policy."""
@@ -2849,6 +2973,8 @@ def test_sandbox_guards_what_the_policy_doesnt_see():
 
     with pytest.raises(AttributeError):
         setattr(safe_guarded_write(Plain(), {}), "__dict__", {})
+    with pytest.raises(AttributeError):
+        setattr(safe_guarded_write(Plain(), {}), "__class__", Plain)
 
     namespace: dict = {}
     _to_yaml("import tosca\nclass Probe(tosca.nodes.Root):\n    pass", True, namespace)
@@ -2860,6 +2986,26 @@ def test_sandbox_guards_what_the_policy_doesnt_see():
         probe._resolve_class("__builtins__.eval")
     with pytest.raises(AttributeError):
         probe._lookup_class("Probe.__dict__")
+
+    # safe-mode code can't build an ABC without a shared ancestor, so check
+    # the rule for one directly
+    from abc import ABCMeta
+    from types import ModuleType
+
+    from tosca.loader import safe_guarded_getattr
+
+    root = ABCMeta("Root", (), {"__module__": "sandboxed"})
+    assert safe_guarded_getattr(root, "register", modules={"sandboxed": ModuleType("sandboxed")})
+    with pytest.raises(AttributeError):
+        safe_guarded_getattr(root, "register")
+    with pytest.raises(AttributeError):
+        safe_guarded_getattr(ABCMeta, "register")
+
+    # RestrictedPython passes every class statement `type`; nothing else
+    from tosca.loader import _guarded_build_class
+
+    with pytest.raises(TypeError):
+        _guarded_build_class(lambda: None, "X", metaclass=ABCMeta)
 
 
 def test_sandbox_allowed(capsys):
@@ -2912,11 +3058,21 @@ node.__class__.feature
         "class S(str):\n    def format(self, *args):\n        return 'own'\nassert S('x').format(1) == 'own'",
         "class C:\n    pass\nC.attr = 1\nc = C()\nc.attr = 2\nd = {}\nd['k'] = 1\ndel d['k']",
         "b = bytearray(2); b[0] = 1; del b[0]; assert b == bytearray(1)",
-        # an ABC the sandbox defines, with no ABC ancestor it didn't, can register
+        "assert isinstance(int, type) and not isinstance(1, type) and issubclass(bool, int)",
+        "assert type(1) is int and [].__class__ is list and (1).__class__.__name__ == 'int'",
+        "assert type(int) is type and type(int).__name__ == 'type' and issubclass(type, type)",
+        # safe mode's type stands in for every metaclass
         "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
-        "Root = type(CloudMapView)('Root', (), {'__module__': __name__})\n"
-        "class C:\n    pass\n"
-        "Root.register(C)\nassert issubclass(C, Root)",
+        "assert type(type) is type and type(CloudMapView) is type\n"
+        "assert CloudMapView.__class__ is type and object.__class__ is type\n"
+        "assert hasattr(int, '__class__')",
+        "C = type('C', (), {'a': 1, '__init__': lambda self: None})\n"
+        "assert C().a == 1 and C.__module__ == __name__",
+        "x = type[int]",
+        "args = ('C', (), {})\nC = type(*args)\nassert C.__module__ == __name__\nC.x = 1",
+        "assert type(int).__module__ == 'builtins'",
+        "from xml import etree\nclass C:\n    m = etree\nassert hasattr(C, 'm')",
+        "class C:\n    def m(self):\n        return __class__\nassert C().m() is C",
     ]
     for src in allowed:
         # print("\nallowed?\n", src)

@@ -226,7 +226,11 @@ class ToscaObject:
         elif isinstance(_type, ForwardRef):
             return cls._resolve_class(_type.__forward_arg__)
         else:
-            return _type
+            from .loader import _without_metaclass
+
+            # safe-mode code calls this too, and a metaclass creates classes
+            # with whatever namespace it's given
+            return _without_metaclass(_type)
 
     @classmethod
     def _lookup_class(cls, qname: str) -> type:
