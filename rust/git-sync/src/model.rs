@@ -1026,6 +1026,18 @@ pub enum Rebased {
     Refused(String),
 }
 
+/// What [`crate::SyncedRepo::rebase_branch`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchRebased {
+    /// The branch's head is rebuilt on `to` from `from`, its draft kept,
+    /// and its ref, if it has one, fast-forwarded.
+    Moved { from: CommitId, to: CommitId },
+    /// The commit is in the branch's history already: nothing changed.
+    Ahead,
+    /// Nothing changed: the reason the branch can't be moved there.
+    Refused(String),
+}
+
 /// What [`crate::SyncedRepo::export_conflicts`] made: the branch the
 /// conflicted edits went to, its worktree in the database, its commit, and
 /// the records moved there.

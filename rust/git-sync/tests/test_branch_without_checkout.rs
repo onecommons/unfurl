@@ -9,7 +9,7 @@ mod common;
 use common::crud_test;
 use tempfile::TempDir;
 use unfurl_git_sync::{
-    BatchOp, CommitId, Error, FormatRegistry, OpenOptions, Rebased, RecordQuery, ScanOptions,
+    BatchOp, BranchRebased, CommitId, Error, FormatRegistry, OpenOptions, RecordQuery, ScanOptions,
     SyncedRepo, TxnMeta, WorktreeFilter,
 };
 
@@ -377,7 +377,10 @@ async fn a_merged_branch_takes_main_in(sync: &SyncedRepo, tmp: &TempDir) {
         .rebase_branch("sub", commit_id(&main))
         .await
         .expect("rebase");
-    assert_eq!(rebased, Rebased::FastForward);
+    assert!(
+        matches!(rebased, BranchRebased::Moved { .. }),
+        "{rebased:?}"
+    );
     let reviewed = layered(sync, sub, KEY).await.expect("fresh");
     assert_eq!(reviewed, [(sub, "reviewed".to_string())]);
     let pending = layered(sync, sub, OTHER).await.expect("fresh");
@@ -399,7 +402,7 @@ async fn an_unmerged_branch_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
         .expect("a commit")
         .to_string();
     let ahead = sync.rebase_branch("sub", commit_id(&fork)).await;
-    assert_eq!(ahead.expect("rebase"), Rebased::Ahead);
+    assert_eq!(ahead.expect("rebase"), BranchRebased::Ahead);
     sync.upsert_record(
         Some(MAIN_FILE),
         SECTION,
@@ -417,7 +420,7 @@ async fn an_unmerged_branch_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
         .commit
         .expect("a commit");
     let refused = sync.rebase_branch("sub", elsewhere).await.expect("rebase");
-    assert!(matches!(refused, Rebased::Refused(_)), "{refused:?}");
+    assert!(matches!(refused, BranchRebased::Refused(_)), "{refused:?}");
     assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), committed);
 }
 crud_test!(an_unmerged_branch_is_refused);
@@ -462,7 +465,10 @@ async fn a_branch_never_committed_takes_main_in(sync: &SyncedRepo, tmp: &TempDir
         .commit
         .expect("a commit");
     let rebased = sync.rebase_branch("sub", later).await.expect("rebase");
-    assert_eq!(rebased, Rebased::FastForward);
+    assert!(
+        matches!(rebased, BranchRebased::Moved { .. }),
+        "{rebased:?}"
+    );
     assert!(!has_ref(tmp.path(), "sub"));
     assert_eq!(name_in(sync, sub, OTHER).await.as_deref(), Some("main's"));
     assert_eq!(name_in(sync, sub, KEY).await.as_deref(), Some("pending"));

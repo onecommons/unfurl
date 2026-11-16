@@ -10,7 +10,7 @@ use crate::db::store::Store;
 use crate::db::tables::FileRow;
 use crate::db::{self, on_pool};
 use crate::error::{Error, Result};
-use crate::model::{BatchOp, BatchOutcome, Forked, Rebased, TxnMeta};
+use crate::model::{BatchOp, BatchOutcome, BranchRebased, Forked, TxnMeta};
 use crate::{fork, git, segments, SyncedRepo};
 
 impl SyncedRepo {
@@ -243,10 +243,11 @@ impl SyncedRepo {
     /// one, fast-forwards. This is how a branch takes in main after main
     /// merged it, as a branch with a checkout does with git.
     ///
-    /// [`Rebased::FastForward`] when done, [`Rebased::Ahead`] when `onto` is
-    /// in the branch's history already, and [`Rebased::Refused`], with
-    /// nothing changed, when the branch's commit isn't in `onto`'s: the
-    /// rebuild keeps only the draft, so its commits would drop out.
+    /// [`BranchRebased::Moved`] when done, [`BranchRebased::Ahead`] when
+    /// `onto` is in the branch's history already, and
+    /// [`BranchRebased::Refused`], with nothing changed, when the branch's
+    /// commit isn't in `onto`'s: the rebuild keeps only the draft, so its
+    /// commits would drop out.
     ///
     /// # Errors
     ///
@@ -254,7 +255,7 @@ impl SyncedRepo {
     /// more than one; when a worktree of the repository has the branch
     /// checked out; when its ref names a commit that isn't its own or
     /// before it; or when its commit moved meanwhile.
-    pub async fn rebase_branch(&self, branch: &str, onto: CommitId) -> Result<Rebased> {
+    pub async fn rebase_branch(&self, branch: &str, onto: CommitId) -> Result<BranchRebased> {
         let w = self.branch_worktree(branch).await?;
         let repo = self.repo()?;
         refuse_checked_out(&repo, branch)?;
@@ -262,10 +263,10 @@ impl SyncedRepo {
             return Err(Error::Other(format!("{branch}: no commit to rebase")));
         };
         if base == onto || git::is_ancestor(&repo, onto, base)? {
-            return Ok(Rebased::Ahead);
+            return Ok(BranchRebased::Ahead);
         }
         if !git::is_ancestor(&repo, base, onto)? {
-            return Ok(Rebased::Refused(format!(
+            return Ok(BranchRebased::Refused(format!(
                 "{branch}'s commit {base} isn't in {onto}'s history: merge it there first"
             )));
         }
@@ -283,7 +284,10 @@ impl SyncedRepo {
         if git::branch_tip(&repo, branch)?.is_some() {
             git::move_branch(&repo, branch, base, onto)?;
         }
-        Ok(Rebased::FastForward)
+        Ok(BranchRebased::Moved {
+            from: base,
+            to: onto,
+        })
     }
 
     /// The worktree of `branch` in this family: [`Error::Other`] for none,
