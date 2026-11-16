@@ -79,6 +79,40 @@ def test_remote_refs_cached_as_plain_tuple(monkeypatch):
         assert again.default_branch == "main"
 
 
+@pytest.mark.parametrize(
+    "url, gets_credentials",
+    [
+        ("https://unfurl.cloud/onecommons/std.git", True),
+        ("https://unfurl.cloud.example.com/onecommons/std.git", False),
+        ("https://unfurl.cloudy.example.com/onecommons/std.git", False),
+        ("https://unfurl.cloud@example.com/onecommons/std.git", False),
+        ("https://unfurl.cloud:8443/onecommons/std.git", False),
+    ],
+)
+def test_remote_refs_credentials_only_for_the_server(monkeypatch, url, gets_credentials):
+    """The request's credentials go only to the server's own host."""
+    from unfurl.repo import RemoteRefs
+    from unfurl.server import cache as server_cache
+
+    asked: List[str] = []
+
+    def get_remote_refs(url, pattern):
+        asked.append(url)
+        return RemoteRefs(["v1.0"], "main")
+
+    monkeypatch.setattr(server_cache, "get_cache", lambda: None)
+    monkeypatch.setattr(server_cache, "get_tags_from_proxy", lambda *a, **kw: None)
+    monkeypatch.setattr(server_cache, "get_remote_refs", get_remote_refs)
+    monkeypatch.setitem(server.app.config, "UNFURL_CLOUD_SERVER", "https://unfurl.cloud")
+    monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT", 300)
+
+    args = dict(username="user", private_token="the-token")
+    with server.app.app_context():
+        server_cache.get_remote_refs_cached(url, "*", args)
+    (asked_url,) = asked
+    assert ("the-token" in asked_url) == gets_credentials, asked_url
+
+
 def test_default_branch(tmp_path):
     """GitRepo.default_branch reads origin/HEAD, and says "" when there is none.
 

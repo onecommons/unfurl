@@ -331,6 +331,12 @@ def get_working_dir(project_id, branch, file_name, root_entry=None, latest_commi
     return cache_entry.get_or_set(cache, _work, latest_commit, _validate)
 
 
+def _under(url: str, base: str) -> bool:
+    """Whether ``url`` is ``base`` or a path below it."""
+    base = base.rstrip("/")
+    return url == base or url.startswith(base + "/")
+
+
 def get_remote_refs_cached(
     url, pattern, args, need_default_branch: bool = False
 ) -> RemoteRefs:
@@ -367,7 +373,7 @@ def get_remote_refs_cached(
     base_url = current_app.config["UNFURL_CLOUD_SERVER"] and normalize_git_url_hard(
         current_app.config["UNFURL_CLOUD_SERVER"]
     )
-    if args and base_url and key.startswith(base_url):
+    if args and base_url and _under(key, base_url):
         # repository on this server, apply credentials if present
         username, password = (
             args.get("username"),
@@ -461,7 +467,7 @@ class ServerCacheResolver(SimpleCacheResolver):
             return self._check_existing_tosca_repository_path(name, base_path, tpl)
         base_url = current_app.config["UNFURL_CLOUD_SERVER"]
         private = not base_url or (
-            repo_view and not repo_view.url.startswith(base_url) or repo_view.repo
+            repo_view and not _under(repo_view.url, base_url) or repo_view.repo
         )
         if private:
             logger.trace(
