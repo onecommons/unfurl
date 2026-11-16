@@ -39,7 +39,7 @@ If repository host is remote, the import option will also pull the latest upstre
 
 Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use the `--sync` option described below.
 
-``unfurl cloudmap --add URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. A URL already in the cloud map is skipped, unless ``--analyze yes`` is given: then it's analyzed again, and the records its earlier analysis created that it no longer produces are removed.
+``unfurl cloudmap --add URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. If the URL no longer produces a record, Unfurl removes the URL from the record's ``metadata.discovery.sources`` and keeps the record.
 
 ### Update a repository host with a cloud map
 
@@ -101,7 +101,7 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
 ### Remove orphaned dependencies
 
-When analyzing a repository leads to analyzing another, such as a blueprint's dependency on a type library, the records the second analysis creates are marked `dependent: true` in their `metadata.discovery`. Re-analyzing doesn't remove them, since other records may still refer to them. To remove the ones nothing refers to any more:
+When analyzing a repository leads to analyzing another, such as a blueprint's dependency on a type library, the records the second analysis creates are marked `dependent: true` in their `metadata.discovery`. Re-analyzing never removes a record. To remove the marked records nothing refers to any more:
 
 `unfurl cloudmap --gc --commit`
 

@@ -1806,7 +1806,7 @@ def test_uri_template_artifact_urls():
 def test_backfill_created_by(memory_store: MemoryStore):
     """A record from before ``created_by`` gets it from the first source with
     fields in its ``applied``, and loses the sources of analyses in other
-    repositories that only reached it, so sweeping one of those keeps it."""
+    repositories that only reached it."""
     from unfurl.cloudmap.provenance import (
         Provenance,
         ProvenanceTrackingContext,
@@ -1860,6 +1860,7 @@ def test_backfill_created_by(memory_store: MemoryStore):
             },
             "types": {
                 "Blueprint": {
+                    "name": "Blueprint",
                     "kind": "component",
                     "metadata": discovery([blueprint, template], {template: ["kind"]}),
                 }
@@ -1896,9 +1897,10 @@ def test_backfill_created_by(memory_store: MemoryStore):
     provenance = Provenance()
     provenance.touched.add(("Artifact", "pkg:generic/elsewhere"))
     ProvenanceTrackingContext(db).replace_from_source(blueprint, provenance)
-    assert db.get_repository(std), "only reached by the blueprint"
-    assert db.get_artifact("pkg:generic/untracked") and db.get_artifact("pkg:generic/readded")
-    assert not db.get_type("Blueprint"), "created by the blueprint"
+    assert found(db.get_repository(std)) == ("", [])
+    assert found(db.get_artifact("pkg:generic/untracked")) == ("", [])
+    assert found(db.get_artifact("pkg:generic/readded")) == ("", [])
+    assert found(db.get_type("Blueprint")) == (template, []), "created by the blueprint"
 
 
 class TestGarbageCollection:
@@ -4472,37 +4474,41 @@ class TestAnalyzeCheckout:
             f"{self.URL}#feature:.gitlab-ci.yml",
         }
 
-    def test_replace_collects_deleted_files(self, tmp_path):
+    def test_replace_retracts_deleted_files(self, tmp_path):
         db = self._db()
         repo = self._checkout(tmp_path)
         self._analyze(db, repo, "main", [])
-        assert db.get_artifact(f"{self.URL}#:.gitlab-ci.yml")
+        ci = f"{self.URL}#:.gitlab-ci.yml"
+        assert ci in {key for _, key in db.find_by_source(self.URL)}
         repo.index.remove([".gitlab-ci.yml"], working_tree=True)
         (tmp_path / "project" / "notes.txt").write_text("x")
         repo.index.add(["notes.txt"])
         repo.index.commit("delete ci")
         self._analyze(db, repo, "main", ["notes.txt"])
-        assert db.get_artifact(f"{self.URL}#:.gitlab-ci.yml") is None
-        assert db.get_artifact(f"{self.URL}#:Dockerfile")
+        assert {key for _, key in db.find_by_source(self.URL)} == {
+            f"{self.URL}#:Dockerfile"
+        }
+        assert db.get_artifact(ci), "a sweep doesn't delete"
 
     def test_replace_keeps_to_its_branch(self, tmp_path):
         db = self._db()
         repo = self._checkout(tmp_path)
         self._analyze(db, repo, "main", [])
+        on_main = {f"{self.URL}#:Dockerfile", f"{self.URL}#:.gitlab-ci.yml"}
+        branch = f"{self.URL}#feature"
         repo.git.checkout("-b", "feature")
         self._analyze(db, repo, "feature", [])
-        assert db.get_artifact(f"{self.URL}#feature:.gitlab-ci.yml")
+        assert db.get_artifact(f"{branch}:.gitlab-ci.yml")
         repo.index.remove([".gitlab-ci.yml"], working_tree=True)
         repo.index.commit("delete ci on the branch")
         self._analyze(db, repo, "feature", [])
-        assert db.get_artifact(f"{self.URL}#feature:Dockerfile")
-        assert db.get_artifact(f"{self.URL}#feature:.gitlab-ci.yml") is None
-        # the default branch's artifacts aren't the branch's to collect
-        assert db.get_artifact(f"{self.URL}#:.gitlab-ci.yml")
+        assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
+        # the default branch's artifacts aren't the branch's to retract
+        assert {key for _, key in db.find_by_source(self.URL)} == on_main
         repo.git.checkout("main")
         self._analyze(db, repo, "main", [])
         # nor the branch's the default branch's
-        assert db.get_artifact(f"{self.URL}#feature:Dockerfile")
+        assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
 
     def test_other_branches_are_qualified(self, tmp_path):
         db = self._db()

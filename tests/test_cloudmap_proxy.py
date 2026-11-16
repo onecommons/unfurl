@@ -154,8 +154,8 @@ def test_find_by_source_asks_once_and_keeps_what_is_staged() -> None:
 
 
 def test_a_sweep_sends_what_it_changes() -> None:
-    """A sweep through the proxy sends the sources it drops from the records
-    it keeps, not just its deletions."""
+    """A sweep through the proxy sends the sources it drops, and deletes
+    nothing."""
     gone, other = "git://e.com/gone.git", "git://e.com/other.git"
 
     def record(sources: List[str], created_by: str = "") -> Dict[str, Any]:
@@ -184,7 +184,10 @@ def test_a_sweep_sends_what_it_changes() -> None:
     assert shared["sources"] == {other: None}
     assert shared["created_by"] == gone, "a sweep isn't a person's write"
     assert "sources" not in staged["pkg:generic/added"].get("metadata", {}).get("discovery", {})
-    assert staged["pkg:generic/created"].get("unfurl.server.deleted")
+    created = staged["pkg:generic/created"]
+    assert not created.get("unfurl.server.deleted")
+    assert created["metadata"]["discovery"]["created_by"] == gone
+    assert "sources" not in created["metadata"]["discovery"]
 
 
 def test_get_artifact_fetches_then_caches() -> None:

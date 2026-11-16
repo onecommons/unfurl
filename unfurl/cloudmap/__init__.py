@@ -1518,7 +1518,8 @@ class CloudMap:
         Records added are attributed to ``url`` in their
         ``metadata.discovery.sources``, so a later run can tell what this URL
         contributed. With ``analyze="yes"``, unless another analysis is in
-        progress, records ``url`` no longer produces are then removed -- see
+        progress, the records ``url`` no longer produces then lose it from
+        their sources -- see
         :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.replace_from_source`.
 
         Args:
@@ -1551,8 +1552,8 @@ class CloudMap:
         fetching or checking out anything.
 
         Re-analyzes just the files at ``paths`` if each is already an artifact
-        in the cloudmap, otherwise the whole repository, and collects the
-        records what was re-analyzed no longer produces (see
+        in the cloudmap, otherwise the whole repository, and retracts what was
+        re-analyzed from the records it no longer produces (see
         :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.replace_from_source`).
         Off the repository's default branch, artifact urls, ``contains`` keys
         and provenance name ``branch``.
@@ -1576,7 +1577,7 @@ class CloudMap:
                 if paths and all(
                     context.get_artifact(repo_info.artifact_url(path)) for path in paths
                 ):
-                    # records they no longer produce are collected per file
+                    # records they no longer produce are retracted per file
                     replaced = [repo_info.artifact_url(path) for path in paths]
                     analyzed: Optional[List[str]] = paths
                 else:

@@ -925,8 +925,8 @@ class CloudMapAnalyzeRequest(BaseModel):
             'Whether to analyze repository contents. "save-only" clones the '
             "repository without analyzing it; the default analyzes a file named "
             'in the URL but not a whole repository. "yes" analyzes a URL '
-            "already in the cloudmap again, removing the records it no longer "
-            'produces. "metadata" refreshes an '
+            "already in the cloudmap again; the records it no longer produces "
+            'stay but no longer list it as a source. "metadata" refreshes an '
             "existing repository record from its host without cloning, keeping "
             'what earlier analysis found, and otherwise acts like "no"; a URL '
             "whose record didn't change is reported as skipped."

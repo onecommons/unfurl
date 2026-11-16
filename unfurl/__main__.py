@@ -2327,8 +2327,8 @@ def serve(
     multiple=True,
     metavar="URL",
     help="Add a record for the given URL to the cloudmap. Repeatable. With "
-    "--analyze yes, a URL already there is analyzed again and the records it "
-    "no longer produces are removed.",
+    "--analyze yes, a URL already there is analyzed again, and the records it "
+    "no longer produces stay but no longer list it as a source.",
 )
 @click.option(
     "--gc",

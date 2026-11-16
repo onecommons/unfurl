@@ -518,8 +518,8 @@ def record_discovery_source(
     Adds to ``record.metadata.discovery.sources``, creating the
     :class:`Discovery` when the record has none. Existing sources are preserved:
     a record can be discovered from several places, and
-    :py:meth:`unfurl.cloudmap.CloudMap.analyze_url` only garbage-collects a
-    record once *every* source has stopped producing it.
+    :py:meth:`unfurl.cloudmap.CloudMap.analyze_url` retracts only the URL that
+    stopped producing it.
 
     Idempotent -- re-analyzing the same URL doesn't duplicate the entry.
 
@@ -529,9 +529,9 @@ def record_discovery_source(
             ``metadata.discovery`` may be ``None``.
         sources: The URLs of the analysis in progress, outermost first. A
             repository's files are analyzed as part of analyzing the
-            repository, and both are recorded, so a record can be collected
-            by replacing either the file it came from or the repository that
-            file is in. Each must be a valid URL:
+            repository, and both are recorded, so replacing either the file
+            a record came from or the repository that file is in retracts
+            it. Each must be a valid URL:
             :py:meth:`Discovery.__post_init__` validates them.
         previous: The record being replaced, if any. Its sources are merged in
             so provenance survives a rebuild -- analyzers that construct a
@@ -676,9 +676,10 @@ class ProvenanceTrackingContext(AnalyzerContext):
     The second is what makes the bookkeeping invisible to analyzers. They
     routinely skip re-adding a record that already exists -- ``if
     ctx.get_type(name) is None: ...`` -- and a record that is never mentioned
-    looks orphaned to :py:meth:`replace_from_source`, which would delete it and
-    leave the next run to recreate it. Marking on lookup means "I checked, it's
-    still needed" is recorded without the analyzer having to say so.
+    looks orphaned to :py:meth:`replace_from_source`, which drops the URL from
+    its sources until the next run adds it back. Marking on lookup means "I
+    checked, it's still needed" is recorded without the analyzer having to say
+    so.
     """
 
     def __init__(self, context: CloudMapStore) -> None:
@@ -689,7 +690,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._sources: List[str] = []
         # One per tracker, shared by every nested block: what a nested
         # analysis touches counts for the enclosing one too, or the outer
-        # sweep would collect records the run just confirmed are in use.
+        # sweep would retract records the run just confirmed are in use.
         self.provenance = Provenance()
         # Each record as it was when first read through this context. Callers
         # modify the records they read before adding them back, so the store
@@ -720,7 +721,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
         analyzer can analyze another URL -- so sources are kept on a stack and
         :py:meth:`add_record` stamps those of the analysis in progress. A record
         produced while analyzing a repository's file is discovered from that
-        file and from the repository, so replacing either one can collect it.
+        file and from the repository, so replacing either one retracts it.
         A record another analysis only reached isn't attributed to it.
 
         Args:
@@ -768,8 +769,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
         Analyzer errors are caught and logged rather than propagated, so
         without this a failed run would look like "produced nothing" and
-        :py:meth:`replace_from_source` would delete every record attributed to
-        the URL.
+        :py:meth:`replace_from_source` would drop the URL from every record
+        attributed to it.
         """
         self.provenance.errors += 1
 
@@ -963,7 +964,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
     def _local__env(self) -> Optional[LocalEnv]:
         return self.__context._local__env
 
-    # --- Replace records a source no longer produces ---
+    # --- Retract a source from records it no longer produces ---
 
     @staticmethod
     def matches_source(source: str, url: str) -> bool:
@@ -974,8 +975,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         records are attributed to ``git://host/repo.git#:<path>`` -- or, for a
         branch, analyzing ``git://host/repo.git#<branch>`` attributes them to
         ``git://host/repo.git#<branch>:<path>``. Without the prefix a
-        repository-level replace would never collect the records for files that
-        have since been deleted.
+        repository-level replace would never retract the records for files
+        that have since been deleted.
         """
         if source == url or source.startswith(url + "#:"):
             return True
@@ -987,18 +988,10 @@ class ProvenanceTrackingContext(AnalyzerContext):
         return self.__context.find_by_source(url)
 
     def replace_from_source(self, url: str, provenance: Provenance) -> None:
-        """Drop ``url`` from records it used to produce but no longer does.
+        """Drop ``url`` from the sources of records it used to produce but no
+        longer does.
 
-        A record is deleted only once *every* source has stopped producing it,
-        so records that other URLs still contribute to survive with their
-        remaining sources -- and only if analysis created it
-        (``metadata.discovery.created_by``): one a person or the host added, or
-        wrote to since, is kept without sources.
-
-        The sweep is skipped when the analysis didn't complete: analyzer errors
-        are logged rather than raised, so a failed run looks the same as one
-        that produced nothing, and deleting on that basis would discard records
-        that are still valid.
+        Skipped when an analyzer failed or the analysis touched no record.
         """
         if provenance.errors:
             self.logger.warning(
@@ -1028,25 +1021,16 @@ class ProvenanceTrackingContext(AnalyzerContext):
                     self.matches_source(source, url) or self.matches_source(url, source)
                 )
             ]
-            if remaining or not _created_by(record.asdict()):
-                _replace_discovery_sources(record, remaining)
-                # straight to the store: a store that sends only what's written
-                # to it (CloudMapProxy) would miss the change made in place, and
-                # this context's add_record would read it as a person's write
-                self.__context.add_record(record)
-                # what this context's next write compares with
-                self._snapshots[identity] = record.asdict()
-                self.logger.verbose(
-                    "%s %s is no longer discovered from %s",
-                    identity[0],
-                    identity[1],
-                    sanitize_url(url),
-                )
-            else:
-                self.logger.verbose(
-                    "removing %s %s: no longer discovered from %s",
-                    identity[0],
-                    identity[1],
-                    sanitize_url(url),
-                )
-                self.delete_record(record)
+            _replace_discovery_sources(record, remaining)
+            # straight to the store: a store that sends only what's written
+            # to it (CloudMapProxy) would miss the change made in place, and
+            # this context's add_record would read it as a person's write
+            self.__context.add_record(record)
+            # what this context's next write compares with
+            self._snapshots[identity] = record.asdict()
+            self.logger.verbose(
+                "%s %s is no longer discovered from %s",
+                identity[0],
+                identity[1],
+                sanitize_url(url),
+            )

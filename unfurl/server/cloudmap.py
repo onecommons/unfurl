@@ -1527,8 +1527,8 @@ def _analyze_urls(
     description=(
         "Like ``unfurl cloudmap --add``: analyze each URL and add the records it "
         "produces to ``cloudmap.yaml``; with ``analyze: yes``, a URL already "
-        "there is analyzed again and the records it no longer produces are "
-        "removed. Records are written the "
+        "there is analyzed again, and the records it no longer produces stay "
+        "but no longer list it as a source. Records are written the "
         "same way as ``POST /cloudmap``, through the rust cloudmap server when "
         "one is configured. ``file:`` and ``git-local:`` URLs are rejected, and a "
         "bare name is always taken to be a container image.\n\n"

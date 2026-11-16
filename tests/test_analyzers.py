@@ -15,6 +15,7 @@ from unfurl.cloudmap import (
     AnalyzerRegistry,
 )
 from unfurl.cloudmap.provenance import (
+    Provenance,
     ProvenanceTrackingContext,
     discovery_sources,
     record_discovery_source,
@@ -2292,33 +2293,18 @@ def test_only_the_analysis_asked_for_sweeps(tmp_path):
     db = cm.directory.store
     _StubURLAnalyzer.emits["stub:inner"] = [Artifact(url="pkg:generic/inner")]
 
+    dropped = db.artifacts["pkg:generic/dropped"]
     cm.analyze_url("stub:outer", "yes")
-    assert "pkg:generic/dropped" in db.artifacts, "a nested analysis swept"
+    assert _sources(dropped) == ["stub:inner"], "a nested analysis swept"
     cm.analyze_url("stub:inner")
-    assert "pkg:generic/dropped" in db.artifacts, '"default" swept'
+    assert _sources(dropped) == ["stub:inner"], '"default" swept'
     cm.analyze_url("stub:inner", "yes")
-    assert "pkg:generic/dropped" not in db.artifacts
-
-
-def test_analyze_url_replace_collects_orphans(tmp_path):
-    """A record the source stops producing is removed; the rest survive."""
-    kept = Artifact(url="pkg:generic/kept")
-    orphan = Artifact(url="pkg:generic/orphan")
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [kept, orphan]})
-    cm.analyze_url("stub:one")
-    db = cm.directory.store
-    assert "pkg:generic/orphan" in db.artifacts
-
-    # the source no longer produces the second artifact
-    _StubURLAnalyzer.emits = {"stub:one": [Artifact(url="pkg:generic/kept")]}
-    cm.analyze_url("stub:one", "yes")
-
-    assert "pkg:generic/kept" in db.artifacts
-    assert "pkg:generic/orphan" not in db.artifacts, "orphan should be collected"
+    assert _sources(dropped) == []
 
 
 def test_analyze_url_replace_keeps_records_with_other_sources(tmp_path):
-    """A record is only deleted once every source has stopped producing it."""
+    """A source that stops producing a record leaves the other sources' claims,
+    and the record stays once none is left."""
     shared = CloudType(name="shared.Type", kind="component")
     cm = _stub_cloudmap(
         tmp_path,
@@ -2336,8 +2322,37 @@ def test_analyze_url_replace_keeps_records_with_other_sources(tmp_path):
     _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/a")]
     cm.analyze_url("stub:one", "yes")
 
-    assert "shared.Type" in db.types, "still produced by stub:two"
     assert _sources(db.types["shared.Type"]) == ["stub:two"]
+
+    # stub:two stops too
+    _StubURLAnalyzer.emits["stub:two"] = [Artifact(url="pkg:generic/b")]
+    cm.analyze_url("stub:two", "yes")
+    assert _sources(db.types["shared.Type"]) == []
+
+
+def test_a_sweep_keeps_a_type_another_record_uses(tmp_path):
+    """A type the first of two blueprints created stays when that blueprint
+    drops it; the second blueprint's artifact still has that type."""
+
+    def typed(url):
+        return Artifact(url=url, type=TypeRefs({"dep.Type": None}))
+
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [typed("pkg:generic/a"), CloudType(name="dep.Type", kind="component")],
+            "stub:two": [typed("pkg:generic/b")],
+        },
+    )
+    cm.analyze_url("stub:one")
+    cm.analyze_url("stub:two")
+    db = cm.directory.store
+    assert _sources(db.types["dep.Type"]) == ["stub:one"]
+
+    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/a")]
+    cm.analyze_url("stub:one", "yes")
+    assert _sources(db.types["dep.Type"]) == []
+    assert "dep.Type" in db.types
 
 
 def _created_by(record):
@@ -2345,9 +2360,10 @@ def _created_by(record):
     return discovery.created_by if discovery else ""
 
 
-def test_replace_deletes_only_what_analysis_created(tmp_path):
-    """A record asked for by name, added outside analysis or edited since keeps
-    when the analysis that went on to produce it stops; one it created goes."""
+def test_replace_never_deletes(tmp_path):
+    """A record asked for by name, added outside analysis, edited since or
+    created by the analysis loses the source when the analysis that went on to
+    produce it stops, and stays."""
     still = Artifact(url="pkg:generic/still")
     cm = _stub_cloudmap(
         tmp_path,
@@ -2371,17 +2387,22 @@ def test_replace_deletes_only_what_analysis_created(tmp_path):
     edited = db.artifacts["pkg:generic/edited"]
     edited.metadata.title = "by hand"
     context.add_record(edited)
-    assert _created_by(db.artifacts["pkg:generic/made"]) == "stub:one"
-    for record in (db.services["stub:asked"], edited, db.services["https://added.example.com"]):
-        assert _created_by(record) == "", record
+    records = (
+        db.artifacts["pkg:generic/made"],
+        db.services["stub:asked"],
+        edited,
+        db.services["https://added.example.com"],
+    )
+    for record in records:
         assert _sources(record) == ["stub:one"], record
 
     _StubURLAnalyzer.emits["stub:one"] = [still]
     cm.analyze_url("stub:one", "yes")
 
-    assert "pkg:generic/made" not in db.artifacts
-    for record in (db.services["stub:asked"], edited, db.services["https://added.example.com"]):
+    assert _sources(db.artifacts["pkg:generic/still"]) == ["stub:one"]
+    for record in records:
         assert _sources(record) == [], record
+    assert db.artifacts["pkg:generic/made"] is records[0]
     assert db.artifacts["pkg:generic/edited"] is edited
 
 
@@ -2565,8 +2586,8 @@ def test_analyze_url_replace_does_not_oscillate(tmp_path):
     db = cm.directory.store
     for run in range(3):
         cm.analyze_url("stub:one", "yes")
-        assert "dep.Type" in db.types, f"deleted on run {run + 1}"
-        assert "pkg:generic/a" in db.artifacts, f"deleted on run {run + 1}"
+        assert _sources(db.types["dep.Type"]) == ["stub:one"], f"retracted on run {run + 1}"
+        assert _sources(db.artifacts["pkg:generic/a"]) == ["stub:one"], f"retracted on run {run + 1}"
 
 
 def test_a_source_that_writes_nothing_gets_no_applied_entry(tmp_path):
@@ -2610,31 +2631,34 @@ def _restart(
     return _stub_cloudmap(tmp_path, emits)
 
 
-def _retract_one(tmp_path: Path) -> CloudMap:
+def _retract_one(tmp_path: Path, shared: bool = True) -> CloudMap:
     """stub:one creates pkg:generic/x, titled "old"; stub:two produces it
-    unchanged, so only stub:one has an ``applied`` entry; then stub:one stops
-    producing it, and a sweep retracts it."""
-    cm = _stub_cloudmap(tmp_path, _emits(one="old", two="old"))
+    unchanged if ``shared``, so only stub:one has an ``applied`` entry; then
+    stub:one stops producing it, and a sweep retracts it."""
+    two = {"two": "old"} if shared else {}
+    cm = _stub_cloudmap(tmp_path, _emits(one="old", **two))
     cm.analyze_url("stub:one")
     cm.analyze_url("stub:two")
-    _StubURLAnalyzer.emits = _emits(two="old")
+    _StubURLAnalyzer.emits = _emits(**two)
     cm.analyze_url("stub:one", "yes")
     x = cm.directory.store.artifacts["pkg:generic/x"]
-    assert _sources(x) == ["stub:two"]
+    assert _sources(x) == (["stub:two"] if shared else [])
     assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
     return cm
 
 
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "alone"])
 def test_a_retracted_source_updates_its_fields_when_it_produces_the_record_again(
-    tmp_path: Path,
+    tmp_path: Path, shared: bool
 ) -> None:
-    """A sweep keeps the retracted source's ``applied`` entry, dormant, so the
-    source updates its fields when it produces the record again."""
-    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(one="new", two="old"))
+    """A sweep keeps the retracted source's ``applied`` entry, dormant, whether
+    or not another source still produces the record, so the source updates its
+    fields when it produces the record again."""
+    cm = _restart(_retract_one(tmp_path, shared), tmp_path, _emits(one="new"))
     cm.analyze_url("stub:one", "yes")
     x = cm.directory.store.artifacts["pkg:generic/x"]
     assert x.metadata.title == "new"
-    assert _sources(x) == ["stub:two", "stub:one"]
+    assert _sources(x) == [*(["stub:two"] if shared else []), "stub:one"]
 
 
 @pytest.mark.parametrize("restart", [True, False], ids=["restarted", "same process"])
@@ -2964,7 +2988,18 @@ def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):
 
     cm.register_url_analyzer(_Boom)
     cm.analyze_url("stub:one", "yes")
-    assert "pkg:generic/a" in db.artifacts, "must not sweep after a failed run"
+    assert _sources(db.artifacts["pkg:generic/a"]) == ["stub:one"], (
+        "must not sweep after a failed run"
+    )
+
+
+def test_a_sweep_after_a_run_that_touched_nothing_retracts_nothing(tmp_path):
+    """A run that touched no record mustn't be read as 'the source produces
+    nothing'."""
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
+    cm.analyze_url("stub:one")
+    cm.directory.context.replace_from_source("stub:one", Provenance())
+    assert _sources(cm.directory.store.artifacts["pkg:generic/a"]) == ["stub:one"]
 
 
 def test_analyze_url_replace_matches_repository_file_sources(tmp_path):
@@ -3093,13 +3128,13 @@ def test_host_sync_analysis_is_attributed(tmp_path):
     ], "discovered from the repository and from the file inside it"
 
 
-def test_replace_repository_collects_records_of_a_deleted_file(tmp_path):
-    """(a) A file is deleted from a repository; what it produced goes with it.
+def test_replace_repository_retracts_records_of_a_deleted_file(tmp_path):
+    """(a) A file is deleted from a repository; what it produced loses its sources.
 
     Re-analyzing the repository no longer reaches the file, so the records it
     contributed are orphaned. They carry the repository url as well as the
-    file's, so a repository-level replace finds and collects them -- while the
-    records of the files that are still there survive.
+    file's, so a repository-level replace finds and retracts them -- while the
+    records of the files that are still there keep theirs.
     """
     cm = _stub_cloudmap(tmp_path, {})
     db = cm.directory.store
@@ -3122,18 +3157,21 @@ def test_replace_repository_collects_records_of_a_deleted_file(tmp_path):
     del _FileAnalyzer.emits["removed.yaml"]
     _analyze_repo(cm, repo_url, ["kept.yaml"])
 
-    assert "pkg:generic/from-kept" in db.artifacts, "the surviving file's record"
-    assert "pkg:generic/from-removed" not in db.artifacts
-    assert "removed.Type" not in db.types, "ancillary records go too"
+    assert _sources(db.artifacts["pkg:generic/from-kept"]) == [
+        repo_url,
+        f"{repo_url}#:kept.yaml",
+    ], "the surviving file's record"
+    assert _sources(db.artifacts["pkg:generic/from-removed"]) == []
+    assert _sources(db.types["removed.Type"]) == [], "ancillary records too"
 
 
-def test_replace_file_collects_its_orphans_only(tmp_path):
-    """(b) One file changes; only what *it* no longer produces is collected.
+def test_replace_file_retracts_its_orphans_only(tmp_path):
+    """(b) One file changes; only what *it* no longer produces is retracted.
 
     Replacing `<repo>#:<path>` drops that file's claim and the repository-level
-    claim it made alongside it, so a record only that file produced is deleted.
-    Records another file produces, and records the repository contributed
-    outside any file, are untouched.
+    claim it made alongside it, so a record only that file produced is left
+    with no sources. Records another file produces, and records the repository
+    contributed outside any file, are untouched.
     """
     cm = _stub_cloudmap(tmp_path, {})
     db = cm.directory.store
@@ -3158,11 +3196,14 @@ def test_replace_file_collects_its_orphans_only(tmp_path):
     _FileAnalyzer.emits["changed.yaml"] = [Artifact(url="pkg:generic/kept")]
     _analyze_repo(cm, repo_url, ["changed.yaml"], source=file_url)
 
-    assert "pkg:generic/orphan" not in db.artifacts, "only this file produced it"
-    assert "pkg:generic/kept" in db.artifacts
-    assert "pkg:generic/from-other" in db.artifacts, "another file still produces it"
-    assert "https://bystander.example.com" in db.services, (
-        "a repository-level record isn't collected by replacing one of its files"
+    assert _sources(db.artifacts["pkg:generic/orphan"]) == [], "only this file produced it"
+    assert _sources(db.artifacts["pkg:generic/kept"]) == [repo_url, file_url]
+    assert _sources(db.artifacts["pkg:generic/from-other"]) == [
+        repo_url,
+        f"{repo_url}#:other.yaml",
+    ], "another file still produces it"
+    assert _sources(db.services["https://bystander.example.com"]) == [repo_url], (
+        "a repository-level record isn't retracted by replacing one of its files"
     )
 
 
@@ -3285,7 +3326,6 @@ def test_analyze_url_yes_reanalyzes_before_sweeping(tmp_path):
     # analyze="no" returns None here because the record already exists
     assert cm.analyze_url(url, "no") is None
     assert cm.analyze_url(url, "yes") is not None, "forced re-analysis"
-    assert url in db.artifacts, "re-analysis re-emitted it, so it wasn't swept"
 
 
 def test_host_synced_records_are_not_attributed_to_a_url(tmp_path):
