@@ -138,8 +138,9 @@ def copy_pipfiles(pipfileLocation, projectDir):
 def create_venv(projectDir, pipfileLocation, unfurlLocation):
     """Create a virtual python environment for the given project."""
 
+    # pipenv runs in this process and changes its environment, PATH included
+    saved_environ = os.environ.copy()
     os.environ["PIPENV_IGNORE_VIRTUALENVS"] = "1"
-    VIRTUAL_ENV = os.environ.get("VIRTUAL_ENV")
     os.environ["PIPENV_VENV_IN_PROJECT"] = "1"
     if "PIPENV_PYTHON" not in os.environ:
         os.environ["PIPENV_PYTHON"] = sys.executable
@@ -202,8 +203,6 @@ def create_venv(projectDir, pipfileLocation, unfurlLocation):
 
         return ""
     finally:
-        if VIRTUAL_ENV:
-            os.environ["VIRTUAL_ENV"] = VIRTUAL_ENV
-        else:
-            os.environ.pop("VIRTUAL_ENV", None)
+        os.environ.clear()
+        os.environ.update(saved_environ)
         os.chdir(cwd)
