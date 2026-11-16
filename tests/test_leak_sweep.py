@@ -13,6 +13,10 @@ from .conftest import SESSION_ENV_VAR, psutil, sweep_leaked_processes
 def test_sweep_kills_leaked_tofu(tmp_path):
     tofu = shutil.which("tofu")
     assert tofu
+    with open(tofu, "rb") as f:
+        if f.read(2) == b"#!":
+            # the sweep can't read the environment of the shell running the script
+            pytest.skip(f"{tofu} is a wrapper script, such as asdf's shim")
     # a session id of its own so the sweep can't touch processes of the running tests
     session_id = uuid.uuid4().hex
     # macOS hides the environment of copied or symlinked system binaries, so leak a real tofu,
