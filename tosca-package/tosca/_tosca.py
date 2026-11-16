@@ -231,9 +231,13 @@ class ToscaObject:
     @classmethod
     def _lookup_class(cls, qname: str) -> type:
         """Look up a class by its fully-qualified name in the scope of the current class"""
+        from .loader import is_safe_name, safe_guarded_getattr
+
         names = qname.split(".")
         # find the root of the qname
         name = names.pop(0)
+        if not is_safe_name(name):
+            raise NameError(f'"{name}" is not allowed in a type name')
         if cls._globals:
             _globals = cls._globals
         else:
@@ -269,6 +273,9 @@ class ToscaObject:
                     if isinstance(__builtins__, dict)
                     else getattr(__builtins__, name, None)
                 )
+                if not isinstance(obj, type):
+                    # these are the real builtins, so never `eval` or `open`
+                    obj = None
                 if obj is None:
                     if name != qname:
                         unresolved_name = "{name} of {qname}"
@@ -279,7 +286,7 @@ class ToscaObject:
                     )
         while names:
             name = names.pop(0)
-            obj = getattr(obj, name, None)
+            obj = safe_guarded_getattr(obj, name, None)
             if obj is None:
                 raise AttributeError(f"can't find {name} in {qname}")
         return cls._resolve_class(obj)
@@ -737,7 +744,8 @@ class _AnnotationResolver(ast.NodeVisitor):
 
     Pure structural walk: ``ast.parse`` is invoked in ``mode='eval'``
     elsewhere but is *never* compiled or executed; we evaluate the tree
-    manually using only ``_lookup_class``/``getattr``/``__class_getitem__``.
+    manually using only ``_lookup_class``/``safe_guarded_getattr``/``__class_getitem__``,
+    so names and attributes follow the safe-mode rules even outside safe mode.
     """
 
     def __init__(self, cls):
@@ -758,8 +766,10 @@ class _AnnotationResolver(ast.NodeVisitor):
         return node.value
 
     def visit_Attribute(self, node: ast.Attribute) -> Any:
+        from .loader import safe_guarded_getattr
+
         base = self.visit(node.value)
-        return getattr(base, node.attr)
+        return safe_guarded_getattr(base, node.attr)
 
     def visit_Tuple(self, node: ast.Tuple) -> Any:
         return tuple(self.visit(e) for e in node.elts)

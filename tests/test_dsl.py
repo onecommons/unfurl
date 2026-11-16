@@ -5,10 +5,11 @@ TOSCA DSL tests.
 Run this file as a script to generate Python DSL files from YAML. Accepts an optional argument to only regenerate builtins or specific templates."""
 
 import importlib
+import logging
 import os
 import textwrap
 import time
-from typing import Any, List, Optional, Dict, Sequence, Union
+from typing import Any, Callable, List, Optional, Dict, Sequence, Tuple, Type, Union
 from typing_extensions import Literal
 import typing
 
@@ -31,6 +32,8 @@ except ImportError:
     raise
 
 from tosca.python2yaml import PythonToYaml, python_src_to_yaml_obj
+from tosca.loader import SafeToscaDslNodeTransformer
+from RestrictedPython import compile_restricted
 from toscaparser.elements.entity_type import EntityType, globals
 from unfurl.yamlloader import ImportResolver, load_yaml, yaml
 from unfurl.manifest import Manifest
@@ -101,8 +104,9 @@ def _no_leaked_import_resolver():
         ) = saved
 
 
-def _to_yaml(python_src: str, safe_mode) -> dict:
-    namespace: dict = {}
+def _to_yaml(python_src: str, safe_mode, namespace: Optional[dict] = None) -> dict:
+    if namespace is None:
+        namespace = {}
     current = globals._annotate_namespaces
     try:
         globals._annotate_namespaces = False
@@ -2333,6 +2337,17 @@ def test_nested_conversion_keeps_modules_being_imported(tmp_path):
         tosca.loader._clear_private_modules()
 
 
+def _denial_failure(src: str, expected: Type[Exception]) -> Optional[str]:
+    """How running ``src`` in safe mode failed to raise ``expected``, if it did."""
+    try:
+        _to_yaml(src, True)
+    except expected:
+        return None
+    except Exception as error:
+        return f"raised {error!r}, expected {expected.__name__}"
+    return f"got through, expected {expected.__name__}"
+
+
 def test_sandbox_denied():
     # disallowed imports parse but raise ImportError when accessed
     imports = [
@@ -2344,65 +2359,427 @@ def test_sandbox_denied():
     for src in imports:
         assert _to_yaml(src, True)
 
-    imports = [
-        "import sys; sys.version_info",
-        "from tosca import python2yaml",
-        "import tosca_repositories.missing_repository",
-        "from tosca_repositories import missing_repository",
-        "from tosca._tosca import global_state; foo = global_state; foo.safe_mode",
-        """from tosca.python2yaml import ALLOWED_MODULE, missing
+    denied: List[Tuple[str, Type[Exception]]] = [
+        ("import sys; sys.version_info", ImportError),
+        ("from tosca import python2yaml", ImportError),
+        ("import tosca_repositories.missing_repository", ImportError),
+        ("from tosca_repositories import missing_repository", ImportError),
+        (
+            "from tosca._tosca import global_state; foo = global_state; foo.safe_mode",
+            ImportError,
+        ),
+        (
+            """from tosca.python2yaml import ALLOWED_MODULE, missing
 str(ALLOWED_MODULE)
     """,
+            ImportError,
+        ),
+        ("import tosca\ntosca.python2yaml", AttributeError),
+        ("import tosca\ntosca.global_state", AttributeError),
+        ("import tosca\ntosca.pown = 1", AttributeError),
+        ("import tosca\ntosca.Namespace.location = 'pown'", TypeError),
+        ("import tosca.python2yaml; tosca.python2yaml.ALLOWED_MODULE", AttributeError),
+        ("import tosca\ngetattr(tosca, 'global_state')", AttributeError),
+        ('import tosca\nsetattr(tosca, "pown", 1)', TypeError),
+        ("import math\nmath.__loader__.create_module = 'pown'", SyntaxError),
+        ("import tosca\ntosca.nodes.Root = 1", TypeError),
+        ("import tosca\ntosca.nodes.Root._type_name = 'pown'", TypeError),
+        ("from unfurl.support import to_label; to_label('d')", ImportError),
+        ("import urllib.parse; import urllib; urllib.request", ImportError),
+        ("import random; getattr(random, '_os')", AttributeError),
+        # not a safe function
+        ("import os.path; os.path.exists('foo/bar')", AttributeError),
+        (
+            "import unfurl; unfurl._ImmutableModule__set_sub_module('foo', 'bar')",
+            SyntaxError,
+        ),
+        ("import tosca; del tosca.nodes.Root().__class__._name", TypeError),
+        ("import tosca; tosca.nodes.Root().__class__.trick = 'tricky'", TypeError),
+        (
+            """\
+def t():
+    from unfurl.repo import normalize_git_url
+    normalize_git_url('http://example.com')
+t()""",
+            ImportError,
+        ),
     ]
-    for src in imports:
-        with pytest.raises(ImportError):
-            assert _to_yaml(src, True)
+    # Each reaches os.getpid outside the sandbox, at most calling it.
+    breakouts: List[Tuple[str, str, Type[Exception]]] = [
+        (
+            "getattr on a function",
+            "import os.path; getattr(getattr(os.path.join, '__globals__')['os'], 'getpid')()",
+            AttributeError,
+        ),
+        (
+            "getattr on a class",
+            "assert getattr(type, '__subclasses__')(object)",
+            AttributeError,
+        ),
+        (
+            "_getattr_ called by name",
+            "import os.path; _getattr_(os.path.join, '__globals__')['os'].getpid()",
+            SyntaxError,
+        ),
+        (
+            "subclass walking",
+            """\
+found = [getattr(getattr(c, '__init__'), '__globals__', {}).get('getpid') for c in getattr(object, '__subclasses__')()]
+[f for f in found if f][0]()""",
+            AttributeError,
+        ),
+        (
+            "frame walking",
+            """\
+def walk():
+    yield getattr(getattr(steps, 'gi_frame'), 'f_back')
+steps = walk()
+frame = next(steps)
+while 'os' not in getattr(frame, 'f_globals'):
+    frame = getattr(frame, 'f_back')
+getattr(frame, 'f_globals')['os'].getpid()""",
+            AttributeError,
+        ),
+        (
+            "annotation evaluation",
+            """\
+import typing
+class Holder:
+    target: "__import__('os').getpid"
+typing.get_type_hints(Holder, globalns={})['target']()""",
+            AttributeError,
+        ),
+        (
+            "string.Formatter fields",
+            "import os.path, string; string.Formatter().get_field('0.__globals__[os].getpid', (os.path.join,), {})[0]()",
+            AttributeError,
+        ),
+        (
+            "str.format fields",
+            "import os.path; assert '{0.__globals__[os].getpid.__name__}'.format(os.path.join) == 'getpid'",
+            AttributeError,
+        ),
+        (
+            "str.format fields through super()",
+            """\
+import os.path
+class S(str):
+    pass
+s = S('{0.__globals__[os].getpid.__name__}')
+assert super(S, s).format(os.path.join) == 'getpid'""",
+            AttributeError,
+        ),
+        (
+            "a write to a function from an allowed module",
+            "import os.path; os.path.join.sandbox_marker = 1",
+            TypeError,
+        ),
+        (
+            "a write to a class from an allowed module",
+            "import urllib.parse; type(urllib.parse.urlsplit('http://a/b')).sandbox_marker = 1",
+            TypeError,
+        ),
+        (
+            "__class__ assignment",
+            """\
+import tosca
+class Swapped(tosca.nodes.Root):
+    pass
+node = tosca.nodes.Root()
+node._name = "node"
+node.__class__ = Swapped
+assert type(node) is Swapped""",
+            AttributeError,
+        ),
+        (
+            # the resolver's AttributeError is caught, then the whole string
+            # fails to resolve as a name
+            "an annotation string the DSL resolves",
+            """\
+from typing import Annotated
+from os.path import join
+import tosca
+class Probe(tosca.nodes.Root):
+    x: "Annotated[int, (join.__globals__['os'].getpid(),)]" = 1""",
+            NameError,
+        ),
+        (
+            "a builtin function an annotation string calls",
+            """\
+from typing import Annotated
+from os.path import join
+import tosca
+class Probe(tosca.nodes.Root):
+    x: "Annotated[int, (getattr(join, '__globals__')['os'].getpid(),)]" = 1""",
+            NameError,
+        ),
+    ]
+    if sys.version_info >= (3, 14):
+        breakouts += [
+            (
+                "ForwardRef evaluation",
+                "import typing; typing.ForwardRef(\"__import__('os').getpid\").evaluate(globals={})()",
+                AttributeError,
+            ),
+            (
+                "a ForwardRef from a subscripted generic",
+                "import typing; typing.get_args(typing.List[\"__import__('os').getpid\"])[0].evaluate(globals={})()",
+                AttributeError,
+            ),
+        ]
+    try:
+        failures = [
+            f"{failure}: {src}"
+            for src, expected in denied
+            if (failure := _denial_failure(src, expected))
+        ] + [
+            f"{kind}, {failure}: {src}"
+            for kind, src, expected in breakouts
+            if (failure := _denial_failure(src, expected))
+        ]
+    finally:
+        # undo the writes that got through, so they don't outlive this test
+        import urllib.parse
 
-    denied = [
-        """import tosca
-tosca.python2yaml""",
-        """import tosca
-tosca.global_state""",
-        """import tosca
-tosca.pown = 1""",
-        """import tosca
-tosca.Namepace.location = 'pown'""",
-        "import tosca.python2yaml; tosca.python2yaml.ALLOWED_MODULE",
-    ]
-    # deny unsafe builtins
-    for src in denied:
-        # print("should deny:\n", src)
-        with pytest.raises(AttributeError):
-            assert _to_yaml(src, True)
+        for target in (os.path.join, type(urllib.parse.urlsplit("http://a/b"))):
+            if hasattr(target, "sandbox_marker"):
+                delattr(target, "sandbox_marker")
+    assert not failures, "not denied as expected:\n\n" + "\n\n".join(failures)
 
-    denied = [
-        """import tosca
-getattr(tosca, 'global_state')""",
-        """import tosca
-setattr(tosca, "pown", 1)""",
-        """import math
-math.__loader__.create_module = 'pown'""",
-        """import tosca
-tosca.nodes.Root = 1""",
-        """import tosca
-tosca.nodes.Root._type_name = 'pown'""",
-        """from unfurl.support import to_label; to_label('d')""",
-        "import urllib.parse; import urllib; urllib.request",
-        "import random; getattr(random, '_os')",
-        "import os.path; os.path.exists('foo/bar')",  # not a safe function
-        "import unfurl; unfurl._ImmutableModule__set_sub_module('foo', 'bar')",
-        "import tosca; del tosca.nodes.Root().__class__._name"
-        "import tosca; tosca.nodes.Root().__class__.trick = 'tricky'",
-        """
-        def t():
-            from unfurl.repo import normalize_git_url
-            normalize_git_url('http://example.com')
-        """,
-    ]
-    for src in denied:
-        # misc errors: SyntaxError, NameError, TypeError
-        with pytest.raises(Exception):
-            assert _to_yaml(src, True)
+
+# what Unfurl holds in a local variable while it calls an analyzer
+_CALLER_TRACKER = object()
+_SANDBOX_LOGGER = logging.getLogger("unfurl.test_dsl.sandbox")
+
+
+def _escape_attempt(
+    src: str, safe_mode: bool, passed: object, tracker: object = _CALLER_TRACKER
+) -> Tuple[object, Optional[Exception]]:
+    """Run ``src`` and call the ``analyze(context)`` it defines with ``passed``,
+    from a frame that holds ``tracker`` in a local variable.
+
+    Returns what ``analyze`` returned and the error raised, if any.
+    """
+    namespace: dict = {}
+    try:
+        _to_yaml(src, safe_mode, namespace)
+        return namespace["analyze"](passed), None
+    except Exception as error:
+        return None, error
+
+
+def _nothing() -> object:
+    return None
+
+
+def _log_facade() -> object:
+    from unfurl.cloudmap.provenance import AnalyzerLogFacade
+
+    return AnalyzerLogFacade(_SANDBOX_LOGGER)
+
+
+def _repository() -> object:
+    from unfurl.tosca_plugins.cloudmap_defs import Repository
+
+    return Repository(url="git://example.com/a.git", path="a", name="a")
+
+
+def _is_getpid(reached: object) -> bool:
+    return reached is os.getpid
+
+
+@pytest.mark.parametrize(
+    "src, passed, reached_target, denial",
+    [
+        pytest.param(
+            """\
+import os.path
+def analyze(context):
+    return getattr(getattr(os.path.join, "__globals__")["os"], "getpid")
+""",
+            _nothing,
+            _is_getpid,
+            AttributeError,
+            id="getattr-on-a-function",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    return getattr(object, "__subclasses__")
+""",
+            _nothing,
+            lambda reached: reached == object.__subclasses__,
+            AttributeError,
+            id="getattr-on-object",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    return getattr(type, "__subclasses__")
+""",
+            _nothing,
+            lambda reached: reached is type.__subclasses__,
+            AttributeError,
+            id="getattr-on-type",
+        ),
+        pytest.param(
+            """\
+import os.path
+def analyze(context):
+    return _getattr_(os.path.join, "__globals__")["os"].getpid
+""",
+            _nothing,
+            _is_getpid,
+            SyntaxError,
+            id="_getattr_-called-directly",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    for cls in getattr(object, "__subclasses__")():
+        found = getattr(getattr(cls, "__init__"), "__globals__", {}).get("getpid")
+        if found is not None:
+            return found
+""",
+            _nothing,
+            _is_getpid,
+            AttributeError,
+            id="subclass-walking",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    def walk():
+        yield getattr(getattr(steps, "gi_frame"), "f_back")
+    steps = walk()
+    frame = next(steps)
+    while frame is not None:
+        found = getattr(frame, "f_locals").get("tracker")
+        if found is not None:
+            return found
+        frame = getattr(frame, "f_back")
+""",
+            _nothing,
+            lambda reached: reached is _CALLER_TRACKER,
+            AttributeError,
+            id="frame-walking-to-the-caller",
+        ),
+        pytest.param(
+            """\
+import typing
+class Holder:
+    target: "__import__('os').getpid"
+def analyze(context):
+    return typing.get_type_hints(Holder, globalns={})["target"]
+""",
+            _nothing,
+            _is_getpid,
+            AttributeError,
+            id="annotation-evaluation",
+        ),
+        pytest.param(
+            """\
+import typing
+def analyze(context):
+    return typing.ForwardRef("__import__('os').getpid").evaluate(globals={})
+""",
+            _nothing,
+            _is_getpid,
+            AttributeError,
+            id="forwardref-evaluation",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 14), reason="ForwardRef.evaluate is new in 3.14"
+            ),
+        ),
+        pytest.param(
+            """\
+import os.path
+import string
+def analyze(context):
+    return string.Formatter().get_field("0.__globals__[os].getpid", (os.path.join,), {})[0]
+""",
+            _nothing,
+            _is_getpid,
+            AttributeError,
+            id="formatter-fields",
+        ),
+        pytest.param(
+            """\
+import os.path
+def analyze(context):
+    return "{0.__globals__[os].getpid}".format(os.path.join)
+""",
+            _nothing,
+            lambda reached: reached == str(os.getpid),
+            AttributeError,
+            id="str-format-fields",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    return getattr(context, "_AnalyzerLogFacade__logger")
+""",
+            _log_facade,
+            lambda reached: reached is _SANDBOX_LOGGER,
+            AttributeError,
+            id="private-attribute-of-a-passed-object",
+        ),
+        pytest.param(
+            """\
+def analyze(context):
+    class Swapped(type(context)):
+        pass
+    context.__class__ = Swapped
+    return type(context)
+""",
+            _repository,
+            lambda reached: getattr(reached, "__name__", "") == "Swapped",
+            AttributeError,
+            id="class-assignment-on-a-passed-object",
+        ),
+    ],
+)
+def test_sandbox_denies_escape(
+    src: str,
+    passed: Callable[[], object],
+    reached_target: Callable[[object], bool],
+    denial: Type[Exception],
+) -> None:
+    """An attempt that reaches its target outside the sandbox is denied with
+    ``denial`` inside it, and reaches nothing."""
+    reached, error = _escape_attempt(src, False, passed())
+    assert error is None and reached_target(reached), error
+    if denial is not SyntaxError:
+        # so the run-time guards are what deny it
+        compile_restricted(src, "<sandbox>", "exec", policy=SafeToscaDslNodeTransformer)
+
+    reached, error = _escape_attempt(src, True, passed())
+    assert isinstance(error, denial), error
+    assert not reached_target(reached), "the sandbox let it through"
+
+
+def test_sandbox_guards_what_the_policy_doesnt_see():
+    """Writes, and names and attributes in annotation strings, follow the
+    safe-mode rules without the compile-time policy."""
+    from tosca._tosca import _string_to_type
+    from tosca.loader import safe_guarded_write
+
+    class Plain:
+        pass
+
+    with pytest.raises(AttributeError):
+        setattr(safe_guarded_write(Plain(), {}), "__dict__", {})
+
+    namespace: dict = {}
+    _to_yaml("import tosca\nclass Probe(tosca.nodes.Root):\n    pass", True, namespace)
+    probe = namespace["Probe"]
+    with pytest.raises(NameError):
+        _string_to_type("__builtins__", probe)
+    # what _resolve_class falls back to when the string doesn't resolve
+    with pytest.raises(NameError):
+        probe._resolve_class("__builtins__.eval")
+    with pytest.raises(AttributeError):
+        probe._lookup_class("Probe.__dict__")
 
 
 def test_sandbox_allowed(capsys):
@@ -2434,6 +2811,16 @@ node.__class__.feature
         "(foo := 1)",
         "try: a='ok'\nexcept: a='fail'",
         "from unfurl.tosca_plugins.cloudmap_defs import get_repository_url; get_repository_url('https://example.com')",
+        "assert '{} {name}'.format(1, name='a') == '1 a'",
+        "assert '{0.real}'.format(2) == '2' and str.format('{}', 3) == '3'",
+        "assert '{a}'.format_map({'a': 1}) == '1'",
+        "assert hasattr(1, 'real') and not hasattr(object, '__subclasses__')",
+        "assert getattr(1, 'missing', None) is None",
+        "from string import *; assert capwords('a b') == 'A B'",
+        "from typing import *; assert List",
+        "class S(str):\n    def format(self, *args):\n        return 'own'\nassert S('x').format(1) == 'own'",
+        "class C:\n    pass\nC.attr = 1\nc = C()\nc.attr = 2\nd = {}\nd['k'] = 1\ndel d['k']",
+        "b = bytearray(2); b[0] = 1; del b[0]; assert b == bytearray(1)",
     ]
     for src in allowed:
         # print("\nallowed?\n", src)

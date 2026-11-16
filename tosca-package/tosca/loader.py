@@ -10,19 +10,39 @@ from importlib.machinery import FileFinder, ModuleSpec, PathFinder
 from importlib.util import spec_from_file_location, spec_from_loader, module_from_spec
 import traceback
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, Iterator, List, Mapping, Optional, Sequence
-from types import ModuleType
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Generator,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+    runtime_checkable,
+)
+from types import BuiltinMethodType, ModuleType
 import importlib._bootstrap
 from _ast import AnnAssign, Assign, ClassDef, Module, With, Expr
 from ast import Constant, Name
 import ast
 import builtins
 import dis
+import functools
+import string
+import _string
 from toscaparser.imports import ImportResolver
 from RestrictedPython import compile_restricted_exec, CompileResult
 from RestrictedPython import RestrictingNodeTransformer
 from RestrictedPython import safe_builtins
-from RestrictedPython.transformer import ALLOWED_FUNC_NAMES, FORBIDDEN_FUNC_NAMES
+from RestrictedPython.transformer import (
+    ALLOWED_FUNC_NAMES,
+    FORBIDDEN_FUNC_NAMES,
+    INSPECT_ATTRIBUTES,
+)
 from RestrictedPython.Guards import (
     guarded_iter_unpack_sequence,
     guarded_unpack_sequence,
@@ -78,6 +98,31 @@ __os_path_safe__ = (
     "relpath",
     "commonpath",
 )
+
+# public names of allowed modules that safe mode withholds: they evaluate
+# strings, or follow attribute paths without the safe-mode checks
+_WITHHELD_NAMES: Dict[str, FrozenSet[str]] = {
+    "typing": frozenset({"ForwardRef", "evaluate_forward_ref", "get_type_hints"}),
+    "typing_extensions": frozenset(
+        {"ForwardRef", "evaluate_forward_ref", "get_annotations", "get_type_hints"}
+    ),
+    "string": frozenset({"Formatter"}),
+}
+
+
+def _without_withheld(name: str, names: Sequence[str]) -> Tuple[str, ...]:
+    """``names``, less those module ``name`` withholds from safe mode."""
+    withheld = _WITHHELD_NAMES.get(name, frozenset())
+    return tuple(n for n in names if n not in withheld)
+
+
+def _exposed_names(name: str, module: ModuleType) -> Tuple[str, ...]:
+    """The names of ``module`` that safe mode exposes as module ``name``."""
+    if name == "os.path":
+        return __os_path_safe__
+    return _without_withheld(
+        name, getattr(module, "__safe__", getattr(module, "__all__", ()))
+    )
 
 
 def get_allowed_modules(packages=()) -> Dict[str, ModuleType]:
@@ -309,17 +354,17 @@ class ImmutableModule(ModuleType):
         super().__init__(name)
         object.__setattr__(self, "__module", module)
         object.__setattr__(self, "__sub_modules__", {})
+        object.__setattr__(self, "__exposed", frozenset(_exposed_names(name, module)))
 
     def __getattribute__(self, __name: str) -> Any:
         mod_name = super().__getattribute__("__name__")
         module = super().__getattribute__("__module")
-        if mod_name == "os.path":
-            safe: tuple = __os_path_safe__
-        else:
-            safe = getattr(module, "__safe__", getattr(module, "__all__", ()))
+        if __name in ("__all__", "__safe__") and mod_name in _WITHHELD_NAMES:
+            # so `import *` skips the withheld names
+            return _without_withheld(mod_name, getattr(module, __name))
         if (
             __name in ImmutableModule.__always_safe__
-            or __name in safe
+            or __name in super().__getattribute__("__exposed")
             or mod_name == "math"
         ):
             # only allow access to public attributes
@@ -454,7 +499,7 @@ def load_private_module(base_dir: str, modules: Dict[str, ModuleType], name: str
 def _check_fromlist(module, fromlist):
     # note: allowed modules aren't lazily checked like denied modules and so will raise ImportError in safe mode
     if fromlist:
-        allowed = set(getattr(module, "__safe__", getattr(module, "__all__", ())))
+        allowed = set(_exposed_names(module.__name__, module))
         for name in fromlist:
             if (
                 name != "*" and name not in allowed
@@ -616,16 +661,171 @@ def default_guarded_apply(func, *args, **kws):
     return func(*args, **kws)
 
 
-def safe_guarded_write(ob):
-    # don't allow objects in the allowlist of modules to be modified
-    if getattr(ob, "__module__", "").partition(".")[0] in ALLOWED_MODULES:
-        # classes, functions, and methods are all callable
-        if not callable(ob) and not isinstance(ob, Namespace):
-            return ob
+def is_safe_name(name: str) -> bool:
+    """Whether safe-mode code may use ``name`` as a variable or attribute name."""
+    if not name or name in FORBIDDEN_FUNC_NAMES:
+        return False
+    if name in ALLOWED_FUNC_NAMES:
+        return True
+    if name[0] == "_" and "__" in name:
+        return False  # dunder names, private methods, and private method backdoor
+    # the guards compiled code calls, like `_getattr_`
+    return not (len(name) > 1 and name[0] == "_" and name[-1] == "_")
+
+
+_MISSING = object()
+
+# their classes' `evaluate*` methods evaluate strings
+_EVALUATING_MODULES = frozenset({"annotationlib", "typing", "typing_extensions"})
+
+
+def _evaluates(ob: object, name: str) -> bool:
+    if not name.lstrip("_").startswith("evaluate"):
+        return False
+    cls = ob if isinstance(ob, type) else type(ob)
+    return getattr(cls, "__module__", "") in _EVALUATING_MODULES
+
+
+def safe_guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
+    """``getattr`` for safe-mode code, which is also its ``_getattr_``.
+
+    Raises AttributeError, even with a ``default``, for a name the compile-time
+    policy denies, a frame or code attribute, or a typing object's
+    ``evaluate`` methods. In place of ``str``'s own ``format`` and
+    ``format_map`` it returns ones that look up fields with this function.
+    """
+    if type(name) is not str:
+        raise TypeError("attribute name must be a string")
+    if not is_safe_name(name) or name in INSPECT_ATTRIBUTES or _evaluates(ob, name):
+        raise AttributeError(f'"{name}" is not accessible in safe mode')
+    if default is _MISSING:
+        return _safe_formatting(getattr(ob, name))
+    return _safe_formatting(getattr(ob, name, default))
+
+
+def safe_guarded_hasattr(ob: object, name: str) -> bool:
+    """``hasattr`` for safe-mode code."""
+    try:
+        safe_guarded_getattr(ob, name)
+    except AttributeError:
+        return False
+    return True
+
+
+class _SafeFormatter(string.Formatter):
+    """Formats like ``str.format``, looking up the attributes a field names
+    with :func:`safe_guarded_getattr`."""
+
+    def get_field(
+        self, field_name: str, args: Sequence[Any], kwargs: Mapping[str, Any]
+    ) -> Any:
+        first, rest = _string.formatter_field_name_split(field_name)
+        obj = self.get_value(first, args, kwargs)
+        for is_attr, key in rest:
+            obj = safe_guarded_getattr(obj, key) if is_attr else obj[key]
+        return obj, first
+
+
+_safe_formatter = _SafeFormatter()
+
+
+def _safe_format(template: str, *args: object, **kwargs: object) -> str:
+    return _safe_formatter.vformat(template, args, kwargs)
+
+
+def _safe_format_map(template: str, mapping: Mapping[str, object]) -> str:
+    return _safe_formatter.vformat(template, (), mapping)
+
+
+def _safe_formatting(value: object) -> object:
+    """``value``, or a safe formatter if it is ``str.format`` or
+    ``str.format_map``, bound or not."""
+    if value is str.format:
+        return _safe_format
+    if value is str.format_map:
+        return _safe_format_map
+    if isinstance(value, BuiltinMethodType) and isinstance(value.__self__, str):
+        if value.__name__ == "format":
+            return functools.partial(_safe_format, value.__self__)
+        if value.__name__ == "format_map":
+            return functools.partial(_safe_format_map, value.__self__)
+    return value
+
+
+def _writable(name: str) -> str:
+    if name.startswith("__") or not is_safe_name(name) or name in INSPECT_ATTRIBUTES:
+        raise AttributeError(f'"{name}" can not be set in safe mode')
+    return name
+
+
+@runtime_checkable
+class _SupportsSetItem(Protocol):
+    def __setitem__(self, key: object, value: object, /) -> None: ...
+
+
+@runtime_checkable
+class _SupportsDelItem(Protocol):
+    def __delitem__(self, key: object, /) -> None: ...
+
+
+class _GuardedWrite:
+    """What safe-mode code sets and deletes an object's attributes and items
+    through."""
+
+    __slots__ = ("__ob",)
+    __ob: object
+
+    def __init__(self, ob: object) -> None:
+        object.__setattr__(self, "_GuardedWrite__ob", ob)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        setattr(self.__ob, _writable(name), value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(self.__ob, _writable(name))
+
+    def __setitem__(self, key: object, value: object) -> None:
+        ob = self.__ob
+        if not isinstance(ob, _SupportsSetItem):
+            raise TypeError(
+                f"'{type(ob).__name__}' object does not support item assignment"
+            )
+        ob[key] = value
+
+    def __delitem__(self, key: object) -> None:
+        ob = self.__ob
+        if not isinstance(ob, _SupportsDelItem):
+            raise TypeError(
+                f"'{type(ob).__name__}' object does not support item deletion"
+            )
+        del ob[key]
+
+
+def _defined_in(ob: object, modules: Mapping[str, ModuleType]) -> bool:
+    """Whether safe-mode code run as one of ``modules`` defined ``ob``."""
+    name = getattr(ob, "__module__", None)
+    if not isinstance(name, str) or name.partition(".")[0] in ALLOWED_MODULES:
+        return False
+    module = modules.get(name)
+    return isinstance(module, ModuleType) and not isinstance(
+        module, (ImmutableModule, DeniedModule)
+    )
+
+
+def safe_guarded_write(ob: object, modules: Mapping[str, ModuleType]) -> object:
+    """``_write_`` for safe-mode code, with the ``modules`` it runs with.
+
+    Raises TypeError for a class, function or Namespace that code outside
+    the sandbox defined: those are shared by the whole process.
+    """
+    if (callable(ob) or isinstance(ob, Namespace)) and not _defined_in(ob, modules):
         raise TypeError(
-            f"Modifying objects in {ob.__module__} is not permitted: {ob}, {type(ob)}"
+            f"Modifying objects in {getattr(ob, '__module__', None)} is not permitted: {ob}, {type(ob)}"
         )
-    return ob
+    if type(ob) in (dict, list):
+        # they have no attributes to set
+        return ob
+    return _GuardedWrite(ob)
 
 
 # XXX
@@ -711,17 +911,7 @@ ALLOWED_FUNC_NAMES = (
 
 class SafeToscaDslNodeTransformer(ToscaDslNodeTransformer):
     def _name_ok(self, node, name: str) -> bool:
-        if not name:
-            return False
-        if name in FORBIDDEN_FUNC_NAMES:
-            return False
-        if name in ALLOWED_FUNC_NAMES:
-            return True
-        if name[0] == "_" and "__" in name:
-            return (
-                False  # deny dundernames, private methods, and private method backdoor
-            )
-        return True
+        return is_safe_name(name)
 
     def check_import_names(self, node):
         if (
@@ -849,8 +1039,8 @@ def restricted_exec(
         base_dir, ALLOWED_MODULES, modules, *args
     )
     tosca_builtins["__import__"] = safe_import if safe_mode else __import__
-    # we don't restrict read access so add back the safe builtins
-    # missing from safe_builtins, only exclude the following:
+    # add back the safe builtins missing from safe_builtins (in safe mode,
+    # getattr and hasattr are guarded), only exclude the following:
     # "aiter", "anext", "breakpoint", "compile", "delattr", "dir", "eval", "exec", "exit", "quit", "print"
     # "globals", "locals", "open", input, setattr, vars, license, copyright, help, credits
     for name in [
@@ -885,13 +1075,20 @@ def restricted_exec(
         "type",
     ]:
         tosca_builtins[name] = getattr(builtins, name)
+    if safe_mode:
+        tosca_builtins["getattr"] = safe_guarded_getattr
+        tosca_builtins["hasattr"] = safe_guarded_hasattr
     namespace.update(
         {
-            "_getattr_": default_guarded_getattr,
+            "_getattr_": safe_guarded_getattr if safe_mode else default_guarded_getattr,
             "_getitem_": default_guarded_getitem,
             "_getiter_": default_guarded_getiter,
             "_apply_": default_guarded_apply,
-            "_write_": safe_guarded_write if safe_mode else default_guarded_write,
+            "_write_": (
+                functools.partial(safe_guarded_write, modules=modules)
+                if safe_mode
+                else default_guarded_write
+            ),
             "_print_": PrintCollector,
             "__metaclass__": type,
             "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
