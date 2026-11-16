@@ -18,6 +18,9 @@ SELECT 1 AS main,
 \set miss_key 'k0000123'
 \set tag_filter '{"tags": ["tag7"]}'
 \set type_names '{T2}'
+-- the fork's owned prefix in queries 14-16 (C.23, C.24); no generated row
+-- is under it, so they time the filter over main's and the fork's views
+\set prefix 'submitted/bench/'
 
 SHOW jit;
 SHOW jit_above_cost;
@@ -472,3 +475,136 @@ FROM page p
 JOIN record r ON r.id = p.id
 ORDER BY p.path COLLATE "C", p.key COLLATE "C", p.file_path COLLATE "C",
          p.worktree_id, p.id;
+
+\echo
+\echo ==== 14. owned-prefix find: main, with a fork owning a prefix, one page (C.23)
+EXPLAIN (ANALYZE, BUFFERS, SETTINGS)
+WITH v AS (
+    SELECT ws.worktree_id, ws.segment_id
+    FROM worktree_segment ws
+    WHERE ws.worktree_id IN (:main, :fork_wt)
+    UNION ALL
+    SELECT w.id, w.draft_segment_id
+    FROM worktree w
+    WHERE w.id IN (:main, :fork_wt)
+),
+page AS (
+    SELECT v.worktree_id, r.id, r.path, r.key, r.file_path
+    FROM v
+    JOIN record r ON r.segment_id = v.segment_id
+    WHERE r.conflict IS NULL
+      AND NOT r.deleted
+      AND r.json @> :'tag_filter'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM superseded x
+                      JOIN v vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id AND vx.worktree_id = v.worktree_id)
+      -- the fork's rows under its prefix, main's elsewhere
+      AND (v.worktree_id = :fork_wt)
+          = (substr(r.file_path, 1, length(:'prefix')) = :'prefix')
+    ORDER BY r.path COLLATE "C", r.key COLLATE "C", r.file_path COLLATE "C",
+             v.worktree_id, r.id
+    LIMIT 50
+)
+SELECT p.worktree_id, r.key_id, r.path, r.key, r.json
+FROM page p
+JOIN record r ON r.id = p.id
+ORDER BY p.path COLLATE "C", p.key COLLATE "C", p.file_path COLLATE "C",
+         p.worktree_id, p.id;
+
+\echo
+\echo ==== 15. owned-prefix facet by type, counting records by (path, key) (C.23)
+EXPLAIN (ANALYZE, BUFFERS, SETTINGS)
+WITH v AS (
+    SELECT ws.worktree_id, ws.segment_id
+    FROM worktree_segment ws
+    WHERE ws.worktree_id IN (:main, :fork_wt)
+    UNION ALL
+    SELECT w.id, w.draft_segment_id
+    FROM worktree w
+    WHERE w.id IN (:main, :fork_wt)
+),
+vis AS (
+    SELECT r.*
+    FROM record r
+    JOIN v ON v.segment_id = r.segment_id
+    WHERE r.conflict IS NULL
+      AND NOT EXISTS (SELECT 1 FROM superseded x
+                      JOIN v vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id AND vx.worktree_id = v.worktree_id)
+      AND NOT r.deleted
+      AND r.path <> '/types'
+      AND (v.worktree_id = :fork_wt)
+          = (substr(r.file_path, 1, length(:'prefix')) = :'prefix')
+)
+SELECT jg.val AS g0, COUNT(DISTINCT (r.path, r.key)) AS n
+FROM vis r
+CROSS JOIN LATERAL facet_values(r.json #> '{type}') jg(val)
+GROUP BY g0;
+
+\echo
+\echo ==== 15b. the same facet, main view alone, for 15 to compare with
+EXPLAIN (ANALYZE, BUFFERS, SETTINGS)
+WITH v AS (
+    SELECT segment_id FROM worktree_segment WHERE worktree_id = :main
+    UNION ALL
+    SELECT draft_segment_id FROM worktree WHERE id = :main
+),
+vis AS (
+    SELECT r.*
+    FROM record r
+    JOIN v ON v.segment_id = r.segment_id
+    WHERE r.conflict IS NULL
+      AND NOT EXISTS (SELECT 1 FROM superseded x
+                      JOIN v vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id)
+      AND NOT r.deleted
+      AND r.path <> '/types'
+)
+SELECT jg.val AS g0, COUNT(DISTINCT (r.path, r.key)) AS n
+FROM vis r
+CROSS JOIN LATERAL facet_values(r.json #> '{type}') jg(val)
+GROUP BY g0;
+
+\echo
+\echo ==== 16. owned-prefix staleness: live rows under the prefix in main and in the fork base (C.24)
+EXPLAIN (ANALYZE, BUFFERS, SETTINGS)
+WITH RECURSIVE base(segment_id) AS (
+    SELECT s.parent_id
+    FROM worktree w JOIN segment s ON s.id = w.head_segment_id
+    WHERE w.id = :fork_wt AND s.parent_id IS NOT NULL
+    UNION ALL
+    SELECT s.parent_id FROM segment s JOIN base b ON s.id = b.segment_id
+    WHERE s.parent_id IS NOT NULL
+),
+-- the files under the prefix, from the two worktrees' file rows: a few,
+-- so the rows come by uq_record_path instead of a scan of main's view
+files AS MATERIALIZED (
+    SELECT DISTINCT path FROM file
+    WHERE worktree_id IN (:main, :fork_wt)
+      AND substr(path, 1, length(:'prefix')) = :'prefix'
+),
+mv AS (
+    SELECT segment_id FROM worktree_segment WHERE worktree_id = :main
+    UNION ALL
+    SELECT draft_segment_id FROM worktree WHERE id = :main
+),
+main_rows AS (
+    SELECT r.file_path, r.path, r.key, r.content_hash
+    FROM record r JOIN mv ON mv.segment_id = r.segment_id
+    WHERE r.conflict IS NULL AND NOT r.deleted
+      AND r.file_path IN (SELECT path FROM files)
+      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN mv vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id)
+),
+base_rows AS (
+    SELECT r.file_path, r.path, r.key, r.content_hash
+    FROM record r JOIN base b ON b.segment_id = r.segment_id
+    WHERE r.conflict IS NULL AND NOT r.deleted
+      AND r.file_path IN (SELECT path FROM files)
+      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN base bx ON bx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id)
+)
+SELECT EXISTS (SELECT * FROM main_rows EXCEPT SELECT * FROM base_rows)
+    OR EXISTS (SELECT * FROM base_rows EXCEPT SELECT * FROM main_rows)
+    OR EXISTS (SELECT 1 FROM main_rows WHERE content_hash IS NULL)
+    OR EXISTS (SELECT 1 FROM base_rows WHERE content_hash IS NULL) AS stale;

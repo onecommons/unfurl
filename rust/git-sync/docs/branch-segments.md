@@ -3700,3 +3700,115 @@ A failure after step 4 loses nothing: until the fast-forward, HEAD is
 conflict, and the edits are no-ops the next commit folds; an edit that
 was pending already is untouched. The caller
 holds the checkout from step 1 through the scan, as a push already does.
+
+### C.23 A read over a branch that owns a path prefix
+
+A layered read of main `:w0` with branch `:u` over it, where `:u` owns a
+path prefix (`worktree.owned_prefix`): the files under it are `:u`'s to
+write, and `:w0` takes them in by merging `:u`. The read takes the rows
+under the prefix from `:u`'s view and every other row from `:w0`'s.
+Both views are whole, and each row is tested against its own view's
+entries, as in C.7; the filter picks the side. This is C.7's page with
+the filter added and git's rule left out:
+
+```sql
+WITH v AS (
+    SELECT ws.worktree_id, ws.segment_id
+    FROM worktree_segment ws WHERE ws.worktree_id IN (:w0, :u)
+    UNION ALL
+    SELECT w.id, w.draft_segment_id FROM worktree w WHERE w.id IN (:w0, :u)
+),
+page AS (
+    SELECT v.worktree_id, r.id, r.path, r.key, r.file_path
+    FROM v
+    JOIN record r ON r.segment_id = v.segment_id
+    WHERE r.conflict IS NULL
+      AND NOT r.deleted
+      AND r.json @> :filter
+      AND NOT EXISTS (SELECT 1 FROM superseded x
+                      JOIN v vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id AND vx.worktree_id = v.worktree_id)
+      -- :u's rows under its prefix, :w0's elsewhere
+      AND (v.worktree_id = :u) =
+          (substr(r.file_path, 1,
+                  (SELECT length(owned_prefix) FROM worktree WHERE id = :u))
+           = (SELECT owned_prefix FROM worktree WHERE id = :u))
+    ORDER BY r.path COLLATE "C", r.key COLLATE "C", r.file_path COLLATE "C",
+             v.worktree_id, r.id
+    LIMIT :limit
+)
+SELECT p.worktree_id, r.key_id AS id, r.file_path, r.path, r.key, r.json, r.version
+FROM page p
+JOIN record r ON r.id = p.id
+ORDER BY p.path COLLATE "C", p.key COLLATE "C", p.file_path COLLATE "C",
+         p.worktree_id, p.id;
+```
+
+The prefix is read from its column, not bound, so nothing is quoted, and
+`substr` reads `%` and `_` as characters where `LIKE` wouldn't. SQLite
+spells it the same. Facets and `list_changes` take the same filter over
+the same two views. A facet counts a `(path, key)` once per cell, as
+every facet does, so a key held both under the prefix and in one of
+`:w0`'s files counts once.
+
+On the bench (queries 14, 15 and 15b; bench/segments/README.md), the page
+takes about what a page of `:w0` alone does, and the facet 1.03 to 1.08
+times `:w0`'s alone: the two views share every segment below the fork.
+
+### C.24 Whether the branch is stale
+
+C.23 hides `:w0`'s rows under the prefix, so they must be the rows `:u`'s
+view was made from: its base, the state of its head segment's parent.
+`:u` is stale when the two sets of live rows under the prefix differ by
+`(file_path, path, key, content_hash)`, or either has a row with no
+`content_hash`:
+
+```sql
+WITH RECURSIVE base(segment_id) AS (
+    SELECT s.parent_id
+    FROM worktree w JOIN segment s ON s.id = w.head_segment_id
+    WHERE w.id = :u AND s.parent_id IS NOT NULL
+    UNION ALL
+    SELECT s.parent_id FROM segment s JOIN base b ON s.id = b.segment_id
+    WHERE s.parent_id IS NOT NULL
+),
+-- the files under the prefix, from the two worktrees' file rows: a few,
+-- so the rows come by uq_record_path, not a scan of :w0's view
+files AS MATERIALIZED (
+    SELECT DISTINCT f.path FROM file f
+    WHERE f.worktree_id IN (:w0, :u)
+      AND substr(f.path, 1, (SELECT length(owned_prefix) FROM worktree WHERE id = :u))
+          = (SELECT owned_prefix FROM worktree WHERE id = :u)
+),
+mv AS (
+    SELECT segment_id FROM worktree_segment WHERE worktree_id = :w0
+    UNION ALL
+    SELECT draft_segment_id FROM worktree WHERE id = :w0
+),
+main_rows AS (
+    SELECT r.file_path, r.path, r.key, r.content_hash
+    FROM record r JOIN mv ON mv.segment_id = r.segment_id
+    WHERE r.conflict IS NULL AND NOT r.deleted
+      AND r.file_path IN (SELECT path FROM files)
+      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN mv vx ON vx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id)
+),
+base_rows AS (
+    SELECT r.file_path, r.path, r.key, r.content_hash
+    FROM record r JOIN base b ON b.segment_id = r.segment_id
+    WHERE r.conflict IS NULL AND NOT r.deleted
+      AND r.file_path IN (SELECT path FROM files)
+      AND NOT EXISTS (SELECT 1 FROM superseded x JOIN base bx ON bx.segment_id = x.segment_id
+                      WHERE x.record_id = r.id)
+)
+SELECT EXISTS (SELECT * FROM main_rows EXCEPT SELECT * FROM base_rows)
+    OR EXISTS (SELECT * FROM base_rows EXCEPT SELECT * FROM main_rows)
+    OR EXISTS (SELECT 1 FROM main_rows WHERE content_hash IS NULL)
+    OR EXISTS (SELECT 1 FROM base_rows WHERE content_hash IS NULL) AS stale;
+```
+
+Every live row is in a file its worktree has a file row for, and a file
+in the base under the prefix came from `:w0` or from `:u`'s own commits,
+so the two worktrees' file rows name every file the check needs. The
+same filter as a `substr` over every row of `:w0`'s view took 20 ms on
+the bench; from the file rows it takes 1 ms (query 16).

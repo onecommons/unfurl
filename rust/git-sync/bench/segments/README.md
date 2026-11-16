@@ -16,7 +16,7 @@ same database.
 |---|---|
 | `generate.sql` | One family: main's chain of segments with churn, forks, user branches layered over main, and drafts. Parameters are psql variables; see the top of the file. Sampling is hash-based, so the same parameters always build the same database. |
 | `check.sql` | Checks invariant I3 on a sample of views, and counts the copies that layered views show. |
-| `queries.sql` | Appendix C's queries under `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`: design candidates, not the SQL the store emits. 8, 9 and 11 are layered reads, which production doesn't have until phase 3. |
+| `queries.sql` | Appendix C's queries under `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`: design candidates, not the SQL the store emits. 8, 9 and 11 are layered reads, which production doesn't have until phase 3; 14 to 16 the owned-prefix read (C.23, C.24). |
 | `baseline.sql` | Today's layout, a full copy per worktree, built from the generated data for main and the forks. |
 | `baseline_queries.sql` | The single-view queries in today's form, against that copy. |
 | `../../src/db/bench.rs` | The store's own reads for queries 1–3, 5–8 and 10–13, on Postgres or the SQLite copy, each run six times warm, then once more (on Postgres, under `auto_explain`); then its writes, with the statements each took. |
@@ -486,30 +486,44 @@ total 4 to 11 ms, so they vary by a third between runs.
 A read across worktrees now returns each worktree's own view, less a
 version unchanged since its merge base with another the read covers,
 which has changed it since (branch-segments.md §4.1). SQL reads the
-views, then in one statement the rows at every place the page's records
-have a row, with the entries on them, and Rust leaves out the copies
-(C.7). Read 8 is read 2's next page and read 13 is read 10's. At the
-defaults, in release builds, on the `unfurl-pg-jit` container and the
-SQLite copy, the fastest of six warm calls over two runs, in ms, as
-`compare.py` takes them. "Before" is the nightly's baseline (09e8cd3a),
-which left a row any covered worktree's entry superseded out of every
-view, run alternately with it; it has no reads 8 and 13:
+views, the worktrees they cover, and the rows at every place the page's
+records have a row, with the entries on them, and Rust leaves out the
+copies (C.7). Read 8 is read 2's next page and read 13 is read 10's. On
+the nightly's runner (an AMD EPYC 9V45), at the defaults, the fastest
+of six warm calls over three runs, in ms, as `compare.py` takes them, at
+87d1f369. "Before" is 09e8cd3a, which left a row any covered worktree's
+entry superseded out of every view, run alternately with it; it has no
+reads 8 and 13:
 
 | Read | Postgres before | now | statements | SQLite before | now | statements |
 |---|---|---|---|---|---|---|
-| 8. find, JSON filter, the next page | | 5.8 | 1 | | 1.6 | 1 |
-| 10. find across every `main` | 10.0 | 19.4 | 1 → 4 | 47.8 | 38.2 | 1 → 4 |
-| 11. 5 across every `main` | 217 | 235 | 5 → 13 | 174 | 277 | 3 → 11 |
-| 12. 6 across every `main` | 433 | 506 | 6 → 14 | 555 | 656 | 4 → 12 |
-| 13. 10's next page | | 48.6 | 6 | | 3.5 | 6 |
+| 8. find, JSON filter, the next page | | 3.9 | 1 | | 1.5 | 1 |
+| 10. find across every `main` | 8.2 | 13.9 | 1 → 2 | 45.4 | 36.0 | 1 → 3 |
+| 11. 5 across every `main` | 181 | 234 | 5 → 8 | 147 | 171 | 3 → 8 |
+| 12. 6 across every `main` | 376 | 520 | 6 → 9 | 458 | 475 | 4 → 9 |
+| 13. 10's next page | | 35.9 | 4 | | 4.6 | 5 |
 
-Reads 1–7 didn't move beyond noise. On the 500-record family, the
-nightly's limit of 1.5 times fails Postgres's reads 10, 11 and 12 (5.6,
-16.9 and 27.0 ms: 2.8, 1.7 and 1.5 times) and SQLite's read 11 (4.8 ms,
-1.6 times). Figures in the notes below not said to be the container's
-were measured earlier that day on GDK's Postgres 17 and its SQLite
-copy, 37,498 rows.
+Reads 1–7 didn't move beyond noise. On the 500-record family,
+Postgres's read 10 takes 0.97 → 1.77 ms and read 11 5.1 → 7.3; SQLite's
+0.56 → 0.73 and 2.6 → 3.1. Read 10 on Postgres is over the nightly's
+limit of 1.5 times on both families: 1.8 times at 500, and at 20k 1.7,
+within the swing between runners (1.38 to 1.70 over five runs). The
+same day 87d1f369 became the nightly's baseline (`refs/bench/git-sync`),
+so the nightly guards the rule at this cost. Figures in the notes below
+not said to be the container's or the runner's were measured earlier
+that day on GDK's Postgres 17 and its SQLite copy, 37,498 rows.
 
+- **Round trips, on Postgres:** an unnamed statement takes two, to
+  prepare and then run it; a cached one, after its first use on a
+  connection, one; `BEGIN` one, carrying the snapshot's settings
+  (`REPEATABLE READ`, `plan_cache_mode = force_custom_plan`, and for a
+  facet `work_mem` and `jit`). Read 10 takes three: `BEGIN`, its first
+  page with the worktrees it covers and their graph, and the rows to
+  compare, both cached. The old rule's took two, one unnamed statement.
+  A facet's statements stay unnamed, its round trips noise at its size.
+  One statement for all of read 10 would match the old rule's two, but
+  read every committed row of the family's uncovered branches, and lose
+  the snapshot for a page that reads on.
 - **A page reads twice its limit,** so the copies it leaves out seldom
   cost another round, and one left short reads on from where it stopped.
   Read 13 reads on once, so it runs two pages.
@@ -557,3 +571,30 @@ copy, 37,498 rows.
 - **Fetching JSON only for the rows kept wouldn't pay:** a page that
   returned none at all saved at most 1.8 ms of read 10 on the container,
   about what the statement fetching the kept rows' would cost.
+
+## Owned-prefix reads, 2026-11-16
+
+The design's SQL for a read of `main` with a fork that owns a path
+prefix over it (branch-segments.md C.23, C.24), as `queries.sql` 14 to
+16, on the `unfurl-pg-jit` container on an Apple M1 Max, at the defaults:
+`EXPLAIN ANALYZE`'s execution time over three warm runs, in ms. No
+generated row is under the prefix, so they time the filter over `main`'s
+and the fork's views, which share every segment below the fork.
+
+| Query | ms |
+|---|---|
+| 2. find, JSON filter, one page, `main` alone | 4.3 – 9.7 |
+| 14. the same find over the prefix, page first | 3.3 |
+| 15b. facet by type, `main` alone | 163 – 175 |
+| 15. the same facet over the prefix | 177 – 180 |
+| 16. the staleness check | 1.0 – 1.1 |
+
+- **The second view costs little.** The facet takes 1.03 to 1.08 times
+  `main`'s alone; query 2 isn't page-first, so 14 against it says only
+  that the page stays a few milliseconds.
+- **The staleness check reads the prefix's files from the `file` table.**
+  The same filter as a `substr` over every row of `main`'s view took 20
+  ms; naming the few files from the two worktrees' file rows lets
+  `uq_record_path` find their rows, in 1 ms.
+- The store's own statements, and SQLite's, are timed by `bench.rs` once
+  the read is built.
