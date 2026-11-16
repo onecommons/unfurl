@@ -12,6 +12,7 @@ import traceback
 from contextlib import contextmanager
 from typing import (
     Any,
+    Callable,
     Dict,
     Generator,
     Iterator,
@@ -23,7 +24,8 @@ from typing import (
     Tuple,
     runtime_checkable,
 )
-from types import BuiltinMethodType, ModuleType
+from abc import ABCMeta
+from types import BuiltinMethodType, MethodType, ModuleType
 import importlib._bootstrap
 from _ast import AnnAssign, Assign, ClassDef, Module, With, Expr
 from ast import Constant, Name
@@ -773,6 +775,8 @@ def is_safe_name(name: str) -> bool:
         return True
     if name[0] == "_" and "__" in name:
         return False  # dunder names, private methods, and private method backdoor
+    if name.startswith("_abc_"):
+        return False  # an ABC's registry and caches, which the process shares
     # the guards compiled code calls, like `_getattr_`
     return not (len(name) > 1 and name[0] == "_" and name[-1] == "_")
 
@@ -790,27 +794,62 @@ def _evaluates(ob: object, name: str) -> bool:
     return getattr(cls, "__module__", "") in _EVALUATING_MODULES
 
 
-def safe_guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
-    """``getattr`` for safe-mode code, which is also its ``_getattr_``.
+# what an ABC's registry of virtual subclasses is changed and read through
+_ABC_REGISTRY_METHODS = (ABCMeta.register, ABCMeta._dump_registry)
+
+
+def _reaches_a_shared_registry(
+    value: object, modules: Optional[Mapping[str, ModuleType]]
+) -> bool:
+    """Whether ``value`` is ``register`` or ``_dump_registry`` unbound, or
+    bound to an ABC with an ABC in its MRO that safe-mode code run as one of
+    ``modules`` didn't define: a class registered with a subclass is a
+    virtual subclass of its ancestors too."""
+    if isinstance(value, MethodType):
+        owner = value.__self__
+        if not isinstance(owner, ABCMeta) or not any(
+            value.__func__ is method for method in _ABC_REGISTRY_METHODS
+        ):
+            return False
+        return modules is None or not all(
+            _defined_in(cls, modules) for cls in owner.__mro__ if isinstance(cls, ABCMeta)
+        )
+    return any(value is method for method in _ABC_REGISTRY_METHODS)
+
+
+def safe_guarded_getattr(
+    ob: object,
+    name: str,
+    default: object = _MISSING,
+    *,
+    modules: Optional[Mapping[str, ModuleType]] = None,
+) -> Any:
+    """``getattr`` for safe-mode code run as one of ``modules``, which is also
+    its ``_getattr_``.
 
     Raises AttributeError, even with a ``default``, for a name the compile-time
-    policy denies, a frame or code attribute, or a typing object's
-    ``evaluate`` methods. In place of ``str``'s own ``format`` and
-    ``format_map`` it returns ones that look up fields with this function.
+    policy denies, a frame or code attribute, a typing object's ``evaluate``
+    methods, or the registry methods of an ABC with an ancestor that code
+    didn't define; without ``modules``, every ABC counts as one. In place of
+    ``str``'s own ``format`` and ``format_map`` it returns ones that look up
+    fields with this function.
     """
     if type(name) is not str:
         raise TypeError("attribute name must be a string")
     if not is_safe_name(name) or name in INSPECT_ATTRIBUTES or _evaluates(ob, name):
         raise AttributeError(f'"{name}" is not accessible in safe mode')
-    if default is _MISSING:
-        return _safe_formatting(getattr(ob, name))
-    return _safe_formatting(getattr(ob, name, default))
+    value = getattr(ob, name) if default is _MISSING else getattr(ob, name, default)
+    if _reaches_a_shared_registry(value, modules):
+        raise AttributeError(f'"{name}" is not accessible in safe mode')
+    return _safe_formatting(value)
 
 
-def safe_guarded_hasattr(ob: object, name: str) -> bool:
-    """``hasattr`` for safe-mode code."""
+def safe_guarded_hasattr(
+    ob: object, name: str, *, modules: Optional[Mapping[str, ModuleType]] = None
+) -> bool:
+    """``hasattr`` for safe-mode code run as one of ``modules``."""
     try:
-        safe_guarded_getattr(ob, name)
+        safe_guarded_getattr(ob, name, modules=modules)
     except AttributeError:
         return False
     return True
@@ -1179,12 +1218,22 @@ def restricted_exec(
         "type",
     ]:
         tosca_builtins[name] = getattr(builtins, name)
+    getattr_: Callable[[object, str], Any] = default_guarded_getattr
     if safe_mode:
-        tosca_builtins["getattr"] = safe_guarded_getattr
-        tosca_builtins["hasattr"] = safe_guarded_hasattr
+        # closures, not partials: the code calls these, and could pass `modules`
+
+        def guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
+            return safe_guarded_getattr(ob, name, default, modules=modules)
+
+        def guarded_hasattr(ob: object, name: str) -> bool:
+            return safe_guarded_hasattr(ob, name, modules=modules)
+
+        getattr_ = guarded_getattr
+        tosca_builtins["getattr"] = guarded_getattr
+        tosca_builtins["hasattr"] = guarded_hasattr
     namespace.update(
         {
-            "_getattr_": safe_guarded_getattr if safe_mode else default_guarded_getattr,
+            "_getattr_": getattr_,
             "_getitem_": default_guarded_getitem,
             "_getiter_": default_guarded_getiter,
             "_apply_": default_guarded_apply,

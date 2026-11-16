@@ -2394,6 +2394,8 @@ str(ALLOWED_MODULE)
         # they set attributes on what they decorate
         ("import typing; typing.final", AttributeError),
         ("from typing import runtime_checkable", ImportError),
+        # only the guards decide which modules ran in the sandbox
+        ("getattr(1, 'real', None, modules={})", TypeError),
         # not a safe function
         ("import os.path; os.path.exists('foo/bar')", AttributeError),
         (
@@ -2519,6 +2521,61 @@ import tosca
 class Probe(tosca.nodes.Root):
     x: "Annotated[int, (getattr(join, '__globals__')['os'].getpid(),)]" = 1""",
             NameError,
+        ),
+        # these change an ABC the sandbox didn't define, which the process shares
+        (
+            "registering with an exported ABC",
+            "from unfurl.tosca_plugins.cloudmap_defs import AnalyzerContext\n"
+            "class Mine:\n    pass\nAnalyzerContext.register(Mine)",
+            AttributeError,
+        ),
+        (
+            "registering through type()",
+            "from unfurl.tosca_plugins.cloudmap_defs import AnalyzerContext\n"
+            "class Mine:\n    pass\ntype(AnalyzerContext).register(AnalyzerContext, Mine)",
+            AttributeError,
+        ),
+        (
+            "registering through a typing alias",
+            "import typing\nclass Mine:\n    pass\ntyping.Mapping.register(Mine)",
+            AttributeError,
+        ),
+        (
+            "registering through getattr",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "class Mine:\n    pass\ngetattr(CloudMapView, 'register')(Mine)",
+            AttributeError,
+        ),
+        (
+            "registering with a subclass of an exported ABC",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "class MyView(CloudMapView):\n    pass\nclass Mine:\n    pass\n"
+            "MyView.register(Mine)",
+            AttributeError,
+        ),
+        (
+            "registering with a subclass of a typing ABC",
+            "import typing\nclass M(typing.Mapping):\n    pass\nclass Mine:\n    pass\n"
+            "M.register(Mine)",
+            AttributeError,
+        ),
+        (
+            "dumping an ABC's registry",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "CloudMapView._dump_registry()",
+            AttributeError,
+        ),
+        (
+            "clearing an ABC's registry",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "CloudMapView._abc_registry_clear()",
+            SyntaxError,
+        ),
+        (
+            "clearing an ABC's registry through getattr",
+            "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+            "getattr(CloudMapView, '_abc_registry_clear')()",
+            AttributeError,
         ),
     ]
     if sys.version_info >= (3, 14):
@@ -2855,6 +2912,11 @@ node.__class__.feature
         "class S(str):\n    def format(self, *args):\n        return 'own'\nassert S('x').format(1) == 'own'",
         "class C:\n    pass\nC.attr = 1\nc = C()\nc.attr = 2\nd = {}\nd['k'] = 1\ndel d['k']",
         "b = bytearray(2); b[0] = 1; del b[0]; assert b == bytearray(1)",
+        # an ABC the sandbox defines, with no ABC ancestor it didn't, can register
+        "from unfurl.tosca_plugins.cloudmap_defs import CloudMapView\n"
+        "Root = type(CloudMapView)('Root', (), {'__module__': __name__})\n"
+        "class C:\n    pass\n"
+        "Root.register(C)\nassert issubclass(C, Root)",
     ]
     for src in allowed:
         # print("\nallowed?\n", src)
