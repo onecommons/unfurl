@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 import tempfile
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -2036,8 +2036,8 @@ kind: Project
         # record is keyed under the new name. Recorded in canonical `git://`
         # form, so the spelling used to request it doesn't matter, and with
         # its repository, as an analysis of the repository would record it.
-        # For the same reason the url doesn't name the record, so it gets
-        # created_by.
+        # For the same reason the url doesn't name the record, so it's marked
+        # dependent.
         metadata=ArtifactMetadata(
             discovery=Discovery(
                 sources={
@@ -2049,7 +2049,7 @@ kind: Project
                         "type/cloudmap.artifacts.Containerfile"
                     ]
                 },
-                created_by="git://github.com/nginxinc/docker-nginx.git#:modules/Dockerfile",
+                dependent=True,
             )
         ),
     )
@@ -2106,6 +2106,14 @@ kind: Project
         digest="sha256:96536756f4a7391a16ef8abf336c7f7ac73cc94fb2b77ab406add4a8bcaa3635",
         source_revision="cffeb933620093bc0c08c0b28c3d5cbaec79d729",
         source="https://github.com/nginxinc/docker-nginx.git#cffeb933620093bc0c08c0b28c3d5cbaec79d729:mainline/debian",
+    )
+    # an image's build exists on its own: the analysis that adds it claims it
+    # but doesn't mark it dependent
+    from unfurl.cloudmap.provenance import field_pointers
+
+    expected_instantiation.metadata.discovery = Discovery(
+        sources={pkg_url: None},
+        applied={pkg_url: sorted(field_pointers(expected_instantiation.asdict()))},
     )
     assert db.instantiations[instantiation_url] == expected_instantiation
 
@@ -2369,10 +2377,12 @@ def test_a_sweep_keeps_a_type_another_record_uses(tmp_path):
     assert _sources(db.types["dep.Type"]) == []
     assert "dep.Type" in db.types
 
+    from unfurl.cloudmap.gc import find_garbage
 
-def _created_by(record):
-    discovery = record.metadata.discovery
-    return discovery.created_by if discovery else ""
+    assert find_garbage(db) == [], "pkg:generic/b still has the type"
+    _StubURLAnalyzer.emits["stub:two"] = [Artifact(url="pkg:generic/b")]
+    cm.analyze_url("stub:two", "yes")
+    assert [record.key for record in find_garbage(db)] == ["dep.Type"]
 
 
 def test_replace_never_deletes(tmp_path):
@@ -2421,38 +2431,50 @@ def test_replace_never_deletes(tmp_path):
     assert db.artifacts["pkg:generic/edited"] is edited
 
 
-def test_created_by_is_the_context_s(tmp_path):
-    """``created_by`` is the innermost url whose analysis created the record,
-    whatever an analyzer writes there; it survives a rebuild, and an analysis
-    of the record's own url clears it."""
+def _dependent(record):
+    discovery = record.metadata.discovery
+    return bool(discovery and discovery.dependent)
 
-    def forged(url):
+
+def test_dependent_is_the_context_s(tmp_path: Path) -> None:
+    """``dependent`` is the context's, whatever an analyzer writes there: every
+    record an analysis creates is marked, except the record of the url asked
+    for and a record a person added, and an analysis of a record's own url
+    clears it."""
+
+    def forged(url: str, dependent: bool) -> Artifact:
         return Artifact(
-            url=url,
-            metadata=ArtifactMetadata(discovery=Discovery(created_by="https://forged.example.com")),
+            url=url, metadata=ArtifactMetadata(discovery=Discovery(dependent=dependent))
         )
 
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:outer": [forged("pkg:generic/outer"), forged("pkg:generic/person")],
-            "stub:inner": [forged("pkg:generic/inner")],
-        },
-        recurses={"stub:outer": ["stub:inner"]},
-    )
+    def emits() -> Dict[str, list]:
+        return {
+            "stub:outer": [
+                forged("pkg:generic/main", True),
+                forged("pkg:generic/outer", False),
+                forged("pkg:generic/person", True),
+            ],
+            "stub:inner": [
+                forged("pkg:generic/inner-main", False),
+                forged("pkg:generic/inner", False),
+            ],
+        }
+
+    cm = _stub_cloudmap(tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]})
     db = cm.directory.store
     context = cm.directory.context
     context.add_record(Artifact(url="pkg:generic/person"))
     for _ in range(2):
         # every record rebuilt from scratch, with its forgery, the second time
-        _StubURLAnalyzer.emits = {
-            "stub:outer": [forged("pkg:generic/outer"), forged("pkg:generic/person")],
-            "stub:inner": [forged("pkg:generic/inner")],
-        }
+        _StubURLAnalyzer.emits = emits()
         cm.analyze_url("stub:outer")
-        assert _created_by(db.artifacts["pkg:generic/outer"]) == "stub:outer"
-        assert _created_by(db.artifacts["pkg:generic/inner"]) == "stub:inner"
-        assert _created_by(db.artifacts["pkg:generic/person"]) == ""
+        assert {key: _dependent(record) for key, record in db.artifacts.items()} == {
+            "pkg:generic/main": False,  # what stub:outer's analysis returns
+            "pkg:generic/outer": True,
+            "pkg:generic/person": False,
+            "pkg:generic/inner-main": True,  # what a nested analysis returns
+            "pkg:generic/inner": True,
+        }
 
     # updated in place by an analysis of its own url, so nothing rebuilds it
     with context._tracking_provenance("pkg:generic/outer"):
@@ -2460,10 +2482,10 @@ def test_created_by_is_the_context_s(tmp_path):
         assert outer
         outer.metadata.title = "asked for"
         context.add_record(outer)
-    assert _created_by(db.artifacts["pkg:generic/outer"]) == ""
+    assert not _dependent(db.artifacts["pkg:generic/outer"])
 
 
-def test_comparing_forks_keeps_created_by(tmp_path):
+def test_comparing_forks_keeps_dependent(tmp_path: Path) -> None:
     """Setting a fork's ``upstream_refs`` is bookkeeping; a host's write isn't."""
     upstream = "git://example.com/upstream.git"
     fork = "git://example.com/fork.git"
@@ -2480,23 +2502,21 @@ def test_comparing_forks_keeps_created_by(tmp_path):
     db = cm.directory.store
     cm.directory.compare_upstreams(db.repositories[fork])
     assert db.repositories[fork].upstream_refs
-    assert _created_by(db.repositories[fork]) == "stub:forks"
+    assert _dependent(db.repositories[fork])
     cm.directory.context.add_record(db.repositories[fork])
-    assert _created_by(db.repositories[fork]) == ""
+    assert not _dependent(db.repositories[fork])
 
 
-def _dependent(record):
-    discovery = record.metadata.discovery
-    return bool(discovery and discovery.dependent)
+def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
+    """Kept by the writes of any analysis and by bookkeeping, cleared by every
+    other write."""
 
-
-def test_dependent_marks_what_an_analysis_another_led_to_creates(tmp_path):
-    """Kept by the writes of such an analysis and by bookkeeping, cleared by
-    every other write."""
-
-    def emits():
+    def emits() -> Dict[str, list]:
         return {
-            "stub:outer": [Artifact(url="pkg:generic/outer")],
+            "stub:outer": [
+                Artifact(url="pkg:generic/outer"),
+                Artifact(url="pkg:generic/sibling"),
+            ],
             "stub:inner": [
                 Artifact(url="pkg:generic/inner"),
                 Artifact(url="pkg:generic/edited"),
@@ -2513,7 +2533,8 @@ def test_dependent_marks_what_an_analysis_another_led_to_creates(tmp_path):
         _StubURLAnalyzer.emits = emits()
         cm.analyze_url("stub:outer")
         assert _dependent(db.artifacts["pkg:generic/inner"])
-        assert not _dependent(db.artifacts["pkg:generic/outer"])
+        assert _dependent(db.artifacts["pkg:generic/sibling"]), "created by the analysis asked for"
+        assert not _dependent(db.artifacts["pkg:generic/outer"]), "what was asked for"
         assert not _dependent(db.artifacts["pkg:generic/person"]), "it existed already"
 
     inner = db.artifacts["pkg:generic/inner"]
@@ -2531,7 +2552,137 @@ def test_dependent_marks_what_an_analysis_another_led_to_creates(tmp_path):
         assert stored
         stored.metadata.title = "touched"
         context.add_record(stored)
+    assert _dependent(db.artifacts["pkg:generic/inner"])
+    # an analysis that says the record exists on its own
+    with context._tracking_provenance("stub:other", new_analysis=True):
+        context.add_record(Artifact(url="pkg:generic/inner"), dependent=False)
     assert not _dependent(db.artifacts["pkg:generic/inner"])
+    # but can't mark one a person added
+    with context._tracking_provenance("stub:other", new_analysis=True):
+        context.add_record(Artifact(url="pkg:generic/person"))
+    assert not _dependent(db.artifacts["pkg:generic/person"])
+    # nor can bookkeeping keep a mark it's told to remove
+    sibling = db.artifacts["pkg:generic/sibling"]
+    with context._bookkeeping():
+        context.add_record(sibling, dependent=False)
+    assert not _dependent(sibling)
+
+
+def test_gc_keeps_what_an_analysis_produced_while_its_record_exists(
+    tmp_path: Path,
+) -> None:
+    """A record the analysis of a url created, though nothing refers to it,
+    stays while the url's record exists, and goes once that's deleted."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    cm = _stub_cloudmap(tmp_path, {"stub:x": [CloudType(name="x.Type", kind="component")]})
+    cm.analyze_url("stub:x")
+    db = cm.directory.store
+    assert not _dependent(db.services["stub:x"])
+    assert _dependent(db.types["x.Type"])
+    assert find_garbage(db) == []
+    db.delete_record(db.services["stub:x"])
+    assert [record.key for record in find_garbage(db)] == ["x.Type"]
+
+
+@pytest.mark.parametrize("refers", [False, True], ids=["no reference", "a reference"])
+def test_a_record_keyed_unlike_its_url_keeps_what_it_references(
+    tmp_path: Path, refers: bool
+) -> None:
+    """A URL analyzer's record keyed unlike the URL stays unmarked, but keeps
+    the records the analysis created only if it references them, as the
+    analyzer contract says."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    root = Artifact(url="pkg:generic/root")
+    if refers:
+        root.references = {("", "pkg:generic/product"): None}
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [root, Artifact(url="pkg:generic/product")]})
+    cm.analyze_url("stub:one")
+    db = cm.directory.store
+    assert not _dependent(db.artifacts["pkg:generic/root"])
+    assert _dependent(db.artifacts["pkg:generic/product"])
+    if not refers:
+        assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
+        return
+    assert find_garbage(db) == []
+    db.delete_record(db.artifacts["pkg:generic/root"])
+    assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
+
+
+def _analyze_an_image(
+    tmp_path: Path, build_type: str = EntitySchema.InTotoAttestation
+) -> Tuple[CloudMap, Artifact, Instantiation]:
+    """Analyze stub:outer, whose nested analysis of stub:inner produces
+    inner.Type, and adds an image artifact and its build instantiation, typed
+    as ``create_oci_artifact`` types them, and returns the image, as
+    ``OCIArtifactAnalyzer`` does."""
+    image = Artifact(
+        url="pkg:oci/x?repository_url=docker.io/library/x",
+        type=TypeRefs({EntitySchema.OCIImage: None}),
+    )
+    build = Instantiation(
+        url="https://registry.example.com/v2/x/blobs/sha256:00",
+        type=TypeRefs({build_type: None}),
+    )
+
+    class _Imaging(_StubURLAnalyzer):
+        url_schemes = ("stub:",)
+
+        def analyze_url(self, directory):
+            if self.url == "stub:inner":
+                super().analyze_url(directory)
+                return directory.add_image_artifact(MagicMock())
+            return super().analyze_url(directory)
+
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:outer": [Artifact(url="pkg:generic/outer")],
+            "stub:inner": [CloudType(name="inner.Type", kind="component")],
+        },
+        recurses={"stub:outer": ["stub:inner"]},
+    )
+    cm.register_url_analyzer(_Imaging)
+    with patch("unfurl.cloudmap.oci.create_oci_artifact", return_value=(image, build, None)):
+        cm.analyze_url("stub:outer")
+    return cm, image, build
+
+
+def test_an_image_an_analysis_adds_is_not_dependent(tmp_path: Path) -> None:
+    """An image artifact and its build instantiation, added during a nested
+    analysis, are attributed to it but exist on their own, though the analysis
+    returns the image and so writes it again."""
+    cm, image, build = _analyze_an_image(tmp_path)
+    db = cm.directory.store
+    for record in (db.artifacts[image.url], db.instantiations[build.url]):
+        assert not _dependent(record), record.key
+        assert _sources(record) == ["stub:inner"], record.key
+        assert record.metadata.discovery.applied["stub:inner"], record.key
+    assert _dependent(db.types["inner.Type"])
+
+
+@pytest.mark.parametrize(
+    "build_type",
+    [EntitySchema.InTotoAttestation, EntitySchema.SlsaProvenance1],
+    ids=["in-toto", "provenance only"],
+)
+def test_the_backfill_leaves_an_analyzed_image_unmarked(
+    tmp_path: Path, build_type: str
+) -> None:
+    """An image and its build instantiation keep no mark through the backfill,
+    though an analysis other than their own url wrote fields into them; what
+    else that analysis wrote, it marks."""
+    from unfurl.cloudmap.provenance import backfill_dependent
+
+    cm, image, build = _analyze_an_image(tmp_path, build_type)
+    db = cm.directory.store
+    produced = db.types["inner.Type"]
+    produced.metadata.discovery.dependent = False
+    backfill_dependent(db)
+    assert _dependent(produced)
+    for record in (db.artifacts[image.url], db.instantiations[build.url]):
+        assert not _dependent(record), record.key
 
 
 def test_gc_removes_what_a_nested_analysis_created_once_nothing_refers_to_it(
@@ -2969,9 +3120,9 @@ def test_a_record_with_only_dormant_entries_reads_as_never_tracked(
 
 
 def test_the_backfill_ignores_a_dormant_entry(tmp_path: Path) -> None:
-    """A record a person added gets no ``created_by`` from an analysis that
+    """The backfill doesn't mark a record a person added for an analysis that
     wrote to it and was retracted since."""
-    from unfurl.cloudmap.provenance import backfill_created_by
+    from unfurl.cloudmap.provenance import backfill_dependent
 
     cm = _stub_cloudmap(tmp_path, _emits(one="by one"))
     db = cm.directory.store
@@ -2982,8 +3133,8 @@ def test_the_backfill_ignores_a_dormant_entry(tmp_path: Path) -> None:
     x = db.artifacts["pkg:generic/x"]
     assert _sources(x) == []
     assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
-    backfill_created_by(db)
-    assert _created_by(x) == ""
+    backfill_dependent(db)
+    assert not _dependent(x)
 
 
 def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):

@@ -101,15 +101,15 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
 ### Remove orphaned dependencies
 
-When analyzing a repository leads to analyzing another, such as a blueprint's dependency on a type library, the records the second analysis creates are marked `dependent: true` in their `metadata.discovery`. Re-analyzing never removes a record. To remove the marked records nothing refers to any more:
+Unfurl marks each record an analysis creates with `dependent: true` in its `metadata.discovery`. It doesn't mark the record of the URL you asked to analyze, or records that exist on their own, such as container images. Re-analyzing never removes a record. To remove the marked records nothing leads to any more:
 
 `unfurl cloudmap --gc --commit`
 
-A marked record is kept while an unmarked record leads to it: any value in a record that names another, or a URL whose analysis produced it, leads to that record. `--dryrun` lists what would be removed instead.
+`--gc` keeps a marked record while an unmarked record leads to it, directly or through other records. One record leads to another when one of its values names that record, or names a URL whose analysis produced that record. With `--dryrun`, `--gc` lists the records instead of removing them.
 
 It works on the local clone of the cloud map's repository, which it first fast-forwards from its remote, and refuses to run if the clone has uncommitted changes, can't be fast-forwarded, or has records git-sync rejected. The commit isn't pushed: push it yourself, and a cloud map server picks it up when it next pulls. Records written to a server without `--commit` aren't in the repository yet, so a record they refer to can be removed: commit them first with `unfurl cloudmap --commit`.
 
-To keep a record, delete its `dependent` mark; any change Unfurl writes to it, other than from such an analysis, also clears it.
+To keep a record, delete its `dependent` mark. Any change Unfurl writes to the record outside analysis also clears the mark.
 
 ## Configuration
 

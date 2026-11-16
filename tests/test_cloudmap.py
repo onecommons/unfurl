@@ -34,7 +34,7 @@ from unfurl.util import UnfurlError, change_cwd, API_VERSION
 from unfurl.cloudmap.gitsync_db import SECTIONS, GitSyncCloudMapDB, open_cloudmap_db
 from unfurl.logs import getLogger
 from ruamel.yaml import YAML
-from tests.utils import cloudmap_document
+from tests.utils import cloudmap_document, second_write_applied
 from unfurl.repo import GitRepo, sanitize_url
 from unfurl.testing import init_project, run_cmd, run_job_cmd
 from functools import partial
@@ -1803,14 +1803,50 @@ def test_uri_template_artifact_urls():
     assert is_label("v1.0")
 
 
-def test_backfill_created_by(memory_store: MemoryStore):
-    """A record from before ``created_by`` gets it from the first source with
-    fields in its ``applied``, and loses the sources of analyses in other
-    repositories that only reached it."""
+def test_the_url_s_own_record_written_again_keeps_its_applied(
+    memory_store: MemoryStore,
+) -> None:
+    """``analyze_url`` writes the record it returns a second time, unmarked,
+    and that write leaves its ``applied`` as it was."""
+    cloud_map = CloudMap(None, "", skip_analysis=True, db=memory_store({}))
+    before, after = second_write_applied(cloud_map, "pkg:npm/express@4.18.2")
+    assert before and before == after
+
+
+def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
+    """A record with an empty ``discovery:`` loads, and ``--gc`` takes it as
+    unmarked: a marked type it uses stays."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    db = memory_store(
+        {
+            **CloudMapDB.make_empty_cloudmap(),
+            "artifacts": {
+                "pkg:generic/x": {"type": {"x.Type": None}, "metadata": {"discovery": None}}
+            },
+            "types": {
+                "x.Type": {
+                    "name": "x.Type",
+                    "kind": "component",
+                    "metadata": {"discovery": {"dependent": True}},
+                }
+            },
+        },
+        validate=True,
+    )
+    x = db.get_artifact("pkg:generic/x")
+    assert x and x.metadata.discovery is None
+    assert find_garbage(db) == []
+
+
+def test_backfill_dependent(memory_store: MemoryStore):
+    """A record from before every record analysis created was marked gets
+    ``dependent`` if a source other than its own URL wrote fields to it, and
+    loses the sources of analyses in other repositories that only reached it."""
     from unfurl.cloudmap.provenance import (
         Provenance,
         ProvenanceTrackingContext,
-        backfill_created_by,
+        backfill_dependent,
         discovery_sources,
     )
 
@@ -1867,8 +1903,8 @@ def test_backfill_created_by(memory_store: MemoryStore):
             },
         }
     )
-    assert backfill_created_by(db) == 5
-    assert backfill_created_by(db) == 0
+    assert backfill_dependent(db) == 5
+    assert backfill_dependent(db) == 0
     if isinstance(db, GitSyncCloudMapDB):
         db.save()
         db.reload()
@@ -1876,31 +1912,31 @@ def test_backfill_created_by(memory_store: MemoryStore):
     def found(record):
         assert record
         discovery = record.metadata.discovery
-        return discovery.created_by if discovery else "", discovery_sources(record)
+        return bool(discovery and discovery.dependent), discovery_sources(record)
 
     # named by its own entries only: asked for by name, or reached
-    assert found(db.get_repository(std)) == ("", [])
-    assert found(db.get_artifact(std + "#:f.yaml")) == (std + "#:f.yaml", [revision])
+    assert found(db.get_repository(std)) == (False, [])
+    assert found(db.get_artifact(std + "#:f.yaml")) == (True, [revision])
     # its own url's entry: asked for by name, as live analysis leaves it
-    assert found(db.get_artifact("pkg:oci/img")) == ("", [registry])
-    assert found(db.get_artifact("pkg:generic/untracked")) == ("", [blueprint])
-    assert found(db.get_artifact("pkg:generic/readded")) == ("", [blueprint])
-    # neither created_by nor the repositories kept come from a dormant entry
+    assert found(db.get_artifact("pkg:oci/img")) == (False, [registry])
+    assert found(db.get_artifact("pkg:generic/untracked")) == (False, [blueprint])
+    assert found(db.get_artifact("pkg:generic/readded")) == (False, [blueprint])
+    # the repositories kept don't come from a dormant entry
     assert found(db.get_artifact("pkg:generic/dormant")) == (
-        live + "#:l.yaml",
+        True,
         [live, live + "#:l.yaml"],
     )
-    assert found(db.get_type("Blueprint")) == (template, [blueprint, template])
+    assert found(db.get_type("Blueprint")) == (True, [blueprint, template])
 
     # the blueprint no longer produces anything here
     db.logger = getLogger("unfurl")
     provenance = Provenance()
     provenance.touched.add(("Artifact", "pkg:generic/elsewhere"))
     ProvenanceTrackingContext(db).replace_from_source(blueprint, provenance)
-    assert found(db.get_repository(std)) == ("", [])
-    assert found(db.get_artifact("pkg:generic/untracked")) == ("", [])
-    assert found(db.get_artifact("pkg:generic/readded")) == ("", [])
-    assert found(db.get_type("Blueprint")) == (template, []), "created by the blueprint"
+    assert found(db.get_repository(std)) == (False, [])
+    assert found(db.get_artifact("pkg:generic/untracked")) == (False, [])
+    assert found(db.get_artifact("pkg:generic/readded")) == (False, [])
+    assert found(db.get_type("Blueprint")) == (True, []), "created by the blueprint"
 
 
 class TestGarbageCollection:
@@ -4262,6 +4298,51 @@ class _GitlabHostFixture:
         return db
 
 
+class TestAddThroughACanonicalHost(_GitlabHostFixture):
+    """``--add`` of a url that a host with ``canonical_url`` keys elsewhere."""
+
+    def test_the_repository_keeps_what_its_analysis_produced(self, tmp_path):
+        from unfurl.cloudmap import Directory, LoadedAnalyzer
+        from unfurl.cloudmap.gc import find_garbage
+        from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
+
+        # nothing names what these add: only their sources lead to it
+        class _Produces(RepositoryAnalyzer):
+            def analyze(self, directory, repo_info, root_path):
+                directory.add_record(CloudType(name="product.Type", kind="component"))
+                return None
+
+        # runs within the import, outside any file's analysis
+        class _Early(RepositoryAnalyzer):
+            def analyze(self, directory, repo_info, root_path):
+                directory.add_record(CloudType(name="early.Type", kind="component"))
+                return None
+
+        db = self.memory_store({})
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        cloud_map.custom_analyzers = [_Early]
+        cloud_map.analyzer_config = {_Early: LoadedAnalyzer(_Early, "before-analysis", {})}
+        checkout = Mock()
+        checkout.repo.references = []
+        checkout.working_dir = str(tmp_path)
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+        ), patch.object(GitlabManager, "fetch_repo", return_value=(checkout, False)), patch.object(
+            GitlabManager, "git_url_with_auth", return_value=self.SENT
+        ), patch.object(Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]):
+            cloud_map.analyze_url(self.SENT, "yes")
+
+        repository = db.get_repository(self.CANONICAL)
+        assert repository
+        assert not (repository.metadata.discovery and repository.metadata.discovery.dependent)
+        for name in ("product.Type", "early.Type"):
+            product = db.get_type(name)
+            assert product and product.metadata.discovery, name
+            assert product.metadata.discovery.dependent, name
+        assert find_garbage(db) == []
+
+
 class TestAnalyzeMetadata(_GitlabHostFixture):
     """``CloudMap.analyze_url(url, "metadata")`` refreshes a repository record
     from its host without cloning it."""
@@ -4473,6 +4554,21 @@ class TestAnalyzeCheckout:
             f"{self.URL}#feature:Dockerfile",
             f"{self.URL}#feature:.gitlab-ci.yml",
         }
+
+    def test_the_analyzed_repository_is_unmarked(self, tmp_path):
+        # created by another analysis, which marked it
+        db = self.memory_store({})
+        db.add_record(
+            Repository(
+                url=self.URL,
+                path="group/project",
+                default_branch="main",
+                metadata=RepositoryMetadata(discovery=Discovery(dependent=True)),
+            )
+        )
+        record = self._analyze(db, self._checkout(tmp_path), "main", [])
+        assert record and record.metadata.discovery
+        assert not record.metadata.discovery.dependent
 
     def test_replace_retracts_deleted_files(self, tmp_path):
         db = self._db()

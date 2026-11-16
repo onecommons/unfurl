@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Adam Souzis
 # SPDX-License-Identifier: MIT
-"""Garbage collection: removing the records analysis created only because
-another record referred to them (``metadata.discovery.dependent``), once
-nothing does."""
+"""Garbage collection: removing the records analysis created
+(``metadata.discovery.dependent``) once no record without that mark leads to
+them."""
 
 from collections import deque
 from typing import Deque, Dict, Iterator, List, Set, Tuple

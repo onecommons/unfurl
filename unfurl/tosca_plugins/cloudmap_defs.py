@@ -884,14 +884,13 @@ class Discovery:
     """URLs that were used for metadata discovery, with optional type references"""
     applied: Dict[str, List[str]] = field(default_factory=dict)
     """For each source analysis wrote this record from, the keys it last wrote,
-    as JSON pointers to the record's leaves without the leading "/"."""
-    created_by: str = ""
-    """The URL whose analysis created this record; cleared by a write through
-    Unfurl that isn't from analysis."""
+    as JSON pointers to the record's leaves without the leading "/". The entry
+    of a source no longer in ``sources`` is dormant: only that source reads it,
+    if it produces the record again."""
     dependent: bool = False
-    """Created by an analysis another analysis led to, only because a record
-    references it; cleared by a write through Unfurl that isn't from such an
-    analysis."""
+    """Created by analysis; ``unfurl cloudmap --gc`` removes it once no record
+    without this mark leads to it. A write through Unfurl that isn't from
+    analysis clears it."""
 
     def __post_init__(self):
         if isinstance(self.sources, list):
@@ -908,8 +907,6 @@ class Discovery:
                 validate_url(url, "Discovery.applied"): list(fields)
                 for url, fields in self.applied.items()
             }
-        if self.created_by:
-            self.created_by = validate_url(self.created_by, "Discovery.created_by")
 
     def asdict(self) -> Dict[str, Any]:
         # exclude empty values
@@ -2013,11 +2010,16 @@ class CloudMapWriter(CloudMapView):
     # --- Add records ---
 
     @abstractmethod
-    def add_record(self, record: "CloudMapRecord") -> None:
+    def add_record(self, record: "CloudMapRecord", *, dependent: bool = True) -> None:
         """Add or replace a record in the cloudmap.
         For :class:`VersionedRecord` (``Artifact`` / ``Service``
         / ``Instantiation``), each entry of ``record.versions`` are
         also added under its own ``obj.url``
+
+        ``dependent=False`` says the record exists on its own, such as an
+        image in a registry: analysis leaves it unmarked
+        (``metadata.discovery.dependent``), so ``unfurl cloudmap --gc`` never
+        removes it. It can only remove the mark, never add it.
         """
 
     @abstractmethod
@@ -2033,8 +2035,16 @@ class CloudMapWriter(CloudMapView):
         than raising.
         """
 
-    @abstractmethod
-    def add_image_artifact(self, image: "ContainerImage") -> "Artifact": ...
+    def add_image_artifact(self, image: "ContainerImage") -> "Artifact":
+        """Add the OCI artifact for ``image``, and its build instantiation, as
+        records that exist on their own."""
+        from unfurl.cloudmap.oci import create_oci_artifact
+
+        artifact, instantiation, _fetch = create_oci_artifact(image)
+        if instantiation:
+            self.add_record(instantiation, dependent=False)
+        self.add_record(artifact, dependent=False)
+        return artifact
 
 
 class AnalyzerContext(CloudMapWriter):
@@ -2208,6 +2218,11 @@ class URLAnalyzer(Analyzer):
         etc.) directly via ``context.add_*`` methods. The returned
         :class:`Artifact` is added to the cloudmap by the caller; return
         ``None`` if no artifact should be recorded.
+
+        Key the returned record by the URL, or have it reference the records
+        this analysis creates (in ``references`` or ``contains``). Otherwise
+        ``unfurl cloudmap --gc`` can remove them, and the next analysis
+        recreates them.
         """
         return None
 

@@ -1,9 +1,13 @@
 from pathlib import Path
-from typing import Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 import time
 import unittest
 import urllib.request
 from unfurl.testing import *
+
+if TYPE_CHECKING:
+    from unfurl.cloudmap import CloudMap
+    from unfurl.tosca_plugins.cloudmap_defs import CloudMapRecord
 
 
 class MotoTest(unittest.TestCase):
@@ -74,6 +78,40 @@ def print_config(dir, homedir=None):
             print(f.read())
     else:
         print(local, "does not exist")
+
+
+Applied = Dict[str, List[str]]
+
+
+def second_write_applied(cloud_map: "CloudMap", url: str) -> Tuple[Applied, Applied]:
+    """``cloud_map.analyze_url(url, "no")``, and the ``applied`` of the record
+    it returns, before and after the write that leaves that record unmarked."""
+    import copy
+    from unittest.mock import patch
+    from unfurl.cloudmap.provenance import ProvenanceTrackingContext, _applied
+
+    seen: List[Applied] = []
+    add_record = ProvenanceTrackingContext.add_record
+
+    def applied(record: "CloudMapRecord") -> Applied:
+        return copy.deepcopy(_applied(record.asdict()))
+
+    def spy(
+        context: ProvenanceTrackingContext,
+        record: "CloudMapRecord",
+        *,
+        dependent: bool = True,
+    ) -> None:
+        if not dependent:
+            seen.append(applied(record))
+        add_record(context, record, dependent=dependent)
+        if not dependent:
+            seen.append(applied(record))
+
+    with patch.object(ProvenanceTrackingContext, "add_record", spy):
+        cloud_map.analyze_url(url, "no")
+    before, after = seen
+    return before, after
 
 
 def cloudmap_document(path: str) -> Dict[str, Any]:

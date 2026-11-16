@@ -2334,8 +2334,7 @@ def serve(
     "--gc",
     default=False,
     is_flag=True,
-    help="Remove the records analysis created only because another record "
-    "referred to them, once none does. With --dryrun, list them instead.",
+    help="Remove records marked as dependent and no longer referenced by other records.",
 )
 @click.option(
     "--graph",

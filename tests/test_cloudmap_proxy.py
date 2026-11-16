@@ -158,18 +158,18 @@ def test_a_sweep_sends_what_it_changes() -> None:
     nothing."""
     gone, other = "git://e.com/gone.git", "git://e.com/other.git"
 
-    def record(sources: List[str], created_by: str = "") -> Dict[str, Any]:
+    def record(sources: List[str], dependent: bool = False) -> Dict[str, Any]:
         discovery: Dict[str, Any] = {"sources": {s: None for s in sources}}
-        if created_by:
-            discovery["created_by"] = created_by
+        if dependent:
+            discovery["dependent"] = True
         return {"metadata": {"discovery": discovery}}
 
     server = _response(
         {
             "artifacts": {
-                "pkg:generic/shared": record([gone, other], gone),
+                "pkg:generic/shared": record([gone, other], True),
                 "pkg:generic/added": record([gone]),
-                "pkg:generic/created": record([gone], gone),
+                "pkg:generic/created": record([gone], True),
             }
         }
     )
@@ -182,11 +182,11 @@ def test_a_sweep_sends_what_it_changes() -> None:
     staged = proxy._pending_writes["artifacts"]
     shared = staged["pkg:generic/shared"]["metadata"]["discovery"]
     assert shared["sources"] == {other: None}
-    assert shared["created_by"] == gone, "a sweep isn't a person's write"
+    assert shared["dependent"] is True, "a sweep isn't a person's write"
     assert "sources" not in staged["pkg:generic/added"].get("metadata", {}).get("discovery", {})
     created = staged["pkg:generic/created"]
     assert not created.get("unfurl.server.deleted")
-    assert created["metadata"]["discovery"]["created_by"] == gone
+    assert created["metadata"]["discovery"]["dependent"] is True
     assert "sources" not in created["metadata"]["discovery"]
 
 
@@ -1243,6 +1243,20 @@ def test_configured_server_replaces_the_local_cloudmap(tmp_path) -> None:
         local_env, str(tmp_path / "cloudmap.yaml"), "", "", True, False
     )
     assert isinstance(syncing.directory.store, CloudMapDB)
+
+
+def test_the_url_s_own_record_written_again_keeps_its_applied() -> None:
+    """Through the proxy too, the second write of the record ``analyze_url``
+    returns leaves its ``applied`` as it was."""
+    from unfurl.cloudmap import CloudMap
+    from tests.utils import second_write_applied
+
+    session = MagicMock()
+    session.get.return_value = _make_response({})
+    proxy = CloudMapProxy("https://api.example.com/", session=session)
+    cloud_map = CloudMap(None, "", skip_analysis=True, db=proxy)
+    before, after = second_write_applied(cloud_map, "pkg:npm/express@4.18.2")
+    assert before and before == after
 
 
 def test_analysis_against_a_server_stages_records() -> None:

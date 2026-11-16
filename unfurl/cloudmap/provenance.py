@@ -40,11 +40,13 @@ from ..tosca_plugins.cloudmap_defs import (
     AnalyzerContext,
     AnalyzerLogger,
     Artifact,
+    ArtifactMappings,
     CloudMapRecord,
     CommonMetadata,
     CloudType,
     Component,
     Discovery,
+    EntitySchema,
     TypeRefs,
     Instantiation,
     Repository,
@@ -55,7 +57,6 @@ from ..tosca_plugins.cloudmap_defs import (
 from ..localenv import LocalEnv
 from .db import CloudMapStore
 from ..repo import split_git_url_with_commit, sanitize_url
-from ..support import ContainerImage
 
 
 def record_identity(record: "CloudMapRecord") -> Tuple[str, str]:
@@ -387,33 +388,26 @@ def _merge_owned(
     return _assemble(merged), sorted(written)
 
 
-def _created_by(record: Optional[Dict[str, Any]]) -> str:
-    """The ``metadata.discovery.created_by`` of the serialized ``record``."""
-    discovery = ((record or {}).get("metadata") or {}).get("discovery") or {}
-    return discovery.get("created_by") or ""
-
-
 def _dependent(record: Optional[Dict[str, Any]]) -> bool:
     """The ``metadata.discovery.dependent`` of the serialized ``record``."""
     discovery = ((record or {}).get("metadata") or {}).get("discovery") or {}
     return bool(discovery.get("dependent"))
 
 
-def _set_marks(record: "CloudMapRecord", created_by: str, dependent: bool) -> None:
+def _set_dependent(record: "CloudMapRecord", dependent: bool) -> None:
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
     if metadata.discovery is None:
-        if not created_by and not dependent:
+        if not dependent:
             return
         metadata.discovery = Discovery()
-    metadata.discovery.created_by = created_by
     metadata.discovery.dependent = dependent
 
 
 # what only analysis sets in `metadata.discovery`: must match ANALYSIS_MARKS in
 # rust/git-sync/src/formats/cloudmap.rs
-ANALYSIS_MARKS = ("created_by", "dependent")
+ANALYSIS_MARKS = ("dependent",)
 
 
 def strip_analysis_marks(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -564,12 +558,25 @@ def record_discovery_source(
         metadata.discovery.sources[("", url)] = TypeRefs()
 
 
-def backfill_created_by(store: CloudMapStore) -> int:
-    """Give each record analysis tracks (one with a live ``applied`` entry) a
-    ``created_by`` if it has none: the first source with fields in its live
-    entries that doesn't name the record itself, unless the record is a file
-    in a repository. And drop its ``git:`` sources from repositories none of
-    its live entries are in. Dormant entries are ignored.
+def _an_image_or_its_build(record: "CloudMapRecord") -> bool:
+    """Whether ``record`` is an OCI image artifact or its build instantiation,
+    an attestation, which ``add_image_artifact`` adds as existing on their
+    own."""
+    if isinstance(record, Artifact):
+        return EntitySchema.OCIImage in record.type.types
+    if isinstance(record, Instantiation):
+        return any(t in record.type.types for t in ArtifactMappings.values())
+    return False
+
+
+def backfill_dependent(store: CloudMapStore) -> int:
+    """Mark ``dependent`` each record analysis tracks (one with a live
+    ``applied`` entry) that has a live entry with fields from a source that
+    doesn't name the record itself, unless the record is a file in a
+    repository, or an OCI image or its build instantiation. And drop its
+    ``git:`` sources from repositories none of its live entries are in.
+    Dormant entries are ignored. Run it once, on a cloud map written before
+    this version.
 
     Writes to ``store`` directly, not through a
     :py:class:`ProvenanceTrackingContext`.
@@ -587,17 +594,14 @@ def backfill_created_by(store: CloudMapStore) -> int:
         if not applied:
             continue
         before = discovery.asdict()
-        if not discovery.created_by:
-            # as add_record does for a URL asked for by name
+        if not discovery.dependent and not _an_image_or_its_build(record):
+            # a record's own url names it, as add_record leaves a url asked for
+            # by name unmarked, except a file's, which an analysis of its
+            # repository usually wrote
             is_file = bool(_canonical(record.key)[1])
-            discovery.created_by = next(
-                (
-                    source
-                    for source, fields in applied.items()
-                    if fields
-                    and (is_file or not _source_matches_key(source, record.key))
-                ),
-                "",
+            discovery.dependent = any(
+                fields and (is_file or not _source_matches_key(source, record.key))
+                for source, fields in applied.items()
             )
         own = {_canonical(s)[0] for s in applied if s.startswith("git:")}
         discovery.sources = {
@@ -704,7 +708,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     @contextmanager
     def _bookkeeping(self) -> Generator[None, None, None]:
-        """Records added within keep their ``created_by``, as analysis writes do."""
+        """Records added within keep their ``dependent`` mark, as analysis
+        writes do."""
         previous, self._bookkeeping_writes = self._bookkeeping_writes, True
         try:
             yield
@@ -776,7 +781,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     # --- AnalyzerContext methods: ---
 
-    def add_record(self, record: CloudMapRecord) -> None:
+    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
         """Add ``record``, attributing it to the URLs of the analysis in progress.
 
         During analysis the record is merged with the one it replaces by field
@@ -785,13 +790,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
         ``record`` is the stored record itself, retrieved and updated. Any other
         write gives up the ownership of the fields it changes.
 
-        ``metadata.discovery.created_by`` is set here, whatever ``record``
-        carries: to the innermost source when analysis creates the record, kept
-        by any other analysis write or :py:meth:`_bookkeeping` write, and
-        cleared by every other write and by an analysis of the record's own URL
-        that no other analysis led to. ``dependent`` too: set when an analysis
-        another led to creates the record, kept by such an analysis's writes
-        and bookkeeping, and cleared by every other write.
+        ``metadata.discovery.dependent`` is set here, whatever ``record``
+        carries: set when analysis creates the record, kept by any other
+        analysis write or :py:meth:`_bookkeeping` write, and cleared by every
+        other write, by a write with ``dependent=False`` and by the analysis of
+        the record's own URL that was asked for.
         """
         identity = record_identity(record)
         stored = self.__context.get_record(section_of(record), record.key)
@@ -844,21 +847,19 @@ class ProvenanceTrackingContext(AnalyzerContext):
             stripped = strip_applied(previous, data)
             if stripped is not data:
                 _set_applied(record, _applied(stripped))
-        # an analysis another analysis led to, rather than one asked for
-        nested = bool(self._analysis_starts) and self._analysis_starts[-1] > 0
-        if self._sources and _source_matches_key(self._sources[0], record.key):
-            # what a person or the host asked to analyze by name
-            created_by, dependent = "", False
+        if not dependent or (
+            self._sources and _source_matches_key(self._sources[0], record.key)
+        ):
+            # exists on its own, or what a person or the host asked for by name
+            marked = False
         elif self._sources and previous is None:
-            created_by, dependent = self._sources[-1], nested
-        elif self._sources:
-            created_by, dependent = _created_by(previous), nested and _dependent(previous)
-        elif self._bookkeeping_writes:
-            created_by, dependent = _created_by(previous), _dependent(previous)
+            marked = True
+        elif self._sources or self._bookkeeping_writes:
+            marked = _dependent(previous)
         else:
             # a person or the host speaks for the record now
-            created_by, dependent = "", False
-        _set_marks(record, created_by, dependent)
+            marked = False
+        _set_dependent(record, marked)
         self._mark_seen(record)
         self._snapshots[identity] = record.asdict()
         self.__context.add_record(record)
@@ -866,14 +867,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
     def delete_record(self, record: CloudMapRecord) -> None:
         self._snapshots.pop(record_identity(record), None)
         self.__context.delete_record(record)
-
-    def add_image_artifact(self, image: ContainerImage) -> Artifact:
-        # Not attributed to the url being analyzed: the image's provenance is
-        # the registry it was read from, which `create_oci_artifact` already
-        # records, and whatever referenced it says so in its `references`.
-        # Attributing it here would also be unstable -- the artifact is built
-        # once, by whichever analyzer reaches it first.
-        return self.__context.add_image_artifact(image)
 
     def analyze_url(
         self,

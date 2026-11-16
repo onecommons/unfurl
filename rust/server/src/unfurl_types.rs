@@ -382,11 +382,9 @@ pub struct CloudmapComponent {
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapDiscovery {
-    /// For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone.
+    /// For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.
     pub applied: Option<std::collections::HashMap<String, Vec<String>>>,
-    /// The URL whose analysis created this record. A write through Unfurl that isn't from analysis clears it (an edit to the file itself doesn't), after which a re-analysis that no longer produces the record keeps it rather than deleting it.
-    pub created_by: Option<String>,
-    /// Created by an analysis that another analysis led to, only because a record references it: `unfurl cloudmap --gc` removes it once nothing does. A write through Unfurl that isn't from such an analysis clears it.
+    /// Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.
     pub dependent: Option<bool>,
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
@@ -506,7 +504,7 @@ pub struct CloudmapMetadata {
     pub created: Option<chrono::DateTime<chrono::Utc>>,
     /// Human-readable description.
     pub description: Option<String>,
-    /// Metadata discovery information.
+    /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
     /// Link to issue, PR/MR, or discussion about this definition.
     pub discussion_url: Option<String>,
@@ -739,7 +737,7 @@ pub struct CloudmapSharedMetadata {
     pub created: Option<chrono::DateTime<chrono::Utc>>,
     /// Human-readable description.
     pub description: Option<String>,
-    /// Metadata discovery information.
+    /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
     /// Link to issue, PR/MR, or discussion about this definition.
     pub discussion_url: Option<String>,

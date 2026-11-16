@@ -51,7 +51,6 @@ from ..util import UnfurlError
 
 if TYPE_CHECKING:
     from . import CloudMap
-    from ..support import ContainerImage
 
 logger = getLogger("unfurl.cloudmap.proxy")
 
@@ -997,17 +996,7 @@ class CloudMapProxy(CloudMapStore):
         """Return the cached record under ``(section, key)``, if any."""
         return self._cache.get_record(section, key)
 
-    def add_image_artifact(self, image: "ContainerImage") -> Artifact:
-        """Add an OCI artifact (and its build instantiation) for ``image``."""
-        from .oci import create_oci_artifact
-
-        artifact, instantiation, _fetch = create_oci_artifact(image)
-        if instantiation:
-            self.add_record(instantiation)
-        self.add_record(artifact)
-        return artifact
-
-    def add_record(self, record: CloudMapRecord) -> None:
+    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
         # Update the local cache and stage the dict form for the next
         # POST. The (section, key) pair needed by `_stage_write` is
         # derived from the concrete record type — same dispatch that

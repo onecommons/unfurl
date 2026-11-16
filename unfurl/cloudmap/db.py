@@ -39,7 +39,6 @@ from urllib.parse import urljoin, urlparse, unquote
 
 from ..logs import getLogger
 from ..merge import _json_pointer_unescape, copy_dict
-from ..support import ContainerImage
 from ..tosca_plugins.cloudmap_defs import (
     CloudMapWriter,
     Artifact,
@@ -61,7 +60,6 @@ from ..tosca_plugins.cloudmap_defs import (
 )
 from ..util import API_VERSION, UnfurlError
 from ..yamlloader import YamlConfig
-from .oci import create_oci_artifact
 
 if TYPE_CHECKING:
     from . import CloudMap
@@ -340,7 +338,7 @@ class CloudMapDB(CloudMapStore):
         """
         return getattr(self, section, {}).get(key)
 
-    def add_record(self, record: CloudMapRecord) -> None:
+    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
         if isinstance(record, Repository):
             self.repositories[record.url] = record
         elif isinstance(record, Artifact):
@@ -397,28 +395,6 @@ class CloudMapDB(CloudMapStore):
             raise TypeError(
                 f"unsupported cloudmap record type: {type(record).__name__}"
             )
-
-    def add_image_artifact(self, image: "ContainerImage") -> Artifact:
-        """
-        Add an OCI artifact to the cloudmap from a container image.
-
-        Creates the artifact, extracts build instantiation, and adds them to the database.
-
-        Args:
-            image: ContainerImage to analyze
-
-        Returns:
-            Artifact object added to self.artifacts
-        """
-        artifact, instantiation, artifact_fetch = create_oci_artifact(image)
-
-        # Add instantiation and update artifact.instantiated_by
-        if instantiation:
-            self.add_record(instantiation)
-        # Add artifact to database
-        self.add_record(artifact)
-
-        return artifact
 
     @staticmethod
     def make_empty_cloudmap() -> Dict[str, Any]:

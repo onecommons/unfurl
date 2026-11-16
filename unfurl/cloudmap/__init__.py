@@ -1535,12 +1535,16 @@ class CloudMap:
         url, is_local_path = self._normalize_analyzed_url(url)
         source = self._canonical_source(url)
         tracked = self.directory.context
+        top_level = not tracked.analyzing
         # Not a nested analysis: analyzers ask for "yes" whenever analysis is
         # on. Not "default" either: it returns early for a known url, after
         # its lookup marked the record in use.
-        sweep = analyze == "yes" and not tracked.analyzing
+        sweep = analyze == "yes" and top_level
         with tracked._tracking_provenance(source, new_analysis=True) as provenance:
             record = self._analyze_url(tracked, url, analyze, is_local_path)
+            if record is not None and top_level:
+                # what was asked for, whatever its key
+                tracked.add_record(record, dependent=False)
         if sweep:
             tracked.replace_from_source(source, provenance)
         return record
@@ -1586,7 +1590,7 @@ class CloudMap:
                 self.directory.maybe_analyze(
                     repo_info, repo, dict(repo_info.contains), analyzed
                 )
-                context.add_record(repo_info)
+                context.add_record(repo_info, dependent=False)
             for url in replaced:
                 context.replace_from_source(url, provenance)
         finally:

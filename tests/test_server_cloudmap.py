@@ -1088,13 +1088,11 @@ def test_server_cloudmap(server_env):
                 owned_key: ["metadata/description", "path"]
             }
 
-            # 8c. ...and drops `created_by`, which only analysis sets
-            def created_by(**markers):
+            # 8c. ...and drops `dependent`, which only analysis sets
+            def marked(**markers):
                 record = {
                     "path": "owned",
-                    "metadata": {
-                        "discovery": {"created_by": owned_key, "dependent": True}
-                    },
+                    "metadata": {"discovery": {"dependent": True}},
                     **markers,
                 }
                 res = requests.post(
@@ -1108,11 +1106,8 @@ def test_server_cloudmap(server_env):
                 assert res.status_code == 200, res.text
                 return res.json()["result"]["repositories"][owned_key]
 
-            assert created_by(**keep)["metadata"]["discovery"] == {
-                "created_by": owned_key,
-                "dependent": True,
-            }
-            assert "metadata" not in created_by(), "nothing left empty"
+            assert marked(**keep)["metadata"]["discovery"] == {"dependent": True}
+            assert "metadata" not in marked(), "nothing left empty"
 
             # 8d. `exists` reads its path whole, so a key may contain "=",
             #     which a `filter` would split on

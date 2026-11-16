@@ -142,21 +142,19 @@ def test_a_save_keeps_the_fields_analysis_claims(both, tmp_path: Path) -> None:
 
 
 def test_what_analysis_marks_survives_a_save(both, tmp_path: Path) -> None:
-    """``created_by`` and ``dependent`` survive a save and reload, which a write
-    that isn't from analysis would clear."""
+    """``dependent`` survives a save and reload, which a write that isn't from
+    analysis would clear."""
     from unfurl.cloudmap.provenance import ProvenanceTrackingContext
 
     url = "pkg:generic/reached"
     for db in both:
         context = ProvenanceTrackingContext(db)
         with context._tracking_provenance("git://e.com/outer.git", new_analysis=True):
-            with context._tracking_provenance("git://e.com/inner.git", new_analysis=True):
-                context.add_record(Artifact(url=url))
+            context.add_record(Artifact(url=url))
         assert db.save()
         db.reload()
         reached = db.get_artifact(url)
         assert reached and reached.metadata.discovery, type(db).__name__
-        assert reached.metadata.discovery.created_by == "git://e.com/inner.git"
         assert reached.metadata.discovery.dependent, type(db).__name__
 
 

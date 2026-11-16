@@ -1291,7 +1291,7 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "  \"type\": \"object\","]
 #[doc = "  \"properties\": {"]
 #[doc = "    \"applied\": {"]
-#[doc = "      \"description\": \"For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \\\"/\\\" (e.g. \\\"metadata/title\\\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone.\","]
+#[doc = "      \"description\": \"For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \\\"/\\\" (e.g. \\\"metadata/title\\\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.\","]
 #[doc = "      \"type\": \"object\","]
 #[doc = "      \"additionalProperties\": {"]
 #[doc = "        \"type\": \"array\","]
@@ -1300,12 +1300,8 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "        }"]
 #[doc = "      }"]
 #[doc = "    },"]
-#[doc = "    \"created_by\": {"]
-#[doc = "      \"description\": \"The URL whose analysis created this record. A write through Unfurl that isn't from analysis clears it (an edit to the file itself doesn't), after which a re-analysis that no longer produces the record keeps it rather than deleting it.\","]
-#[doc = "      \"type\": \"string\""]
-#[doc = "    },"]
 #[doc = "    \"dependent\": {"]
-#[doc = "      \"description\": \"Created by an analysis that another analysis led to, only because a record references it: `unfurl cloudmap --gc` removes it once nothing does. A write through Unfurl that isn't from such an analysis clears it.\","]
+#[doc = "      \"description\": \"Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.\","]
 #[doc = "      \"type\": \"boolean\""]
 #[doc = "    },"]
 #[doc = "    \"last_checked\": {"]
@@ -1324,17 +1320,14 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Discovery {
-    #[doc = "For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone."]
+    #[doc = "For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys."]
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
     )]
     pub applied:
         ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
-    #[doc = "The URL whose analysis created this record. A write through Unfurl that isn't from analysis clears it (an edit to the file itself doesn't), after which a re-analysis that no longer produces the record keeps it rather than deleting it."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub created_by: ::std::option::Option<::std::string::String>,
-    #[doc = "Created by an analysis that another analysis led to, only because a record references it: `unfurl cloudmap --gc` removes it once nothing does. A write through Unfurl that isn't from such an analysis clears it."]
+    #[doc = "Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependent: ::std::option::Option<bool>,
     #[doc = "Date and time of the last metadata check, conforming to RFC 3339."]
@@ -1348,7 +1341,6 @@ impl ::std::default::Default for Discovery {
     fn default() -> Self {
         Self {
             applied: Default::default(),
-            created_by: Default::default(),
             dependent: Default::default(),
             last_checked: Default::default(),
             sources: Default::default(),
@@ -3266,7 +3258,14 @@ impl<'de> ::serde::Deserialize<'de> for ServiceVersionsKey {
 #[doc = "    },"]
 #[doc = "    \"discovery\": {"]
 #[doc = "      \"description\": \"How this metadata was discovered.\","]
-#[doc = "      \"$ref\": \"#/definitions/discovery\""]
+#[doc = "      \"anyOf\": ["]
+#[doc = "        {"]
+#[doc = "          \"$ref\": \"#/definitions/discovery\""]
+#[doc = "        },"]
+#[doc = "        {"]
+#[doc = "          \"type\": \"null\""]
+#[doc = "        }"]
+#[doc = "      ]"]
 #[doc = "    },"]
 #[doc = "    \"discussion_url\": {"]
 #[doc = "      \"description\": \"Link to issue, PR/MR, or discussion about this definition.\","]
