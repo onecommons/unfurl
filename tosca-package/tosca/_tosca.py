@@ -3589,15 +3589,6 @@ class ToscaType(_ToscaType):
 
         return body
 
-    def load_class(self, module_path: str, class_name: str):
-        from unfurl.util import load_module
-
-        current_mod = sys.modules[self.__class__.__module__]
-        assert current_mod.__file__
-        path = os.path.join(os.path.dirname(current_mod.__file__), module_path)
-        loaded = load_module(path)
-        return getattr(loaded, class_name)
-
 
 class _TopologyParameter(ToscaType):
     _type_section: ClassVar[str] = "topology_template"

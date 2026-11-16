@@ -714,8 +714,8 @@ spec:
     manifest_path = os.path.join(os.path.dirname(__file__), "manifest.yaml")
     manifest = YamlManifest(ensemble_src, path=manifest_path)
     assert manifest.tosca and manifest.tosca.topology, "manifest needs a topology"
-    # write the generated module next to configurators.py so load_class() gets a
-    # relative path. The relpath must be resolved against the output *directory*
+    # write the generated module next to configurators.py so it loads the class by
+    # a relative path. The relpath must be resolved against the output *directory*
     # (examples/import/spec), so the expected result is just "configurators.py" --
     # regression guard against a spurious "../configurators.py".
     python_path = os.path.join(
@@ -729,14 +729,31 @@ spec:
             os.remove(python_path)
     # print(src)
     assert "find_artifact" not in src, (
-        "file.py#ClassName should generate load_class(), not find_artifact()"
+        "file.py#ClassName should load the class from the file, not find_artifact()"
     )
     assert "../configurators.py" not in src, (
-        "load_class path must resolve against the output directory, not the file"
+        "the path must resolve against the output directory, not the file"
     )
-    assert 'self.load_class("configurators.py", "LocallyDefinedConfigurator")' in src, (
-        "expected configure operation to use load_class with the file-relative path"
+    assert "from unfurl.util import load_module" in src
+    assert (
+        'os.path.join(os.path.dirname(__file__), "configurators.py")' in src
+        and '"LocallyDefinedConfigurator"' in src
+    ), "expected configure operation to load the class by its file-relative path"
+
+    # outside safe mode, the operation loads the class from the file
+    namespace = {"__file__": python_path}
+    tosca_tpl = _to_yaml(src, False, namespace)
+    configure = tosca_tpl["node_types"]["test"]["interfaces"]["Standard"]["operations"][
+        "configure"
+    ]
+    assert configure["implementation"]["className"].endswith(
+        "configurators_py.LocallyDefinedConfigurator"
     )
+    # in safe mode, it can't import what loads it
+    namespace = {"__file__": python_path}
+    _to_yaml(src, True, namespace)
+    with pytest.raises(ImportError, match="load_module"):
+        namespace["test"]("aTest").configure()
 
 
 def test_interface_inputs():
@@ -2499,6 +2516,12 @@ node._name = "node"
 node.__class__ = Swapped
 assert type(node) is Swapped""",
             SyntaxError,
+        ),
+        (
+            # read, not called: a call can fail inside it for other reasons
+            "loading a file outside the sandbox",
+            "import tosca\nclass N(tosca.nodes.Root):\n    pass\nN.load_class",
+            AttributeError,
         ),
         (
             # the resolver's AttributeError is caught, then the whole string

@@ -1386,9 +1386,9 @@ class Convert:
 
     def get_configurator_decl(
         self, op: OperationDef
-    ) -> Tuple[str, Dict[str, Any], Optional[str]]:
+    ) -> Tuple[str, Dict[str, Any], List[str]]:
         if op.invoke:
-            return f"self.{op.invoke.split('.')[-1]}", dict(inputs=op.inputs), None
+            return f"self.{op.invoke.split('.')[-1]}", dict(inputs=op.inputs), []
         if not op._source:
             op._source = self.base_dir
         kw = (
@@ -1397,7 +1397,7 @@ class Convert:
             else None
         )
         cmd = ""
-        inline_import: Optional[str] = None
+        inline_imports: List[str] = []
         # when the implementation is a "file.py#ClassName" reference, find_implementation
         # resolves it to both a className (whose module ends in "_py") and a synthetic
         # primary artifact. Prefer the className.
@@ -1440,18 +1440,23 @@ class Convert:
                             module_path,
                             start=os.path.dirname(os.path.abspath(self.path)),
                         )
-                    cmd = f'self.load_class("{module_path}", "{klass}")'
+                    # safe mode doesn't expose unfurl.util, so only code loaded
+                    # outside it can load the file
+                    self.imports.add_import("os")
+                    inline_imports = ["from unfurl.util import load_module"]
+                    path = f"os.path.join(os.path.dirname(__file__), {module_path!r})"
+                    cmd = f"getattr(load_module({path}), {klass!r})"
                 elif self._builtin_prefix:
                     # When generating a built-in module (e.g. tosca_ext.py),
                     # inline the import inside the method body to avoid
                     # module-load-time circular imports (e.g. via the
                     # toscaparser stevedore extension loader).
-                    inline_import = module
+                    inline_imports = [f"import {module}"]
                 else:
                     self.imports.add_import(module)
         else:
             logger.error("could not handle unexpected operation implementation: %s", kw)
-        return cmd, kw if kw is not None else {}, inline_import
+        return cmd, kw if kw is not None else {}, inline_imports
 
     def operation2func(
         self,
@@ -1467,7 +1472,7 @@ class Convert:
             if not op.implementation and (op.input_defs or op.inputs):
                 src = f"{indent}_{op.interfacename.split('.')[-1]}_default_inputs = {self.value2python_repr(op.input_defs or op.inputs)}"
                 return "", src
-        configurator_decl, kw, inline_import = self.get_configurator_decl(op)
+        configurator_decl, kw, inline_imports = self.get_configurator_decl(op)
         op_name, toscaname, _ = self._set_name(cast(str, op.name), "operation")
         if template_name:
             template_name, _ = self._get_name(template_name)
@@ -1517,8 +1522,8 @@ class Convert:
         indent += "   "
         desc = add_description(op.value, indent)
         src += desc
-        if inline_import:
-            src += f"{indent}import {inline_import}\n\n"
+        if inline_imports:
+            src += "".join(f"{indent}{statement}\n" for statement in inline_imports) + "\n"
         src += f"{indent}return {configurator_decl}("
         # all on one line for now
         inputs = kw["inputs"]
