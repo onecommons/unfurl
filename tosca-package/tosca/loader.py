@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from typing import (
     Any,
     Dict,
-    FrozenSet,
     Generator,
     Iterator,
     List,
@@ -99,30 +98,131 @@ __os_path_safe__ = (
     "commonpath",
 )
 
-# public names of allowed modules that safe mode withholds: they evaluate
-# strings, or follow attribute paths without the safe-mode checks
-_WITHHELD_NAMES: Dict[str, FrozenSet[str]] = {
-    "typing": frozenset({"ForwardRef", "evaluate_forward_ref", "get_type_hints"}),
-    "typing_extensions": frozenset(
-        {"ForwardRef", "evaluate_forward_ref", "get_annotations", "get_type_hints"}
-    ),
-    "string": frozenset({"Formatter"}),
+_STRING_SAFE = (
+    "Template",
+    "ascii_letters",
+    "ascii_lowercase",
+    "ascii_uppercase",
+    "capwords",
+    "digits",
+    "hexdigits",
+    "octdigits",
+    "printable",
+    "punctuation",
+    "whitespace",
+)
+
+# the names safe-mode DSL in this repository and yaml2python's output use,
+# and other common annotations; never ones that evaluate strings, or, like
+# `final` and `runtime_checkable`, set attributes on what they decorate
+_TYPING_SAFE = (
+    "AbstractSet",
+    "Annotated",
+    "Any",
+    "AnyStr",
+    "assert_never",
+    "assert_type",
+    "AsyncGenerator",
+    "AsyncIterable",
+    "AsyncIterator",
+    "Awaitable",
+    "BinaryIO",
+    "Callable",
+    "cast",
+    "ChainMap",
+    "ClassVar",
+    "Collection",
+    "Concatenate",
+    "Container",
+    "Coroutine",
+    "Counter",
+    "dataclass_transform",
+    "DefaultDict",
+    "Deque",
+    "Dict",
+    "Doc",
+    "Final",
+    "FrozenSet",
+    "Generator",
+    "Generic",
+    "get_args",
+    "get_origin",
+    "Hashable",
+    "IO",
+    "is_typeddict",
+    "ItemsView",
+    "Iterable",
+    "Iterator",
+    "KeysView",
+    "List",
+    "Literal",
+    "LiteralString",
+    "Mapping",
+    "Match",
+    "MutableMapping",
+    "MutableSequence",
+    "MutableSet",
+    "NamedTuple",
+    "Never",
+    "NewType",
+    "NoReturn",
+    "NotRequired",
+    "Optional",
+    "OrderedDict",
+    "overload",
+    "ParamSpec",
+    "ParamSpecArgs",
+    "ParamSpecKwargs",
+    "Pattern",
+    "Protocol",
+    "ReadOnly",
+    "Required",
+    "reveal_type",
+    "Reversible",
+    "Self",
+    "Sequence",
+    "Set",
+    "Sized",
+    "SupportsAbs",
+    "SupportsBytes",
+    "SupportsComplex",
+    "SupportsFloat",
+    "SupportsIndex",
+    "SupportsInt",
+    "SupportsRound",
+    "Text",
+    "TextIO",
+    "Tuple",
+    "Type",
+    "TYPE_CHECKING",
+    "TypeAlias",
+    "TypeAliasType",
+    "TypedDict",
+    "TypeGuard",
+    "TypeIs",
+    "TypeVar",
+    "TypeVarTuple",
+    "Union",
+    "Unpack",
+    "ValuesView",
+)
+
+# what safe mode exposes of these modules, instead of `__safe__` or `__all__`
+_SAFE_NAMES: Dict[str, Tuple[str, ...]] = {
+    "os.path": __os_path_safe__,
+    "string": _STRING_SAFE,
+    "typing": _TYPING_SAFE,
+    "typing_extensions": _TYPING_SAFE,
 }
-
-
-def _without_withheld(name: str, names: Sequence[str]) -> Tuple[str, ...]:
-    """``names``, less those module ``name`` withholds from safe mode."""
-    withheld = _WITHHELD_NAMES.get(name, frozenset())
-    return tuple(n for n in names if n not in withheld)
 
 
 def _exposed_names(name: str, module: ModuleType) -> Tuple[str, ...]:
     """The names of ``module`` that safe mode exposes as module ``name``."""
-    if name == "os.path":
-        return __os_path_safe__
-    return _without_withheld(
-        name, getattr(module, "__safe__", getattr(module, "__all__", ()))
-    )
+    listed = _SAFE_NAMES.get(name)
+    if listed is None:
+        return tuple(getattr(module, "__safe__", getattr(module, "__all__", ())))
+    # skip what this Python's version of the module lacks, or `import *` fails
+    return tuple(n for n in listed if hasattr(module, n))
 
 
 def get_allowed_modules(packages=()) -> Dict[str, ModuleType]:
@@ -354,14 +454,16 @@ class ImmutableModule(ModuleType):
         super().__init__(name)
         object.__setattr__(self, "__module", module)
         object.__setattr__(self, "__sub_modules__", {})
-        object.__setattr__(self, "__exposed", frozenset(_exposed_names(name, module)))
+        exposed = _exposed_names(name, module)
+        object.__setattr__(self, "__exposed", frozenset(exposed))
+        object.__setattr__(self, "__exported", tuple(sorted(exposed)))
 
     def __getattribute__(self, __name: str) -> Any:
         mod_name = super().__getattribute__("__name__")
         module = super().__getattribute__("__module")
-        if __name in ("__all__", "__safe__") and mod_name in _WITHHELD_NAMES:
-            # so `import *` skips the withheld names
-            return _without_withheld(mod_name, getattr(module, __name))
+        if __name in ("__all__", "__safe__") and mod_name in _SAFE_NAMES:
+            # so `import *` imports only the exposed names
+            return super().__getattribute__("__exported")
         if (
             __name in ImmutableModule.__always_safe__
             or __name in super().__getattribute__("__exposed")
@@ -496,17 +598,21 @@ def load_private_module(base_dir: str, modules: Dict[str, ModuleType], name: str
     return module
 
 
-def _check_fromlist(module, fromlist):
+def _check_fromlist(module: ModuleType, fromlist):
     # note: allowed modules aren't lazily checked like denied modules and so will raise ImportError in safe mode
     if fromlist:
-        allowed = set(_exposed_names(module.__name__, module))
+        module_name = object.__getattribute__(module, "__name__")
+        if isinstance(module, ImmutableModule):
+            allowed = object.__getattribute__(module, "__exposed")
+        else:
+            allowed = frozenset(_exposed_names(module_name, module))
         for name in fromlist:
             if (
                 name != "*" and name not in allowed
             ):  # and name not in _second_level_packages:
                 raise ImportError(
-                    f"Import of {name} from {module.__name__} is not permitted",
-                    name=module.__name__,
+                    f"Import of {name} from {module_name} is not permitted",
+                    name=module_name,
                 )
 
 
@@ -555,16 +661,14 @@ def __safe_import__(
         if name in ALLOWED_MODULES:  # allowed but need to be made ImmutableModule
             if len(parts) > 1:
                 first = _load_or_deny_module(parts[0], ALLOWED_MODULES, modules)
-                last = importlib.import_module(name)
+                last = ImmutableModule(name, importlib.import_module(name))
                 _check_fromlist(last, fromlist)
-                last = ImmutableModule(name, last)
                 modules[name] = last
                 # we don't need to worry about _handle_fromlist here because we don't allow importing submodules
                 return last if fromlist else first
             else:
-                module = importlib.import_module(name)
+                module = ImmutableModule(name, importlib.import_module(name))
                 _check_fromlist(module, fromlist)
-                module = ImmutableModule(name, module)
                 modules[name] = module
                 return module
         elif name not in ALLOWED_PRIVATE_PACKAGES and parts[0] != "tosca_repositories":

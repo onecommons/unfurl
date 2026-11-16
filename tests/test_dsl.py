@@ -2387,6 +2387,13 @@ str(ALLOWED_MODULE)
         ("from unfurl.support import to_label; to_label('d')", ImportError),
         ("import urllib.parse; import urllib; urllib.request", ImportError),
         ("import random; getattr(random, '_os')", AttributeError),
+        # public, but outside the typing allowlist
+        ("import typing; typing.get_overloads", AttributeError),
+        ("from typing import no_type_check", ImportError),
+        ("from typing_extensions import get_annotations", ImportError),
+        # they set attributes on what they decorate
+        ("import typing; typing.final", AttributeError),
+        ("from typing import runtime_checkable", ImportError),
         # not a safe function
         ("import os.path; os.path.exists('foo/bar')", AttributeError),
         (
@@ -2758,6 +2765,22 @@ def test_sandbox_denies_escape(
     assert not reached_target(reached), "the sandbox let it through"
 
 
+def test_sandbox_allowlists_name_real_attributes():
+    """Each name safe mode exposes of typing, typing_extensions and string
+    exists in one of them, so a misspelling can't hide."""
+    import string
+    import typing_extensions
+
+    from tosca.loader import _STRING_SAFE, _TYPING_SAFE
+
+    assert [n for n in _STRING_SAFE if not hasattr(string, n)] == []
+    assert [
+        n
+        for n in _TYPING_SAFE
+        if not hasattr(typing, n) and not hasattr(typing_extensions, n)
+    ] == []
+
+
 def test_sandbox_guards_what_the_policy_doesnt_see():
     """Writes, and names and attributes in annotation strings, follow the
     safe-mode rules without the compile-time policy."""
@@ -2817,7 +2840,18 @@ node.__class__.feature
         "assert hasattr(1, 'real') and not hasattr(object, '__subclasses__')",
         "assert getattr(1, 'missing', None) is None",
         "from string import *; assert capwords('a b') == 'A B'",
+        "from os.path import *; assert dirname('a/b') == 'a'",
         "from typing import *; assert List",
+        "from typing_extensions import *; assert Annotated",
+        # what this repository's safe-mode DSL, and yaml2python's output, import
+        "from typing import Annotated, Any, Callable, Dict, Iterable, Iterator, List,"
+        " Literal, Mapping, MutableMapping, NamedTuple, NewType, Optional, Sequence,"
+        " Set, TYPE_CHECKING, Tuple, Type, TypeVar, Union, cast, overload",
+        "from typing_extensions import Annotated, Concatenate, Literal, ParamSpec,"
+        " Protocol, Required, Self, TypeAlias, TypedDict, Unpack, dataclass_transform,"
+        " reveal_type",
+        "import typing; assert typing.ClassVar[typing.Optional[typing.FrozenSet[int]]]"
+        " and typing.Final and typing.Generic and typing.get_args(typing.List[int])",
         "class S(str):\n    def format(self, *args):\n        return 'own'\nassert S('x').format(1) == 'own'",
         "class C:\n    pass\nC.attr = 1\nc = C()\nc.attr = 2\nd = {}\nd['k'] = 1\ndel d['k']",
         "b = bytearray(2); b[0] = 1; del b[0]; assert b == bytearray(1)",
