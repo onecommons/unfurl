@@ -191,6 +191,7 @@ def test_a_sweep_sends_what_it_changes() -> None:
     provenance = Provenance()
     provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), took_part))
     provenance.analyzers.add(took_part)
+    provenance.analyzed.add(gone)
     ProvenanceTrackingContext(proxy).replace_from_source(gone, provenance)
 
     staged = proxy._pending_writes["artifacts"]

@@ -1913,6 +1913,28 @@ def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     assert find_garbage(db) == []
 
 
+def test_what_counts_as_analyzed() -> None:
+    """The urls an analysis analyzed, and its own url when it names the same
+    revision and file; a sweep runs for a url that is, or is within, one of
+    them."""
+    context = ProvenanceTrackingContext(
+        CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
+    )
+    repo, sent = "git://e.com/r.git", "git://sent.example.com/r.git"
+    with context._tracking_provenance(repo + "#feature", new_analysis=True) as provenance:
+        context._analyzed(repo)  # the default branch
+    assert provenance.analyzed == {repo}
+    with context._tracking_provenance(sent, new_analysis=True) as provenance:
+        context._analyzed(repo)  # a host's canonical url for it
+    assert provenance.analyzed == {repo, sent}
+    with context._tracking_provenance(repo, new_analysis=True) as provenance:
+        context._analyzed(repo + "#:a.txt")  # one file of it
+    assert provenance.analyzed == {repo + "#:a.txt"}
+    with context._tracking_provenance("pkg:generic/x", new_analysis=True) as provenance:
+        context._analyzed()
+    assert provenance.analyzed == {"pkg:generic/x"}
+
+
 def test_nested_analyses_fail_and_take_part_alone():
     """A nested analysis's analyzers don't take part in the outer one, but an
     analyzer running when one of them raises fails with it."""
@@ -2002,6 +2024,7 @@ def test_a_sweep_retracts_claims_under_each_claim_type(memory_store: MemoryStore
     db.logger = getLogger("unfurl")
     context = ProvenanceTrackingContext(db)
     with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context._analyzed()
         context._took_part(took_part)
         # Unfurl writes it back unchanged
         written = context.get_artifact("pkg:generic/written")
@@ -2020,6 +2043,7 @@ def test_a_sweep_retracts_claims_under_each_claim_type(memory_store: MemoryStore
 
     # a run that doesn't touch them, while another analyzer fails
     with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context._analyzed()
         context._took_part(took_part)
         context._mark_failed(AnalyzerRef("git://e.com/c.git#v1:c.py#C"))
         context.get_artifact("pkg:generic/other")
@@ -2033,6 +2057,7 @@ def test_a_sweep_retracts_claims_under_each_claim_type(memory_store: MemoryStore
 
     # and then one in which nothing did
     with context._tracking_provenance(url, new_analysis=True) as provenance:
+        context._analyzed()
         context.get_artifact("pkg:generic/other")
     context.replace_from_source(url, provenance)
     assert sources("pkg:generic/written") == {}
@@ -2146,6 +2171,7 @@ def test_backfill_dependent(memory_store: MemoryStore):
     db.logger = getLogger("unfurl")
     provenance = Provenance()
     provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), UNFURL_REPOSITORY))
+    provenance.analyzed.update({blueprint, template})
     ProvenanceTrackingContext(db).replace_from_source(blueprint, provenance)
     assert found(db.get_repository(std)) == (False, [])
     assert found(db.get_artifact("pkg:generic/untracked")) == (False, [])
@@ -4555,7 +4581,20 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
                 cloud_map.analyze_url(self.SENT, "yes")
             return {record_identity(r): r.asdict() for r in db.records()}
 
+        stale = "pkg:generic/stale"
+        db.add_record(
+            Artifact(
+                url=stale,
+                metadata=ArtifactMetadata(
+                    discovery=Discovery(sources={CloudMap._canonical_source(self.SENT): None})
+                ),
+            )
+        )
         first = analyze()
+        # the import analyzed the repository, so what it no longer produces goes
+        stale_record = db.get_artifact(stale)
+        assert stale_record and stale_record.metadata.discovery
+        assert not stale_record.metadata.discovery.sources
         # analyzing it again changes nothing
         assert analyze() == first
 
@@ -4604,6 +4643,24 @@ class TestAFailedFetchThroughAHost(_GitlabHostFixture):
         assert fetch.called
         record = db.get_artifact("pkg:generic/null")
         assert record and discovery_sources(record) == [source]
+
+    def test_within_an_analyzer_it_fails_the_analyzer(self, tmp_path: Path) -> None:
+        from unfurl.cloudmap.provenance import AnalyzerRef
+
+        db = self.memory_store({})
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        context = cloud_map.directory.context
+        ref = AnalyzerRef("git://e.com/a.git#:a.py#A")
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+        ), patch.object(
+            GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
+        ), patch.object(GitlabManager, "git_url_with_auth", return_value=self.SENT):
+            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+                with context._tracking_analyzer(ref):
+                    cloud_map.analyze_url(self.SENT, "yes")
+        assert ref.identity in provenance.failed
 
 
 class TestAnalyzeMetadata(_GitlabHostFixture):
@@ -4795,10 +4852,10 @@ class TestAnalyzeCheckout:
         repo.index.commit("initial")
         return repo
 
-    def _analyze(self, db, repo, branch, paths, analyzers=()):
+    def _analyze(self, db, repo, branch, paths, analyzers=(), skip_analysis=False):
         from unfurl.repo import GitRepo
 
-        cloud_map = CloudMap(None, "", db=db)
+        cloud_map = CloudMap(None, "", db=db, skip_analysis=skip_analysis)
         for cls in analyzers:
             cloud_map.directory.analyzer.add_notable_class(cls)
         return cloud_map.analyze_checkout(self.URL, GitRepo(repo), branch, paths)
@@ -4938,6 +4995,18 @@ class TestAnalyzeCheckout:
         # b.txt isn't an artifact, so the whole repository is analyzed
         self._analyze(db, repo, "main", ["a.txt", "b.txt"], (_A,))
         assert self._claims(db, file) == {}
+
+    def test_a_run_that_skips_analysis_retracts_nothing(self, tmp_path: Path) -> None:
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        db.add_record(
+            Artifact(
+                url="pkg:generic/old",
+                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
+            )
+        )
+        self._analyze(db, repo, "main", [], skip_analysis=True)
+        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
 
     def test_a_failure_outside_every_analyzer_skips_the_sweep(self, tmp_path):
         db = self._db()

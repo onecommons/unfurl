@@ -681,6 +681,7 @@ class Directory(_LocalGitRepos):
             # so the claims of an analyzer that found no files are retracted,
             # as are those of the fallback for files no analyzer matches
             self._take_part([*self.analyzer.classes, RepositoryAnalyzer])
+            self.context._analyzed(repo_info.source_url())
             repo_info.add_notables(notables)
             return notables
         analyze_queue = [
@@ -691,6 +692,7 @@ class Directory(_LocalGitRepos):
         ]
         notables = self._analyze_notables(repo_info, repo, analyze_queue, keep_existing)
         self._take_part([])
+        self.context._analyzed(*(repo_info.artifact_url(path) for path in paths))
         repo_info.update_notables(notables)
         return notables
 
@@ -1754,10 +1756,12 @@ class CloudMap:
         # match_url_analyzer yields every matching analyzer in
         # longest-prefix-first order; we try each until one accepts
         # (init_from_url returning a non-None instance).
+        accepted = False
         for analyzer_cls in self.match_url_analyzer(url):
             analyzer = analyzer_cls.init_from_url(url, parts)
             if analyzer is None:
                 continue
+            accepted = True
             self.configure_analyzer(analyzer)
             self.logger.trace(
                 "Analyzing %s with %s", sanitize_url(url), analyzer_cls.__name__
@@ -1767,6 +1771,7 @@ class CloudMap:
                 if record is not None:
                     context.add_record(record)
             if record is not None:
+                context._analyzed()
                 return record
 
         if self._is_git_url(url):
@@ -1778,6 +1783,9 @@ class CloudMap:
         # Everything else → Service record
         service = Service(url=url)
         context.add_record(service)
+        if not accepted:
+            # an analyzer that accepted the url and produced nothing may have failed
+            context._analyzed()
         return service
 
     def _add_repository_record(
@@ -1786,10 +1794,23 @@ class CloudMap:
         url: str,
         analyze: Analyze_Options,
     ) -> Optional[Repository]:
+        """:py:meth:`_import_repository`, then restore ``do_analysis``, which
+        it turns off to analyze just a file."""
+        do_analysis = self.directory.do_analysis
+        try:
+            return self._import_repository(context, url, analyze)
+        finally:
+            self.directory.do_analysis = do_analysis
+
+    def _import_repository(
+        self,
+        context: ProvenanceTrackingContext,
+        url: str,
+        analyze: Analyze_Options,
+    ) -> Optional[Repository]:
         host: Optional[RepositoryHost] = None
         repo_url, file_path, revision, commit = split_git_url_with_commit(url)
         canonical_url = get_repository_url(repo_url)
-        current_do_analysis = self.directory.do_analysis
         if file_path and analyze == "default":
             # default to analyzing the file if a file path is specified
             analyze = "yes"
@@ -1955,9 +1976,6 @@ class CloudMap:
                         sanitize_url(repo_url),
                         exc_info=True,
                     )
-
-        # restore original analysis setting
-        self.directory.do_analysis = current_do_analysis
         return repo_info
 
     def from_host(self, host: RepositoryHost) -> bool:

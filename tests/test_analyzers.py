@@ -1558,6 +1558,18 @@ class TestAFailedFetchRetractsNothing:
     def _kept(self, cm: CloudMap, source: str) -> None:
         assert _sources(cm.directory.store.artifacts[self.NULL]) == [source]
 
+    def _fails_the_analyzer_running(self, cm: CloudMap, host: MagicMock, url: str) -> None:
+        """Within an analyzer's frame, the same analysis fails the analyzer."""
+        from unfurl.cloudmap.provenance import AnalyzerRef
+
+        ref = AnalyzerRef("git://e.com/a.git#:a.py#A")
+        context = cm.directory.context
+        with patch.object(CloudMap, "get_host", return_value=host):
+            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+                with context._tracking_analyzer(ref):
+                    cm.analyze_url(url, "yes")
+        assert ref.identity in provenance.failed
+
     def test_an_import_that_raises(self, tmp_path: Path) -> None:
         host = self._host()
         host.import_project_url.side_effect = RuntimeError("boom")
@@ -1565,6 +1577,7 @@ class TestAFailedFetchRetractsNothing:
         self._analyze(cm, host, self.URL)
         assert host.import_project_url.called
         self._kept(cm, self.URL)
+        self._fails_the_analyzer_running(cm, host, self.URL)
 
     def test_a_repository_not_cloned_with_no_clone_folder(self, tmp_path: Path) -> None:
         host = self._host()
@@ -1573,6 +1586,7 @@ class TestAFailedFetchRetractsNothing:
         # nothing to download, so nothing is imported
         assert not host.import_project_url.called
         self._kept(cm, self.URL)
+        self._fails_the_analyzer_running(cm, host, self.URL)
 
     def test_a_file_of_a_repository_not_cloned(self, tmp_path: Path) -> None:
         file = f"{self.URL}#:f.yaml"
@@ -1581,6 +1595,79 @@ class TestAFailedFetchRetractsNothing:
         self._analyze(cm, host, file)
         assert host.import_project_url.call_args.kwargs["download"] is True
         self._kept(cm, file)
+        self._fails_the_analyzer_running(cm, host, file)
+
+    def test_a_branch_the_host_doesn_t_analyze(self, tmp_path: Path) -> None:
+        """The host analyzes the default branch, not the branch the url
+        names."""
+        from unfurl.cloudmap import Directory
+
+        branch = f"{self.URL}#feature"
+
+        def import_project_url(url: str, directory: Directory, download: bool = False) -> Repository:
+            record = Repository(url=self.URL, path="owner/repo", name="repo")
+            directory.maybe_analyze(record, MagicMock(), {})
+            return record
+
+        host = self._host()
+        host.import_project_url.side_effect = import_project_url
+        cm = self._cloudmap(tmp_path, host, branch)
+        with patch.object(Directory, "analyze_repo", return_value=[]) as analyze_repo:
+            self._analyze(cm, host, branch)
+        assert analyze_repo.called
+        self._kept(cm, branch)
+
+    def test_a_host_that_imports_nothing(self, tmp_path: Path) -> None:
+        """The fallback repository record isn't analyzed."""
+        host = self._host()
+        host.import_project_url.return_value = None
+        cm = self._cloudmap(tmp_path, host, self.URL)
+        self._analyze(cm, host, self.URL)
+        assert host.import_project_url.called
+        self._kept(cm, self.URL)
+
+    def test_no_host(self, tmp_path: Path) -> None:
+        """With no project to find a host in, nothing imports or analyzes the
+        repository."""
+        cm = _stub_cloudmap(tmp_path, {})
+        cm.directory.do_analysis = True
+        cm.directory.repos_root = str(tmp_path / "clones")
+        db = cm.directory.store
+        db.add_record(Repository(url=self.URL, path="owner/repo", name="repo"))
+        db.add_record(
+            Artifact(
+                url=self.NULL,
+                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
+            )
+        )
+        cm.analyze_url(self.URL, "yes")
+        self._kept(cm, self.URL)
+
+    def test_analyzing_a_file_leaves_analysis_on_for_the_next_url(
+        self, tmp_path: Path
+    ) -> None:
+        """``--add a#:f.yaml --add b``: analyzing just a file turns analysis
+        of the whole repository off, and back on though the file couldn't be
+        analyzed."""
+        from unfurl.cloudmap import Directory
+
+        other = "git://example.com/owner/b.git"
+        analyzed: List[str] = []
+
+        def import_project_url(url: str, directory: Directory, download: bool = False) -> Repository:
+            record = Repository(url=url, path="owner/x", name="x")
+            directory.maybe_analyze(record, MagicMock(), {})
+            return record
+
+        host = self._host()
+        host.import_project_url.side_effect = import_project_url
+        cm = self._cloudmap(tmp_path, host, self.URL)
+        with patch.object(
+            Directory, "analyze", side_effect=lambda r, *args, **kw: analyzed.append(r.url) or []
+        ), patch.object(CloudMap, "get_host", return_value=host):
+            cm.analyze_url(f"{self.URL}#:f.yaml")
+            cm.analyze_url(other)
+        assert analyzed == [other]
 
     def test_a_lookup_that_fails_fails_no_analyzer(self, tmp_path: Path) -> None:
         """An analyzer's nested lookup of a repository the host can't import,
@@ -3386,6 +3473,39 @@ def test_an_analyzer_s_own_type_references_under_a_source_stay(tmp_path: Path) -
     assert sources[("", "https://elsewhere.example.com/x")].types == {
         EntitySchema.CommitMessage: None
     }
+
+
+def test_a_url_an_analyzer_produced_nothing_for_retracts_nothing(tmp_path: Path) -> None:
+    """An analyzer that accepts a url and produces nothing may have failed, so
+    the service record it falls back to isn't evidence of an analysis."""
+    url = "stub:quiet"
+    cm = _stub_cloudmap(tmp_path, {url: []})
+    db = cm.directory.store
+    db.add_record(
+        Artifact(
+            url="pkg:generic/old",
+            metadata=ArtifactMetadata(discovery=Discovery(sources={url: None})),
+        )
+    )
+    cm.analyze_url(url, "yes")
+    assert url in db.services
+    assert _sources(db.artifacts["pkg:generic/old"]) == [url]
+
+
+def test_a_service_url_retracts_what_it_no_longer_produces(tmp_path: Path) -> None:
+    """A url no analyzer accepts is analyzed as a service, so its sweep runs."""
+    url = "https://svc.example.com/x"
+    cm = _stub_cloudmap(tmp_path, {})
+    db = cm.directory.store
+    db.add_record(
+        Artifact(
+            url="pkg:generic/old",
+            metadata=ArtifactMetadata(discovery=Discovery(sources={url: None})),
+        )
+    )
+    cm.analyze_url(url, "yes")
+    assert url in db.services
+    assert _sources(db.artifacts["pkg:generic/old"]) == []
 
 
 def test_reanalyzing_an_unchanged_url_changes_nothing(tmp_path: Path) -> None:

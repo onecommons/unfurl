@@ -65,7 +65,7 @@ from .. import __version__
 from ..localenv import LocalEnv
 from .db import CloudMapStore, extends_children, subtype_closure
 from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit, sanitize_url
-from ..util import get_package_digest, is_relative_to
+from ..util import get_package_digest, is_relative_to, split_url_fragment
 
 
 # Unfurl's repository: with a revision, it names a built-in analyzer, and alone
@@ -930,6 +930,8 @@ class Provenance:
             outermost analysis.
         failed: The identities of the analyzers that raised, or were running
             when another did: their claims can't be assumed retracted.
+        analyzed: The urls the run analyzed: a sweep retracts only what an
+            analysis of its url left out.
         errors: How many steps outside every analyzer raised. Non-zero means
             the run is incomplete, so nothing it didn't touch can be assumed
             no longer produced.
@@ -939,6 +941,7 @@ class Provenance:
         self.touched: Set[Tuple[Tuple[str, str], str]] = set()
         self.analyzers: Set[str] = set()
         self.failed: Set[str] = set()
+        self.analyzed: Set[str] = set()
         self.errors: int = 0
 
     def __repr__(self) -> str:
@@ -1083,6 +1086,17 @@ class ProvenanceTrackingContext(AnalyzerContext):
         finally:
             self._analyzers.pop()
         self._took_part(ref)
+
+    def _analyzed(self, *urls: str) -> None:
+        """Note that the analysis in progress analyzed ``urls``, and its own
+        url if given none, or one with the same revision and file: a host may
+        key the repository under another url."""
+        self.provenance.analyzed.update(urls)
+        if self._analysis_starts:
+            source = self._sources[self._analysis_starts[-1]]
+            fragment = split_url_fragment(source)[1]
+            if not urls or any(split_url_fragment(u)[1] == fragment for u in urls):
+                self.provenance.analyzed.add(source)
 
     def _took_part(self, ref: AnalyzerRef) -> None:
         """Count ``ref`` as taking part in the outermost analysis."""
@@ -1357,8 +1371,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         touched the record. A url no analyzer is named under goes if nothing
         failed and nothing touched the record.
 
-        Skipped when a step outside every analyzer failed or the analysis
-        touched no record.
+        Skipped when a step outside every analyzer failed, the run didn't
+        analyze ``url``, or it touched no record.
         """
         if provenance.errors:
             self.logger.warning(
@@ -1366,6 +1380,12 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 " any analyzer failed",
                 sanitize_url(url),
                 provenance.errors,
+            )
+            return
+        if not any(self.matches_source(url, done) for done in provenance.analyzed):
+            self.logger.warning(
+                "not replacing records discovered from %s: it wasn't analyzed",
+                sanitize_url(url),
             )
             return
         if not provenance.touched:
