@@ -1816,6 +1816,7 @@ def test_backfill_created_by(memory_store: MemoryStore):
 
     std = "git://e.com/std.git"
     revision = "git://e.com/std#v1.0:."
+    live, gone = "git://e.com/live.git", "git://e.com/gone.git"
     blueprint = "git://e.com/blueprint.git"
     template = blueprint + "#:t.yaml"
     registry = "https://registry.example.com/v2/img"
@@ -1839,6 +1840,14 @@ def test_backfill_created_by(memory_store: MemoryStore):
                 std + "#:f.yaml": {
                     "metadata": discovery([blueprint, revision], {std + "#:f.yaml": ["type"]})
                 },
+                # a sweep left gone's file entry dormant; `gone` is a reach
+                # source another analysis left, as in legacy data
+                "pkg:generic/dormant": {
+                    "metadata": discovery(
+                        [live, live + "#:l.yaml", gone],
+                        {gone + "#:g.yaml": ["type"], live + "#:l.yaml": ["type"]},
+                    )
+                },
                 "pkg:generic/readded": {
                     "metadata": {"title": "readded", **discovery([blueprint], {blueprint: []})}
                 },
@@ -1857,7 +1866,7 @@ def test_backfill_created_by(memory_store: MemoryStore):
             },
         }
     )
-    assert backfill_created_by(db) == 4
+    assert backfill_created_by(db) == 5
     assert backfill_created_by(db) == 0
     if isinstance(db, GitSyncCloudMapDB):
         db.save()
@@ -1875,6 +1884,11 @@ def test_backfill_created_by(memory_store: MemoryStore):
     assert found(db.get_artifact("pkg:oci/img")) == ("", [registry])
     assert found(db.get_artifact("pkg:generic/untracked")) == ("", [blueprint])
     assert found(db.get_artifact("pkg:generic/readded")) == ("", [blueprint])
+    # neither created_by nor the repositories kept come from a dormant entry
+    assert found(db.get_artifact("pkg:generic/dormant")) == (
+        live + "#:l.yaml",
+        [live, live + "#:l.yaml"],
+    )
     assert found(db.get_type("Blueprint")) == (template, [blueprint, template])
 
     # the blueprint no longer produces anything here
@@ -4712,7 +4726,10 @@ class TestAppliedOwnership:
             "metadata": {
                 "title": "",  # the default, so analysis can set it
                 "description": "someone's",
-                "discovery": {"applied": {"https://api.example.com/a": []}},
+                "discovery": {
+                    "sources": {"https://api.example.com/a": None},
+                    "applied": {"https://api.example.com/a": []},
+                },
             },
             # an entry of a map is never a default, even with no constraint
             "type": {"unfurl.nodes.App": None},
@@ -4721,7 +4738,9 @@ class TestAppliedOwnership:
             "metadata": {"title": "T", "description": "analyzed"},
             "type": {"unfurl.nodes.App": {"version": "1.0"}},
         }
-        merged, written = _merge_owned(previous, incoming, source, defaults, False)
+        merged, written = _merge_owned(
+            previous, incoming, source, defaults, False, self.KEY
+        )
         assert merged == {
             "metadata": {"title": "T", "description": "someone's"},
             "type": {"unfurl.nodes.App": None},
@@ -4783,7 +4802,7 @@ class TestAppliedOwnership:
                 url=self.REPO,
                 path="repo",
                 metadata=RepositoryMetadata(
-                    discovery=Discovery(applied={other: ["path"]})
+                    discovery=Discovery(sources={other: None}, applied={other: ["path"]})
                 ),
             )
         )

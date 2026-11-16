@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Mapping, Sequence
 import tempfile
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
@@ -33,6 +33,7 @@ from unfurl.cloudmap.analyzers import (
 from unfurl.tosca_plugins.cloudmap_defs import (
     Artifact,
     ArtifactMetadata,
+    CloudMapRecord,
     CloudType,
     CommonMetadata,
     Discovery,
@@ -42,6 +43,7 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     Repository,
     RepositoryAnalyzer,
     Service,
+    TypeRefConstraint,
     TypeRefs,
     URLAnalyzer,
 )
@@ -2582,6 +2584,367 @@ def test_a_source_that_writes_nothing_gets_no_applied_entry(tmp_path):
     record = cm.directory.store.artifacts["pkg:generic/a"]
     assert _sources(record) == ["stub:one", "stub:two"]
     assert record.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
+
+
+def _emits(**titles: str) -> Dict[str, List[Artifact]]:
+    """What each of stub:one, stub:two and stub:three produces: an artifact of
+    its own, and pkg:generic/x with the title given for it, if any."""
+    return {
+        f"stub:{name}": [
+            Artifact(url=f"pkg:generic/{name}"),
+            *(
+                [Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title=titles[name]))]
+                if name in titles
+                else []
+            ),
+        ]
+        for name in ("one", "two", "three")
+    }
+
+
+def _restart(
+    cm: CloudMap, tmp_path: Path, emits: Mapping[str, Sequence[CloudMapRecord]]
+) -> CloudMap:
+    """Save ``cm`` and load it again, as a new process does."""
+    cm.save("restart")
+    return _stub_cloudmap(tmp_path, emits)
+
+
+def _retract_one(tmp_path: Path) -> CloudMap:
+    """stub:one creates pkg:generic/x, titled "old"; stub:two produces it
+    unchanged, so only stub:one has an ``applied`` entry; then stub:one stops
+    producing it, and a sweep retracts it."""
+    cm = _stub_cloudmap(tmp_path, _emits(one="old", two="old"))
+    cm.analyze_url("stub:one")
+    cm.analyze_url("stub:two")
+    _StubURLAnalyzer.emits = _emits(two="old")
+    cm.analyze_url("stub:one", "yes")
+    x = cm.directory.store.artifacts["pkg:generic/x"]
+    assert _sources(x) == ["stub:two"]
+    assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
+    return cm
+
+
+def test_a_retracted_source_updates_its_fields_when_it_produces_the_record_again(
+    tmp_path: Path,
+) -> None:
+    """A sweep keeps the retracted source's ``applied`` entry, dormant, so the
+    source updates its fields when it produces the record again."""
+    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(one="new", two="old"))
+    cm.analyze_url("stub:one", "yes")
+    x = cm.directory.store.artifacts["pkg:generic/x"]
+    assert x.metadata.title == "new"
+    assert _sources(x) == ["stub:two", "stub:one"]
+
+
+@pytest.mark.parametrize("restart", [True, False], ids=["restarted", "same process"])
+def test_a_dormant_entry_counts_only_for_its_own_source(
+    tmp_path: Path, restart: bool
+) -> None:
+    """A source still producing the record writes the fields only a retracted
+    source's dormant entry holds, and whichever source writes a field last
+    wins."""
+    cm = _retract_one(tmp_path)
+    emits = _emits(one="new", two="by two")
+    if restart:
+        cm = _restart(cm, tmp_path, emits)
+    else:
+        _StubURLAnalyzer.emits = emits
+
+    def title() -> str:
+        return cm.directory.store.artifacts["pkg:generic/x"].metadata.title
+
+    cm.analyze_url("stub:two", "yes")
+    assert title() == "by two"
+    cm.analyze_url("stub:one", "yes")
+    assert title() == "new"
+    _StubURLAnalyzer.emits = _emits(one="new", two="by two again")
+    cm.analyze_url("stub:two", "yes")
+    assert title() == "by two again"
+
+
+def _retract_one_of_two_writers(tmp_path: Path, edited: bool) -> CloudMap:
+    """stub:one writes pkg:generic/x's title and stub:two its description,
+    each with an entry of its own; a person edits the title if ``edited``;
+    then a sweep retracts stub:one, and the cloud map is reloaded, with stub:two
+    producing the title "t2"."""
+
+    def x(**metadata: str) -> Artifact:
+        return Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(**metadata))
+
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [Artifact(url="pkg:generic/one"), x(title="t1")],
+            "stub:two": [Artifact(url="pkg:generic/two"), x(title="t1", description="d2")],
+        },
+    )
+    cm.analyze_url("stub:one")
+    cm.analyze_url("stub:two")
+    if edited:
+        record = cm.directory.store.artifacts["pkg:generic/x"]
+        record.metadata.title = "by hand"
+        cm.directory.context.add_record(record)
+    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
+    cm.analyze_url("stub:one", "yes")
+    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.applied == {
+        "stub:one": [] if edited else ["metadata/title"],
+        "stub:two": ["metadata/description"],
+    }
+    _StubURLAnalyzer.emits["stub:two"] = [
+        Artifact(url="pkg:generic/two"),
+        x(title="t2", description="d2"),
+    ]
+    return _restart(cm, tmp_path, _StubURLAnalyzer.emits)
+
+
+def test_a_producer_with_an_entry_takes_over_a_dormant_entry_s_fields(
+    tmp_path: Path,
+) -> None:
+    """A source still producing the record overwrites a field only a dormant
+    entry holds, though it has an entry of its own; a source that didn't
+    produce the record doesn't."""
+    cm = _retract_one_of_two_writers(tmp_path, edited=False)
+    _StubURLAnalyzer.emits["stub:three"] = [
+        Artifact(url="pkg:generic/three"),
+        Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title="t3")),
+    ]
+    cm.analyze_url("stub:three", "yes")
+    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "t1"
+    cm.analyze_url("stub:two", "yes")
+    x = cm.directory.store.artifacts["pkg:generic/x"]
+    assert x.metadata.title == "t2"
+    assert x.metadata.discovery.applied["stub:two"] == [
+        "metadata/description",
+        "metadata/title",
+    ]
+
+
+def test_a_producer_takes_over_a_dormant_entry_s_field_in_a_new_shape(
+    tmp_path: Path,
+) -> None:
+    """A field only a dormant entry holds takes the value a source still
+    producing the record writes, though the value changes shape."""
+
+    def x(description: str = "", **constraint: str) -> Artifact:
+        app = TypeRefConstraint(**constraint) if constraint else None
+        return Artifact(
+            url="pkg:generic/x",
+            type=TypeRefs({"unfurl.nodes.App": app}),
+            metadata=ArtifactMetadata(description=description),
+        )
+
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [Artifact(url="pkg:generic/one"), x()],
+            "stub:two": [Artifact(url="pkg:generic/two"), x("d2")],
+        },
+    )
+    cm.analyze_url("stub:one")
+    cm.analyze_url("stub:two")
+    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
+    cm.analyze_url("stub:one", "yes")
+    x_record = cm.directory.store.artifacts["pkg:generic/x"]
+    assert x_record.metadata.discovery.applied == {
+        "stub:one": ["type/unfurl.nodes.App"],
+        "stub:two": ["metadata/description"],
+    }
+    cm = _restart(cm, tmp_path, _StubURLAnalyzer.emits)
+    _StubURLAnalyzer.emits["stub:two"] = [
+        Artifact(url="pkg:generic/two"),
+        x("d2", version="1.0"),
+    ]
+    cm.analyze_url("stub:two", "yes")
+    x_record = cm.directory.store.artifacts["pkg:generic/x"]
+    assert x_record.asdict()["type"] == {"unfurl.nodes.App": {"version": "1.0"}}
+    assert x_record.metadata.discovery.applied["stub:two"] == [
+        "metadata/description",
+        "type/unfurl.nodes.App/version",
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields, applied, incoming, merged, written",
+    [
+        (
+            {"a": {"x": 1}, "b": 2},
+            {"stub:one": ["a/x"], "stub:two": ["b"]},
+            {"a": 5, "b": 2},
+            {"a": 5, "b": 2},
+            ["a", "b"],
+        ),
+        (
+            {"a": {"x": 1}, "b": 2},
+            {"stub:one": ["a/x"], "stub:two": ["b"]},
+            {"b": 3},
+            {"a": {"x": 1}, "b": 3},
+            ["b"],
+        ),
+        (
+            {"a": {"x": 1, "y": 2}, "b": 3},
+            {"stub:one": ["a/x"], "stub:two": ["b"]},
+            {"a": 5, "b": 3},
+            {"a": {"x": 1, "y": 2}, "b": 3},
+            ["b"],
+        ),
+        (
+            {"a": 1, "b": 2},
+            {"stub:one": ["a"], "stub:three": ["a"], "stub:two": ["b"]},
+            {"a": 9, "b": 2},
+            {"a": 1, "b": 2},
+            ["b"],
+        ),
+    ],
+    ids=["nested to scalar", "unwritten", "blocked", "held by a live entry"],
+)
+def test_a_producer_overwrites_but_never_deletes_a_dormant_only_field(
+    fields: Dict[str, Any],
+    applied: Dict[str, List[str]],
+    incoming: Dict[str, Any],
+    merged: Dict[str, Any],
+    written: List[str],
+) -> None:
+    """stub:two, which produces the record and has an entry of its own,
+    overwrites a field only stub:one's dormant entry holds, in any shape;
+    a field it doesn't write, or can't, stays; and so does one a live entry
+    also holds."""
+    from unfurl.cloudmap.provenance import _default_leaves, _merge_owned
+
+    sources = {"stub:two": None, "stub:three": None}
+    previous = {
+        **fields,
+        "metadata": {"discovery": {"sources": sources, "applied": applied}},
+    }
+    found = _merge_owned(
+        previous, incoming, "stub:two", _default_leaves(Artifact), True, "pkg:generic/x"
+    )
+    assert found == (merged, written)
+
+
+_RESTORED_ORDER = """
+import json
+from unfurl.cloudmap.provenance import _default_leaves, _merge_owned
+from unfurl.tosca_plugins.cloudmap_defs import Artifact
+
+discovery = {
+    "sources": {"stub:two": None},
+    "applied": {"stub:one": ["m/p", "m/r", "m/s"], "stub:two": ["b"]},
+}
+previous = {"m": {"p": 1, "q": 2, "r": 3, "s": 4}, "b": 2, "metadata": {"discovery": discovery}}
+merged, _ = _merge_owned(
+    previous, {"b": 3}, "stub:two", _default_leaves(Artifact), True, "pkg:generic/x"
+)
+print(json.dumps(list(merged["m"])))
+"""
+
+
+def test_restored_fields_keep_one_order() -> None:
+    """The dormant-only fields a producer doesn't write come back in the same
+    order in every process, whatever the hash seed."""
+    import subprocess
+    import sys
+
+    orders = set()
+    for seed in range(4):
+        run = subprocess.run(
+            [sys.executable, "-c", _RESTORED_ORDER],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0, run.stderr
+        orders.add(run.stdout)
+    assert len(orders) == 1, orders
+
+
+def test_a_field_no_entry_holds_stays_after_a_retraction(tmp_path: Path) -> None:
+    """A field a person edited, which no ``applied`` entry holds, keeps its
+    value when the source that wrote it before is retracted."""
+    cm = _retract_one_of_two_writers(tmp_path, edited=True)
+    cm.analyze_url("stub:two", "yes")
+    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "by hand"
+
+
+def test_a_live_source_s_write_in_place_leaves_a_dormant_entry_whole(
+    tmp_path: Path,
+) -> None:
+    """A live source that updates the stored record takes the fields it changes
+    from the other live sources, not from a dormant entry."""
+    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(one="new", two="old"))
+    context = cm.directory.context
+    with context._tracking_provenance("stub:two", new_analysis=True):
+        x = context.get_artifact("pkg:generic/x")
+        assert x
+        x.metadata.title = "by two"
+        context.add_record(x)
+    assert x.metadata.discovery.applied["stub:one"] == ["metadata/title"]
+    cm.analyze_url("stub:one", "yes")
+    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "new"
+
+
+def test_a_dormant_source_s_write_in_place_keeps_its_fields(tmp_path: Path) -> None:
+    """A retracted source that updates the stored record in place keeps the
+    fields its dormant entry holds, along with the ones it changes."""
+
+    def x() -> Artifact:
+        return Artifact(
+            url="pkg:generic/x", metadata=ArtifactMetadata(title="old", description="D")
+        )
+
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [Artifact(url="pkg:generic/one"), x()],
+            "stub:two": [Artifact(url="pkg:generic/two"), x()],
+        },
+    )
+    cm.analyze_url("stub:one")
+    cm.analyze_url("stub:two")
+    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
+    cm.analyze_url("stub:one", "yes")
+    cm = _restart(cm, tmp_path, _StubURLAnalyzer.emits)
+    context = cm.directory.context
+    with context._tracking_provenance("stub:one", new_analysis=True):
+        stored = context.get_artifact("pkg:generic/x")
+        assert stored
+        stored.metadata.title = "new"
+        context.add_record(stored)
+    assert stored.metadata.discovery.applied["stub:one"] == [
+        "metadata/description",
+        "metadata/title",
+    ]
+
+
+def test_a_record_with_only_dormant_entries_reads_as_never_tracked(
+    tmp_path: Path,
+) -> None:
+    """A source that produces it unchanged gets an empty ``applied`` entry, as
+    for a record no source tracks."""
+    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(three="old"))
+    cm.analyze_url("stub:three", "yes")
+    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.applied == {
+        "stub:one": ["metadata/title"],
+        "stub:three": [],
+    }
+
+
+def test_the_backfill_ignores_a_dormant_entry(tmp_path: Path) -> None:
+    """A record a person added gets no ``created_by`` from an analysis that
+    wrote to it and was retracted since."""
+    from unfurl.cloudmap.provenance import backfill_created_by
+
+    cm = _stub_cloudmap(tmp_path, _emits(one="by one"))
+    db = cm.directory.store
+    cm.directory.context.add_record(Artifact(url="pkg:generic/x"))
+    cm.analyze_url("stub:one")
+    _StubURLAnalyzer.emits = _emits()
+    cm.analyze_url("stub:one", "yes")
+    x = db.artifacts["pkg:generic/x"]
+    assert _sources(x) == []
+    assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
+    backfill_created_by(db)
+    assert _created_by(x) == ""
 
 
 def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):

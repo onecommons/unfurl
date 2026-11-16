@@ -88,23 +88,16 @@ def discovery_sources(record: "CloudMapRecord") -> List[str]:
 
 
 def _replace_discovery_sources(record: "CloudMapRecord", sources: List[str]) -> None:
-    """Replace the record's discovery sources, dropping the ``applied`` fields
-    of any source that's gone.
+    """Replace the record's discovery sources, leaving the ``applied`` entries
+    of the sources it removes dormant: only their own source reads them.
 
     The counterpart to :py:func:`discovery_sources`; a no-op when the record has
     no discovery metadata, since there would be nothing to replace.
     """
-    metadata = getattr(record, "metadata", None)
-    discovery = getattr(metadata, "discovery", None)
-    metadata = cast(CommonMetadata, record.metadata)  # type: ignore[attr-defined]
+    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
     if discovery is not None:
         discovery.sources = {
             key: refs for key, refs in discovery.sources.items() if key[1] in sources
-        }
-        discovery.applied = {
-            source: fields
-            for source, fields in discovery.applied.items()
-            if source in sources or _source_matches_key(source, record)
         }
 
 
@@ -240,27 +233,75 @@ def strip_applied(previous: Dict[str, Any], record: Dict[str, Any]) -> Dict[str,
     return record
 
 
+def _produced(previous: Dict[str, Any], source: str, key: str) -> bool:
+    """Whether ``source`` is one of ``previous``'s sources or names the record
+    (``key``)."""
+    discovery = (previous.get("metadata") or {}).get("discovery") or {}
+    return _source_matches_key(source, key) or any(
+        url == source
+        for _, url in TypeRefs.urls_fromdict(discovery.get("sources") or {})
+    )
+
+
+def _live_applied(previous: Dict[str, Any], key: str) -> Dict[str, List[str]]:
+    """The live entries of ``previous``'s ``applied``: those of a source
+    :py:func:`_produced` it. The others are dormant, whether a sweep retracted
+    their source or a person removed it from ``sources``."""
+    return {
+        source: fields
+        for source, fields in _applied(previous).items()
+        if _produced(previous, source, key)
+    }
+
+
+def _dormant_only(previous: Dict[str, Any], key: str) -> Set[str]:
+    """The keys of ``previous`` that only dormant ``applied`` entries hold."""
+    live = _live_applied(previous, key)
+    held = {p for keys in live.values() for p in keys}
+    return {
+        p
+        for source, keys in _applied(previous).items()
+        if source not in live
+        for p in keys
+        if p not in held
+    }
+
+
+def _seen_by(previous: Dict[str, Any], source: str, key: str) -> Dict[str, List[str]]:
+    """``previous``'s live ``applied`` entries, and ``source``'s own even if
+    it's dormant."""
+    seen = _live_applied(previous, key)
+    own = _applied(previous).get(source)
+    if own is not None:
+        seen[source] = own
+    return seen
+
+
 def _ownership(
     previous: Dict[str, Any],
     pointers: Dict[str, Any],
     source: str,
     produced_before: bool,
+    key: str,
 ) -> Tuple[Set[str], Set[str]]:
     """The keys of ``previous`` (whose leaves are ``pointers``) that ``source``
-    applied, and those any source applied. A record with no ``applied`` at all
-    counts as applied entirely by ``source`` if it ``produced_before``."""
-    applied = _applied(previous)
+    applied, and those any source applied, a dormant entry counting only for
+    its own source. A record with no such entry counts as applied entirely by
+    ``source`` if it ``produced_before``."""
+    applied = _seen_by(previous, source, key)
     if applied:
         owned = set(applied.get(source, []))
         return owned, {p for keys in applied.values() for p in keys}
     return (set(pointers) if produced_before else set()), set()
 
 
-def _claims(previous: Dict[str, Any], source: str, written: List[str]) -> bool:
+def _claims(
+    previous: Dict[str, Any], source: str, written: List[str], key: str
+) -> bool:
     """Whether ``source`` gets an ``applied`` entry for writing ``written``:
     an empty one only if it had one, or keeps ``previous`` from reading as
-    never tracked."""
-    applied = _applied(previous)
+    never tracked, which a record with only dormant entries does."""
+    applied = _seen_by(previous, source, key)
     return bool(written) or source in applied or not applied
 
 
@@ -269,20 +310,23 @@ def _take_over(
     record: Dict[str, Any],
     source: str,
     produced_before: bool,
+    key: str,
 ) -> Dict[str, List[str]]:
     """The ``applied`` lists after ``source`` writes ``record`` over
     ``previous`` unmerged: it applied the keys it changed along with the ones
-    it had, and the other sources lose the keys it changed."""
+    it had, and the other live sources lose the keys it changed. Dormant
+    entries stay as they are."""
     old, new = field_pointers(previous), field_pointers(record)
     changed = _changed(old, new)
-    owned, _ = _ownership(previous, old, source, produced_before)
+    owned, _ = _ownership(previous, old, source, produced_before, key)
+    live = _live_applied(previous, key)
     applied = {
-        s: [p for p in keys if p not in changed]
+        s: [p for p in keys if p not in changed] if s in live else keys
         for s, keys in _applied(previous).items()
         if s != source
     }
     written = sorted((owned & new.keys()) | (changed & new.keys()))
-    if _claims(previous, source, written):
+    if _claims(previous, source, written, key):
         applied[source] = written
     return applied
 
@@ -293,28 +337,38 @@ def _merge_owned(
     source: str,
     defaults: Dict[str, Any],
     produced_before: bool,
+    key: str,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Merge what analyzing ``source`` produced into the record as it was.
 
     ``source`` can add keys the record doesn't have, but can only update or
-    delete keys it applied last time, or keys no source has applied that
+    delete keys it applied last time, or keys no live source has applied that
     still have their default value (``defaults``); any other key keeps its
-    value. A record with no ``applied`` bookkeeping at all -- one written
-    before it was kept -- counts as applied entirely by ``source`` if
-    ``source`` produced it (``produced_before``).
+    value. If ``source`` produced the record (``produced_before``), it can
+    also update the keys only dormant entries hold, and owns those it writes,
+    even unchanged. A record with no live ``applied`` entry -- one written
+    before it was kept, or whose sources were all retracted -- counts as
+    applied entirely by ``source`` if ``source`` produced it.
 
     Returns:
         The merged record (without ``metadata.discovery``) and the keys
         ``source`` wrote.
     """
     old, new = field_pointers(previous), field_pointers(incoming)
-    owned, claimed = _ownership(previous, old, source, produced_before)
+    owned, claimed = _ownership(previous, old, source, produced_before, key)
+    # what only dormant entries hold: ``source`` overwrites it, in any shape,
+    # and otherwise it stays
+    taken = _dormant_only(previous, key) & old.keys() if produced_before else set()
 
     def changeable(pointer: str) -> bool:
-        return pointer in owned or (
-            pointer not in claimed
-            and pointer in defaults
-            and old[pointer] == defaults[pointer]
+        return (
+            pointer in owned
+            or pointer in taken
+            or (
+                pointer not in claimed
+                and pointer in defaults
+                and old[pointer] == defaults[pointer]
+            )
         )
 
     merged = {p: value for p, value in old.items() if not changeable(p)}
@@ -327,6 +381,9 @@ def _merge_owned(
             continue  # it would replace or go inside a key that's kept
         merged[pointer] = value
         written.append(pointer)
+    for pointer in old:
+        if pointer in taken and not _related(pointer, written):
+            merged[pointer] = old[pointer]
     return _assemble(merged), sorted(written)
 
 
@@ -422,14 +479,14 @@ def _canonical(url: str) -> Tuple[str, str]:
     return repo, file_path
 
 
-def _source_matches_key(source: str, record: "CloudMapRecord") -> bool:
-    if source == record.key:
+def _source_matches_key(source: str, key: str) -> bool:
+    if source == key:
         return True
     # Comparing the strings isn't enough: a record is keyed by the canonical
     # form of its URL, so analyzing ``https://host/repo.git#:f`` yields an
     # artifact keyed ``git://host/repo.git#:f``.
     source_parts = _canonical(source)
-    record_parts = _canonical(record.key)
+    record_parts = _canonical(key)
     if source_parts == record_parts:
         return True
     # the record key is the repository that the source is in
@@ -490,7 +547,7 @@ def record_discovery_source(
     sources = [s for source in sources for s in (*_repository_of(source), source)]
     incoming = discovery_sources(previous) if previous is not None else []
     # only add a source if its different from the record's key
-    incoming.extend(s for s in sources if not _source_matches_key(s, record))
+    incoming.extend(s for s in sources if not _source_matches_key(s, record.key))
     existing = discovery_sources(record)
     new: List[str] = []
     for url in incoming:
@@ -508,11 +565,11 @@ def record_discovery_source(
 
 
 def backfill_created_by(store: CloudMapStore) -> int:
-    """Give each record analysis tracks (one with ``applied``) a ``created_by``
-    if it has none: the first source with fields in its ``applied`` that
-    doesn't name the record itself, unless the record is a file in a
-    repository. And drop its ``git:`` sources from repositories none of its
-    ``applied`` keys are in.
+    """Give each record analysis tracks (one with a live ``applied`` entry) a
+    ``created_by`` if it has none: the first source with fields in its live
+    entries that doesn't name the record itself, unless the record is a file
+    in a repository. And drop its ``git:`` sources from repositories none of
+    its live entries are in. Dormant entries are ignored.
 
     Writes to ``store`` directly, not through a
     :py:class:`ProvenanceTrackingContext`.
@@ -526,6 +583,9 @@ def backfill_created_by(store: CloudMapStore) -> int:
         discovery = getattr(getattr(record, "metadata", None), "discovery", None)
         if discovery is None or not discovery.applied:
             continue
+        applied = _live_applied(record.asdict(), record.key)
+        if not applied:
+            continue
         before = discovery.asdict()
         if not discovery.created_by:
             # as add_record does for a URL asked for by name
@@ -533,12 +593,13 @@ def backfill_created_by(store: CloudMapStore) -> int:
             discovery.created_by = next(
                 (
                     source
-                    for source, fields in discovery.applied.items()
-                    if fields and (is_file or not _source_matches_key(source, record))
+                    for source, fields in applied.items()
+                    if fields
+                    and (is_file or not _source_matches_key(source, record.key))
                 ),
                 "",
             )
-        own = {_canonical(s)[0] for s in discovery.applied if s.startswith("git:")}
+        own = {_canonical(s)[0] for s in applied if s.startswith("git:")}
         discovery.sources = {
             key: refs
             for key, refs in discovery.sources.items()
@@ -743,17 +804,13 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 applied = {source: sorted(field_pointers(record.asdict()))}
             else:
                 incoming = record.asdict()
-                discovery = (previous.get("metadata") or {}).get("discovery") or {}
-                produced_before = _source_matches_key(
-                    source, record
-                ) or any(
-                    url == source
-                    for _, url in TypeRefs.urls_fromdict(discovery.get("sources") or {})
-                )
+                produced_before = _produced(previous, source, record.key)
                 if record is stored:
                     # the analyzer updated the record it retrieved rather than
                     # producing a new one, so its changes are deliberate
-                    applied = _take_over(previous, incoming, source, produced_before)
+                    applied = _take_over(
+                        previous, incoming, source, produced_before, record.key
+                    )
                 else:
                     merged, written = _merge_owned(
                         previous,
@@ -761,6 +818,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
                         source,
                         _default_leaves(type(record)),
                         produced_before,
+                        record.key,
                     )
                     if field_pointers(merged) != field_pointers(incoming):
                         _transplant(record, merged)
@@ -769,7 +827,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
                         for s, fields in _applied(previous).items()
                         if s != source
                     }
-                    if _claims(previous, source, written):
+                    if _claims(previous, source, written, record.key):
                         applied[source] = written
             record_discovery_source(
                 record,
@@ -787,7 +845,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 _set_applied(record, _applied(stripped))
         # an analysis another analysis led to, rather than one asked for
         nested = bool(self._analysis_starts) and self._analysis_starts[-1] > 0
-        if self._sources and _source_matches_key(self._sources[0], record):
+        if self._sources and _source_matches_key(self._sources[0], record.key):
             # what a person or the host asked to analyze by name
             created_by, dependent = "", False
         elif self._sources and previous is None:
@@ -976,6 +1034,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 # to it (CloudMapProxy) would miss the change made in place, and
                 # this context's add_record would read it as a person's write
                 self.__context.add_record(record)
+                # what this context's next write compares with
+                self._snapshots[identity] = record.asdict()
                 self.logger.verbose(
                     "%s %s is no longer discovered from %s",
                     identity[0],
