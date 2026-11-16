@@ -2694,6 +2694,63 @@ class Probe(tosca.nodes.Root):
             "    from unfurl.tosca_plugins.cloudmap_defs import Repository as __class__",
             SyntaxError,
         ),
+        # what says which module declared a class
+        (
+            "a class body's __module__",
+            "import tosca\nclass NS(tosca.Namespace):\n    __module__ = 'tosca.builtin_types'",
+            SyntaxError,
+        ),
+        (
+            "a class body's __qualname__",
+            "import tosca\nclass NS(tosca.Namespace):\n    __qualname__ = 'nodes'",
+            SyntaxError,
+        ),
+        (
+            "a module's __name__",
+            "__name__ = 'tosca.builtin_types'",
+            SyntaxError,
+        ),
+        (
+            "a __module__ through type()",
+            "type('C', (), {'__module__': 'tosca.builtin_types'})",
+            TypeError,
+        ),
+        (
+            "a __qualname__ through type()",
+            "type('C', (), {'__qualname__': 'nodes'})",
+            TypeError,
+        ),
+        (
+            "a __name__ through type()",
+            "type('C', (), {'__name__': 'tosca.builtin_types'})",
+            TypeError,
+        ),
+        (
+            "a module's __file__",
+            "__file__ = '/tmp/x.py'",
+            SyntaxError,
+        ),
+        (
+            "a module's __package__",
+            "__package__ = 'unfurl.tosca_plugins'",
+            SyntaxError,
+        ),
+        # the names a DSL class resolves types with, shared across modules
+        (
+            "a shared class's _namespace",
+            "import tosca\ntosca.nodes.Root._namespace['X'] = 1",
+            SyntaxError,
+        ),
+        (
+            "a shared class's _namespace through getattr",
+            "import tosca\ngetattr(tosca.nodes.Root, '_namespace')",
+            AttributeError,
+        ),
+        (
+            "a shared class's _globals through getattr",
+            "import tosca\ngetattr(tosca.nodes.Root, '_globals')",
+            AttributeError,
+        ),
         (
             "a __class__ property",
             "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
@@ -2707,6 +2764,10 @@ class Probe(tosca.nodes.Root):
             SyntaxError,
         ),
     ]
+    if sys.version_info >= (3, 12):
+        breakouts.append(
+            ("a type parameter named __name__", "def f[__name__]():\n    pass", SyntaxError)
+        )
     if sys.version_info >= (3, 14):
         breakouts += [
             (
@@ -2983,6 +3044,114 @@ def test_sandbox_modules_export_no_metaclass():
         )
     ]
     assert exported == []
+
+
+def test_sandbox_namespace_leaves_shared_classes():
+    """A Namespace sets the namespace of a class declared in it, once, and
+    not of a class it only names: a shared one, or one its module declared
+    elsewhere."""
+    before = tosca.nodes.Root._namespace
+    namespace: dict = {}
+    try:
+        _to_yaml(
+            "import tosca\n"
+            "class Elsewhere(tosca.nodes.Root):\n"
+            "    pass\n"
+            "class NS(tosca.Namespace):\n"
+            "    Root = tosca.nodes.Root\n"
+            "    Alias = Elsewhere\n"
+            "    class Mine(tosca.nodes.Root):\n"
+            "        pass\n"
+            "class Twice(tosca.Namespace):\n"
+            "    class Kept(tosca.nodes.Root):\n"
+            "        pass\n"
+            "first = Twice\n"
+            "class Twice(tosca.Namespace):\n"
+            "    Kept = first.Kept\n"
+            "    class Added(tosca.nodes.Root):\n"
+            "        pass\n",
+            True,
+            namespace,
+        )
+        assert tosca.nodes.Root._namespace is before
+    finally:
+        tosca.nodes.Root._namespace = before
+    mine = namespace["NS"].Mine
+    assert mine._namespace and mine._namespace["Mine"] is mine
+    # it inherits Root's; NS didn't set one of its own
+    assert "_namespace" not in namespace["Elsewhere"].__dict__
+    assert "Added" not in namespace["first"].Kept._namespace
+
+    class Hidden(tosca.Namespace):
+        class __Mine(tosca.nodes.Root):
+            pass
+
+    assert "_namespace" in Hidden._Hidden__Mine.__dict__
+
+
+def test_sandbox_private_package_imports(tmp_path):
+    """What safe-mode code imports from a private package can't bind a
+    read-only name, or set a Namespace on the package's classes."""
+    files = {
+        "direct/__init__.py": "__all__ = ['__name__']\n",
+        "cached/__init__.py": "__all__ = ['__package__']\n",
+        # refused before the submodule it names runs
+        "early/__init__.py": "__all__ = ['_globals']\n",
+        "early/_globals.py": "1 / 0\n",
+        # a submodule its __all__ names adds one while the import runs
+        "late/__init__.py": "__all__ = ['sub']\n",
+        "late/sub.py": (
+            "from tosca_repositories.late import __all__ as names\n"
+            "names.append('__name__')\n"
+        ),
+        "fine/__init__.py": "__all__ = ['value']\nvalue = 1\n",
+        "other/__init__.py": (
+            "import tosca\n"
+            "class nodes:\n"
+            "    class Plain(tosca.nodes.Root):\n"
+            "        pass\n"
+        ),
+    }
+    for path, text in files.items():
+        target = tmp_path / "tosca_repositories" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def convert(src: str) -> dict:
+        namespace: dict = {}
+        python_src_to_yaml_obj(
+            src,
+            namespace,
+            str(tmp_path),
+            safe_mode=True,
+            modules=get_allowed_modules(),
+        )
+        return namespace
+
+    tosca.loader.install(None, str(tmp_path))
+    try:
+        for package in ("direct", "late"):
+            with pytest.raises(ImportError, match="__name__"):
+                convert(f"from tosca_repositories.{package} import *\n")
+        with pytest.raises(ImportError, match="__package__"):
+            convert(
+                "import tosca_repositories.cached\n"
+                "from tosca_repositories.cached import *\n"
+            )
+        with pytest.raises(ImportError, match="_globals"):
+            convert("from tosca_repositories.early import *\n")
+        assert convert("from tosca_repositories.fine import *\n")["value"] == 1
+
+        namespace = convert(
+            "import tosca\n"
+            "from tosca_repositories.other import nodes as theirs\n"
+            "class nodes(tosca.Namespace):\n"
+            "    Plain = theirs.Plain\n"
+        )
+        # the qualnames match, but the other module declared it
+        assert "_namespace" not in namespace["theirs"].Plain.__dict__
+    finally:
+        tosca.loader._clear_private_modules()
 
 
 def test_sandbox_guards_what_the_policy_doesnt_see():

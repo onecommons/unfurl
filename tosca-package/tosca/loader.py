@@ -700,6 +700,9 @@ def __safe_import__(
         importlib._bootstrap._handle_fromlist(  # type: ignore[attr-defined]
             module, fromlist, lambda name: load_private_module(base_dir, modules, name)
         )
+        if "*" in fromlist:
+            # again: the submodules that __all__ names can change it
+            _validate_star(module)
     elif len(parts) > 1:
         return load_private_module(base_dir, modules, parts[0])
     return module
@@ -707,10 +710,16 @@ def __safe_import__(
 
 def _validate_star(module):
     # ok if there's no __all__ because default * will exclude names that start with "_"
+    names = tuple(getattr(module, "__all__", ()))
+    for name in names:
+        if not _may_bind(name):
+            raise ImportError(
+                f"Import of * from {module.__name__} is not permitted: it binds {name!r}",
+                name=module.__name__,
+            )
     safe = getattr(module, "__safe__", None)
     if safe is not None:
-        all_name = getattr(module, "__all__", ())
-        if set(safe) != set(all_name):
+        if set(safe) != set(names):
             raise ImportError(
                 f'Import of * from {module.__name__} is not permitted, its "__all__" does not match its "__safe__" attribute.',
                 name=module.__name__,
@@ -770,6 +779,20 @@ def default_guarded_apply(func, *args, **kws):
     return func(*args, **kws)
 
 
+# safe-mode code reads these but never binds them: isinstance() falls back to
+# `__class__`, and the others say which module declared a class, and where
+# the module is and which package it imports from
+_READ_ONLY_NAMES = frozenset(
+    {"__class__", "__module__", "__qualname__", "__name__", "__file__", "__package__"}
+)
+
+
+def _may_bind(name: object) -> bool:
+    """Whether safe-mode code may bind ``name``."""
+    # an exact str: is_safe_name() calls methods a subclass overrides
+    return type(name) is str and name not in _READ_ONLY_NAMES and is_safe_name(name)
+
+
 def is_safe_name(name: str) -> bool:
     """Whether safe-mode code may use ``name`` as a variable or attribute name."""
     if not name or name in FORBIDDEN_FUNC_NAMES:
@@ -778,8 +801,10 @@ def is_safe_name(name: str) -> bool:
         return True
     if name[0] == "_" and "__" in name:
         return False  # dunder names, private methods, and private method backdoor
-    if name.startswith("_abc_"):
-        return False  # an ABC's registry and caches, which the process shares
+    if name.startswith("_abc_") or name in ("_namespace", "_globals"):
+        # an ABC's registry and caches, and the names a DSL class resolves
+        # types with: classes share them across modules
+        return False
     # the guards compiled code calls, like `_getattr_`
     return not (len(name) > 1 and name[0] == "_" and name[-1] == "_")
 
@@ -832,8 +857,7 @@ class _SafeTypeMeta(type):
             )
         attributes = dict(namespace)
         for key in attributes:
-            # an exact str: is_safe_name() calls methods a subclass overrides
-            if type(key) is not str or key == "__class__" or not is_safe_name(key):
+            if not _may_bind(key):
                 raise TypeError(f"a class can't define {key!r} in safe mode")
         module = _caller_module()
         if module:
@@ -1152,14 +1176,17 @@ class ToscaDslNodeTransformer(RestrictingNodeTransformer):
 
     def visit_TypeVar(self, node) -> Any:
         # missing in RestrictingNodeTransformer
+        self.check_name(node, node.name)
         return self.node_contents_visit(node)
 
     def visit_TypeVarTuple(self, node) -> Any:
         # missing in RestrictingNodeTransformer
+        self.check_name(node, node.name)
         return self.node_contents_visit(node)
 
     def visit_ParamSpec(self, node) -> Any:
         # missing in RestrictingNodeTransformer
+        self.check_name(node, node.name)
         return self.node_contents_visit(node)
 
     def visit_ClassDef(self, node: ClassDef) -> Any:
@@ -1178,13 +1205,11 @@ ALLOWED_FUNC_NAMES = (
 
 class SafeToscaDslNodeTransformer(ToscaDslNodeTransformer):
     def _name_ok(self, node, name: str) -> bool:
-        if name == "__class__":
-            # read it, never bind it: a class attribute named `__class__` is
-            # what isinstance() falls back to
-            return isinstance(node, (ast.Attribute, ast.Name)) and isinstance(
-                node.ctx, ast.Load
-            )
-        return is_safe_name(name)
+        if isinstance(node, (ast.Attribute, ast.Name)) and isinstance(
+            node.ctx, ast.Load
+        ):
+            return is_safe_name(name)
+        return _may_bind(name)
 
     def check_import_names(self, node):
         if (

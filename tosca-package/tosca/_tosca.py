@@ -2428,8 +2428,15 @@ class InstanceProxy(Generic[_PT]):
 
 class _DataclassType(type):
     def __set_name__(self, owner, name):
-        if issubclass(owner, Namespace):
-            # this will set the class attribute on the class being declared in the Namespace
+        # only on the class declared in the Namespace, not one it names that
+        # another module declared and shares; module names needn't be unique,
+        # so a class keeps the first
+        if (
+            issubclass(owner, Namespace)
+            and self.__module__ == owner.__module__
+            and self.__qualname__ == f"{owner.__qualname__}.{self.__name__}"
+            and "_namespace" not in self.__dict__
+        ):
             self._namespace = owner.get_defs()
 
     def __new__(cls, name, bases, dct):
