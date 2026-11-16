@@ -26,6 +26,12 @@ artifact_types:
       SLSA, BuildKit provenance, etc.). These are signed or unsigned
       attestations about other artifacts.
 
+  cloudmap.artifacts.CloudMapAnalyzer:
+    derived_from: cloudmap.artifacts.Root
+    description: >
+      A source of a cloud map record, as the analyzers that produced the
+      record from it: each is the git URL of its class in ``instantiated_by``.
+
   cloudmap.artifacts.Pipeline:
     derived_from: cloudmap.artifacts.Root
     description: >

@@ -20,6 +20,9 @@ reading or writing the document keeps the document's own vocabulary
 
 from contextlib import contextmanager
 import dataclasses
+import functools
+import inspect
+import os
 from typing import (
     Any,
     Dict,
@@ -47,6 +50,7 @@ from ..tosca_plugins.cloudmap_defs import (
     Component,
     Discovery,
     EntitySchema,
+    TypeRefConstraint,
     TypeRefs,
     Instantiation,
     Repository,
@@ -54,9 +58,118 @@ from ..tosca_plugins.cloudmap_defs import (
     get_repository_url,
     section_of,
 )
+import git
+
+from .. import __version__
 from ..localenv import LocalEnv
-from .db import CloudMapStore
-from ..repo import split_git_url_with_commit, sanitize_url
+from .db import CloudMapStore, extends_children, subtype_closure
+from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit, sanitize_url
+from ..util import get_package_digest, is_relative_to
+
+
+# Unfurl's repository: with a revision, it names a built-in analyzer, and alone
+# it claims the writes no analyzer makes
+UNFURL_REPOSITORY = "git://github.com/onecommons/unfurl.git"
+
+
+def unfurl_revision() -> str:
+    """The revision of Unfurl's repository that's running: a release's tag,
+    otherwise its commit."""
+    version = __version__(True)
+    if ".dev" in version or "+" in version or version == "0.0.0":
+        return get_package_digest()
+    return "v" + version
+
+
+def _at(revision: str) -> str:
+    """Unfurl's repository at ``revision``, or with none if it's unknown."""
+    return f"{UNFURL_REPOSITORY}#{revision}" if revision else UNFURL_REPOSITORY
+
+
+@dataclasses.dataclass(frozen=True)
+class AnalyzerRef:
+    """An analyzer as a claim names it: the git url of its class, with a
+    revision, or "" if its file is in no git repository; and, for an analyzer
+    that isn't built in, its version and Unfurl's."""
+
+    url: str
+    version: str = ""
+    unfurl_version: str = ""
+
+    @property
+    def identity(self) -> str:
+        """``url`` without its revision."""
+        if not self.url:
+            return ""
+        repository, path, _revision, _commit = split_git_url_with_commit(self.url)
+        return f"{repository}#:{path}" if path else repository
+
+
+def unfurl_ref() -> AnalyzerRef:
+    """What claims the writes no analyzer makes: Unfurl itself."""
+    return AnalyzerRef(_at(unfurl_revision()))
+
+
+def _repository_url(repo: git.Repo) -> str:
+    """The url naming ``repo``: its ``canonical`` remote's, else its ``origin``
+    remote's, else its first remote's by name, as a ``git://`` url without
+    credentials, or, with no remote elsewhere, its ``git-local://`` url, or ""
+    if it has no commit either."""
+    remotes = sorted(
+        repo.remotes, key=lambda r: (r.name != "canonical", r.name != "origin", r.name)
+    )
+    for remote in remotes:
+        for url in remote.urls:
+            normalized = normalize_git_url(url)
+            # a path names a local clone, not a repository
+            if "://" in normalized and not normalized.startswith("file:"):
+                found = get_repository_url(normalized)
+                return found if found.endswith(".git") else found + ".git"
+    initial = GitRepo(repo).get_initial_revision()
+    return normalize_git_url(f"git-local://{initial}") if initial else ""
+
+
+@functools.lru_cache(maxsize=None)
+def _located(file: str) -> Tuple[str, str]:
+    """The url of the git repository ``file`` is in, and ``file``'s path in it,
+    or ``("", "")`` if it's in none."""
+    try:
+        repo = git.Repo(os.path.dirname(file), search_parent_directories=True)
+        if not repo.working_tree_dir:
+            return "", ""
+        path = os.path.relpath(file, repo.working_tree_dir)
+        if repo.ignored(path):  # not the repository's, like a package in .venv
+            return "", ""
+        url = _repository_url(repo)
+        return (url, path) if url else ("", "")
+    except (git.InvalidGitRepositoryError, git.NoSuchPathError, git.GitCommandError):
+        return "", ""
+
+
+@functools.lru_cache(maxsize=None)
+def _source_file(cls: type) -> str:
+    """Where Python loaded ``cls`` from, or "" if it can't tell."""
+    try:
+        file = inspect.getsourcefile(cls) or ""
+    except TypeError:
+        return ""
+    return os.path.realpath(file) if file else ""
+
+
+def analyzer_ref(cls: type, file: str = "") -> AnalyzerRef:
+    """How a claim names the analyzer ``cls``, whose source is ``file``, by
+    default where Python loaded it from."""
+    file = os.path.realpath(file) if file else _source_file(cls)
+    # the unfurl package: this file is unfurl/cloudmap/provenance.py
+    package = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if file and is_relative_to(file, package):
+        path = os.path.relpath(file, os.path.dirname(package))
+        repository, revision = UNFURL_REPOSITORY, unfurl_revision()
+        return AnalyzerRef(f"{repository}#{revision}:{path}#{cls.__name__}")
+    version = str(getattr(cls, "version", "") or "")
+    repository, path = _located(file) if file else ("", "")
+    url = f"{repository}#:{path}#{cls.__name__}" if repository else ""
+    return AnalyzerRef(url, version, __version__(True))
 
 
 def record_identity(record: "CloudMapRecord") -> Tuple[str, str]:
@@ -538,24 +651,164 @@ def record_discovery_source(
     """
     if isinstance(sources, str):
         sources = [sources]
-    sources = [s for source in sources for s in (*_repository_of(source), source)]
-    incoming = discovery_sources(previous) if previous is not None else []
+    incoming = _source_refs(previous) if previous is not None else {}
     # only add a source if its different from the record's key
-    incoming.extend(s for s in sources if not _source_matches_key(s, record.key))
+    for url in _expanded(sources, record.key):
+        incoming.setdefault(url, TypeRefs())
     existing = discovery_sources(record)
-    new: List[str] = []
-    for url in incoming:
-        # `incoming` can repeat a url (the source may already be one of
-        # `previous`'s), so dedupe against what's been collected as well
-        if url not in existing and url not in new:
-            new.append(url)
+    new = {url: refs for url, refs in incoming.items() if url not in existing}
     if not new:
         return  # nothing to record; don't add an empty `discovery` block
     metadata = record.metadata  # type: ignore[attr-defined]
     if metadata.discovery is None:
         metadata.discovery = Discovery()
-    for url in new:
-        metadata.discovery.sources[("", url)] = TypeRefs()
+    for url, refs in new.items():
+        metadata.discovery.sources[("", url)] = refs
+
+
+def _expanded(sources: Union[str, Sequence[str]], key: str) -> List[str]:
+    """``sources``, each a file's preceded by its repository's, but those that
+    name the record keyed ``key``."""
+    if isinstance(sources, str):
+        sources = [sources]
+    return [
+        s
+        for source in sources
+        for s in (*_repository_of(source), source)
+        if not _source_matches_key(s, key)
+    ]
+
+
+def _source_refs(record: Optional["CloudMapRecord"]) -> Dict[str, TypeRefs]:
+    """The type references (claims) under each of ``record``'s source urls."""
+    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
+    if discovery is None:
+        return {}
+    return {url: refs for (_, url), refs in discovery.sources.items() if url}
+
+
+class _ClaimTypes:
+    """The types a claim can be under: ``CloudMapAnalyzer`` and each type in
+    ``store`` that extends it, looked up the first time another type needs
+    checking, and again after :py:meth:`forget`."""
+
+    def __init__(self, store: CloudMapStore) -> None:
+        self._store = store
+        self._names: Optional[Set[str]] = None
+
+    def __contains__(self, name: str) -> bool:
+        if name == EntitySchema.CloudMapAnalyzer:
+            return True
+        if self._names is None:
+            types = {t.name: t for t in self._store.find_types()}
+            self._names = subtype_closure(
+                extends_children(types), EntitySchema.CloudMapAnalyzer
+            )
+        return name in self._names
+
+    def forget(self) -> None:
+        """Look the types up again when next needed."""
+        self._names = None
+
+    def keys(self, refs: Optional[TypeRefs]) -> List[str]:
+        """The types ``refs`` holds claims under."""
+        return [name for name in refs.types if name in self] if refs else []
+
+
+def _claim_key(
+    types: Dict[str, Optional[TypeRefConstraint]], keys: List[str], ref: AnalyzerRef
+) -> str:
+    """The type of the claim among ``types`` to update for ``ref``: the one
+    that names it, else ``CloudMapAnalyzer``'s, else the first of ``keys``."""
+    for key in keys:
+        claim: TypeRefConstraint = types.get(key) or {}
+        named = claim.get("instantiated_by") or {}
+        if any(AnalyzerRef(url).identity == ref.identity for url in named):
+            return key
+    if keys and EntitySchema.CloudMapAnalyzer not in keys:
+        return keys[0]
+    return EntitySchema.CloudMapAnalyzer
+
+
+def _claimed(
+    before: Optional[TypeRefs],
+    ref: AnalyzerRef,
+    changed: bool,
+    claim_types: _ClaimTypes,
+) -> TypeRefs:
+    """A source url's claims, from its type references ``before``, once ``ref``
+    has produced the record from it, changing it or not: the claim
+    :py:func:`_claim_key` picks updated, the others as they are. A change
+    replaces ``ref``'s entry, under any revision, and sets ``version`` and
+    ``properties`` to ``ref``'s."""
+    keys = claim_types.keys(before)
+    key = _claim_key(before.types if before else {}, keys, ref)
+    prior: TypeRefConstraint = (before.types.get(key) if before else None) or {}
+    named = dict(prior.get("instantiated_by") or {})
+    listed = [url for url in named if AnalyzerRef(url).identity == ref.identity]
+    if before is not None and not changed:
+        # Unfurl's own rewrites, and an analyzer no url names, add nothing
+        if listed or ref.identity in ("", UNFURL_REPOSITORY):
+            return before
+    if changed:
+        for url in listed:
+            del named[url]
+    if ref.url and (changed or not listed):
+        named[ref.url] = None
+    claim: TypeRefConstraint = {}
+    if changed or before is None:
+        if ref.version:
+            claim["version"] = ref.version
+        properties = {
+            k: v
+            for k, v in (prior.get("properties") or {}).items()
+            if k != "unfurl_version"
+        }
+        if ref.unfurl_version:
+            properties["unfurl_version"] = ref.unfurl_version
+        if properties:
+            claim["properties"] = properties
+    else:
+        if "version" in prior:
+            claim["version"] = prior["version"]
+        if "properties" in prior:
+            claim["properties"] = prior["properties"]
+    if named:
+        claim["instantiated_by"] = named
+    claims = {k: before.types[k] for k in keys if k != key} if before else {}
+    claims[key] = claim or None
+    return TypeRefs(claims)
+
+
+def _set_claims(
+    record: "CloudMapRecord",
+    stored: Optional["CloudMapRecord"],
+    urls: List[str],
+    ref: AnalyzerRef,
+    changed: bool,
+    claim_types: _ClaimTypes,
+) -> None:
+    """Set the claims under ``record``'s source urls: ``ref``'s under ``urls``,
+    the stored record's under the rest, whatever claims ``record`` carries.
+    Its other type references stay."""
+    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
+    if discovery is None:
+        return
+    before = _source_refs(stored)
+    for key, refs in list(discovery.sources.items()):
+        url = key[1]
+        if url in urls:
+            claims: Optional[TypeRefs] = _claimed(
+                before.get(url), ref, changed, claim_types
+            )
+        else:
+            claims = before.get(url)
+        types = {k: v for k, v in refs.types.items() if k not in claim_types}
+        if claims is not None:
+            for claim in claim_types.keys(claims):
+                types[claim] = claims.types[claim]
+        discovery.sources[key] = TypeRefs(types)
+        discovery.sources[key].metadata = refs.metadata
 
 
 def _an_image_or_its_build(record: "CloudMapRecord") -> bool:
@@ -691,6 +944,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # the store this wraps, which is the one that has it
         super().__init__()
         self.__context = context
+        # mangled, so a sandboxed analyzer can't reach it
+        self.__claim_types = _ClaimTypes(context)
         self._sources: List[str] = []
         # One per tracker, shared by every nested block: what a nested
         # analysis touches counts for the enclosing one too, or the outer
@@ -703,6 +958,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._bookkeeping_writes = False
         # where in `_sources` each analysis in progress starts
         self._analysis_starts: List[int] = []
+        # the analyzers running, innermost last; None where an analysis starts
+        self._analyzers: List[Optional[AnalyzerRef]] = []
 
     # --- Tracking ---
 
@@ -742,8 +999,10 @@ class ProvenanceTrackingContext(AnalyzerContext):
         """
         if not self._sources:
             self.provenance = Provenance()
+            self.__claim_types.forget()
         if new_analysis:
             self._analysis_starts.append(len(self._sources))
+            self._analyzers.append(None)
         self._sources.append(source)
         try:
             yield self.provenance
@@ -751,6 +1010,23 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self._sources.pop()
             if new_analysis:
                 self._analysis_starts.pop()
+                self._analyzers.pop()
+
+    @contextmanager
+    def _tracking_analyzer(self, ref: AnalyzerRef) -> Generator[None, None, None]:
+        """Claim what's written within this block for the analyzer ``ref``."""
+        self._analyzers.append(ref)
+        try:
+            yield
+        finally:
+            self._analyzers.pop()
+
+    @property
+    def _claimant(self) -> AnalyzerRef:
+        """The analyzer whose claims the writes now make: Unfurl, outside an
+        analyzer of the analysis in progress."""
+        ref = self._analyzers[-1] if self._analyzers else None
+        return ref or unfurl_ref()
 
     @property
     def analyzing(self) -> bool:
@@ -833,13 +1109,27 @@ class ProvenanceTrackingContext(AnalyzerContext):
                     }
                     if _claims(previous, source, written, record.key):
                         applied[source] = written
+            innermost = self._sources[
+                self._analysis_starts[-1] if self._analysis_starts else 0 :
+            ]
             record_discovery_source(
                 record,
-                self._sources[self._analysis_starts[-1] if self._analysis_starts else 0 :],
+                innermost,
                 # Analyzers may rebuild a record from scratch; merge the
                 # sources of the one being replaced so other analyzers'
                 # provenance isn't dropped.
                 previous=stored,
+            )
+            changed = previous is None or field_pointers(previous) != field_pointers(
+                record.asdict()
+            )
+            _set_claims(
+                record,
+                stored,
+                _expanded(innermost, record.key),
+                self._claimant,
+                changed,
+                self.__claim_types,
             )
             _set_applied(record, applied)
         elif previous is not None:
@@ -863,6 +1153,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._mark_seen(record)
         self._snapshots[identity] = record.asdict()
         self.__context.add_record(record)
+        if isinstance(record, CloudType):
+            self.__claim_types.forget()
 
     def delete_record(self, record: CloudMapRecord) -> None:
         self._snapshots.pop(record_identity(record), None)

@@ -28,6 +28,14 @@ class cloudmap_artifacts_Attestation(cloudmap_artifacts_Root):
     _type_name = "cloudmap.artifacts.Attestation"
 
 
+class cloudmap_artifacts_CloudMapAnalyzer(cloudmap_artifacts_Root):
+    """
+    A source of a cloud map record, as the analyzers that produced the record from it: each is the git URL of its class in ``instantiated_by``.
+    """
+
+    _type_name = "cloudmap.artifacts.CloudMapAnalyzer"
+
+
 class cloudmap_artifacts_Pipeline(cloudmap_artifacts_Root):
     """
     Base for CI/CD pipeline *definitions* (e.g., a GitHub Actions workflow YAML or a GitLab .gitlab-ci.yml). Pipeline runs (i.e., the records of individual executions) extend CIRun instead.
@@ -239,6 +247,7 @@ class cloudmap_artifacts_BuildkitProvenance(cloudmap_artifacts_Attestation):
 __all__ = [
     "cloudmap_artifacts_Root",
     "cloudmap_artifacts_Attestation",
+    "cloudmap_artifacts_CloudMapAnalyzer",
     "cloudmap_artifacts_Pipeline",
     "cloudmap_artifacts_GenericPackage",
     "cloudmap_artifacts_Empty",

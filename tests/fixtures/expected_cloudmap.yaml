@@ -195,6 +195,9 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git:
           - type/cloudmap.artifacts.GitLabPipeline
@@ -211,6 +214,9 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git:
           - digest
@@ -243,6 +249,9 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git:
           - dependencies/aws/unfurl.relationships.ConnectsTo.AWSAccount
@@ -263,7 +272,13 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/blueprints/odoo.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/blueprints/odoo.git:
           - type/cloudmap.artifacts.GitLabPipeline
@@ -294,6 +309,9 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/blueprints/odoo.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/blueprints/odoo.git:
           - dependencies/Database/PostgresDB@unfurl.cloud~1onecommons~1unfurl-types
@@ -314,8 +332,17 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/std.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#ContainerBuilderAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#ContainerBuilderAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:.:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#ContainerBuilderAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/std.git:
           - type/cloudmap.artifacts.Containerfile
@@ -327,8 +354,17 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/std.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:.:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/std.git:
           - type/cloudmap.artifacts.GitLabPipeline
@@ -341,8 +377,17 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/std.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/std.git#v1.1.1:.:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/std.git:
           - digest
@@ -355,9 +400,21 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/unfurl-types:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#GitLabPipelineAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/unfurl-types.git:
           - type/cloudmap.artifacts.GitLabPipeline
@@ -370,9 +427,21 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/onecommons/unfurl-types:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/unfurl-types.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/onecommons/unfurl-types.git:
           - digest
@@ -386,10 +455,25 @@ artifacts:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/blueprints/odoo.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           https://hub.docker.com/v2/repositories/bitnami/odoo/:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
@@ -403,7 +487,13 @@ services:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - instantiated_by/git:~1~1unfurl.cloud~1feb20a~1dashboard.git#:environments~1aws~1onecommons~1blueprints~1odoo~1odoo-aws-1~1ensemble.yaml
@@ -430,6 +520,9 @@ instantiations:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - inputs/git:~1~1unfurl.cloud~1onecommons~1std.git#v1.1.1:./cloudmap.artifacts.unfurl.Package/version
@@ -458,7 +551,13 @@ types:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - extends
@@ -481,7 +580,13 @@ types:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - extends
@@ -503,7 +608,13 @@ types:
       discovery:
         sources:
           git://unfurl.cloud/feb20a/dashboard.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
         applied:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - extends

@@ -1813,6 +1813,80 @@ def test_the_url_s_own_record_written_again_keeps_its_applied(
     assert before and before == after
 
 
+def test_claims_under_source_urls_round_trip(memory_store: MemoryStore) -> None:
+    """The analyzers behind each source url -- a built-in, a published custom
+    one with a version, one in a repository without a remote -- load and save
+    beside a source with no claim, which reads as the same urls."""
+    from unfurl.cloudmap.provenance import discovery_sources
+
+    def claim(analyzer: str, **constraint: object) -> Dict[str, object]:
+        return {
+            EntitySchema.CloudMapAnalyzer: {**constraint, "instantiated_by": {analyzer: None}}
+        }
+
+    # sorted, as CloudMapDB writes them
+    sources = {
+        "git://example.com/acme/legacy.git": None,
+        "git://example.com/acme/x.git": claim(
+            "git://github.com/onecommons/unfurl.git#v1.4.0:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
+        ),
+        "git://example.com/acme/y.git": claim(
+            "git://github.com/user/myrepo.git#:path/to/analyzer.py#ClassName",
+            version="2.10",
+            properties={"unfurl_version": "1.4.0"},
+        ),
+        "git://example.com/acme/z.git": claim(
+            "git-local://0cfeee6571c4276ce1a63dc37aa8cbf8b8085d60#:analyzers/custom.py#MyAnalyzer",
+            version="2.0",
+        ),
+    }
+    db = memory_store(
+        {
+            **CloudMapDB.make_empty_cloudmap(),
+            "artifacts": {"pkg:generic/x": {"metadata": {"discovery": {"sources": sources}}}},
+        },
+        validate=True,
+    )
+    x = db.get_artifact("pkg:generic/x")
+    assert x and x.metadata.discovery
+    assert discovery_sources(x) == list(sources)
+    assert x.metadata.discovery.asdict()["sources"] == sources
+
+
+def test_a_record_is_found_under_a_claimed_and_an_unclaimed_source(
+    memory_store: MemoryStore,
+) -> None:
+    """``find_by_source`` and ``--gc``'s producer edges see a source url whether
+    it names an analyzer or not."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    legacy, claimed = "git://example.com/acme/legacy.git", "git://example.com/acme/x.git"
+    analyzer = "git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
+    sources = {
+        legacy: None,
+        claimed: {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {analyzer: None}}},
+    }
+    db = memory_store(
+        {
+            **CloudMapDB.make_empty_cloudmap(),
+            "artifacts": {
+                "pkg:generic/product": {
+                    "metadata": {"discovery": {"sources": sources, "dependent": True}}
+                }
+            },
+        },
+        validate=True,
+    )
+    for url in (legacy, claimed):
+        assert {key for _, key in db.find_by_source(url)} == {"pkg:generic/product"}, url
+    assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
+    for url in (legacy, claimed):
+        root = Repository(url=url, path="acme/x")
+        db.add_record(root)
+        assert find_garbage(db) == [], url
+        db.delete_record(root)
+
+
 def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     """A record with an empty ``discovery:`` loads, and ``--gc`` takes it as
     unmarked: a marked type it uses stays."""
@@ -1857,8 +1931,15 @@ def test_backfill_dependent(memory_store: MemoryStore):
     template = blueprint + "#:t.yaml"
     registry = "https://registry.example.com/v2/img"
 
-    def discovery(sources, applied=None):
-        found: Dict[str, object] = {"sources": {s: None for s in sources}}
+    # a claim the backfill keeps
+    claim = {
+        EntitySchema.CloudMapAnalyzer: {
+            "instantiated_by": {"git://e.com/tools.git#:analyzers/t.py#T": None}
+        }
+    }
+
+    def discovery(sources, applied=None, claims=None):
+        found: Dict[str, object] = {"sources": {s: (claims or {}).get(s) for s in sources}}
         if applied is not None:
             found["applied"] = applied
         return {"discovery": found}
@@ -1898,7 +1979,9 @@ def test_backfill_dependent(memory_store: MemoryStore):
                 "Blueprint": {
                     "name": "Blueprint",
                     "kind": "component",
-                    "metadata": discovery([blueprint, template], {template: ["kind"]}),
+                    "metadata": discovery(
+                        [blueprint, template], {template: ["kind"]}, {template: claim}
+                    ),
                 }
             },
         }
@@ -1927,6 +2010,9 @@ def test_backfill_dependent(memory_store: MemoryStore):
         [live, live + "#:l.yaml"],
     )
     assert found(db.get_type("Blueprint")) == (True, [blueprint, template])
+    blueprint_type = db.get_type("Blueprint")
+    assert blueprint_type and blueprint_type.metadata.discovery
+    assert blueprint_type.metadata.discovery.sources[("", template)].types == claim
 
     # the blueprint no longer produces anything here
     db.logger = getLogger("unfurl")
@@ -4341,6 +4427,13 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
             assert product and product.metadata.discovery, name
             assert product.metadata.discovery.dependent, name
         assert find_garbage(db) == []
+        # what the before-analysis analyzer wrote, it claims
+        early = db.get_type("early.Type")
+        assert early and early.metadata.discovery
+        claim = early.metadata.discovery.sources[("", self.CANONICAL)].types
+        assert claim[EntitySchema.CloudMapAnalyzer]["instantiated_by"] == {
+            cloud_map.analyzer_ref(_Early).url: None
+        }
 
 
 class TestAnalyzeMetadata(_GitlabHostFixture):

@@ -525,7 +525,8 @@ class RepositoryHost:
         obj: Any,
         source: str,
     ) -> None:
-        """Invoke a matching :class:`PipelineRunAnalyzer` to enrich ``instantiation``.
+        """Invoke a matching :class:`PipelineRunAnalyzer` to enrich ``instantiation``,
+        then write the run, listing the analyzer under its source urls.
 
         Looks up a custom analyzer by ``repo_info.url`` and ``source``. The raw
         platform object ``obj`` is withheld (set to ``None``) when running in
@@ -538,21 +539,27 @@ class RepositoryHost:
             obj = None  # withhold raw API object from sandboxed analyzers
         repo = directory.find_repo(repo_info.url, "")
         root_path = repo.working_dir if repo else ""
+        # Pipeline runs are only fetched while analyzing a url
+        # (CloudMap._add_repository_record), so the context tracks provenance.
         try:
-            # what the analyzer adds is attributed the same way the
-            # Instantiation it is enriching is: pipeline runs are only fetched
-            # while analyzing a url (CloudMap._add_repository_record), so `db`
-            # is the tracking context here.
+            ref = directory.cloudmap.analyzer_ref(analyzer_cls)
             analyzer = analyzer_cls()
             directory.cloudmap.configure_analyzer(analyzer)
-            analyzer.analyze_pipeline_run(
-                directory.context, repo_info, instantiation, obj, root_path
-            )
+            with directory.context._tracking_analyzer(ref):
+                analyzer.analyze_pipeline_run(
+                    directory.context, repo_info, instantiation, obj, root_path
+                )
         except Exception:
             directory.context._mark_failed()
             self.logger.error(
                 "Pipeline run analyzer failed for %s", repo_info.url, exc_info=True
             )
+            return
+        # Unfurl's claim covers the enrichment too; the analyzer's unchanged
+        # write only lists it
+        directory.context.add_record(instantiation)
+        with directory.context._tracking_analyzer(ref):
+            directory.context.add_record(instantiation)
 
 
 class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):

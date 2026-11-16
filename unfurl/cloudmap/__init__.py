@@ -127,7 +127,7 @@ from ..localenv import LocalEnv
 from ..logs import getLogger
 from .db import CloudMapDB
 from .db import CloudMapStore
-from .provenance import ProvenanceTrackingContext
+from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref
 from .upstream import compare_with_upstream, save_local_clones
 from .github import GithubManager
 from .gitlab import GitlabManager
@@ -152,6 +152,8 @@ class LoadedAnalyzer:
     cls: Type[Analyzer]
     lifecycle: AnalyzerLifecycle
     options: Mapping[str, JsonValue]
+    file: str = ""
+    """The file that defines ``cls``."""
 
     @staticmethod
     def load(entry: object, base_dir: str, logger) -> Optional["LoadedAnalyzer"]:
@@ -189,7 +191,8 @@ class LoadedAnalyzer:
             )
             return None
         logger.debug(f"Loaded custom {cls.__name__} from {path}")
-        return LoadedAnalyzer(cls, lifecycle, options)
+        file = os.path.join(base_dir, path.partition("#")[0])
+        return LoadedAnalyzer(cls, lifecycle, options, file)
 
 
 class AnalyzerRegistry:
@@ -561,7 +564,8 @@ class Directory(_LocalGitRepos):
                 continue
             self.cloudmap.configure_analyzer(analyzer)
             try:
-                analyzer.analyze(self.context, repo_info, "")
+                with self.context._tracking_analyzer(self.cloudmap.analyzer_ref(cls)):
+                    analyzer.analyze(self.context, repo_info, "")
             except Exception:
                 self.context._mark_failed()
                 self.logger.error(
@@ -694,20 +698,21 @@ class Directory(_LocalGitRepos):
                 # so a record is discovered from the file that produced it as
                 # well as from the repository the file is in
                 self.cloudmap.configure_analyzer(n)
-                with context._tracking_provenance(repo_info.artifact_url(n.path)):
-                    artifact = n.analyze(context, repo_info, repo.working_dir)
-                # looking an existing record up marks it as still in use
-                if artifact and not (
-                    keep_existing and context.get_artifact(artifact.url)
-                ):
-                    context.add_record(artifact)
-                    url = artifact.metadata.source_url
-                    if (
-                        url
-                        and CloudMap._is_git_url(url)
-                        and not self.context.get_repository(url)
+                with context._tracking_analyzer(self.cloudmap.analyzer_ref(type(n))):
+                    with context._tracking_provenance(repo_info.artifact_url(n.path)):
+                        artifact = n.analyze(context, repo_info, repo.working_dir)
+                    # looking an existing record up marks it as still in use
+                    if artifact and not (
+                        keep_existing and context.get_artifact(artifact.url)
                     ):
-                        self.cloudmap.analyze_url(url, "no")
+                        context.add_record(artifact)
+                        url = artifact.metadata.source_url
+                        if (
+                            url
+                            and CloudMap._is_git_url(url)
+                            and not self.context.get_repository(url)
+                        ):
+                            self.cloudmap.analyze_url(url, "no")
             except Exception:
                 context._mark_failed()
                 self.logger.error(
@@ -1216,6 +1221,11 @@ class CloudMap:
         none."""
         entry = self.analyzer_config.get(cls)
         return entry.lifecycle if entry else "analysis"
+
+    def analyzer_ref(self, cls: Type[Analyzer]) -> AnalyzerRef:
+        """How a claim names the analyzer ``cls``."""
+        entry = self.analyzer_config.get(cls)
+        return analyzer_ref(cls, entry.file if entry else "")
 
     def configure_analyzer(self, analyzer: Analyzer) -> None:
         """Give ``analyzer`` the options its config entry has."""
@@ -1730,9 +1740,11 @@ class CloudMap:
             self.logger.trace(
                 "Analyzing %s with %s", sanitize_url(url), analyzer_cls.__name__
             )
-            record = analyzer.analyze_url(context)
+            with context._tracking_analyzer(self.analyzer_ref(analyzer_cls)):
+                record = analyzer.analyze_url(context)
+                if record is not None:
+                    context.add_record(record)
             if record is not None:
-                context.add_record(record)
                 return record
 
         if self._is_git_url(url):

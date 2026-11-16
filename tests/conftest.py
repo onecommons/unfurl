@@ -16,6 +16,15 @@ SESSION_ENV_VAR = "UNFURL_TEST_SESSION_ID"
 LEAKABLE_PREFIXES = ("terraform", "tofu", "kompose")  # includes terraform-provider-*
 
 
+@pytest.fixture(autouse=True)
+def _pinned_unfurl_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Built-in analyzers' claims name a fixed revision of Unfurl's repository,
+    so what a test records doesn't change with each commit."""
+    from unfurl.cloudmap import provenance
+
+    monkeypatch.setattr(provenance, "unfurl_revision", lambda: "v0.0.0-test")
+
+
 def pytest_configure(config: pytest.Config) -> None:
     # inherited by xdist workers and everything the tests spawn
     os.environ.setdefault(SESSION_ENV_VAR, uuid.uuid4().hex)

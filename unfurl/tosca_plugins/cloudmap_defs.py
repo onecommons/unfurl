@@ -274,6 +274,8 @@ class EntitySchema:
     SlsaProvenance1 = "cloudmap.artifacts.SlsaProvenance1"
     BuildkitProvenance = "cloudmap.artifacts.BuildkitProvenance"
     "see https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md"
+    CloudMapAnalyzer = "cloudmap.artifacts.CloudMapAnalyzer"
+    "The analyzers behind a record's source URL, in its ``instantiated_by``."
     Empty = "cloudmap.artifacts.Empty"
     "Null artifact used to represent empty documents or placeholders"
     Group = "cloudmap.artifacts.Group"
@@ -544,6 +546,7 @@ class TypeRefConstraint(TypedDict, total=False):
     properties: Dict[str, Any]
     metadata: Dict[str, Any]
     model: str
+    instantiated_by: Dict[str, Optional["TypeRefJson"]]
 
 
 TypeRefJson = Dict[
@@ -2081,6 +2084,10 @@ class AnalyzerContext(CloudMapWriter):
 
 class Analyzer:
     """Common base for cloudmap analyzers."""
+
+    version: str = ""
+    """This analyzer's version, recorded with what it produces if it isn't
+    built into Unfurl."""
 
     def set_options(self, options: Mapping[str, JsonValue]) -> None:
         """Receive the ``options`` of this analyzer's ``cloudmaps.analyzers``
