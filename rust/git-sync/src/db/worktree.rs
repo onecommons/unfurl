@@ -25,6 +25,22 @@ pub(crate) async fn find(db: &Db, origin: &str, branch: &str) -> Result<Option<i
     Ok(row.map(|(id,)| id))
 }
 
+/// The worktrees of `family` on `branch`, by id: its members needn't share
+/// an origin (a checkout with no remote has its path for one).
+pub(crate) async fn in_family(db: &Db, family: i64, branch: &str) -> Result<Vec<i64>> {
+    let rows: Vec<(i64,)> = on_pool!(db, pool => {
+        sqlx::query_as(sql!(
+            pool,
+            "SELECT id FROM worktree WHERE COALESCE(family_id, id) = ?1 AND branch = ?2 ORDER BY id"
+        ))
+        .bind(family)
+        .bind(branch)
+        .fetch_all(pool)
+        .await?
+    });
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
 pub(crate) async fn update_commit(
     db: &Db,
     worktree_id: i64,
@@ -47,7 +63,7 @@ pub(crate) async fn matching(
 ) -> Result<Vec<crate::model::Worktree>> {
     const SQL: &str =
         "SELECT w.id, w.origin, w.branch, w.commit_id, w.default_file_path, w.exporting_from, \
-         r.visibility, r.default_branch, w.clone_on_start, w.push_pending \
+         r.visibility, r.default_branch, w.clone_on_start, w.push_pending, w.owned_prefix \
          FROM worktree w LEFT JOIN repository r ON r.origin = w.origin \
          WHERE (CAST(?1 AS TEXT) IS NULL OR w.origin = ?1) \
            AND (CAST(?2 AS TEXT) IS NULL OR w.branch = ?2)";
@@ -65,7 +81,7 @@ pub(crate) async fn matching(
 pub(crate) async fn get(db: &Db, worktree_id: i64) -> Result<crate::model::Worktree> {
     const SQL: &str =
         "SELECT w.id, w.origin, w.branch, w.commit_id, w.default_file_path, w.exporting_from, \
-         r.visibility, r.default_branch, w.clone_on_start, w.push_pending \
+         r.visibility, r.default_branch, w.clone_on_start, w.push_pending, w.owned_prefix \
          FROM worktree w LEFT JOIN repository r ON r.origin = w.origin \
          WHERE w.id = ?1";
     Ok(on_pool!(db, pool => {

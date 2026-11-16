@@ -473,6 +473,52 @@ async fn writes<DB: Store>(pool: &sqlx::Pool<DB>) {
         merge_into_main(pool, places),
     )
     .await;
+    owned_writes(pool, &formats).await;
+}
+
+/// Single writes under a prefix [`FORK`] owns, for the while of them: its
+/// own, and main's, which go to its draft. Their keys are this run's own,
+/// since a key main wrote there before is a pending edit of [`FORK`]'s
+/// that main's next write there conflicts with.
+async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry) {
+    const PREFIX: &str = "submitted/bench/";
+    const FILE: &str = "submitted/bench/cloudmap.yml";
+    let owned = |prefix: Option<&'static str>| async move {
+        let mut tx = pool.begin().await.expect("begin");
+        DB::set_owned_prefix(&mut tx, FORK, prefix)
+            .await
+            .expect("own");
+        tx.commit().await.expect("commit");
+    };
+    owned(Some(PREFIX)).await;
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let json = serde_json::json!({ "name": "owned" });
+    for (what, w) in [("single write, owner", FORK), ("single write, to the owner", MAIN)] {
+        let writer = Writer {
+            worktree_id: w,
+            family_id: MAIN,
+            formats,
+            scope: None,
+        };
+        timed(DB::NAME, what, 10, async {
+            for i in 0..10 {
+                let key = format!("{}#{run}-{w}", key(i));
+                let at = WriteTarget {
+                    file_path: Some(FILE),
+                    path: "/repositories",
+                    key: &key,
+                };
+                let out = crud_upsert_in_pool(writer, pool, at, json.clone(), None, false)
+                    .await
+                    .expect("upsert");
+                assert_eq!(out.worktree_id, FORK);
+            }
+        })
+        .await;
+    }
+    owned(None).await;
 }
 
 /// `n` places of live records in main's committed cloudmap.yaml.

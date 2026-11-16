@@ -65,6 +65,9 @@ pub struct Worktree {
     /// Whether its checkout holds commits its remote doesn't have yet,
     /// which a server pushes at startup.
     pub push_pending: bool,
+    /// The path prefix it owns, ending in `/`: the files under it are its
+    /// to write (see [`crate::SyncedRepo::set_owned_prefix`]).
+    pub owned_prefix: Option<String>,
 }
 
 /// What [`crate::SyncedRepo::fork_branch`] made: the worktree, and whether
@@ -1234,6 +1237,10 @@ pub struct WriteOutcome {
     pub id: i64,
     /// Worktree-scoped monotonic version stamped on this write.
     pub version: i64,
+    /// The worktree whose draft the write landed in: the writer's, or the
+    /// branch owning the prefix it wrote under
+    /// ([`crate::SyncedRepo::set_owned_prefix`]).
+    pub worktree_id: i64,
 }
 
 /// Outcome of a sync in either direction — one shape for

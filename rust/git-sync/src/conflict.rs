@@ -504,6 +504,14 @@ pub(crate) async fn resolve_conflict_in_pool<DB: Store>(
     expected_commit: Option<CommitRef>,
 ) -> Result<WriteOutcome> {
     let mut tx = pool.begin().await?;
+    // outside the prefix it owns, or under another's, refused, not sent on
+    let owners = crate::owned::Owners::load(&mut tx, sync.family_id()).await?;
+    if let Some(refused) = owners
+        .route(sync.worktree_id(), file_path)
+        .refusal(file_path)
+    {
+        return Err(refused);
+    }
     let at = At {
         file_path,
         path,
@@ -546,6 +554,7 @@ pub(crate) async fn resolve_conflict_in_tx<DB: Store>(
         return Ok(WriteOutcome {
             id: theirs.key_id,
             version,
+            worktree_id: w,
         });
     }
     segments::drop_conflict(tx, d, at).await?;
@@ -636,6 +645,7 @@ pub(crate) async fn resolve_conflict_in_tx<DB: Store>(
     Ok(WriteOutcome {
         id: key_id,
         version,
+        worktree_id: w,
     })
 }
 

@@ -219,12 +219,16 @@ pub enum Error {
         /// `None` when HEAD has none.
         since: Option<i64>,
     },
-    /// A handle opened with pathspecs (see [`crate::SyncedRepo::open_with`])
-    /// was asked to write `file_path`, which they don't match.
-    #[error("{file_path} is outside the pathspecs this handle was opened with")]
+    /// A write to `file_path`, which is outside what its writer may write:
+    /// the pathspecs a handle was opened with (see
+    /// [`crate::SyncedRepo::open_with`]), or a path prefix (see
+    /// [`crate::SyncedRepo::set_owned_prefix`]).
+    #[error("{file_path} is outside {within}")]
     OutOfScope {
         /// Working-tree-relative path of the file.
         file_path: String,
+        /// What it's outside, as the message names it.
+        within: String,
     },
     /// A pathspec given to [`crate::SyncedRepo::open_with`] doesn't parse,
     /// uses attribute magic, or reaches outside the working tree.

@@ -16,6 +16,7 @@ use crate::db::tables::{At, Place, RecordRow};
 use crate::error::{Error, Result};
 use crate::format::FormatRegistry;
 use crate::model::{Applied, BatchOp, BatchOutcome, Failed, Record, TxnMeta, WriteOutcome};
+use crate::owned::{Owners, Route};
 use crate::segments::{Draft, Origin, Value};
 use crate::sync::CommitRef;
 
@@ -35,8 +36,19 @@ impl Writer<'_> {
         match self.scope {
             Some(scope) if !scope.requests(file_path) => Err(Error::OutOfScope {
                 file_path: file_path.to_string(),
+                within: "the pathspecs this handle was opened with".into(),
             }),
             _ => Ok(()),
+        }
+    }
+
+    /// This writer, writing in worktree `owner`'s draft, under the prefix
+    /// `owner` owns, which no pathspecs of its own narrow.
+    fn for_owner(&self, owner: i64) -> Self {
+        Writer {
+            worktree_id: owner,
+            scope: None,
+            ..*self
         }
     }
 }
@@ -48,6 +60,7 @@ impl Writer<'_> {
 /// `file_path` is optional here because the caller may leave it to the
 /// existing record's file or the worktree default, and the resolution is
 /// what these functions do first.
+#[derive(Clone, Copy)]
 pub(crate) struct WriteTarget<'a> {
     pub(crate) file_path: Option<&'a str>,
     pub(crate) path: &'a str,
@@ -162,10 +175,13 @@ struct Checked {
 
 /// One write in the caller's transaction, at an already drawn `version`,
 /// through `draft`, or alone, through the part of its draft it can touch.
+/// A write under a prefix another worktree owns goes to that worktree's
+/// draft ([`for_owner`]).
 async fn write_in_tx<DB: Store>(
     writer: Writer<'_>,
     tx: &mut sqlx::Transaction<'_, DB>,
     draft: Option<&mut Draft>,
+    owners: &Owners,
     request: Request<'_>,
     version: i64,
 ) -> Result<WriteOutcome> {
@@ -173,6 +189,14 @@ async fn write_in_tx<DB: Store>(
         writer.check_scope(file_path)?;
     }
     let (place, live) = check(tx, writer.worktree_id, &request).await?;
+    let route = owners.route(writer.worktree_id, &place.file_path);
+    if let Route::Owner { owner, .. } = route {
+        return for_owner(writer.for_owner(owner), tx, request, place, live, version).await;
+    }
+    if let Some(refused) = route.refusal(&place.file_path) {
+        return Err(refused);
+    }
+    check_token(&place, request.expected, live.as_ref())?;
     let live_record = live.as_ref().map(|r| r.key_id);
     let mut around = None;
     let draft = match draft {
@@ -199,8 +223,61 @@ async fn write_in_tx<DB: Store>(
     Ok(out)
 }
 
+/// `request`, which its writer made at `place` over `seen`, the live row
+/// of its own view there, in the draft of the worktree owning the prefix
+/// `place` is under, as `writer`, checked again in that worktree's view.
+/// Where that draft holds an edit at `place`, the token must be that
+/// edit's version, as the outcome of the writer's earlier write there
+/// gives: an edit the writer never saw isn't its to replace, and versions
+/// of two views don't order what each saw. Where it holds none, the token
+/// is checked against `seen`, as for any write.
+async fn for_owner<DB: Store>(
+    writer: Writer<'_>,
+    tx: &mut sqlx::Transaction<'_, DB>,
+    request: Request<'_>,
+    place: Place,
+    seen: Option<RecordRow>,
+    version: i64,
+) -> Result<WriteOutcome> {
+    let file_path = place.file_path.clone();
+    let mut at = request.at;
+    at.file_path = Some(&file_path);
+    let named = Request { at, ..request };
+    let (_, live) = check(tx, writer.worktree_id, &named).await?;
+    let record = live.as_ref().map(|r| r.key_id);
+    let mut draft = Draft::around(tx, writer.worktree_id, place.as_at(), record).await?;
+    match draft.row_at(place.as_at()).filter(|r| r.is_edit()) {
+        Some(pending) => {
+            let seen_version = seen.as_ref().map_or(0, |r| r.version);
+            let token = named
+                .expected
+                .cloned()
+                .unwrap_or(CommitRef::Pending(seen_version));
+            if !matches!(token, CommitRef::Pending(v) if v == pending.version) {
+                return Err(Error::Conflict {
+                    file_path: place.file_path.clone(),
+                    path: place.path.clone(),
+                    expected: token,
+                    actual: None,
+                });
+            }
+        }
+        None => check_token(&place, named.expected, seen.as_ref())?,
+    }
+    let record = draft.row_at(place.as_at()).map(|r| r.key_id).or(record);
+    let checked = Checked {
+        place,
+        live,
+        record,
+    };
+    let out = apply(writer, tx, &mut draft, named, checked, version).await?;
+    #[cfg(debug_assertions)]
+    draft.assert_current(tx).await?;
+    Ok(out)
+}
+
 /// `request` against the view: its place, the live record there, and the
-/// checks of its kind and token.
+/// check of its kind.
 async fn check<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     worktree_id: i64,
@@ -249,17 +326,27 @@ async fn check<DB: Store>(
         }
         _ => {}
     }
-    if let Some(expected) = request.expected {
-        enforce_conflict(
-            &file_path,
-            path,
-            expected,
-            live.as_ref().and_then(|r| r.commit_id.as_ref()),
-            live.as_ref().map(|r| r.version),
-            live.is_some(),
-        )?;
-    }
     Ok((Place::new(&file_path, path, key), live))
+}
+
+/// The token `expected`, if any, against `live`, the live row at `place`
+/// the write was made over.
+fn check_token(
+    place: &Place,
+    expected: Option<&CommitRef>,
+    live: Option<&RecordRow>,
+) -> Result<()> {
+    match expected {
+        Some(expected) => enforce_conflict(
+            &place.file_path,
+            &place.path,
+            expected,
+            live.and_then(|r| r.commit_id.as_ref()),
+            live.map(|r| r.version),
+            live.is_some(),
+        ),
+        None => Ok(()),
+    }
 }
 
 /// The write `request`, `checked` already: its row, its aliases, and with
@@ -312,6 +399,7 @@ async fn apply<DB: Store>(
     Ok(WriteOutcome {
         id: written.key_id,
         version,
+        worktree_id: w,
     })
 }
 
@@ -347,7 +435,8 @@ async fn write_one<DB: Store>(
 ) -> Result<WriteOutcome> {
     let mut tx = pool.begin().await?;
     let version = DB::next_version(&mut tx, writer.family_id, 1).await?;
-    let out = write_in_tx(writer, &mut tx, None, request, version).await?;
+    let owners = Owners::load(&mut tx, writer.family_id).await?;
+    let out = write_in_tx(writer, &mut tx, None, &owners, request, version).await?;
     tx.commit().await?;
     Ok(out)
 }
@@ -451,6 +540,7 @@ pub(crate) async fn apply_batch_inner<DB: Store>(
     };
     // after the draw, whose lock keeps other writers out of it
     let mut draft = Draft::load(&mut tx, writer.worktree_id).await?;
+    let owners = Owners::load(&mut tx, writer.family_id).await?;
     for (index, op) in ops.into_iter().enumerate() {
         let path = op.path().to_string();
         let key = op.key().to_string();
@@ -469,6 +559,7 @@ pub(crate) async fn apply_batch_inner<DB: Store>(
                     writer,
                     &mut tx,
                     Some(&mut draft),
+                    &owners,
                     Request {
                         kind: Kind::Upsert,
                         at: WriteTarget {
@@ -496,6 +587,7 @@ pub(crate) async fn apply_batch_inner<DB: Store>(
                     writer,
                     &mut tx,
                     Some(&mut draft),
+                    &owners,
                     Request {
                         kind: Kind::Delete,
                         at: WriteTarget {
@@ -548,27 +640,43 @@ pub(crate) async fn apply_batch_inner<DB: Store>(
     }
     #[cfg(debug_assertions)]
     draft.assert_current(&mut tx).await?;
-    // Audit row last, inside the same transaction: it lands only if the
-    // writes it describes do. A batch that applied nothing has no
+    // Audit rows last, inside the same transaction: they land only if the
+    // writes they describe do. A batch that applied nothing has no
     // version range to record, so it gets no row.
-    if let (Some(meta), Some(first), Some(last)) = (
-        meta,
-        outcome.applied.first().map(|a| a.outcome.version),
-        outcome.last_version,
-    ) {
-        let created_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    if let Some(meta) = meta {
+        insert_txns(&mut tx, &outcome.applied, &meta).await?;
+    }
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// An audit row for each worktree whose draft `applied` wrote in, over
+/// its writes' versions: the writer's, and each owner of a prefix a write
+/// went to, whose commit then names the batch's author.
+async fn insert_txns<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    applied: &[Applied],
+    meta: &TxnMeta,
+) -> Result<()> {
+    let mut ranges: std::collections::BTreeMap<i64, (i64, i64)> = Default::default();
+    for a in applied {
+        let (w, v) = (a.outcome.worktree_id, a.outcome.version);
+        let range = ranges.entry(w).or_insert((v, v));
+        *range = (range.0.min(v), range.1.max(v));
+    }
+    let created_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    for (w, range) in ranges {
         DB::insert_txn(
-            &mut tx,
-            writer.worktree_id,
-            (first, last),
+            tx,
+            w,
+            range,
             meta.author.as_deref(),
             meta.message.as_deref(),
             &created_at,
         )
         .await?;
     }
-    tx.commit().await?;
-    Ok(outcome)
+    Ok(())
 }
 
 /// Return the format owning `file_path`, registering the file first if the
@@ -647,6 +755,11 @@ pub(crate) async fn delete_file_in_pool<DB: Store>(
     writer.check_scope(file_path)?;
     let w = writer.worktree_id;
     let mut tx = pool.begin().await?;
+    // a whole file under another's prefix is refused, not sent on
+    let owners = Owners::load(&mut tx, writer.family_id).await?;
+    if let Some(refused) = owners.route(w, file_path).refusal(file_path) {
+        return Err(refused);
+    }
     let (commit_id, _) = DB::file_state(&mut tx, w, file_path)
         .await?
         .ok_or_else(|| Error::NotFound {
@@ -688,6 +801,7 @@ pub(crate) async fn delete_file_in_pool<DB: Store>(
         out.push(WriteOutcome {
             id: written.key_id,
             version,
+            worktree_id: w,
         });
     }
     #[cfg(debug_assertions)]

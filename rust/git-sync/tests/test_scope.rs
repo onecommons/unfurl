@@ -174,7 +174,7 @@ async fn opening_scoped_over_other_files_keeps_them() {
         )
         .await;
     assert!(
-        matches!(&write, Err(Error::OutOfScope { file_path }) if file_path == OTHER),
+        matches!(&write, Err(Error::OutOfScope { file_path, .. }) if file_path == OTHER),
         "{:?}",
         write.err()
     );
@@ -311,7 +311,7 @@ async fn writing_outside_the_scope_is_refused() {
         )
         .await;
     assert!(
-        matches!(&outside, Err(Error::OutOfScope { file_path }) if file_path == OTHER),
+        matches!(&outside, Err(Error::OutOfScope { file_path, .. }) if file_path == OTHER),
         "{:?}",
         outside.err()
     );

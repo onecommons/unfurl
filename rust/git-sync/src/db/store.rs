@@ -723,6 +723,20 @@ pub(crate) trait Store: sqlx::Database + Sized {
         worktree_id: i64,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// The path prefixes the worktrees of `family` own, each with its
+    /// owner's id and branch.
+    fn owned_prefixes(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        family: i64,
+    ) -> impl Future<Output = Result<Vec<(i64, String, String)>>> + Send;
+
+    /// Worktree `worktree_id` owns `prefix`, or none.
+    fn set_owned_prefix(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        worktree_id: i64,
+        prefix: Option<&str>,
+    ) -> impl Future<Output = Result<()>> + Send;
+
     /// `txn` row `id` belongs to `worktree_id` now.
     fn move_txn(
         tx: &mut sqlx::Transaction<'_, Self>,
@@ -2412,6 +2426,32 @@ macro_rules! store_impl {
             ) -> Result<()> {
                 let sql = sql!(tx, "UPDATE worktree SET clone_on_start = FALSE WHERE id = ?1");
                 sqlx::query(&sql).bind(worktree_id).execute(&mut **tx).await?;
+                Ok(())
+            }
+
+            async fn owned_prefixes(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                family: i64,
+            ) -> Result<Vec<(i64, String, String)>> {
+                let sql = sql!(
+                    tx,
+                    "SELECT id, branch, owned_prefix FROM worktree \
+                     WHERE COALESCE(family_id, id) = ?1 AND owned_prefix IS NOT NULL ORDER BY id"
+                );
+                Ok(sqlx::query_as(&sql).bind(family).fetch_all(&mut **tx).await?)
+            }
+
+            async fn set_owned_prefix(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                worktree_id: i64,
+                prefix: Option<&str>,
+            ) -> Result<()> {
+                let sql = sql!(tx, "UPDATE worktree SET owned_prefix = ?2 WHERE id = ?1");
+                sqlx::query(&sql)
+                    .bind(worktree_id)
+                    .bind(prefix)
+                    .execute(&mut **tx)
+                    .await?;
                 Ok(())
             }
 

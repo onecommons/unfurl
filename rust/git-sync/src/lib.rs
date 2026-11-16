@@ -74,6 +74,7 @@ pub mod git;
 mod ids;
 mod merge;
 pub mod model;
+mod owned;
 mod rebase;
 pub mod rollup;
 mod scan;

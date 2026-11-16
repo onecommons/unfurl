@@ -1140,6 +1140,7 @@ mod tests {
             default_branch: None,
             clone_on_start: true,
             push_pending: false,
+            owned_prefix: None,
         }
     }
 

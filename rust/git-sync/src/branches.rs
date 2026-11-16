@@ -99,6 +99,37 @@ impl SyncedRepo {
             .await
     }
 
+    /// Let the worktree of `branch`, of this family, own
+    /// `prefix`, or none with `None`. The files under a prefix are its
+    /// owner's to write: the owner can't write outside it, and another
+    /// worktree's write of a record under it goes to the owner's draft.
+    /// `prefix` is relative and ends in `/`, like `submitted/acme/app/`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Other`] when there is no such worktree in the family, or
+    /// more than one; for a prefix that isn't relative, doesn't end in `/`, or
+    /// names a directory `.`, `..` or not at all; for one in or around
+    /// another worktree's; and for the family's root worktree, which the
+    /// others are read over.
+    pub async fn set_owned_prefix(&self, branch: &str, prefix: Option<&str>) -> Result<()> {
+        let family = self.family_id();
+        let w = match db::worktree::in_family(self.db(), family, branch).await?[..] {
+            [w] => w,
+            [] => {
+                return Err(Error::Other(format!(
+                    "{branch}: no worktree of this family"
+                )))
+            }
+            _ => {
+                return Err(Error::Other(format!(
+                    "{branch}: more than one worktree of this family"
+                )))
+            }
+        };
+        on_pool!(self.db(), pool => crate::owned::set_in_pool(pool, family, w, prefix).await)
+    }
+
     /// Set whether this checkout holds commits its remote doesn't have yet.
     ///
     /// # Errors
