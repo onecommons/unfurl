@@ -8,7 +8,7 @@ import gc
 import os
 import re
 import weakref
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from typing_extensions import Literal
 from urllib.parse import quote
@@ -145,13 +145,18 @@ class GitSyncCloudMapDB(CloudMapDB):
             )
 
     def _load_records(self) -> None:
+        self._versions: Dict[Tuple[str, str], int] = {}
         document: Dict[str, Any] = {}
         found = self._git_sync.find(METADATA[0], key=METADATA[1], alias=False)
         if found:
-            document["metadata"] = found[0][2]
+            _, _, document["metadata"], version = found[0]
+            self._versions[METADATA] = version
         for section in SECTIONS:
             records = self._git_sync.find("/" + section, subtypes=False, alias=False)
-            document[section] = {key: value for _, key, value in records}
+            document[section] = {}
+            for path, key, value, version in records:
+                document[section][key] = value
+                self._versions[(path, key)] = version
         self._load_document(document)
         self.path = self._file
 
@@ -167,27 +172,38 @@ class GitSyncCloudMapDB(CloudMapDB):
 
     def save(self, msg: str = "", commit: bool = True) -> bool:
         """Write the records changed since they were loaded or last saved into
-        the file; whether anything changed. ``msg`` and ``commit`` are unused,
+        the file; whether anything changed. One another writer changed since
+        isn't written, and once the rest are, :py:class:`UnfurlError` names
+        it; the next save tries it again. ``msg`` and ``commit`` are unused,
         as for :py:meth:`CloudMapDB.save`."""
         saved: Dict[str, Any] = {}
-        changed = False
+        ops: List[Tuple[str, str, Any, Optional[int]]] = []
+
+        def write(path: str, key: str, value: Any) -> None:
+            # 0: a record that wasn't there, which another writer mustn't add
+            ops.append((path, key, value, self._versions.get((path, key), 0)))
+
         for section in SECTIONS:
             old = self.db.get(section) or {}
             saved[section] = new = self._records_to_save(section)
             for key, value in new.items():
                 if old.get(key) != value:
                     # a copy: `value` becomes the baseline the next save compares
-                    self._git_sync.upsert("/" + section, key, {**value, KEEP_APPLIED: True})
-                    changed = True
+                    write("/" + section, key, {**value, KEEP_APPLIED: True})
             for key in old.keys() - new.keys():
-                self._git_sync.delete("/" + section, key)
-                changed = True
+                write("/" + section, key, None)
         if self.metadata != (self.db.get("metadata") or {}):
-            if self.metadata:
-                self._git_sync.upsert(*METADATA, self.metadata)
-            else:
-                self._git_sync.delete(*METADATA)
-            changed = True
+            write(*METADATA, self.metadata or None)
+        refused: List[Tuple[str, str, str]] = []
+        if ops:
+            versions, refused = self._git_sync.write(ops)
+            for (path, key, value, _), version in zip(ops, versions):
+                if version is None:
+                    continue
+                if value is None:
+                    self._versions.pop((path, key), None)
+                else:
+                    self._versions[(path, key)] = version
         outcome = self._git_sync.save()
         if outcome["conflicts"] or outcome["failed"]:
             raise UnfurlError(
@@ -195,8 +211,24 @@ class GitSyncCloudMapDB(CloudMapDB):
                 f"failures {outcome['failed']}"
             )
         saved["metadata"] = copy_dict(self.metadata)
+        for path, key, reason in refused:
+            # left as it was loaded, so the next save tries it again
+            logger.debug("%s/%s not saved: %s", path, key, reason)
+            section = path[1:]
+            if section == "metadata":
+                saved["metadata"] = self.db.get("metadata") or {}
+            elif key in (self.db.get(section) or {}):
+                saved[section][key] = self.db[section][key]
+            else:
+                saved[section].pop(key, None)
         self.db.update(saved)
-        return changed
+        if refused:
+            names = ", ".join(f"{path}/{key}" for path, key, _ in refused)
+            raise UnfurlError(
+                f"saved {self._file} without {names}: another writer changed "
+                "them since they were loaded"
+            )
+        return bool(ops)
 
     def commit(self, repo: GitRepo, msg: str) -> bool:
         return self._git_sync.commit(msg) is not None

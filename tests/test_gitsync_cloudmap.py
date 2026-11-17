@@ -1696,3 +1696,77 @@ def test_cloudmap_db_reads_back_what_git_sync_writes(tmp_path: Path) -> None:
     _, git_sync = _add_with_both(tmp_path, extensions)
     record = CloudMapDB(str(git_sync)).repositories["git://e.com/team/charlie.git"]
     assert record.extensions == extensions
+
+
+DASHBOARD = "git://unfurl.cloud/feb20a/dashboard.git"
+
+
+def _two_writers(tmp_path: Path) -> Tuple[GitSyncCloudMapDB, GitSyncCloudMapDB]:
+    """Two handles on one checkout's database, each with its own
+    connections, as the CLI and the server in their own processes have."""
+    _repo(tmp_path / "git_sync")
+    return _open(tmp_path), _open(tmp_path)
+
+
+def test_a_save_leaves_out_a_record_another_writer_changed(tmp_path: Path) -> None:
+    """A record the other writer changed after this one loaded it isn't
+    saved, and the save names it; the rest are. The next save tries it
+    again, and after a reload the change goes through."""
+    cli, server = _two_writers(tmp_path)
+    server.repositories[DASHBOARD].protocols.append("ssh")
+    assert server.save()
+    cli.repositories[DASHBOARD].protocols.append("ftp")
+    cli.add_record(Repository(url="git://example.com/x.git", path="x"))
+    with pytest.raises(UnfurlError, match=DASHBOARD):
+        cli.save()
+    with pytest.raises(UnfurlError, match=DASHBOARD):
+        cli.save()
+    saved = _open(tmp_path)
+    assert saved.get_repository("git://example.com/x.git")
+    assert "ssh" in saved.repositories[DASHBOARD].protocols
+    assert "ftp" not in saved.repositories[DASHBOARD].protocols
+
+    cli.reload()
+    cli.repositories[DASHBOARD].protocols.append("ftp")
+    assert cli.save()
+    assert {"ssh", "ftp"} <= set(_open(tmp_path).repositories[DASHBOARD].protocols)
+
+
+def test_a_save_leaves_out_a_record_another_writer_added(tmp_path: Path) -> None:
+    cli, server = _two_writers(tmp_path)
+    server.add_record(Repository(url="git://example.com/x.git", path="theirs"))
+    assert server.save()
+    cli.add_record(Repository(url="git://example.com/x.git", path="mine"))
+    with pytest.raises(UnfurlError, match="example.com/x.git"):
+        cli.save()
+    added = _open(tmp_path).get_repository("git://example.com/x.git")
+    assert added and added.path == "theirs"
+
+
+def test_writers_of_different_records_both_save(tmp_path: Path) -> None:
+    cli, server = _two_writers(tmp_path)
+    server.add_record(Repository(url="git://example.com/s.git", path="s"))
+    assert server.save()
+    cli.add_record(Repository(url="git://example.com/c.git", path="c"))
+    assert cli.save()
+    # its own write doesn't count against it
+    mine = cli.get_repository("git://example.com/c.git")
+    assert mine
+    mine.path = "c2"
+    assert cli.save()
+    saved = _open(tmp_path)
+    theirs, mine = (saved.get_repository(f"git://example.com/{n}.git") for n in "sc")
+    assert theirs and theirs.path == "s"
+    assert mine and mine.path == "c2"
+
+
+def test_a_record_deleted_then_added_again_saves(tmp_path: Path) -> None:
+    _repo(tmp_path / "git_sync")
+    cli = _open(tmp_path)
+    record = cli.get_repository(DASHBOARD)
+    assert record
+    cli.delete_record(record)
+    assert cli.save()
+    cli.add_record(record)
+    assert cli.save()
+    assert _open(tmp_path).get_repository(DASHBOARD)
