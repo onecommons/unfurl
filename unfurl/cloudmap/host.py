@@ -28,7 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import git
 
-from tosca import safe_mode
+from tosca.loader import get_safe_mode
 
 from ..logs import getLogger, UnfurlLogger
 from ..repo import GitRepo, is_git_worktree, normalize_git_url, sanitize_url
@@ -539,7 +539,7 @@ class RepositoryHost:
         analyzer_cls = directory.cloudmap.find_pipeline_analyzers(repo_info, source)
         if analyzer_cls is None:
             return
-        if safe_mode():
+        if get_safe_mode():
             obj = None  # withhold raw API object from sandboxed analyzers
         repo = directory.find_repo(repo_info.url, "")
         root_path = repo.working_dir if repo else ""

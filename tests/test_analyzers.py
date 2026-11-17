@@ -4237,6 +4237,40 @@ def test_pipeline_run_analyzer_records_are_attributed(tmp_path):
     ), "a lookup marks the record in use, for the analyzer in effect"
 
 
+@pytest.mark.parametrize("forced", [False, True])
+def test_forced_safe_mode_withholds_the_api_object_from_a_pipeline_analyzer(
+    tmp_path, monkeypatch, forced
+):
+    """The server forces safe mode in the loader, which loads custom
+    analyzers sandboxed, so they don't get the host's API client."""
+    import tosca.loader
+
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "1" if forced else None)
+    received = []
+
+    class _Spy(PipelineRunAnalyzer):
+        repositories = ("git://example.com/org/repo.git",)
+
+        def analyze_pipeline_run(self, context, repo_info, instantiation, obj, root):
+            received.append(obj)
+
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.custom_analyzers = [_Spy]
+    host = RepositoryHost.__new__(RepositoryHost)
+    host.logger = cm.logger
+    client = object()
+
+    with cm.directory.context._tracking_provenance("git://example.com/org/repo.git"):
+        host._run_pipeline_analyzer(
+            cm.directory,
+            Repository(url="git://example.com/org/repo.git", path="org/repo"),
+            Instantiation(url="https://ci.example.com/runs/1"),
+            client,
+            ".github/workflows/ci.yml",
+        )
+    assert received == [None if forced else client]
+
+
 def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
     """A pipeline analyzer that raises is swallowed, so it has to be counted."""
 
