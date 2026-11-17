@@ -1282,7 +1282,9 @@ pub struct SyncOutcome {
     /// commit a merge brought in is rebased, as by
     /// [`crate::SyncedRepo::rebase_branch`]; one whose files under its prefix
     /// the scan made those of its commit, as a squash or rebase merge does,
-    /// is reset, as by [`crate::SyncedRepo::reset_branch`].
+    /// is reset, as by [`crate::SyncedRepo::reset_branch`]; one whose files
+    /// there the scan changed otherwise is rebased, if the commit holds the
+    /// branch's.
     pub caught_up: Vec<String>,
     /// The worktrees owning a path prefix this scan of the family's root
     /// brings in, and how to catch each up.

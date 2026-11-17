@@ -3834,9 +3834,14 @@ and has no checkout, where the scan took `:u`'s work in:
   merge or a fast-forward onto its line.
 - **Reset**, when `:head` changed the tree entry at the prefix from
   `:recorded`'s to that of `:u`'s commit, as a squash or rebase merge
-  does: `:w0` holds a copy of `:u`'s files, not its commits. A check of
-  three tree ids per worktree, so it runs on every scan that moves the
-  head; GitLab's fast-forward squash makes no merge commit.
+  does: `:w0` holds a copy of `:u`'s files, not its commits.
+- **Rebase**, when `:head` changed that entry to anything else, as a
+  reviewer's later fix on `:w0`, or a revert of the merge, does. The
+  rebase refuses unless `:head`'s history holds `:u`'s commit.
+
+The last two compare three tree ids per worktree, so they run on every
+scan that moves the head; GitLab's fast-forward squash makes no merge
+commit.
 
 Both run after the scan's transaction, each in one of its own holding
 the family lock: C.18 with `:base` placed at `:head`, once `:u`'s commit
@@ -3848,10 +3853,10 @@ the scan's path nothing is lost: `:u` writes only under its prefix, and
 `:head` holds the same files there. `reset_branch` called directly drops
 whatever `:u` committed that its target lacks.
 
-A branch that committed again after the commit taken in matches neither
-rule, and stays stale (C.24) until a later merge. So does one whose copy
-a reviewer changed before the squash; the caller that knows the merge
-happened resets it.
+A branch that committed again after the commit taken in, or whose copy a
+reviewer changed before a squash, comes to the last rule, whose rebase
+refuses it, and stays stale (C.24): the first until a later merge, the
+second until the caller that knows the merge happened resets it.
 
 A reset after a squash changes `:u`'s record ids: the squash commit's
 message holds no rollup `:w0`'s scan can read, so the scan gives the

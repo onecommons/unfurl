@@ -446,6 +446,31 @@ async fn a_reviewers_commit_on_the_branch_catches_it_up(sync: &SyncedRepo, tmp: 
 }
 crud_test!(a_reviewers_commit_on_the_branch_catches_it_up);
 
+/// A fix made on main to a branch's folder after main merged the branch,
+/// such as a reviewer's in GitLab, catches the branch up again: the fix,
+/// its pending edit kept.
+async fn a_later_fix_on_main_catches_the_branch_up(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, _) = submitted(sync, Some(PREFIX)).await;
+    git(tmp.path(), &["merge", "-q", "--no-ff", "--no-edit", "sub"]);
+    let merged = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(merged.caught_up, ["sub"]);
+    write(sync, OTHER, "pending").await;
+    common::rename_name_in(tmp, SUBMITTED, "submitted", "fixed");
+    git(tmp.path(), &["commit", "-qam", "fix"]);
+    let scanned = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let fixed = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(fixed, [(sub, "fixed".to_string())]);
+    assert_eq!(name_in(sync, sub, OTHER).await.as_deref(), Some("pending"));
+}
+crud_test!(a_later_fix_on_main_catches_the_branch_up);
+
 /// Main squash-merges `commit` in one commit, as GitLab's fast-forward
 /// method does, then scans.
 async fn squash_into_main(

@@ -154,7 +154,9 @@ draft.
   in a user branch's commit, directly or under a reviewer's commits, it
   rebases that branch onto main. When it changes the files under a
   branch's prefix to exactly those of the branch's commit, as a squash
-  or rebase merge does, it resets the branch onto main. It lists both in
+  or rebase merge does, it resets the branch onto main. When it changes
+  them otherwise, as a reviewer's later fix on main does, it rebases the
+  branch, if main holds the branch's commits. It lists them in
   `SyncOutcome::caught_up`, and leaves alone a branch with a checkout,
   and one that committed again after the commit merged.
 

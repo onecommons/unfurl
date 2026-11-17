@@ -826,10 +826,12 @@ pub(crate) struct Head<'a, 's> {
 
 /// When the scan of worktree `w`, `family`'s root, which they're read
 /// over, brings its head up to `head` with the merges `merged`: the
-/// worktrees of the family owning a path prefix it brings in, and how. One
+/// worktrees of the family owning a path prefix to catch up, and how. One
 /// whose commit it brings in, merged itself or under a later commit such as
 /// a reviewer's, is rebased; one whose files under its prefix it makes those
-/// of its commit, as a squash or rebase merge does, is reset.
+/// of its commit, as a squash or rebase merge does, is reset; one whose files
+/// there it changes otherwise, as a later fix on main does, is rebased, which
+/// refuses it unless `head`'s history holds its commit.
 async fn owners_to_catch_up<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     history: Option<&mut History<'_>>,
@@ -859,31 +861,41 @@ async fn owners_to_catch_up<DB: Store>(
         let Some(c) = DB::head_commit(tx, u).await? else {
             continue;
         };
-        if brought.contains(&c) {
-            found.push((u, CatchUp::Rebase));
-        } else if c != head && copied(history.repo(), &prefix, recorded, head, c)? {
-            found.push((u, CatchUp::Reset));
+        let how = match brought.contains(&c) {
+            true => Some(CatchUp::Rebase),
+            false if c == head => None,
+            false => {
+                prefix_change(history.repo(), &prefix, recorded, head, c)?.map(|copy| match copy {
+                    true => CatchUp::Reset,
+                    false => CatchUp::Rebase,
+                })
+            }
+        };
+        if let Some(how) = how {
+            found.push((u, how));
         }
     }
     Ok(found)
 }
 
-/// Whether `head` changed what `recorded` held under `prefix` to what
-/// commit `c` holds there.
-fn copied(
+/// When `head` changed what `recorded` held under `prefix`: whether it now
+/// holds there what commit `c` does.
+fn prefix_change(
     repo: &gix::Repository,
     prefix: &str,
     recorded: CommitId,
     head: CommitId,
     c: CommitId,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     if !crate::git::has_commit(repo, c)? {
-        return Ok(false);
+        return Ok(None);
     }
     let dir = prefix.trim_end_matches('/');
     let now = crate::git::entry_at(repo, head, dir)?;
-    Ok(now != crate::git::entry_at(repo, recorded, dir)?
-        && now == crate::git::entry_at(repo, c, dir)?)
+    if now == crate::git::entry_at(repo, recorded, dir)? {
+        return Ok(None);
+    }
+    Ok(Some(now == crate::git::entry_at(repo, c, dir)?))
 }
 
 /// One scan's changes to the database, in one transaction: the committed

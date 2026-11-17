@@ -398,7 +398,8 @@ impl SyncedRepo {
 /// to its new head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CatchUp {
-    /// The scan brought in the branch's commit: [`SyncedRepo::rebase_branch`].
+    /// The scan brought in the branch's commit, or changed the files under
+    /// its prefix to other than its commit's: [`SyncedRepo::rebase_branch`].
     Rebase,
     /// The scan made the files under the branch's prefix those of its
     /// commit, as a squash or rebase merge does: [`SyncedRepo::reset_branch`].
