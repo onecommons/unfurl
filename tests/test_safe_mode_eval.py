@@ -20,12 +20,14 @@ from unfurl.eval import (
     RefContext,
     SafeRefContext,
     UnfurlEvalError,
+    context_for,
     map_value,
 )
 from unfurl.localenv import LocalEnv
+from unfurl.projectpaths import FilePath
 from unfurl.result import ResultsMap
 from unfurl.runtime import NodeInstance
-from unfurl.support import DelegateAttributes
+from unfurl.support import DelegateAttributes, _template_func
 from unfurl.yamlmanifest import YamlManifest
 
 ROUTES = (
@@ -478,6 +480,204 @@ def test_safe_mode_evaluates_with_an_empty_environment(
     assert manifest.rootResource.environ["UNFURL_ENV_PROBE"] == "env-probe-value"
     assert manifest.tosca and manifest.tosca.topology
     assert RefContext(manifest.tosca.topology).environ["UNFURL_ENV_PROBE"]
+
+
+FILES_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    node_types:
+      Reads:
+        derived_from: tosca.nodes.Root
+        attributes:
+          from_inside:
+            type: string
+            default:
+              eval:
+                template:
+                  path: inside.txt
+            metadata:
+              export: true
+          from_an_absolute_path:
+            type: string
+            default:
+              eval:
+                template:
+                  path: {outside}
+            metadata:
+              export: true
+          from_a_relative_path:
+            type: string
+            default:
+              eval:
+                template:
+                  path: ../outside.txt
+            metadata:
+              export: true
+          from_a_symlink:
+            type: string
+            default:
+              eval:
+                template:
+                  path: link.txt
+            metadata:
+              export: true
+          from_a_template:
+            type: string
+            default:
+              eval:
+                template:
+                  path: "{{{{ 'inside.txt' }}}}"
+            metadata:
+              export: true
+          from_a_dotted_name:
+            type: string
+            default:
+              eval:
+                template:
+                  path: ..dotted.txt
+            metadata:
+              export: true
+    topology_template:
+      node_templates:
+        foo:
+          type: Reads
+"""
+
+
+def _template_files_project(tmp_path: Path) -> Path:
+    """A project with a file inside it, a symlink to a file outside it, and
+    the file outside it."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside-file-content")
+    ensemble = FILES_ENSEMBLE.format(outside=outside) + STATUS
+    project = _project(tmp_path, PROJECT, ensemble)
+    (project / "inside.txt").write_text("inside-file-content")
+    (project / "..dotted.txt").write_text("dotted-file-content")
+    (project / "link.txt").symlink_to(outside)
+    return project
+
+
+def test_a_safe_template_file_stays_inside_the_project(tmp_path: Path) -> None:
+    project = _template_files_project(tmp_path)
+
+    db = to_json.to_deployment(_server_env(project, "ensemble.yaml", "deployment"))
+    exported = json.dumps(db, default=str)
+    assert "inside-file-content" in exported
+    assert "outside-file-content" not in exported
+    foo = next(iter(db["Resource"].values()))
+    names = [a["name"] for a in foo["attributes"]]
+    assert names == ["from_inside", "from_a_dotted_name"]
+
+    foo = _foo(
+        _cli_env(project, "ensemble.yaml").get_manifest(
+            skip_validation=True, safe_mode=False
+        )
+    )
+    for name in ("from_an_absolute_path", "from_a_relative_path", "from_a_symlink"):
+        assert foo.attributes[name] == "outside-file-content", name
+    assert foo.attributes["from_a_template"] == "inside-file-content"
+
+
+def test_a_safe_template_file_path_can_t_be_a_file_path_outside(
+    tmp_path: Path,
+) -> None:
+    project = _template_files_project(tmp_path)
+    outside = FilePath(str(tmp_path / "outside.txt"))
+    manifest = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    with pytest.raises(UnfurlEvalError, match="inside the project"):
+        _template_func({"path": outside}, context_for(_foo(manifest)))
+
+    manifest = _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    content = _template_func({"path": outside}, context_for(_foo(manifest)))
+    assert content == "outside-file-content"
+
+
+def test_a_safe_template_file_needs_a_project(tmp_path: Path) -> None:
+    """Without a manifest, a safe context can't tell where the project is."""
+    project = _template_files_project(tmp_path)
+    inside = {"eval": {"template": {"path": "inside.txt"}}}
+
+    with pytest.raises(UnfurlEvalError, match="inside the project"):
+        _server_env(project).map_value(inside, None)
+    assert _cli_env(project).map_value(inside, None) == "inside-file-content"
+
+
+def test_a_safe_template_file_can_t_widen_its_project(tmp_path: Path) -> None:
+    """A project in a directory named ``_unfurl`` keeps its own root."""
+    (tmp_path / "ns").mkdir()
+    (tmp_path / "ns" / "sibling.txt").write_text("sibling-file-content")
+    ensemble = FILES_ENSEMBLE.format(outside="unused.txt").replace(
+        "../outside.txt", "../sibling.txt"
+    )
+    project = _project(tmp_path / "ns", PROJECT, ensemble + STATUS, name="_unfurl")
+
+    db = to_json.to_deployment(_server_env(project, "ensemble.yaml", "deployment"))
+    assert "sibling-file-content" not in json.dumps(db, default=str)
+
+    foo = _foo(
+        _cli_env(project, "ensemble.yaml").get_manifest(
+            skip_validation=True, safe_mode=False
+        )
+    )
+    assert foo.attributes["from_a_relative_path"] == "sibling-file-content"
+
+
+DECORATED = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    decorators:
+      Decorated:
+        properties:
+          decorated:
+            eval:
+              template:
+                path: inside.txt
+    node_types:
+      Decorated:
+        derived_from: tosca.nodes.Root
+        properties:
+          decorated:
+            type: string
+            required: false
+    topology_template:
+      node_templates:
+        foo:
+          type: Decorated
+"""
+
+
+def test_a_spec_s_template_file_is_confined_only_in_safe_mode(
+    tmp_path: Path,
+) -> None:
+    """Decorators evaluate with a safe context in every mode, so the
+    manifest's safe mode decides, and a spec finds its project through it."""
+    project = _project(tmp_path, PROJECT, DECORATED + STATUS)
+    (project / "inside.txt").write_text("inside-file-content")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside-file-content")
+
+    cli = _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    server = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    for manifest in (cli, server):
+        decorated = _foo(manifest).template.properties["decorated"]
+        assert decorated == "inside-file-content"
+
+    assert server.safe_mode and server.tosca and server.tosca.topology
+    with pytest.raises(UnfurlEvalError, match="inside the project"):
+        _template_func({"path": str(outside)}, SafeRefContext(server.tosca.topology))
+    assert cli.tosca and cli.tosca.topology
+    content = _template_func({"path": str(outside)}, SafeRefContext(cli.tosca.topology))
+    assert content == "outside-file-content"
 
 
 def test_a_query_path_can_t_reach_the_templar(tmp_path: Path) -> None:

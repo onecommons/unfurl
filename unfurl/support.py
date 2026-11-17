@@ -65,7 +65,10 @@ from .eval import (
     Ref,
     map_value,
     SafeRefContext,
+    UnfurlEvalError,
     context_for,
+    manifest_of,
+    safe_mode_of,
 )
 from .result import (
     Results,
@@ -733,11 +736,30 @@ def _handle_external(external_results: List[Result], value: Any) -> Any:
         return wrap_var(value)
 
 
+def _confined_template_path(path: str, ctx: RefContext) -> str:
+    """``path``, resolved, which must be inside the project."""
+    manifest = manifest_of(ctx)
+    project = manifest and manifest.localEnv and manifest.localEnv.project
+    real_path = os.path.realpath(path)
+    if project:
+        root = os.path.realpath(project.projectRoot)
+        if os.path.commonpath([real_path, root]) == root:
+            return real_path
+    raise UnfurlEvalError(
+        f'In safe mode, a template file must be inside the project: "{path}"'
+    )
+
+
 def _template_func(args, ctx: RefContext):
     args = map_value(args, ctx, False)  # don't apply templates yet
     if isinstance(args, Mapping) and "path" in args:
         path = args["path"]
+        safe_mode = safe_mode_of(ctx)
         if is_template(path, ctx):  # path could be a template expression
+            if safe_mode:
+                raise UnfurlEvalError(
+                    "In safe mode, a template file's path can't be a template"
+                )
             path = apply_template(path, ctx)
         if isinstance(path, FilePath):
             path = path.get()
@@ -745,6 +767,8 @@ def _template_func(args, ctx: RefContext):
             path = get_path(ctx, path, "src")
         if not os.path.isabs(path):
             path = get_path(ctx, path, "src")
+        if safe_mode:
+            path = _confined_template_path(path, ctx)
         ctx.trace("loading template from", path)
         with open(path) as f:
             value = f.read()
