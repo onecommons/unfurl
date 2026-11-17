@@ -3624,3 +3624,59 @@ async fn facets_count_a_key_in_two_files_once(sync: &SyncedRepo, _tmp: &TempDir)
     assert_eq!(cells, expected, "a column's cells count keys too");
 }
 crud_test!(facets_count_a_key_in_two_files_once);
+
+/// `CommitRef::Absent` passes only where no live record is: it creates
+/// one, refuses a record another writer made, and takes a deleted one's
+/// place, on its own and in a batch.
+async fn an_absent_token_creates_only(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let (file, path) = (Some("cloudmap.yaml"), "/repositories");
+    let key = "git://example.com/new.git";
+    let upsert = |name: &str| {
+        sync.upsert_record(
+            file,
+            path,
+            key,
+            serde_json::json!({ "name": name }),
+            Some(CommitRef::Absent),
+            false,
+        )
+    };
+    upsert("first").await.expect("nothing there");
+    let refused = upsert("second").await;
+    assert!(
+        matches!(refused, Err(Error::Conflict { .. })),
+        "{refused:?}"
+    );
+    sync.delete_record(file, path, key, None, false)
+        .await
+        .expect("delete");
+    let op = |name: &str| BatchOp::Upsert {
+        file_path: file.map(str::to_string),
+        path: path.to_string(),
+        key: key.to_string(),
+        json: serde_json::json!({ "name": name }),
+        expected: Some(CommitRef::Absent),
+        resolve: false,
+    };
+    let after_delete = sync
+        .apply_batch(vec![op("third")], false, None)
+        .await
+        .expect("batch");
+    assert!(after_delete.failed.is_empty(), "{:?}", after_delete.failed);
+    let again = sync
+        .apply_batch(vec![op("fourth")], false, None)
+        .await
+        .expect("batch");
+    assert_eq!(again.failed.len(), 1);
+    assert!(matches!(again.failed[0].error, Error::Conflict { .. }));
+    let found = sync
+        .find_records(&RecordQuery::default().path(path).key(key))
+        .await
+        .expect("find");
+    let names: Vec<_> = found.iter().map(|r| r.json["name"].clone()).collect();
+    assert_eq!(names, [serde_json::json!("third")]);
+}
+crud_test!(an_absent_token_creates_only);

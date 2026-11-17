@@ -66,6 +66,9 @@ pub enum CommitRef {
     /// Caller expects the row's `commit_id` to equal this hex commit
     /// git oid string (40 hex chars for SHA-1).
     Commit(String),
+    /// Caller expects no live record at the place: the write creates one.
+    /// A deleted record counts as none.
+    Absent,
 }
 
 /// Top-level handle bundling a sqlx pool, a gix repository path, and a

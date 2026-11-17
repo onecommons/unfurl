@@ -102,6 +102,15 @@ pub(crate) fn enforce_conflict(
                 })
             }
         }
+        CommitRef::Absent if !record_present => Ok(()),
+        CommitRef::Absent => Err(Error::Conflict {
+            file_path: file_path.to_string(),
+            path: path.to_string(),
+            expected: expected.clone(),
+            actual: existing_record_commit
+                .filter(|c| c.is_commit())
+                .map(CommitId::to_string),
+        }),
         CommitRef::Commit(expected_oid) => {
             // Oid token requires an existing record at the given key,
             // and its commit_id must match.
