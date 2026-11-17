@@ -861,3 +861,65 @@ def test_safe_mode_reads_the_primary_provider(
     Ref(".primary_provider").resolve(SafeRefContext(manifest.tosca.topology))
     refused = _property_warnings(caplog, "Refused")
     assert not any(".primary_provider" in m for m in refused), refused
+
+
+ARTIFACT_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    topology_template:
+      node_templates:
+        foo:
+          type: tosca.nodes.Root
+          artifacts:
+            script:
+              type: unfurl.artifacts.ShellExecutable
+              file: run.sh
+"""
+
+
+def test_safe_mode_reads_an_artifact_s_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Unfurl's own artifact types read ``.path`` (``tosca-ext.yaml``)."""
+    from unfurl.eval import Ref
+
+    project = _project(tmp_path, PROJECT, ARTIFACT_ENSEMBLE + STATUS)
+    (project / "run.sh").write_text("echo hello")
+    caplog.set_level("WARNING", logger="unfurl.eval")
+    paths = []
+    for manifest in (
+        _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True),
+        _cli_env(project, "ensemble.yaml").get_manifest(
+            skip_validation=True, safe_mode=False
+        ),
+    ):
+        artifact = _foo(manifest).artifacts["script"]
+        paths.append(Ref(".path").resolve_one(context_for(artifact, safe_mode=True)))
+    assert paths[0] and paths[0] == paths[1]
+    refused = _property_warnings(caplog, "Refused")
+    assert not any(".path" in m for m in refused), refused
+
+
+def test_safe_mode_reads_the_runtime_s_data_properties_but_not_its_paths(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Status properties from ``Operational``, and an artifact's ``path``, are
+    allowed; the server's paths and an artifact's file contents aren't."""
+    from unfurl.eval import Ref
+
+    project = _project(tmp_path, PROJECT, ARTIFACT_ENSEMBLE + STATUS)
+    (project / "run.sh").write_text("echo hello")
+    foo = _foo(_server_env(project, "ensemble.yaml").get_manifest(skip_validation=True))
+    ctx = context_for(foo)
+    caplog.set_level("WARNING", logger="unfurl.eval")
+    for prop in (".present", ".status", ".key", ".local_status"):
+        Ref(prop).resolve(ctx)
+    assert not _property_warnings(caplog, "Refused")
+    artifact = foo.artifacts["script"]
+    for prop in (".base_dir", ".contents"):
+        assert Ref(prop).resolve_one(context_for(artifact)) is None, prop
+    refused = _property_warnings(caplog, "Refused")
+    assert {".base_dir", ".contents"} <= {m.split()[2].rstrip(",") for m in refused}

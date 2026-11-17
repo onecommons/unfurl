@@ -1174,6 +1174,38 @@ _SAFE_MODE_PROPERTIES = frozenset(
         "names",  # get_attribute's queries
         "file",
         "primary_provider",  # conditional imports
+        # other properties the runtime classes define (runtime.py), but not:
+        # environ and templar; base_dir and tmp_dir, the server's paths; or an
+        # artifact's contents, which reads its file
+        # Operational
+        "priority",
+        "local_status",
+        "manual_override_status",
+        "operational",
+        "active",
+        "present",
+        "missing",
+        "required",
+        "last_state_change",
+        "last_config_change",
+        "last_change",
+        # EntityInstance and its subclasses
+        "key",
+        "nested_name",
+        "nested_key",
+        "readonly",
+        "shadow",
+        "attributes",
+        "descendents",
+        "capability",
+        "default_relationships",
+        # ArtifactInstance
+        "path",  # read by tosca-ext.yaml's artifact types
+        "deploy_path",
+        "intent",
+        "permissions",
+        "order",
+        "artifact_dependencies",
     )
 )
 
