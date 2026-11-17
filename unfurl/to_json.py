@@ -1885,7 +1885,7 @@ def to_environments(
                 manifest = localEnv.get_manifest(skip_validation=True, safe_mode=True)
             else:
                 # project doesn't have an ensemble, create an empty one so we can export the environment
-                manifest = YamlManifest(localEnv=localEnv)
+                manifest = YamlManifest(localEnv=localEnv, safe_mode=True)
             db, env, env_types = _to_environment(manifest, root_url or "")
             env["name"] = name
             if default_imported_instances is None:

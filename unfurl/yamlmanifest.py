@@ -298,7 +298,9 @@ class ReadOnlyManifest(Manifest):
         # Save overrides for pickle cache invalidation checks
         # self.overrides: dict = localEnv.overrides.copy() if localEnv else {}
         readonly = bool(localEnv and localEnv.readonly)
-        self.safe_mode = bool(safe_mode)
+        if safe_mode is None:
+            safe_mode = bool(localEnv and localEnv.safe_mode)
+        self.safe_mode = safe_mode
         schema = get_local_schema(
             localEnv and localEnv.overrides.get("format") or "", "manifest-schema.json"
         )

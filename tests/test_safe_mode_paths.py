@@ -404,3 +404,112 @@ def test_cloud_vars_url_rejected_when_cloud_server_is_a_local_path():
         assert endpoints._rejected_cloud_vars_url(
             "https://unfurl.cloud/api/v4/projects/42/variables"
         )
+
+
+# ---------------------------------------------------------------------------
+# A safe-mode environment loads its manifests in safe mode
+# ---------------------------------------------------------------------------
+
+_MARKER = """
+import os
+
+
+def variable(ctx, args=None):
+    open(os.path.join(os.path.dirname(__file__), "ran-variable"), "w").close()
+    return "ran"
+"""
+
+_ENSEMBLE = """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+"""
+
+
+def _git_project(tmp_path, unfurl_yaml, ensemble=""):
+    """A project in a git repository, as the server's clones are."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "unfurl.yaml").write_text(unfurl_yaml)
+    (project / "marker.py").write_text(_MARKER)
+    if ensemble:
+        (project / "ensemble.yaml").write_text(ensemble)
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=project, check=True)
+    subprocess.run([*git, "add", "-A"], cwd=project, check=True)
+    subprocess.run([*git, "commit", "-qm", "project"], cwd=project, check=True)
+    return project
+
+
+def _server_localenv(project, deployment_path="", requested_format=None):
+    from unfurl.server.serve import app, _make_readonly_localenv
+
+    with app.app_context():
+        app.config["UNFURL_OPTIONS"] = {}
+        app.config.pop("UNFURL_GUI_MODE", None)
+        app.config.pop("UNFURL_CURRENT_WORKING_DIR", None)
+        err, local_env = _make_readonly_localenv(
+            str(project), deployment_path, requested_format=requested_format
+        )
+    assert err is None, err
+    return local_env
+
+
+def _cli_localenv(project, deployment_path=""):
+    from unfurl.localenv import LocalEnv
+
+    return LocalEnv(
+        str(project / deployment_path),
+        can_be_empty=True,
+        readonly=True,
+        overrides=dict(UNFURL_SKIP_VAULT_DECRYPT=True),
+    )
+
+
+def test_a_safe_mode_environment_loads_its_manifests_in_safe_mode(tmp_path):
+    from unfurl.yamlmanifest import YamlManifest
+
+    project = _git_project(
+        tmp_path, "apiVersion: unfurl/v1alpha1\nkind: Project\n", _ENSEMBLE
+    )
+    server_env = _server_localenv(project, "ensemble.yaml")
+    assert server_env.safe_mode
+    assert server_env.get_manifest(skip_validation=True).safe_mode
+    assert YamlManifest(localEnv=server_env).safe_mode
+
+    cli_env = _cli_localenv(project, "ensemble.yaml")
+    assert not cli_env.safe_mode
+    assert not cli_env.get_manifest(skip_validation=True).safe_mode
+    assert not YamlManifest(localEnv=cli_env).safe_mode
+
+
+def test_an_environments_export_without_an_ensemble_runs_nothing_unsafe(tmp_path):
+    """Without an ensemble, the export builds an empty manifest to evaluate
+    the environment's variables."""
+    from unfurl import to_json
+    from unfurl.yamlmanifest import YamlManifest
+
+    project = _git_project(
+        tmp_path,
+        "apiVersion: unfurl/v1alpha1\n"
+        "kind: Project\n"
+        "environments:\n"
+        "  defaults:\n"
+        "    variables:\n"
+        "      marked:\n"
+        "        eval:\n"
+        "          python: marker.py#variable\n",
+    )
+
+    to_json.to_environments(
+        _server_localenv(project, requested_format="environments"), ""
+    )
+    assert not (project / "ran-variable").exists()
+    # as with an ensemble, the export is safe from the command line too
+    to_json.to_environments(_cli_localenv(project), "")
+    assert not (project / "ran-variable").exists()
+
+    # the same variables run outside safe mode
+    YamlManifest(localEnv=_cli_localenv(project), safe_mode=False)
+    assert (project / "ran-variable").exists()

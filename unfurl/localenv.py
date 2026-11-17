@@ -1517,6 +1517,11 @@ class LocalEnv:
             self.logger.debug(msg)
         return vault
 
+    @property
+    def safe_mode(self) -> bool:
+        """Whether this environment loads its content in safe mode."""
+        return bool(self.overrides.get("safe_mode"))
+
     def get_manifest(
         self,
         path: Optional[str] = None,
@@ -1533,6 +1538,8 @@ class LocalEnv:
             )
         else:
             assert self.manifestPath, "check manifestPath before calling get_manifest"
+            if safe_mode is None:
+                safe_mode = self.safe_mode
             manifest: Optional[YamlManifest] = self._manifests.get(self.manifestPath)
             if not manifest:
                 # Try to load from pickle cache first (unless disabled via env var)
