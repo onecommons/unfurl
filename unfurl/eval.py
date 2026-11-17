@@ -21,7 +21,6 @@ from typing import (
 )
 from typing import Mapping as MappingType
 from typing_extensions import Literal
-import os
 import re
 import operator
 import sys
@@ -1133,111 +1132,9 @@ def eval_test(value, test, context: RefContext) -> bool:
     return False
 
 
-# the properties a query path can read in a safe context: the special keys in
-# docs/expressions.rst, plus the ones Unfurl's own expressions use. Any other
-# would read whatever Python attribute has the name.
-_SAFE_MODE_PROPERTIES = frozenset(
-    (
-        "",  # "."
-        ".",  # ".."
-        "all",
-        "ancestors",
-        "apex",
-        "artifacts",
-        "capabilities",
-        "configured_by",
-        "deployment",
-        "descendants",
-        "hosted_on",
-        "instances",
-        "name",
-        "owner",
-        "parents",
-        "relationships",
-        "repository",
-        "requirements",
-        "root",
-        "source",
-        "sources",
-        "state",
-        "status",
-        "super",
-        "target",
-        "targets",
-        "tosca_id",
-        "tosca_name",
-        "type",
-        "uri",
-        # beyond the documented keys
-        "parent",
-        "template",
-        "names",  # get_attribute's queries
-        "file",
-        "primary_provider",  # conditional imports
-        # other properties the runtime classes define (runtime.py), but not:
-        # environ and templar; base_dir and tmp_dir, the server's paths; or an
-        # artifact's contents, which reads its file
-        # Operational
-        "priority",
-        "local_status",
-        "manual_override_status",
-        "operational",
-        "active",
-        "present",
-        "missing",
-        "required",
-        "last_state_change",
-        "last_config_change",
-        "last_change",
-        # EntityInstance and its subclasses
-        "key",
-        "nested_name",
-        "nested_key",
-        "readonly",
-        "shadow",
-        "attributes",
-        "descendents",
-        "capability",
-        "default_relationships",
-        # ArtifactInstance
-        "path",  # read by tosca-ext.yaml's artifact types
-        "deploy_path",
-        "intent",
-        "permissions",
-        "order",
-        "artifact_dependencies",
-    )
-)
-
-
-# UNFURL_TEST_SAFE_PROPERTIES=allow is for test runs only. Never set it on a
-# server: it switches off this safe-mode check.
-def _refuses_property(context: RefContext, key: str) -> bool:
-    """Whether ``context`` refuses to read ``key``, a property that isn't on
-    the allowlist: in safe mode it does, unless
-    ``UNFURL_TEST_SAFE_PROPERTIES=allow``. Warns either way."""
-    refused = (
-        safe_mode_of(context) and os.getenv("UNFURL_TEST_SAFE_PROPERTIES") != "allow"
-    )
-    logger.warning(
-        "%s reading %s, which isn't an allowed property, on %s",
-        "Refused" if refused else "Allowed",
-        key,
-        context.currentResource,
-    )
-    return refused
-
-
 def lookup(result: Result, key_: str, context: RefContext) -> Optional[Result]:
     key: Any = key_
     try:
-        if (
-            isinstance(context, SafeRefContext)
-            and key_.startswith(".")
-            and key_[1:] not in _SAFE_MODE_PROPERTIES
-            and _refuses_property(context, key_)
-        ):
-            raise KeyError(key_)
         # if key == '.':
         #   key = context.currentKey
         if context and key_.startswith("$"):

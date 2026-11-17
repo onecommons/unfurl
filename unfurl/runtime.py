@@ -402,6 +402,43 @@ class _ChildResources(Mapping):
 
 
 class EntityInstance(OperationalInstance, ResourceRef):
+    # Operational's status, then an instance's own
+    _query_properties = ResourceRef._query_properties | frozenset(
+        (
+            "priority",
+            "local_status",
+            "state",
+            "manual_override_status",
+            "operational",
+            "active",
+            "present",
+            "missing",
+            "status",
+            "required",
+            "last_state_change",
+            "last_config_change",
+            "last_change",
+            "apex",
+            "artifacts",
+            "attributes",
+            "created",
+            "customized",
+            "deployment",
+            "names",
+            "nested_key",
+            "nested_name",
+            "owner",
+            "protected",
+            "repository",
+            "shadow",
+            "template",
+            "tosca_id",
+            "tosca_name",
+            "type",
+            "uri",
+        )
+    )
+
     attributeManager: Optional[AttributeManager] = None
     created: Optional[Union[Literal[False], str]] = None
     protected: Optional[bool] = None
@@ -706,6 +743,15 @@ class EntityInstance(OperationalInstance, ResourceRef):
 
 
 class HasInstancesInstance(EntityInstance):
+    _query_properties = EntityInstance._query_properties | frozenset(
+        (
+            "descendants",
+            "descendents",
+            "instances",
+            "requirements",
+        )
+    )
+
     parentRelation = "instances"
 
     def __init__(
@@ -818,6 +864,8 @@ class HasInstancesInstance(EntityInstance):
 # both have occurrences
 # only need to configure capabilities as required by a relationship
 class CapabilityInstance(EntityInstance):
+    _query_properties = EntityInstance._query_properties | frozenset(("relationships",))
+
     # 3.7.2 Capability definition p. 97
     # 3.8.1 Capability assignment p. 114
     parentRelation = "_capabilities"
@@ -856,6 +904,14 @@ class CapabilityInstance(EntityInstance):
 
 
 class RelationshipInstance(EntityInstance):
+    _query_properties = EntityInstance._query_properties | frozenset(
+        (
+            "capability",
+            "source",
+            "target",
+        )
+    )
+
     # 3.7.3 Requirements definition p. 99
     # 3.8.2 Requirements assignment p. 115
     parentRelation = "_relationships"
@@ -978,6 +1034,20 @@ class RelationshipInstance(EntityInstance):
 
 
 class ArtifactInstance(EntityInstance):
+    # not contents, which reads the artifact's file
+    _query_properties = EntityInstance._query_properties | frozenset(
+        (
+            "artifact_dependencies",
+            "deploy_path",
+            "file",
+            "intent",
+            "order",
+            "path",
+            "permissions",
+            "target",
+        )
+    )
+
     parentRelation = "_artifacts"
     templateType = ArtifactSpec  # type: ignore # XXX type error doesn't make sense
     if TYPE_CHECKING:
@@ -1064,6 +1134,16 @@ class ArtifactInstance(EntityInstance):
 
 
 class NodeInstance(HasInstancesInstance):
+    _query_properties = HasInstancesInstance._query_properties | frozenset(
+        (
+            "capabilities",
+            "configured_by",
+            "hosted_on",
+            "sources",
+            "targets",
+        )
+    )
+
     templateType = NodeSpec  # type: ignore
     if TYPE_CHECKING:
         template = templateType()
@@ -1398,6 +1478,10 @@ class TopologyInputsInstance(EntityInstance):
 
 
 class TopologyInstance(HasInstancesInstance):
+    _query_properties = HasInstancesInstance._query_properties | frozenset(
+        ("default_relationships",)
+    )
+
     templateType = TopologySpec  # type: ignore
 
     def __init__(

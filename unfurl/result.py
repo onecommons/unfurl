@@ -9,7 +9,9 @@ import logging
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Match,
@@ -21,6 +23,7 @@ from typing import (
     TypeVar,
 )
 import hashlib
+import inspect
 import re
 from ansible.utils import unsafe_proxy
 from ansible.utils.unsafe_proxy import wrap_var, AnsibleUnsafeText, AnsibleUnsafeBytes
@@ -135,6 +138,12 @@ class ResourceRef(ABC):
     template: Optional["EntitySpec"] = None
     name = ""
 
+    # the properties a query path's ".name" segment reads: the special keys in
+    # docs/expressions.rst. Subclasses add theirs; any other is refused.
+    _query_properties: ClassVar[FrozenSet[str]] = frozenset(
+        ("name", "parent", "all", "ancestors", "parents", "root", "readonly", "key")
+    )
+
     @abstractmethod
     def _resolve(self, key): ...
 
@@ -152,7 +161,20 @@ class ResourceRef(ABC):
         name = name[1:]
         if name.startswith("_"):  # disallow access to private attributes
             raise AttributeError(name)
-        # XXX3 use propmap
+        if name not in self._query_properties:
+            # a misspelt name still raises; getattr_static doesn't run a property
+            try:
+                inspect.getattr_static(self, name)
+            except AttributeError:
+                raise AttributeError(
+                    f"'{type(self).__name__}' object has no attribute '{name}'"
+                ) from None
+            logger.warning(
+                "Refused reading .%s, which isn't a query property of %s",
+                name,
+                type(self).__name__,
+            )
+            raise KeyError("." + name)
         return getattr(self, name)
 
     def __reflookup__(self, key) -> Union[Any, "Result"]:

@@ -11,7 +11,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, Iterator
+from typing import Callable, Dict, Iterator, Set, Type
 
 import pytest
 
@@ -25,9 +25,10 @@ from unfurl.eval import (
 )
 from unfurl.localenv import LocalEnv
 from unfurl.projectpaths import FilePath
-from unfurl.result import ResultsMap
+from unfurl.result import ResourceRef, ResultsMap
 from unfurl.runtime import NodeInstance
 from unfurl.support import DelegateAttributes, _template_func
+from unfurl.util import UnfurlError
 from unfurl.yamlmanifest import YamlManifest
 
 ROUTES = (
@@ -452,13 +453,15 @@ def test_a_safe_export_shows_none_of_the_process_s_environment(
             skip_validation=True, safe_mode=False
         )
     )
+    # a plain template reads the context's environment outside safe mode,
+    # but a query path never reads .environ
+    assert foo.attributes["from_the_context"] == "env-probe-value"
     for name in (
-        "from_the_context",
         "from_a_query_path",
         "from_a_filtered_query_path",
         "from_the_instance",
     ):
-        assert foo.attributes[name] == "env-probe-value", name
+        assert foo.attributes[name] is None, name
 
 
 def test_safe_mode_evaluates_with_an_empty_environment(
@@ -680,7 +683,9 @@ def test_a_spec_s_template_file_is_confined_only_in_safe_mode(
     assert content == "outside-file-content"
 
 
-def test_a_query_path_can_t_reach_the_templar(tmp_path: Path) -> None:
+def test_a_query_path_can_t_reach_the_templar(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     marker = tmp_path / "templar-ran"
     render = "{{ lookup('pipe', 'touch %s') }}" % marker
     through = "{{ ('.templar' | eval).template(" + json.dumps(render) + ") }}"
@@ -708,20 +713,27 @@ def test_a_query_path_can_t_reach_the_templar(tmp_path: Path) -> None:
         "          type: Reads\n"
     )
     project = _project(tmp_path, PROJECT, ensemble + STATUS)
+    caplog.set_level("WARNING", logger="unfurl")
 
     to_json.to_deployment(_server_env(project, "ensemble.yaml", "deployment"))
     assert not marker.exists()
     foo = _foo(_server_env(project, "ensemble.yaml").get_manifest(skip_validation=True))
     assert foo.attributes["reaches_the_templar"] is False
+    assert any(".templar" in m for m in _property_warnings(caplog, "Refused"))
 
+    # a query path never reads .templar, in any mode
+    caplog.clear()
     foo = _foo(
         _cli_env(project, "ensemble.yaml").get_manifest(
             skip_validation=True, safe_mode=False
         )
     )
-    assert foo.attributes["reaches_the_templar"] is True
-    foo.attributes["through_the_templar"]
-    assert marker.exists()
+    assert foo.attributes["reaches_the_templar"] is False
+    with pytest.raises(UnfurlError, match='missing attribute or key: "template"'):
+        # calls a method on the None that the refused path gives
+        foo.attributes["through_the_templar"]
+    assert not marker.exists()
+    assert any(".templar" in m for m in _property_warnings(caplog, "Refused"))
 
 
 ALLOWLIST_ENSEMBLE = """
@@ -786,14 +798,14 @@ def _property_warnings(caplog: pytest.LogCaptureFixture, verb: str) -> list:
     ]
 
 
-def test_a_safe_query_path_reads_only_the_special_keys(
+def test_a_query_path_reads_only_the_special_keys(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``.base_dir`` and ``.attributeManager`` aren't special keys, so a safe
-    context doesn't read them as Python attributes, and says so."""
+    """``.base_dir`` and ``.attributeManager`` aren't special keys, so a query
+    path doesn't read them as Python attributes, in either mode, and says so."""
     project = _project(tmp_path, PROJECT, ALLOWLIST_ENSEMBLE + STATUS)
 
-    caplog.set_level("WARNING", logger="unfurl.eval")
+    caplog.set_level("WARNING", logger="unfurl")
     foo = _foo(_server_env(project, "ensemble.yaml").get_manifest(skip_validation=True))
     assert foo.attributes["own_name"] == "foo"
     assert foo.attributes["template_name"] == "foo"
@@ -811,40 +823,21 @@ def test_a_safe_query_path_reads_only_the_special_keys(
             skip_validation=True, safe_mode=False
         )
     )
-    assert foo.attributes["own_name"] == "foo"
-    assert foo.attributes["base_dir"] == str(project)
-    assert foo.attributes["reaches_the_manager"] is True
-
-
-def test_an_unlisted_property_is_read_outside_safe_mode_with_a_warning(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A decorator evaluates with a safe context in every mode. Outside safe
-    mode it still reads the property, and the read is logged."""
-    project = _project(tmp_path, PROJECT, ALLOWLIST_ENSEMBLE + STATUS)
-    caplog.set_level("WARNING", logger="unfurl.eval")
+    caplog.clear()
     foo = _foo(
         _cli_env(project, "ensemble.yaml").get_manifest(
             skip_validation=True, safe_mode=False
         )
     )
-    assert foo.template.properties["decorated_dir"] == str(project)
-    allowed = _property_warnings(caplog, "Allowed")
-    assert any(".base_dir" in m for m in allowed), allowed
-    assert not _property_warnings(caplog, "Refused")
-
-
-def test_a_test_run_can_let_safe_mode_read_any_property(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("UNFURL_TEST_SAFE_PROPERTIES", "allow")
-    project = _project(tmp_path, PROJECT, ALLOWLIST_ENSEMBLE + STATUS)
-    caplog.set_level("WARNING", logger="unfurl.eval")
-    foo = _foo(_server_env(project, "ensemble.yaml").get_manifest(skip_validation=True))
-    assert foo.attributes["base_dir"] == str(project)
-    assert any(".base_dir" in m for m in _property_warnings(caplog, "Allowed"))
+    assert foo.attributes["own_name"] == "foo"
+    assert foo.attributes["through_names"] == "nested-value"
+    assert foo.attributes["base_dir"] is None
+    assert foo.attributes["reaches_the_manager"] is False
+    # a decorator, which evaluates with a safe context in every mode
+    assert foo.template.properties.get("decorated_dir") is None
+    refused = _property_warnings(caplog, "Refused")
+    assert any(".base_dir" in m for m in refused), refused
+    assert any(".attributeManager" in m for m in refused), refused
 
 
 def test_safe_mode_reads_the_primary_provider(
@@ -857,7 +850,7 @@ def test_safe_mode_reads_the_primary_provider(
     project = _project(tmp_path, PROJECT, ALLOWLIST_ENSEMBLE + STATUS)
     manifest = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
     assert manifest.tosca and manifest.tosca.topology
-    caplog.set_level("WARNING", logger="unfurl.eval")
+    caplog.set_level("WARNING", logger="unfurl")
     Ref(".primary_provider").resolve(SafeRefContext(manifest.tosca.topology))
     refused = _property_warnings(caplog, "Refused")
     assert not any(".primary_provider" in m for m in refused), refused
@@ -888,7 +881,7 @@ def test_safe_mode_reads_an_artifact_s_path(
 
     project = _project(tmp_path, PROJECT, ARTIFACT_ENSEMBLE + STATUS)
     (project / "run.sh").write_text("echo hello")
-    caplog.set_level("WARNING", logger="unfurl.eval")
+    caplog.set_level("WARNING", logger="unfurl")
     paths = []
     for manifest in (
         _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True),
@@ -914,7 +907,7 @@ def test_safe_mode_reads_the_runtime_s_data_properties_but_not_its_paths(
     (project / "run.sh").write_text("echo hello")
     foo = _foo(_server_env(project, "ensemble.yaml").get_manifest(skip_validation=True))
     ctx = context_for(foo)
-    caplog.set_level("WARNING", logger="unfurl.eval")
+    caplog.set_level("WARNING", logger="unfurl")
     for prop in (".present", ".status", ".key", ".local_status"):
         Ref(prop).resolve(ctx)
     assert not _property_warnings(caplog, "Refused")
@@ -923,3 +916,173 @@ def test_safe_mode_reads_the_runtime_s_data_properties_but_not_its_paths(
         assert Ref(prop).resolve_one(context_for(artifact)) is None, prop
     refused = _property_warnings(caplog, "Refused")
     assert {".base_dir", ".contents"} <= {m.split()[2].rstrip(",") for m in refused}
+
+
+RELATED_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    topology_template:
+      node_templates:
+        bar:
+          type: tosca.nodes.Root
+        foo:
+          type: tosca.nodes.Root
+          requirements:
+            - dependency: bar
+          artifacts:
+            script:
+              type: unfurl.artifacts.ShellExecutable
+              file: run.sh
+      groups:
+        pair:
+          type: tosca.groups.Root
+          members: [foo, bar]
+      policies:
+        - keep:
+            type: tosca.policies.Root
+            targets: [foo]
+status:
+  instances:
+    foo:
+      template: foo
+      readyState:
+        local: ok
+        state: started
+      created: A0AP4P9C0001
+      protected: true
+      customized: true
+    bar:
+      template: bar
+      readyState:
+        local: ok
+        state: started
+"""
+
+
+def _related_manifest(tmp_path: Path) -> YamlManifest:
+    project = _project(tmp_path, PROJECT, RELATED_ENSEMBLE)
+    (project / "run.sh").write_text("echo hello")
+    return _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+
+
+def _classes_with_a_map(cls: Type[ResourceRef]) -> Set[Type[ResourceRef]]:
+    """``cls`` and its subclasses that define their own ``_query_properties``."""
+    found = {cls} if "_query_properties" in vars(cls) else set()
+    for subclass in cls.__subclasses__():
+        found |= _classes_with_a_map(subclass)
+    return found
+
+
+def test_every_query_property_reads(tmp_path: Path) -> None:
+    """Each class's map names only properties the class has."""
+    from unfurl.eval import Ref
+
+    manifest = _related_manifest(tmp_path)
+    foo = _foo(manifest)
+    assert manifest.rootResource and manifest.tosca and manifest.tosca.topology
+    relationship = foo.requirements[0]
+    assert relationship.capability
+    objects = [
+        foo,
+        foo.artifacts["script"],
+        relationship,
+        relationship.capability,
+        manifest.rootResource,
+        manifest.rootResource.inputs,
+        foo.template,
+        foo.template.artifacts["script"],
+        relationship.template,
+        relationship.capability.template,
+        manifest.rootResource.inputs.template,
+        manifest.tosca.groups["pair"],
+        manifest.tosca.policies["keep"],
+        manifest.tosca.topology,
+    ]
+    kinds = {type(o).__name__ for o in objects}
+    assert {
+        "RelationshipInstance",
+        "CapabilityInstance",
+        "TopologyInputsInstance",
+        "RelationshipSpec",
+        "CapabilitySpec",
+        "TopologyInputsSpec",
+        "GroupSpec",
+        "PolicySpec",
+    } <= kinds
+    covered = {base for obj in objects for base in type(obj).__mro__}
+    for subclass in ResourceRef.__subclasses__():
+        assert _classes_with_a_map(subclass) <= covered
+    for obj in objects:
+        for name in sorted(type(obj)._query_properties):
+            # every entry is something the class has
+            assert name in dir(obj), (type(obj).__name__, name)
+            # and reading it raises nothing but "nothing to give"
+            try:
+                obj._get_prop("." + name)
+            except KeyError:
+                pass
+    # the status flags docs/jobs.rst documents
+    ctx = context_for(foo, safe_mode=False)
+    assert Ref(".protected").resolve_one(ctx) is True
+    assert Ref(".customized").resolve_one(ctx) is True
+    assert Ref(".created").resolve_one(ctx) == "A0AP4P9C0001"
+
+
+def test_an_unlisted_attribute_is_refused_outside_safe_mode(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unfurl.eval import Ref
+
+    foo = _foo(_related_manifest(tmp_path))
+    ctx = context_for(foo, safe_mode=False)
+    caplog.set_level("WARNING", logger="unfurl")
+    for path in (".root::.attributeManager", ".templar", ".environ", ".root::.tmp_dir"):
+        assert Ref(path).resolve_one(ctx) is None, path
+    refused = {m.split()[2].rstrip(",") for m in _property_warnings(caplog, "Refused")}
+    assert {".attributeManager", ".templar", ".environ", ".tmp_dir"} <= refused
+
+
+def test_a_relationship_reads_its_own_properties(tmp_path: Path) -> None:
+    from unfurl.eval import Ref
+
+    relationship = _foo(_related_manifest(tmp_path)).requirements[0]
+    ctx = context_for(relationship, safe_mode=False)
+    assert Ref(".source::.name").resolve_one(ctx) == "foo"
+    assert Ref(".target::.name").resolve_one(ctx) == "bar"
+    assert Ref(".capability::.name").resolve_one(ctx) == "feature"
+    assert relationship.template.capability
+    capability = Ref(".template::.capability").resolve_one(ctx)
+    assert capability is relationship.template.capability
+
+
+def test_a_query_path_can_t_read_a_template_s_raw_yaml(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A template's raw YAML, ``.tpl``, holds values without their
+    ``sensitive`` marking, such as a connection's credentials."""
+    from unfurl.eval import Ref
+
+    foo = _foo(_related_manifest(tmp_path))
+    caplog.set_level("WARNING", logger="unfurl")
+    ctx = context_for(foo, safe_mode=False)
+    assert Ref(".template::.tpl").resolve_one(ctx) is None
+    assert Ref(".root::.template::.tpl").resolve_one(ctx) is None
+    assert any(".tpl" in m for m in _property_warnings(caplog, "Refused"))
+
+
+def test_a_name_the_object_doesn_t_have_still_raises(tmp_path: Path) -> None:
+    """A real attribute is refused with a warning; a misspelt one still fails."""
+    from unfurl.eval import Ref
+
+    foo = _foo(_related_manifest(tmp_path))
+    for safe_mode in (False, True):
+        ctx = context_for(foo, safe_mode=safe_mode)
+        with pytest.raises(AttributeError, match="'NodeInstance' .* 'hosted_onn'"):
+            Ref(".hosted_onn").resolve_one(ctx)
+        with pytest.raises(AttributeError, match="_attributes"):
+            Ref("._attributes").resolve_one(ctx)

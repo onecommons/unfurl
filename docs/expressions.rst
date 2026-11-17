@@ -853,37 +853,98 @@ validate_json
 
 Special keys
 ~~~~~~~~~~~~~
-Built-in keys start with a leading **.**:
+Built-in keys start with a leading **.**. On an instance or a template, a
+query path reads only the keys listed here, in every mode. A key that names
+one of Unfurl's internal attributes reads nothing, and Unfurl logs a warning
+naming the key. A key that matches nothing, such as a misspelling, is an
+error. Each key applies to the kinds of object that have it: an artifact's
+keys only on an artifact, for example. On a map, such as ``.attributes``, a
+key that starts with **.** is an ordinary key.
 
-============== =============================================================
-**.**          self
-**..**         parent
-.all           Dictionary of all the resources in the current topology,
-.ancestors     self and parents
-.apex          Root ancestor of the outermost topology
-.artifacts     map with artifact names as keys and artifact instances as values
-.capabilities  list of capabilities
-.configured_by Follow .sources, filtering by the ``Configures`` relationship
-.deployment    Name of the ensemble
-.descendants   (including self)
-.hosted_on     Follow .targets, filtering by the ``HostedOn`` relationship
-.instances     child instances (via the ``HostedOn`` relationship)
-.name          name of this instance
-.owner         parent or source if embedded instance otherwise self
-.parents       list of parents starting from root
-.relationships list of relationships that target this capability
-.repository    repository associated with this artifact or resource
-.requirements  list of requirements
-.root          root ancestor of the current topology.
-.source        SOURCE node if instance is a relationship
-.sources       map with requirement names as keys and source instances as values
-.state         the instance's :class:`unfurl.support.NodeState`
-.status        the instance's :class:`unfurl.support.Status`
-.super         map of properties defined on the template's type or base type
-.target        TARGET node if instance is a relationship
-.targets       map with requirement names as keys and target instances as values
-.tosca_id      unique id of this instance
-.tosca_name    name of the instance's TOSCA template
-.type          name of instance's TOSCA type
-.uri           Unique URI for this instance (`URI<uris>` plus the tosca_id)
-============== =============================================================
+======================== =======================================================================
+**.**                    self
+**..**                   parent
+.active                  whether the instance is active
+.all                     Dictionary of all the resources in the current topology,
+.ancestors               self and parents
+.apex                    Root ancestor of the outermost topology
+.artifact_dependencies   an artifact's dependencies
+.artifacts               map with artifact names as keys and artifact instances as values
+.attributes              the instance's attributes
+.capabilities            list of capabilities
+.capability              the capability a relationship targets
+.configured_by           Follow .sources, filtering by the ``Configures`` relationship
+.created                 the change that created the instance, or the instance that manages it
+.customized              whether the instance is customized, so Unfurl won't reconfigure it
+.default_relationships   the topology's default relationships
+.deploy_path             an artifact's deploy path
+.deployment              Name of the ensemble
+.descendants             (including self); also ``.descendents``
+.file                    an artifact's file
+.hosted_on               Follow .targets, filtering by the ``HostedOn`` relationship
+.instances               child instances (via the ``HostedOn`` relationship)
+.intent                  an artifact's intent
+.key                     the instance's key
+.last_change             when the instance last changed
+.last_config_change      when the instance's configuration last changed
+.last_state_change       when the instance's state last changed
+.local_status            the instance's own status, without its dependencies'
+.manual_override_status  a status set by hand that overrides the computed one
+.missing                 whether the instance is missing
+.name                    name of this instance
+.names                   map of the names a key can look up on this instance
+.nested_key              the instance's key, relative to the outermost topology
+.nested_name             the instance's name, relative to the outermost topology
+.operational             whether the instance is operational
+.order                   an artifact's order
+.owner                   parent or source if embedded instance otherwise self
+.parent                  parent, as **..**
+.parents                 list of parents starting from root
+.path                    an artifact's path
+.permissions             an artifact's permissions
+.present                 whether the instance is present
+.priority                the instance's priority
+.protected               whether the instance is protected from deletion
+.readonly                whether the instance is read-only
+.relationships           list of relationships that target this capability
+.repository              repository associated with this artifact or resource
+.required                whether the instance is required
+.requirements            list of requirements
+.root                    root ancestor of the current topology.
+.shadow                  the instance it shadows, from an external manifest or a nested topology
+.source                  SOURCE node if instance is a relationship
+.sources                 map with requirement names as keys and source instances as values
+.state                   the instance's :class:`unfurl.support.NodeState`
+.status                  the instance's :class:`unfurl.support.Status`
+.super                   map of properties defined on the template's type or base type
+.target                  TARGET node if instance is a relationship, or an artifact's target
+.targets                 map with requirement names as keys and target instances as values
+.template                the instance's template
+.tosca_id                unique id of this instance
+.tosca_name              name of the instance's TOSCA template
+.type                    name of instance's TOSCA type
+.uri                     Unique URI for this instance (`URI<uris>` plus the tosca_id)
+======================== =======================================================================
+
+Expressions that Unfurl evaluates on templates rather than instances, such
+as decorators, node filters and conditional imports, read these keys from
+the table above: **.**, **..**, ``.all``, ``.ancestors``, ``.artifacts``,
+``.capabilities``, ``.capability``, ``.configured_by``, ``.file``,
+``.hosted_on``, ``.key``, ``.name``, ``.nested_name``, ``.owner``,
+``.parent``, ``.parents``, ``.readonly``, ``.relationships``, ``.required``,
+``.requirements``, ``.root``, ``.source``, ``.sources``, ``.target``,
+``.targets``, ``.type`` and ``.uri``. They also read these:
+
+=================== ====================================================================
+.abstract           the template's ``substitute`` or ``select`` directive, if it has one
+.default_for        what a relationship template is the default for
+.dependencies       an artifact template's dependencies
+.directives         the template's directives
+.member_groups      a group's member groups
+.metadata           the template's metadata
+.primary_provider   the topology's ``primary_provider`` connection
+.requirements_dict  the template's requirements, by name
+.substitute_of      the template a topology substitutes
+.substitution       the topology that substitutes a template
+.substitution_node  the topology's substitution node
+=================== ====================================================================

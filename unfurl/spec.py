@@ -877,6 +877,20 @@ class ToscaTypeId:
 
 # represents a node, capability or relationship
 class EntitySpec(ResourceRef):
+    _query_properties = ResourceRef._query_properties | frozenset(
+        (
+            "abstract",
+            "artifacts",
+            "directives",
+            "metadata",
+            "nested_name",
+            "owner",
+            "required",
+            "type",
+            "uri",
+        )
+    )
+
     class ReferenceType(Flag):
         Requirement = auto()
         Property = auto()
@@ -1285,6 +1299,20 @@ def _get_roots(node: EntitySpec, seen=None):
 
 
 class NodeSpec(EntitySpec):
+    _query_properties = EntitySpec._query_properties | frozenset(
+        (
+            "capabilities",
+            "configured_by",
+            "hosted_on",
+            "relationships",
+            "requirements",
+            "requirements_dict",
+            "sources",
+            "substitution",
+            "targets",
+        )
+    )
+
     # has attributes: tosca_id, tosca_name, state, (3.4.1 Node States p.61)
     def __init__(
         self,
@@ -1714,6 +1742,15 @@ class RelationshipSpec(EntitySpec):
     Links a RequirementSpec to a CapabilitySpec.
     """
 
+    _query_properties = EntitySpec._query_properties | frozenset(
+        (
+            "capability",
+            "default_for",
+            "source",
+            "target",
+        )
+    )
+
     ANY = RelationshipTemplate.ANY
 
     def __init__(
@@ -1862,6 +1899,8 @@ def get_nodefilters(entity_tpl, key):
 
 
 class CapabilitySpec(EntitySpec):
+    _query_properties = EntitySpec._query_properties | frozenset(("relationships",))
+
     def __init__(self, parent: Optional[NodeSpec] = None, capability=None):
         if not parent:
             parent = NodeSpec()
@@ -1990,6 +2029,14 @@ class TopologyInputsSpec(_PseudoSpec):
 
 
 class TopologySpec(_PseudoSpec):
+    _query_properties = _PseudoSpec._query_properties | frozenset(
+        (
+            "primary_provider",
+            "substitute_of",
+            "substitution_node",
+        )
+    )
+
     # has attributes: tosca_id, tosca_name, state, (3.4.1 Node States p.61)
     def __init__(
         self,
@@ -2292,6 +2339,13 @@ class Workflow:
 
 
 class ArtifactSpec(EntitySpec):
+    _query_properties = EntitySpec._query_properties | frozenset(
+        (
+            "dependencies",
+            "file",
+        )
+    )
+
     buildin_fields = (
         "file",
         "repository",
@@ -2460,6 +2514,8 @@ class ArtifactSpec(EntitySpec):
 
 
 class GroupSpec(EntitySpec):
+    _query_properties = EntitySpec._query_properties | frozenset(("member_groups",))
+
     def __init__(self, template: EntityTemplate, topology: TopologySpec):
         EntitySpec.__init__(self, template, topology)
         self.members = template.members
