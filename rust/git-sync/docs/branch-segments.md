@@ -3821,3 +3821,38 @@ the head's parent for its base, the merge base before any merge). The
 store's check, with the coverage that finds the merge bases, takes 5 ms
 on Postgres and 1.3 on SQLite (`bench.rs` read 17); the base's segments
 as an `IN` list instead of a CTE made it scan every row, 15 and 54.
+
+### C.25 Catch a branch up after the root takes it in
+
+A scan of the family's root `:w0` that moves its head from `:recorded`
+to `:head` brings up to `:head` each worktree `:u` that owns a prefix
+and has no checkout, where the scan took `:u`'s work in:
+
+- **Rebase**, when `:u`'s commit is one of `:recorded..:head`: merged
+  itself, or under later commits such as a reviewer's. The scan computes
+  that set only when it took in another worktree's commits (§4.9), by a
+  merge or a fast-forward onto its line.
+- **Reset**, when `:head` changed the tree entry at the prefix from
+  `:recorded`'s to that of `:u`'s commit, as a squash or rebase merge
+  does: `:w0` holds a copy of `:u`'s files, not its commits. A check of
+  three tree ids per worktree, so it runs on every scan that moves the
+  head; GitLab's fast-forward squash makes no merge commit.
+
+Both run after the scan's transaction, each in one of its own holding
+the family lock: C.18 with `:base` placed at `:head`, once `:u`'s commit
+is checked to be the one the decision saw, then compaction (C.14). Then
+`:u`'s ref, if it has one, moves from its commit to `:head` by
+compare-and-swap. A rebase refuses unless `:head`'s history holds `:u`'s
+commit; a reset doesn't, and `:u`'s commits drop out of its chain. On
+the scan's path nothing is lost: `:u` writes only under its prefix, and
+`:head` holds the same files there. `reset_branch` called directly drops
+whatever `:u` committed that its target lacks.
+
+A branch that committed again after the commit taken in matches neither
+rule, and stays stale (C.24) until a later merge. So does one whose copy
+a reviewer changed before the squash; the caller that knows the merge
+happened resets it.
+
+A reset after a squash changes `:u`'s record ids: the squash commit's
+message holds no rollup `:w0`'s scan can read, so the scan gives the
+copied rows new ids, and the rebuilt `:u` shares them.
