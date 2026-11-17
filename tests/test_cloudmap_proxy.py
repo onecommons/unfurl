@@ -843,6 +843,44 @@ def test_save_brand_new_record_has_no_occ_keys() -> None:
     assert "unfurl.server.commit" not in record
 
 
+def test_save_marks_a_record_the_server_lacked_as_new() -> None:
+    """A record whose key a lookup found missing, or that a loaded section
+    lacks, goes with version 0, so the server refuses one another writer
+    added since."""
+    missing, other = "pkg:oci/missing@1.0", "pkg:oci/example/image@1.0"
+    section = _response({"artifacts": {other: _artifact_payload(other)}})
+    proxy, session = _make_proxy(
+        get_returns=[_make_response(None, status=404), _make_response(section)],
+        post_returns=[_make_response({"commit": "abc123", "queueid": 1})],
+    )
+    assert proxy.get_artifact(missing) is None
+    list(proxy.find_artifacts())
+    proxy.add_record(Artifact(url=missing, metadata=ArtifactMetadata(title="new")))
+    added = "pkg:oci/added@1.0"
+    proxy.add_record(Artifact(url=added, metadata=ArtifactMetadata(title="new")))
+    proxy.save()
+
+    body = session.post.call_args.kwargs["json"]
+    assert body["artifacts"][missing]["unfurl.server.version"] == 0
+    assert body["artifacts"][added]["unfurl.server.version"] == 0
+
+
+def test_save_a_fresh_record_for_a_key_the_server_has_sends_no_token() -> None:
+    """A new object for a record the proxy loaded, as a re-analysis builds,
+    isn't new: it goes without a token, as before."""
+    url = "pkg:oci/example/image@1.0"
+    proxy, session = _make_proxy(
+        get_returns=[_make_response(_response({"artifacts": {url: _artifact_payload(url)}}))],
+        post_returns=[_make_response({"commit": "abc123", "queueid": 1})],
+    )
+    assert proxy.get_artifact(url) is not None
+    proxy.add_record(Artifact(url=url, metadata=ArtifactMetadata(title="again")))
+    proxy.save()
+
+    record = session.post.call_args.kwargs["json"]["artifacts"][url]
+    assert "unfurl.server.version" not in record
+
+
 def test_save_default_does_not_send_atomic_field() -> None:
     """``atomic=True`` is the server default, so ``save()`` omits it
     from the body to keep payloads minimal."""

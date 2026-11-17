@@ -966,15 +966,28 @@ class CloudMapProxy(CloudMapStore):
     # add_* — local update + buffered write
     # -----------------------------------------------------------------
 
-    def _stage_write(self, section: str, key: str, record: Any) -> None:
+    def _known_absent(self, section: str, key: str) -> bool:
+        """Whether the server had no record at ``key`` when the proxy last
+        looked: a lookup of it found none, or its section is loaded
+        without it."""
+        if (section, key) in self._cache._negative:
+            return True
+        return (
+            section in self._cache._section_loaded
+            and self._cache.get_record(section, key) is None
+        )
+
+    def _stage_write(self, section: str, key: str, record: Any, absent: bool = False) -> None:
         payload = record.asdict()
         # Read OCC tokens from the dataclass instance (set by
         # `_set_occ_tokens` at ingest time, or by an earlier `save()`
-        # via the response's queueid/commit). Brand-new records the
-        # proxy has never seen from the server have no tokens — those
-        # POSTs go through with no OCC fields and the server stamps
-        # fresh ones.
+        # via the response's queueid/commit). A record the proxy has
+        # never seen from the server has none: if the server had no
+        # record at its key (`absent`), version 0 has the server refuse
+        # one another writer added since; otherwise it goes without.
         version, commit = _get_occ_tokens(record)
+        if version is None and commit is None and absent:
+            version = 0
         if version is not None:
             payload[_OCC_VERSION_KEY] = version
         if commit is not None:
@@ -1002,8 +1015,9 @@ class CloudMapProxy(CloudMapStore):
         # derived from the concrete record type — same dispatch that
         # `CloudMapDB.add_record` runs internally.
         section = self._section_for(record)
+        absent = self._known_absent(section, record.key)
         self._cache.add_record(record)
-        self._stage_write(section, record.key, record)
+        self._stage_write(section, record.key, record, absent)
 
     def delete_record(self, record: CloudMapRecord) -> None:
         # Inverse of add_record: drop from the local cache and stage a
