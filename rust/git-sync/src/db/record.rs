@@ -285,6 +285,43 @@ async fn render_inputs_with(
 /// scans with `json_each`. With `subtypes`, the names are first expanded
 /// by [`subtypes`] and bound as a constant list: computed inside the
 /// statement, the planner can't estimate the list's size.
+/// [`find`], with the rest of the last `(path, key)` group of a full page
+/// when `query` asks for whole groups: a page that stopped exactly on
+/// `limit` may have cut one in half. The follow-up returns nothing when the
+/// boundary was already clean, so this costs one bounded query on a full
+/// page and nothing on a short one.
+pub(crate) async fn find_whole(
+    db: &Db,
+    worktree_id: i64,
+    query: &RecordQuery,
+) -> Result<Vec<Record>> {
+    let mut rows = find(db, worktree_id, query).await?;
+    if !query.whole_groups || query.limit != Some(rows.len() as i64) {
+        return Ok(rows);
+    }
+    let Some(last) = rows.last().cloned() else {
+        return Ok(rows);
+    };
+    let rest = RecordQuery {
+        path: Some(last.path.clone()),
+        key: Some(last.key.clone()),
+        // Exact key: an alias OR-clause would widen this past the group
+        // being completed.
+        alias: false,
+        after: Some(crate::model::Cursor {
+            path: last.path,
+            key: last.key,
+            file_path: Some(last.file_path),
+            worktree_id: Some(last.worktree_id),
+        }),
+        limit: None,
+        whole_groups: false,
+        ..query.clone()
+    };
+    rows.extend(find(db, worktree_id, &rest).await?);
+    Ok(rows)
+}
+
 pub(crate) async fn find(db: &Db, worktree_id: i64, query: &RecordQuery) -> Result<Vec<Record>> {
     check_reset(db, worktree_id, query).await?;
     let expanded = with_subtypes(db, worktree_id, query).await?;

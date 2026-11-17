@@ -47,20 +47,7 @@ impl Layers {
 
     /// `q` over the stack: refused where it names worktrees of its own.
     fn query(&self, q: &RecordQuery) -> Result<RecordQuery> {
-        if q.worktrees.is_some() {
-            return Err(Error::Other(
-                "a layered read's worktrees are its stack's; the query names others".into(),
-            ));
-        }
-        let upper = self.upper()?;
-        Ok(RecordQuery {
-            worktrees: Some(WorktreeFilter {
-                ids: Some(vec![self.sync.worktree_id(), upper]),
-                ..Default::default()
-            }),
-            layered: Some(upper),
-            ..q.clone()
-        })
+        over(self.sync.worktree_id(), self.upper()?, q)
     }
 
     /// [`SyncedRepo::find_records`] over the stack. Pages end on a whole
@@ -74,11 +61,9 @@ impl Layers {
     /// or query it refuses; [`Error::CursorAcrossFamilies`] for a branch of
     /// another family; and as [`SyncedRepo::find_records`].
     pub async fn find_records(&self, q: &RecordQuery) -> Result<Vec<Record>> {
-        let q = RecordQuery {
-            whole_groups: true,
-            ..self.query(q)?
-        };
-        self.sync.find_records(&q).await
+        self.sync
+            .find_records(&find_query(self.sync.worktree_id(), self.upper()?, q)?)
+            .await
     }
 
     /// [`SyncedRepo::facet_records`] over the stack: a record held both
@@ -114,6 +99,33 @@ impl Layers {
         )
         .await
     }
+}
+
+/// `q` over worktree `base` with `upper` over it: refused where it names
+/// worktrees of its own.
+pub(crate) fn over(base: i64, upper: i64, q: &RecordQuery) -> Result<RecordQuery> {
+    if q.worktrees.is_some() {
+        return Err(Error::Other(
+            "a layered read's worktrees are its stack's; the query names others".into(),
+        ));
+    }
+    Ok(RecordQuery {
+        worktrees: Some(WorktreeFilter {
+            ids: Some(vec![base, upper]),
+            ..Default::default()
+        }),
+        layered: Some(upper),
+        ..q.clone()
+    })
+}
+
+/// [`over`] for [`Layers::find_records`]: pages end on a whole
+/// `(path, key)`.
+pub(crate) fn find_query(base: i64, upper: i64, q: &RecordQuery) -> Result<RecordQuery> {
+    Ok(RecordQuery {
+        whole_groups: true,
+        ..over(base, upper, q)?
+    })
 }
 
 /// In a read's transaction, that branch `upper` can be read over `base`:

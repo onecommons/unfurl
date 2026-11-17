@@ -395,6 +395,9 @@ async fn timed<F: std::future::Future<Output = ()>>(backend: &str, what: &str, n
 /// which the next run's writes replace.
 async fn writes<DB: Store>(pool: &sqlx::Pool<DB>) {
     subscribe();
+    // a run stopped during the owned-prefix part leaves the fork owning one,
+    // which refuses these writes outside it
+    own(pool, None).await;
     let formats = FormatRegistry::with_builtins();
     let writer = Writer {
         worktree_id: FORK,
@@ -483,14 +486,7 @@ async fn writes<DB: Store>(pool: &sqlx::Pool<DB>) {
 async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry) {
     const PREFIX: &str = "submitted/bench/";
     const FILE: &str = "submitted/bench/cloudmap.yml";
-    let owned = |prefix: Option<&'static str>| async move {
-        let mut tx = pool.begin().await.expect("begin");
-        DB::set_owned_prefix(&mut tx, FORK, prefix)
-            .await
-            .expect("own");
-        tx.commit().await.expect("commit");
-    };
-    owned(Some(PREFIX)).await;
+    own(pool, Some(PREFIX)).await;
     let run = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -521,7 +517,7 @@ async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry
         })
         .await;
     }
-    owned(None).await;
+    own(pool, None).await;
 }
 
 /// Reads of main with [`FORK`] over it, owning a path prefix with records
@@ -529,11 +525,7 @@ async fn owned_writes<DB: Store>(pool: &sqlx::Pool<DB>, formats: &FormatRegistry
 /// before them are as they were: each read checks the fork isn't stale.
 async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
     const PREFIX: &str = "submitted/bench/";
-    let mut tx = pool.begin().await.expect("begin");
-    DB::set_owned_prefix(&mut tx, FORK, Some(PREFIX))
-        .await
-        .expect("own");
-    tx.commit().await.expect("commit");
+    own(pool, Some(PREFIX)).await;
     let formats = FormatRegistry::with_builtins();
     let writer = Writer {
         worktree_id: FORK,
@@ -554,29 +546,22 @@ async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
     apply_batch_inner(writer, pool, ops, true, false, None)
         .await
         .expect("the fork's records");
-    let over = |query: RecordQuery| RecordQuery {
-        worktrees: Some(WorktreeFilter {
-            ids: Some(vec![MAIN, FORK]),
-            ..Default::default()
-        }),
-        layered: Some(FORK),
-        whole_groups: true,
-        ..query
-    };
-    let by_tag = over(RecordQuery {
+    let by_tag = RecordQuery {
         json_queries: vec![tags("tag7")],
         limit: Some(50),
         ..Default::default()
-    });
+    };
+    let by_tag = crate::layers::find_query(MAIN, FORK, &by_tag).expect("a layered query");
     bench(db, "14. find over a fork's prefix, one page", || {
-        record::find(db, MAIN, &by_tag)
+        record::find_whole(db, MAIN, &by_tag)
     })
     .await;
     let by_group = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("facet path"),
         columns: vec![],
     };
-    let everything = over(RecordQuery::default());
+    let everything =
+        crate::layers::over(MAIN, FORK, &RecordQuery::default()).expect("a layered query");
     bench(
         db,
         "15. facet group counts by type over a fork's prefix",
@@ -594,6 +579,16 @@ async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
         crate::layers::check(&mut tx, MAIN, FORK).await
     })
     .await;
+    own(pool, None).await;
+}
+
+/// [`FORK`] owns `prefix`, or none.
+async fn own<DB: Store>(pool: &sqlx::Pool<DB>, prefix: Option<&str>) {
+    let mut tx = pool.begin().await.expect("begin");
+    DB::set_owned_prefix(&mut tx, FORK, prefix)
+        .await
+        .expect("own");
+    tx.commit().await.expect("commit");
 }
 
 /// `n` places of live records in main's committed cloudmap.yaml.
