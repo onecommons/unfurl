@@ -6,7 +6,7 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyValueError};
@@ -36,15 +36,25 @@ create_exception!(
     "The commit the database last saw isn't in the repository: scan with rebuild_missing."
 );
 
-/// One runtime for the process, shared by every handle.
+/// One runtime per process, shared by every handle in it: a forked child
+/// makes its own, and leaves the one it inherited alone.
 fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("a tokio runtime")
-    })
+    type Owned = Option<(u32, &'static tokio::runtime::Runtime)>;
+    static RUNTIME: Mutex<Owned> = Mutex::new(None);
+    let pid = std::process::id();
+    let mut current = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
+    match *current {
+        Some((owner, runtime)) if owner == pid => runtime,
+        _ => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("a tokio runtime");
+            let runtime: &'static _ = Box::leak(Box::new(runtime));
+            *current = Some((pid, runtime));
+            runtime
+        }
+    }
 }
 
 /// Run `future` to completion without holding the GIL.
@@ -105,10 +115,12 @@ fn outcome_dict<'py>(py: Python<'py>, outcome: &SyncOutcome) -> PyResult<Bound<'
 }
 
 /// One cloudmap file in a git working tree, read and written through a
-/// git-sync database.
+/// git-sync database. A forked child can't use one its parent opened.
 #[pyclass(frozen)]
 pub struct GitSyncDB {
     sync: Arc<SyncedDir>,
+    /// The process that opened it.
+    pid: u32,
     file_path: String,
     /// The open handles on this one's database, which the last to close
     /// closes.
@@ -121,10 +133,28 @@ impl GitSyncDB {
         handles.fetch_add(1, Ordering::SeqCst);
         Self {
             sync: Arc::new(sync),
+            pid: std::process::id(),
             file_path,
             handles,
             closed: AtomicBool::new(false),
         }
+    }
+
+    /// Whether a process other than the one that opened it has it: a forked
+    /// child.
+    fn inherited(&self) -> bool {
+        self.pid != std::process::id()
+    }
+
+    /// The handle's directory, refused in a forked child.
+    fn sync(&self) -> PyResult<Arc<SyncedDir>> {
+        if self.inherited() {
+            return Err(GitSyncError::new_err(format!(
+                "this git-sync handle was opened by process {} before it forked: open another",
+                self.pid
+            )));
+        }
+        Ok(self.sync.clone())
     }
 
     /// Whether this was the last open handle on the database; marks it
@@ -137,6 +167,12 @@ impl GitSyncDB {
 
 impl Drop for GitSyncDB {
     fn drop(&mut self) {
+        if self.inherited() {
+            // dropping its pool would wake worker threads that stayed in the
+            // parent, which aborts a child on macOS: leak it instead
+            std::mem::forget(Arc::clone(&self.sync));
+            return;
+        }
         self.release();
     }
 }
@@ -205,7 +241,7 @@ impl GitSyncDB {
         if self.closed.load(Ordering::SeqCst) {
             return Err(PyValueError::new_err("the database is closed"));
         }
-        let db = self.sync.db().clone();
+        let db = self.sync()?.db().clone();
         let options = file_options(&file_path);
         let sync = run(py, async move {
             SyncedDir::open_on(
@@ -222,7 +258,7 @@ impl GitSyncDB {
 
     /// Whether the database holds the file: a scan has taken it in.
     fn has_file(&self, py: Python<'_>) -> PyResult<bool> {
-        let (sync, file_path) = (self.sync.clone(), self.file_path.clone());
+        let (sync, file_path) = (self.sync()?, self.file_path.clone());
         let file = run(py, async move { sync.get_file(&file_path).await })?;
         Ok(file.is_some_and(|f| !f.deleted))
     }
@@ -230,7 +266,7 @@ impl GitSyncDB {
     /// Take in the file and the repository's history since the last scan.
     #[pyo3(signature = (rebuild_missing=false))]
     fn scan<'py>(&self, py: Python<'py>, rebuild_missing: bool) -> PyResult<Bound<'py, PyDict>> {
-        let sync = self.sync.clone();
+        let sync = self.sync()?;
         let options = ScanOptions::default().rebuild_missing(rebuild_missing);
         let outcome = run(
             py,
@@ -264,7 +300,7 @@ impl GitSyncDB {
         if let Some(names) = type_names {
             query = query.type_names(names);
         }
-        let sync = self.sync.clone();
+        let sync = self.sync()?;
         let records = run(py, async move { sync.find_records(&query).await })?;
         records
             .into_iter()
@@ -282,7 +318,7 @@ impl GitSyncDB {
         record: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let json = to_json(py, record)?;
-        let (sync, file_path) = (self.sync.clone(), self.file_path.clone());
+        let (sync, file_path) = (self.sync()?, self.file_path.clone());
         run(py, async move {
             sync.upsert_record(Some(&file_path), &section, &key, json, None, false)
                 .await
@@ -293,7 +329,7 @@ impl GitSyncDB {
     /// Delete the record at `key` under `section`, pending until
     /// [`Self::save`].
     fn delete(&self, py: Python<'_>, section: String, key: String) -> PyResult<()> {
-        let (sync, file_path) = (self.sync.clone(), self.file_path.clone());
+        let (sync, file_path) = (self.sync()?, self.file_path.clone());
         run(py, async move {
             sync.delete_record(Some(&file_path), &section, &key, None, false)
                 .await
@@ -304,7 +340,7 @@ impl GitSyncDB {
     /// The `(section, key)` of each record in this cloudmap that's in
     /// conflict, whichever handle's scan found it.
     fn conflicts(&self, py: Python<'_>) -> PyResult<Vec<(String, String)>> {
-        let (sync, file_path) = (self.sync.clone(), self.file_path.clone());
+        let (sync, file_path) = (self.sync()?, self.file_path.clone());
         let records = run(
             py,
             async move { sync.list_conflicts(Some(&file_path)).await },
@@ -319,7 +355,7 @@ impl GitSyncDB {
     /// Settle the conflict at `key` under `section` with the file's value,
     /// withdrawing the pending change.
     fn resolve(&self, py: Python<'_>, section: String, key: String) -> PyResult<()> {
-        let (sync, file_path) = (self.sync.clone(), self.file_path.clone());
+        let (sync, file_path) = (self.sync()?, self.file_path.clone());
         run(py, async move {
             sync.resolve_conflict(&file_path, &section, &key, Resolution::Theirs, None)
                 .await
@@ -329,7 +365,7 @@ impl GitSyncDB {
 
     /// Write the pending changes into the file.
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let sync = self.sync.clone();
+        let sync = self.sync()?;
         let outcome = run(py, async move { sync.save_changes().await })?;
         outcome_dict(py, &outcome)
     }
@@ -338,7 +374,7 @@ impl GitSyncDB {
     /// when HEAD already holds them (they're attributed to it) or there is
     /// no repository.
     fn commit(&self, py: Python<'_>, message: String) -> PyResult<Option<String>> {
-        let Some(repo) = self.sync.repository() else {
+        let Some(repo) = self.sync()?.repository() else {
             return Ok(None);
         };
         let committed = run(py, async move {
@@ -349,8 +385,13 @@ impl GitSyncDB {
     }
 
     /// Close the handle, and the database's connections if it's the last
-    /// open handle on them; the handle can't be used after.
+    /// open handle on them; the handle can't be used after. In a forked
+    /// child, only the handle.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
+        if self.inherited() {
+            self.closed.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         if !self.release() {
             return Ok(());
         }
