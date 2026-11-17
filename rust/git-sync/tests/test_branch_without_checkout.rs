@@ -340,54 +340,221 @@ async fn layered(
         .collect())
 }
 
-/// Branch `sub`, owning [`PREFIX`], submits [`KEY`] and commits it, and
-/// main merges it with the reviewer's change: the branch is stale.
-async fn merged_with_a_change(sync: &SyncedRepo, tmp: &TempDir) -> i64 {
+/// Branch `sub` submits [`KEY`] and commits it, owning `prefix` if one is
+/// given: its id and commit.
+async fn submitted(sync: &SyncedRepo, prefix: Option<&str>) -> (i64, String) {
     let sub = a_branch(sync).await;
-    sync.set_owned_prefix("sub", Some(PREFIX))
-        .await
-        .expect("own");
+    if let Some(prefix) = prefix {
+        sync.set_owned_prefix("sub", Some(prefix))
+            .await
+            .expect("own");
+    }
     write(sync, KEY, "submitted").await;
-    sync.commit_branch("sub", "submit")
+    let commit = sync
+        .commit_branch("sub", "submit")
         .await
         .expect("commit")
         .expect("a commit");
+    (sub, commit.to_string())
+}
+
+/// Main merges `commit` with the reviewer's change to [`KEY`], and scans.
+async fn merge_with_a_change(
+    sync: &SyncedRepo,
+    tmp: &TempDir,
+    commit: &str,
+) -> unfurl_git_sync::SyncOutcome {
     git(
         tmp.path(),
-        &["merge", "-q", "--no-ff", "--no-commit", "sub"],
+        &["merge", "-q", "--no-ff", "--no-commit", commit],
     );
     common::rename_name_in(tmp, SUBMITTED, "submitted", "reviewed");
     git(tmp.path(), &["commit", "-qam", "merge, reviewed"]);
     sync.update_from_working_dir(ScanOptions::default())
         .await
-        .expect("scan");
-    sub
+        .expect("scan")
 }
 
-/// After main merged it with a change, the branch takes main in: fresh
-/// again, with the reviewer's value, its pending edit kept, its ref at
-/// main's commit.
+/// A branch main merged with a change takes main in through
+/// `rebase_branch`: the reviewer's value, its pending edit kept, its ref at
+/// main's commit. One that owns no prefix, which main's scan leaves alone.
 async fn a_merged_branch_takes_main_in(sync: &SyncedRepo, tmp: &TempDir) {
-    let sub = merged_with_a_change(sync, tmp).await;
-    let stale = layered(sync, sub, KEY).await;
-    assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");
+    let (sub, commit) = submitted(sync, None).await;
+    let scanned = merge_with_a_change(sync, tmp, &commit).await;
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    assert_eq!(name_in(sync, sub, KEY).await.as_deref(), Some("submitted"));
     write(sync, OTHER, "pending").await;
     let main = git(tmp.path(), &["rev-parse", "HEAD"]);
     let rebased = sync
         .rebase_branch("sub", commit_id(&main))
         .await
         .expect("rebase");
-    assert!(
-        matches!(rebased, BranchRebased::Moved { .. }),
-        "{rebased:?}"
-    );
-    let reviewed = layered(sync, sub, KEY).await.expect("fresh");
-    assert_eq!(reviewed, [(sub, "reviewed".to_string())]);
-    let pending = layered(sync, sub, OTHER).await.expect("fresh");
-    assert_eq!(pending, [(sub, "pending".to_string())]);
+    let expected = BranchRebased::Moved {
+        from: commit_id(&commit),
+        to: commit_id(&main),
+    };
+    assert_eq!(rebased, expected);
+    assert_eq!(name_in(sync, sub, KEY).await.as_deref(), Some("reviewed"));
+    assert_eq!(name_in(sync, sub, OTHER).await.as_deref(), Some("pending"));
     assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
 }
 crud_test!(a_merged_branch_takes_main_in);
+
+/// Main's scan of a merge that changed a user branch's file brings that
+/// branch up to main: fresh, with the reviewer's value, its ref at main's
+/// commit.
+async fn mains_scan_catches_up_a_user_branch_it_merged(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, commit) = submitted(sync, Some(PREFIX)).await;
+    let scanned = merge_with_a_change(sync, tmp, &commit).await;
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let reviewed = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(reviewed, [(sub, "reviewed".to_string())]);
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
+}
+crud_test!(mains_scan_catches_up_a_user_branch_it_merged);
+
+/// A clean merge catches the branch up too, which was fresh already.
+async fn a_clean_merge_catches_up_too(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, _) = submitted(sync, Some(PREFIX)).await;
+    git(tmp.path(), &["merge", "-q", "--no-ff", "--no-edit", "sub"]);
+    let scanned = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
+    let fresh = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(fresh, [(sub, "submitted".to_string())]);
+}
+crud_test!(a_clean_merge_catches_up_too);
+
+/// A branch that committed again after the commit main merged stays
+/// where it is, and stale.
+async fn a_branch_with_later_commits_stays_behind(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, first) = submitted(sync, Some(PREFIX)).await;
+    write(sync, OTHER, "later").await;
+    let later = sync
+        .commit_branch("sub", "later")
+        .await
+        .expect("commit")
+        .expect("a commit")
+        .to_string();
+    let scanned = merge_with_a_change(sync, tmp, &first).await;
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), later);
+    let stale = layered(sync, sub, KEY).await;
+    assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");
+}
+crud_test!(a_branch_with_later_commits_stays_behind);
+
+/// A checkout of a new branch `feature`, in the family, scanned: its
+/// handle, the directory holding it, and its path.
+async fn a_checkout(sync: &SyncedRepo, tmp: &TempDir) -> (SyncedRepo, TempDir, std::path::PathBuf) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    // a commit git-sync makes, whose trailer puts the checkout in the family
+    sync.upsert_record(
+        Some(MAIN_FILE),
+        SECTION,
+        OTHER,
+        serde_json::json!({"name": "base"}),
+        None,
+        false,
+    )
+    .await
+    .expect("main's write");
+    sync.commit_repository("base", Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("feature");
+    let at = path.to_str().expect("utf8");
+    git(tmp.path(), &["worktree", "add", "-q", "-b", "feature", at]);
+    let feature = SyncedRepo::open_on(
+        &path,
+        sync.db().clone(),
+        FormatRegistry::with_builtins(),
+        unfurl_git_sync::git::Trust::Full,
+        OpenOptions::default(),
+    )
+    .await
+    .expect("open");
+    feature
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    (feature, dir, path)
+}
+
+/// A user branch with a checkout is left to its owner: main's scan of its
+/// merge doesn't move it.
+async fn a_checked_out_user_branch_is_left_alone(sync: &SyncedRepo, tmp: &TempDir) {
+    let (feature, _dir, _) = a_checkout(sync, tmp).await;
+    sync.set_owned_prefix("feature", Some(PREFIX))
+        .await
+        .expect("own");
+    feature
+        .upsert_record(
+            Some(SUBMITTED),
+            SECTION,
+            KEY,
+            serde_json::json!({"name": "submitted"}),
+            None,
+            false,
+        )
+        .await
+        .expect("write");
+    let committed = feature
+        .commit_repository("submit", Default::default())
+        .await
+        .expect("commit")
+        .commit
+        .expect("a commit")
+        .to_string();
+    let scanned = merge_with_a_change(sync, tmp, "feature").await;
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    assert_eq!(git(tmp.path(), &["rev-parse", "feature"]), committed);
+}
+crud_test!(a_checked_out_user_branch_is_left_alone);
+
+/// A user branch that a branch other than main merges stays where it is:
+/// it's read over main.
+async fn a_merge_into_another_branch_leaves_it_alone(sync: &SyncedRepo, tmp: &TempDir) {
+    let (feature, _dir, path) = a_checkout(sync, tmp).await;
+    let (_, commit) = submitted(sync, Some(PREFIX)).await;
+    git(&path, &["merge", "-q", "--no-ff", "--no-edit", "sub"]);
+    let scanned = feature
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), commit);
+}
+crud_test!(a_merge_into_another_branch_leaves_it_alone);
+
+/// Only the branches a merge brought in catch up: another user branch,
+/// at a commit main's history holds, stays where it is.
+async fn only_merged_branches_catch_up(sync: &SyncedRepo, tmp: &TempDir) {
+    let (_, commit) = submitted(sync, Some(PREFIX)).await;
+    let head = common::head_commit(sync).await;
+    let other = sync
+        .fork_branch("other", head)
+        .await
+        .expect("fork")
+        .worktree_id;
+    sync.set_owned_prefix("other", Some("submitted/acme/other/"))
+        .await
+        .expect("own");
+    let scanned = merge_with_a_change(sync, tmp, &commit).await;
+    assert_eq!(scanned.caught_up, ["sub"]);
+    assert_eq!(name_in(sync, other, KEY).await, None);
+}
+crud_test!(only_merged_branches_catch_up);
 
 /// A branch main hasn't merged is refused, its ref where it was; one whose
 /// history holds the target is ahead.
@@ -425,23 +592,22 @@ async fn an_unmerged_branch_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
 }
 crud_test!(an_unmerged_branch_is_refused);
 
-/// The rebuild answers an older cursor over the stack with `Reset`.
-async fn a_rebase_resets_an_old_cursor(sync: &SyncedRepo, tmp: &TempDir) {
-    let sub = merged_with_a_change(sync, tmp).await;
+/// Catching up rebuilds the branch, which answers an older cursor over
+/// the stack with `Reset`.
+async fn catching_up_resets_an_old_cursor(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, commit) = submitted(sync, Some(PREFIX)).await;
     let both = WorktreeFilter {
         ids: Some(vec![sync.worktree_id(), sub]),
         ..Default::default()
     };
     let since = sync.watermark(Some(&both)).await.expect("watermark");
-    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
-    sync.rebase_branch("sub", commit_id(&main))
-        .await
-        .expect("rebase");
+    let scanned = merge_with_a_change(sync, tmp, &commit).await;
+    assert_eq!(scanned.caught_up, ["sub"]);
     let q = RecordQuery::default().since_version(since);
     let read = sync.layers(&[sub]).find_records(&q).await;
     assert!(matches!(read, Err(Error::Reset { .. })), "{read:?}");
 }
-crud_test!(a_rebase_resets_an_old_cursor);
+crud_test!(catching_up_resets_an_old_cursor);
 
 /// A branch never committed takes main's later commit in, its pending
 /// edit kept, and still has no ref.

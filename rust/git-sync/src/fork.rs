@@ -408,6 +408,13 @@ pub(crate) struct Merged {
     line: Option<i64>,
 }
 
+impl Merged {
+    /// The commit brought in.
+    pub(crate) fn merged(&self) -> CommitId {
+        self.merged
+    }
+}
+
 /// The commits a scan from `recorded` up to `head` brings in of other
 /// worktrees' lines. A commit another worktree's line holds brings in
 /// itself; otherwise a merge brings in its other parents.

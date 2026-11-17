@@ -755,10 +755,13 @@ impl SyncedDir {
         // HEAD is read once, so the commit stamped below is the one the
         // scan took in, and a rebuild recorded, even if it moves meanwhile.
         let meta = self.worktree_meta()?;
-        let stats = self.scan_files(&options, &meta).await?;
+        let mut stats = self.scan_files(&options, &meta).await?;
         *self.walked_head() = meta.head_oid;
         if let Some(oid) = meta.head_oid {
             db::worktree::update_commit(self.db(), self.worktree_id(), Some(oid)).await?;
+        }
+        if let (Some(repo), Some(head)) = (self.repository(), meta.head_oid) {
+            stats.caught_up = repo.catch_up_merged(&stats.merged_owners, head).await;
         }
 
         // Auto-pick a default file_path for new records on the first

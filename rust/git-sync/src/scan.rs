@@ -823,6 +823,31 @@ pub(crate) struct Head<'a, 's> {
     pub(crate) history: Option<&'a mut History<'s>>,
 }
 
+/// The worktrees of `family` owning a path prefix whose commit is one of
+/// `merged`'s, when `w`, whose scan merged them, is the family's root,
+/// which they're read over.
+async fn merged_owners<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    family: i64,
+    w: i64,
+    merged: &[crate::fork::Merged],
+) -> Result<Vec<i64>> {
+    if w != family || merged.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commits: BTreeSet<CommitId> = merged.iter().map(crate::fork::Merged::merged).collect();
+    let mut owners = Vec::new();
+    for (u, ..) in DB::owned_prefixes(tx, family).await? {
+        if DB::head_commit(tx, u)
+            .await?
+            .is_some_and(|c| commits.contains(&c))
+        {
+            owners.push(u);
+        }
+    }
+    Ok(owners)
+}
+
 /// One scan's changes to the database, in one transaction: the committed
 /// side up to `head`, then uncommitted renames, then the draft side of
 /// every file that changed on disk or in HEAD, then the re-link (§4.3).
@@ -875,6 +900,7 @@ pub(crate) async fn scan_in_pool<DB: Store>(
         }
         DB::set_head_commit(&mut tx, w, head).await?;
         crate::fork::record_merges(&mut tx, sync.family_id(), w, &merged).await?;
+        stats.merged_owners = merged_owners(&mut tx, sync.family_id(), w, &merged).await?;
     }
     for (from, to) in renames {
         rename_file(&mut tx, sync, from, to).await?;

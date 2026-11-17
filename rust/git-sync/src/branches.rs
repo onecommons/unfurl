@@ -257,6 +257,42 @@ impl SyncedRepo {
     /// before it; or when its commit moved meanwhile.
     pub async fn rebase_branch(&self, branch: &str, onto: CommitId) -> Result<BranchRebased> {
         let w = self.branch_worktree(branch).await?;
+        self.rebase_worktree(w, branch, onto).await
+    }
+
+    /// After a scan took in, at `head`, merges of the commits of `owners`,
+    /// worktrees owning a path prefix, bring each with no checkout up to
+    /// `head`, as [`Self::rebase_branch`] does: the branches it moved. A
+    /// failure is logged and leaves that one as it was, since the scan is
+    /// done.
+    pub(crate) async fn catch_up_merged(&self, owners: &[i64], head: CommitId) -> Vec<String> {
+        let mut moved = Vec::new();
+        for &w in owners {
+            match self.catch_up(w, head).await {
+                Ok(Some(branch)) => moved.push(branch),
+                Ok(None) => {}
+                Err(e) => tracing::warn!(worktree = w, "catching up after a merge: {e}"),
+            }
+        }
+        moved
+    }
+
+    /// [`Self::catch_up_merged`] of worktree `w`: its branch, if it moved.
+    async fn catch_up(&self, w: i64, head: CommitId) -> Result<Option<String>> {
+        let worktree = db::worktree::get(self.db(), w).await?;
+        if git::checked_out(&self.repo()?, &worktree.branch)? {
+            return Ok(None);
+        }
+        Ok(
+            match self.rebase_worktree(w, &worktree.branch, head).await? {
+                BranchRebased::Moved { .. } => Some(worktree.branch),
+                BranchRebased::Ahead | BranchRebased::Refused(_) => None,
+            },
+        )
+    }
+
+    /// [`Self::rebase_branch`] of worktree `w`, on `branch`.
+    async fn rebase_worktree(&self, w: i64, branch: &str, onto: CommitId) -> Result<BranchRebased> {
         let repo = self.repo()?;
         refuse_checked_out(&repo, branch)?;
         let Some(base) = db::worktree::get(self.db(), w).await?.commit_id else {

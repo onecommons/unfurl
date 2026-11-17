@@ -1277,6 +1277,14 @@ pub struct SyncOutcome {
     /// The branch [`ScanOptions::recover_missing`] took the records a
     /// rebuild would have lost to.
     pub recovered: Option<Exported>,
+    /// The branches this scan of the family's root brought up to the commit
+    /// it took in, as [`crate::SyncedRepo::rebase_branch`] does: each owns a
+    /// path prefix, has no checkout, and had its commit merged by a merge
+    /// the scan took in.
+    pub caught_up: Vec<String>,
+    /// The worktrees owning a path prefix whose commit a merge this scan of
+    /// the family's root took in brought in.
+    pub(crate) merged_owners: Vec<i64>,
     /// Tracked files visited by the sync pass.
     pub files_seen: usize,
     /// Files whose database state was refreshed — records re-extracted
