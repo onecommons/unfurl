@@ -130,6 +130,41 @@ The internals are in the design doc: [the commit
 fold](docs/branch-segments.md#44-commit) and [conflict
 rows](docs/branch-segments.md#411-conflicts).
 
+## User branches
+
+A user branch holds one project's submissions to a shared cloud map. It
+owns a path prefix, such as `submitted/<project>/`
+(`set_owned_prefix`). The branch can't write outside its prefix
+(`Error::OutOfScope`), and main's writes under it go to the branch's
+draft.
+
+- **Reads:** `layers(&[worktree_id])` reads main with the branch over
+  it: the branch's records under its prefix, and main's elsewhere
+  (`find_records`, `facet_records`, `list_changes`). These reads fail
+  with `Error::Stale` while main has changes under the prefix that the
+  branch hasn't taken in.
+- **Without a checkout:** `fork_branch` makes a branch that exists only
+  in the database. `apply_batch_on` writes to it, `commit_branch`
+  commits its draft and points its ref at the commit, and
+  `rebase_branch` brings it up to a commit that merged it, keeping its
+  pending edits.
+- **After a merge:** when a scan of main takes in a merge that brought
+  in a user branch's commit, directly or under a reviewer's commits, it
+  rebases that branch onto main and lists it in `SyncOutcome::caught_up`.
+  It leaves alone a branch with a checkout, and one that committed again
+  after the merged commit.
+
+### Merging submissions on GitLab
+
+Set the cloud map project's merge method to **Merge commit** and its
+squash option to **Do not allow**. A squash merge puts a copy of the
+branch's changes on main, not the branch's commits. So do the
+fast-forward and semi-linear methods once main has moved, since they
+need the branch rebased onto main first, which copies its commits. The branch then stays stale: its layered reads
+fail, and `rebase_branch` refuses it. A squash message template such as
+`%{all_commits}` doesn't help: it copies the commits' messages, not the
+commits.
+
 ## Cargo features
 
 - `default = []` — SQLite is always compiled in.
@@ -143,8 +178,9 @@ rows](docs/branch-segments.md#411-conflicts).
 
 ## Status
 
-Cloudmap support, SQLite and Postgres backends, and per-worktree views
-with shared segments. User branches (layers, publishing) are next.
+Cloudmap support, SQLite and Postgres backends, per-worktree views with
+shared segments, and user branches. The server's endpoints for user
+branches are next.
 
 ## Notes
 
