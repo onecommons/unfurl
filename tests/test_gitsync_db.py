@@ -40,14 +40,14 @@ def test_read_write_save_and_commit(repo: git.Repo, tmp_path: Path) -> None:
     db = _open(repo, tmp_path)
     outcome = db.scan()
     assert outcome["files_seen"] == 1, outcome
-    assert db.find("/repositories") == [
+    assert [(s, k, r) for s, k, r, _ in db.find("/repositories")] == [
         ("/repositories", KEPT, {"path": "kept"})
     ]
 
     db.upsert("/repositories", ADDED, {"path": "added"})
     db.delete("/repositories", KEPT)
     # reads see the pending changes
-    assert [k for _, k, _ in db.find("/repositories")] == [ADDED]
+    assert [k for _, k, _, _ in db.find("/repositories")] == [ADDED]
     assert db.find("/repositories", key=KEPT) == []
 
     saved = db.save()
@@ -64,7 +64,7 @@ def test_read_write_save_and_commit(repo: git.Repo, tmp_path: Path) -> None:
     # a new handle on the same database agrees
     reopened = _open(repo, tmp_path)
     assert reopened.scan()["records_upserted"] == 0
-    assert [k for _, k, _ in reopened.find("/repositories")] == [ADDED]
+    assert [k for _, k, _, _ in reopened.find("/repositories")] == [ADDED]
 
 
 def test_a_hand_commit_of_saved_changes_is_taken_in(repo: git.Repo, tmp_path: Path) -> None:
@@ -87,7 +87,7 @@ def test_type_filters(repo: git.Repo, tmp_path: Path) -> None:
         {"type": {"cloudmap.artifacts.tosca.ServiceTemplate": None}},
     )
     found = db.find("/artifacts", type_names=["cloudmap.artifacts.tosca.ServiceTemplate"])
-    assert [k for _, k, _ in found] == ["git://example.com/a.git#:t.yaml"]
+    assert [k for _, k, _, _ in found] == ["git://example.com/a.git#:t.yaml"]
     assert db.find("/artifacts", type_names=["no.such.Type"]) == []
 
 
@@ -120,7 +120,7 @@ def _edit_save_rescan(db: GitSyncDB, path: Path) -> None:
     path.write_text(path.read_text().replace("path: kept", "path: hand-edited"))
     scanned = db.scan()
     assert scanned["conflicts"] == [], scanned
-    assert [r for _, _, r in db.find("/repositories")] == [{"path": "hand-edited"}]
+    assert [r for _, _, r, _ in db.find("/repositories")] == [{"path": "hand-edited"}]
     db.upsert("/repositories", ADDED, {"path": "added"})
     saved = db.save()
     assert saved["conflicts"] == [] and saved["failed"] == [], saved
@@ -171,7 +171,7 @@ def test_the_file_name_is_literal(tmp_path: Path) -> None:
     db = GitSyncDB.open(str(root), _url(tmp_path / ".cloudmap.sqlite"), "cloud[1].yaml")
     outcome = db.scan()
     assert outcome["unparsed"] == [] and outcome["failed"] == [], outcome
-    assert [k for _, k, _ in db.find("/repositories")] == [KEPT]
+    assert [k for _, k, _, _ in db.find("/repositories")] == [KEPT]
 
 
 def test_resolve_takes_the_files_value(repo: git.Repo, tmp_path: Path) -> None:
@@ -186,7 +186,7 @@ def test_resolve_takes_the_files_value(repo: git.Repo, tmp_path: Path) -> None:
     assert db.scan()["conflicts"] == [(CLOUDMAP, "/repositories", KEPT)]
 
     db.resolve("/repositories", KEPT)
-    assert [r for _, _, r in db.find("/repositories")] == [{"path": "by-hand"}]
+    assert [r for _, _, r, _ in db.find("/repositories")] == [{"path": "by-hand"}]
     saved = db.save()
     assert saved["conflicts"] == [] and saved["written"] == [], saved
     assert db.scan()["conflicts"] == []
@@ -204,3 +204,33 @@ def test_sql_statements_arent_logged(repo: git.Repo, tmp_path: Path, caplog) -> 
         db.find("/repositories")
     names = {record.name for record in caplog.records}
     assert not [name for name in names if name.startswith("sqlx")]
+
+
+def test_a_write_refuses_a_record_written_since(repo: git.Repo, tmp_path: Path) -> None:
+    """``write`` checks each op's version: an op on a record another handle
+    wrote after it, or with 0 on a record that's there, is refused and
+    reported, and the rest are written."""
+    db = _open(repo, tmp_path)
+    db.scan()
+    [(_, _, _, kept)] = db.find("/repositories")
+    other = db.open_on(str(repo.working_dir), CLOUDMAP)
+    other.upsert("/repositories", KEPT, {"path": "theirs"})
+    versions, refused = db.write(
+        [
+            ("/repositories", ADDED, {"path": "added"}, 0),
+            ("/repositories", KEPT, {"path": "mine"}, kept),
+        ]
+    )
+    assert versions[1] is None and [(s, k) for s, k, _ in refused] == [("/repositories", KEPT)]
+    found = [(k, r, v) for _, k, r, v in db.find("/repositories")]
+    assert found[0] == (ADDED, {"path": "added"}, versions[0])
+    assert found[1][:2] == (KEPT, {"path": "theirs"})
+
+    # with the version it has now, and with one a write gave
+    versions, refused = db.write([("/repositories", KEPT, {"path": "mine"}, found[1][2])])
+    assert refused == []
+    versions, refused = db.write([("/repositories", KEPT, None, versions[0])])
+    assert refused == []
+    assert [k for _, k, _, _ in db.find("/repositories")] == [ADDED]
+    _, refused = db.write([("/repositories", ADDED, {"path": "again"}, 0)])
+    assert [(s, k) for s, k, _ in refused] == [("/repositories", ADDED)]

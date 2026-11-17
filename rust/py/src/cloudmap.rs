@@ -13,8 +13,8 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use unfurl_git_sync::{
-    git, CommitOptions, ConflictState, DbConfig, Error, FormatRegistry, OpenOptions, RecordQuery,
-    Resolution, ScanOptions, SyncOutcome, SyncedDir,
+    git, BatchOp, CommitOptions, CommitRef, ConflictState, DbConfig, Error, FormatRegistry,
+    OpenOptions, RecordQuery, Resolution, ScanOptions, SyncOutcome, SyncedDir,
 };
 
 create_exception!(
@@ -113,6 +113,16 @@ fn outcome_dict<'py>(py: Python<'py>, outcome: &SyncOutcome) -> PyResult<Bound<'
     dict.set_item("invalid", invalid)?;
     Ok(dict)
 }
+
+/// A record as [`GitSyncDB::find`] returns it: `(section, key, record, version)`.
+type Found<'py> = (String, String, Bound<'py, PyAny>, i64);
+
+/// An op as [`GitSyncDB::write`] takes it: `(section, key, record, version)`.
+type Op<'py> = (String, String, Option<Bound<'py, PyAny>>, Option<i64>);
+
+/// What [`GitSyncDB::write`] did: each op's new version, `None` for one
+/// refused, and the refused as `(section, key, reason)`.
+type Written = (Vec<Option<i64>>, Vec<(String, String, String)>);
 
 /// One cloudmap file in a git working tree, read and written through a
 /// git-sync database. A forked child can't use one its parent opened.
@@ -276,7 +286,7 @@ impl GitSyncDB {
     }
 
     /// The records under `section` (a JSON pointer such as
-    /// `/repositories`), as `(section, key, record)`: all of them, the one at
+    /// `/repositories`), as `(section, key, record, version)`: all of them, the one at
     /// `key` (or one of its aliases, with `alias`), or those of one of
     /// `type_names` (or their subtypes, with `subtypes`).
     #[pyo3(signature = (section, key=None, type_names=None, subtypes=true, alias=true))]
@@ -288,7 +298,7 @@ impl GitSyncDB {
         type_names: Option<Vec<String>>,
         subtypes: bool,
         alias: bool,
-    ) -> PyResult<Vec<(String, String, Bound<'py, PyAny>)>> {
+    ) -> PyResult<Vec<Found<'py>>> {
         let mut query = RecordQuery::default()
             .file_path(self.file_path.as_str())
             .path(section)
@@ -304,7 +314,10 @@ impl GitSyncDB {
         let records = run(py, async move { sync.find_records(&query).await })?;
         records
             .into_iter()
-            .map(|r| Ok((r.path, r.key, pythonize::pythonize(py, &r.json)?)))
+            .map(|r| {
+                let record = pythonize::pythonize(py, &r.json)?;
+                Ok((r.path, r.key, record, r.version))
+            })
             .collect()
     }
 
@@ -324,6 +337,60 @@ impl GitSyncDB {
                 .await
         })?;
         Ok(())
+    }
+
+    /// Apply `ops`, each `(section, key, record, version)`, in one
+    /// transaction, pending until [`Self::save`]: `record` written at `key`
+    /// under `section`, or with `None` the record deleted. An op is refused
+    /// if the record was written after `version`, a version [`Self::find`]
+    /// or a write gave, or with `0` if a live record is there; `None`
+    /// doesn't check. The rest are written. Each op's new version, `None`
+    /// for one refused, and the refused as `(section, key, reason)`. A
+    /// `ValueError` if a record isn't JSON data.
+    fn write(&self, py: Python<'_>, ops: Vec<Op<'_>>) -> PyResult<Written> {
+        let n = ops.len();
+        let file_path = Some(self.file_path.clone());
+        let batch = ops
+            .into_iter()
+            .map(|(path, key, record, version)| {
+                let expected = version.map(|v| match v {
+                    0 => CommitRef::Absent,
+                    v => CommitRef::Pending(v),
+                });
+                Ok(match record {
+                    Some(record) => BatchOp::Upsert {
+                        file_path: file_path.clone(),
+                        path,
+                        key,
+                        json: to_json(py, &record)?,
+                        expected,
+                        resolve: false,
+                    },
+                    None => BatchOp::Delete {
+                        file_path: file_path.clone(),
+                        path,
+                        key,
+                        expected,
+                        resolve: false,
+                    },
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let sync = self.sync()?;
+        let outcome = run(
+            py,
+            async move { sync.apply_batch(batch, false, None).await },
+        )?;
+        let mut versions = vec![None; n];
+        for applied in outcome.applied {
+            versions[applied.index] = Some(applied.outcome.version);
+        }
+        let refused = outcome
+            .failed
+            .into_iter()
+            .map(|f| (f.path, f.key, f.error.to_string()))
+            .collect();
+        Ok((versions, refused))
     }
 
     /// Delete the record at `key` under `section`, pending until
