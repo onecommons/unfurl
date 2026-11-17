@@ -907,6 +907,36 @@ async fn post_with_stale_version_returns_409() {
     assert_eq!(body["key"], key);
 }
 
+/// A write with `unfurl.server.version: 0` adds a record: it goes through
+/// where the key is new, and is refused where a record is already there.
+#[tokio::test]
+async fn post_with_version_zero_adds_only_a_new_record() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let added = "git://example.com/added.git";
+    let body = |key: &str, name: &str| {
+        serde_json::json!({
+            "repositories": { key: { "name": name, "unfurl.server.version": 0 } }
+        })
+    };
+    let (status, _) = post_json(router(make_state(cm.clone())), body(added, "first")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = post_json(router(make_state(cm.clone())), body(added, "second")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+    assert_eq!(body["key"], added);
+
+    let existing = "git://unfurl.cloud/onecommons/std.git";
+    let (status, _) = post_json(
+        router(make_state(cm)),
+        serde_json::json!({
+            "repositories": { existing: { "name": "mine", "unfurl.server.version": 0 } }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn post_with_oid_token_succeeds_when_matches() {
     use unfurl_git_sync::SyncedRepo;

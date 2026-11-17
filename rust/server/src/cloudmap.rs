@@ -2266,7 +2266,8 @@ const SOURCE_KEYS: [&str; 3] = [
 /// into a [`CommitRef`].
 ///
 /// - `unfurl.server.commit` (string) → [`CommitRef::Commit`].
-/// - `unfurl.server.version` (i64) → [`CommitRef::Pending`].
+/// - `unfurl.server.version` (i64) → [`CommitRef::Pending`], or with `0`,
+///   for a record the client is adding, [`CommitRef::Absent`].
 /// - When both are present, `Commit` wins (it's the stricter token).
 /// - All three identity keys (including `unfurl.server.id`) are
 ///   popped regardless so none leak into the payload that gets
@@ -2286,7 +2287,10 @@ fn pop_commit_ref(map: &mut Map<String, Value>) -> Option<CommitRef> {
     if let Some(o) = oid {
         return Some(CommitRef::Commit(o));
     }
-    version.map(CommitRef::Pending)
+    version.map(|v| match v {
+        0 => CommitRef::Absent,
+        v => CommitRef::Pending(v),
+    })
 }
 
 /// Local axum handler for `POST /cloudmap`.
