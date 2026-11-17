@@ -462,8 +462,9 @@ class EntityInstance(OperationalInstance, ResourceRef):
         return self.names[key]
 
     def query(self, expr, vars=None, wantList=False, trace=None):
-        from .eval import Ref, RefContext
-        return Ref(expr).resolve(RefContext(self, vars=vars, trace=trace), wantList)
+        from .eval import Ref, context_for
+
+        return Ref(expr).resolve(context_for(self, vars=vars, trace=trace), wantList)
 
     def out_of_sync(self):
         instance_keys = set(self._properties)

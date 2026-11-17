@@ -2029,13 +2029,13 @@ class LocalEnv:
         Evaluate using project home as a base dir.
         """
         from .runtime import NodeInstance
-        from .eval import map_value, RefContext
+        from .eval import map_value, context_for
 
         instance = NodeInstance()
         instance._baseDir = self.config.config.get_base_dir()
         if env_rules is not None:
             instance._environ = filter_env(env_rules, instance.environ)
-        return map_value(val, RefContext(instance))
+        return map_value(val, context_for(instance, safe_mode=self.safe_mode))
 
     def get_paths(self) -> List[str]:
         """

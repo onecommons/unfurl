@@ -58,7 +58,15 @@ if TYPE_CHECKING:
     from .localenv import LocalEnv
 
 from .logs import getLogger
-from .eval import _Tracker, RefContext, set_eval_func, Ref, map_value, SafeRefContext
+from .eval import (
+    _Tracker,
+    RefContext,
+    set_eval_func,
+    Ref,
+    map_value,
+    SafeRefContext,
+    context_for,
+)
 from .result import (
     Results,
     ResultsList,
@@ -106,6 +114,7 @@ import ansible.template
 from ansible.parsing.dataloader import DataLoader
 from ansible.utils.unsafe_proxy import AnsibleUnsafeText, AnsibleUnsafeBytes
 from jinja2.runtime import DebugUndefined
+from jinja2.sandbox import SandboxedEnvironment
 from toscaparser.elements.portspectype import PortSpec
 from toscaparser.elements import constraints
 from toscaparser.nodetemplate import NodeTemplate
@@ -433,14 +442,24 @@ class _VarTrackerDict(dict):
             return val
 
 
+# evaluate expressions with a context, or a templar, that a template doesn't choose
+_UNSAFE_TEMPLATE_ATTRIBUTES = frozenset(("context", "query", "templar"))
+
+
+class _UnfurlSandbox(SandboxedEnvironment):
+    def is_safe_attribute(self, obj: object, attr: str, value: object) -> bool:
+        if attr in _UNSAFE_TEMPLATE_ATTRIBUTES:
+            return False
+        return super().is_safe_attribute(obj, attr, value)
+
+
 def _sandboxed_template(value: str, ctx: SafeRefContext, vars, _UnfurlUndefined):
-    from jinja2.sandbox import SandboxedEnvironment
     from jinja2.nativetypes import NativeCodeGenerator, native_concat
     from .filter_plugins import ref
 
     SandboxedEnvironment.code_generator_class = NativeCodeGenerator
     SandboxedEnvironment.concat = staticmethod(native_concat)  # type: ignore
-    env = SandboxedEnvironment()
+    env = _UnfurlSandbox()
 
     if not ctx.strict:
         env.undefined = _UnfurlUndefined
@@ -1736,7 +1755,7 @@ class DelegateAttributes:
         elif self.interface == "default":
             result = map_value(
                 self.default,
-                RefContext(self.resource, vars=dict(key=key), wantList=True),
+                context_for(self.resource, vars=dict(key=key), wantList=True),
             )
             if not result:
                 raise KeyError(key)
@@ -1844,7 +1863,7 @@ class ResourceChanges(OrderedDict["InstanceKey", ResourceChange]):
         """Update self to only include changes that are still live"""
         for k, v in list(self.items()):
             current = cast(
-                Optional["EntityInstance"], Ref(k).resolve_one(RefContext(resource))
+                Optional["EntityInstance"], Ref(k).resolve_one(context_for(resource))
             )
             if current is not None:
                 attributes = v[self.attributesIndex]

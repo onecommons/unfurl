@@ -729,14 +729,14 @@ class Results(ABC, metaclass=ProxyableType):
         validate=False,
         defs: Optional[Dict[str, Property]] = None,
     ):
-        from .eval import RefContext
+        from .eval import RefContext, context_for
 
         assert not isinstance(serializedOriginal, Results), serializedOriginal
         self._attributes = serializedOriginal.copy()
         self._deleted: dict = {}
         self.applyTemplates = True
         if not isinstance(resourceOrCxt, RefContext):
-            ctx = RefContext(resourceOrCxt)
+            ctx = context_for(resourceOrCxt)
         else:
             ctx = resourceOrCxt
         assert not any(

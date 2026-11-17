@@ -79,7 +79,7 @@ def map_value(
     """
     # as_list always returns a list but preserves wantList semantics for internal evaluation
     if not isinstance(resourceOrCxt, RefContext):
-        resourceOrCxt = RefContext(resourceOrCxt)
+        resourceOrCxt = context_for(resourceOrCxt)
     ret_val = _map_value(
         value, resourceOrCxt, resourceOrCxt.wantList or False, applyTemplates, flatten
     )
@@ -816,6 +816,33 @@ _FuncsTop = ["q"]
 
 class SafeRefContext(RefContext):
     _Funcs = _CoreFuncs.copy()
+
+
+def in_safe_mode(resource: ResourceRef) -> bool:
+    """Whether the manifest that ``resource`` belongs to is in safe mode."""
+    from .runtime import EntityInstance
+
+    if not isinstance(resource, EntityInstance):
+        return False
+    manager = resource.apex.attributeManager or resource.attributeManager
+    return bool(manager and manager.safe_mode)
+
+
+def context_for(
+    resource: ResourceRef,
+    vars: Optional[dict] = None,
+    wantList: Optional[Union[bool, Literal["result"], Literal["instance"]]] = False,
+    trace: Optional[int] = None,
+    *,
+    safe_mode: Optional[bool] = None,
+) -> RefContext:
+    """A context for evaluating expressions on ``resource``: a
+    :class:`SafeRefContext` if ``safe_mode``, or, when it's None, if
+    ``resource``'s manifest is in safe mode."""
+    if safe_mode is None:
+        safe_mode = in_safe_mode(resource)
+    ctor = SafeRefContext if safe_mode else RefContext
+    return ctor(resource, vars=vars, wantList=wantList, trace=trace)
 
 
 class AnyRef(ResourceRef):
