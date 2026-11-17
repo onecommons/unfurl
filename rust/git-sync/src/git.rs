@@ -769,6 +769,19 @@ pub(crate) fn indexed(repo: &gix::Repository, path: &str) -> Result<bool> {
     Ok(index.entry_by_path(path.into()).is_some())
 }
 
+/// The id of what `commit`'s tree holds at `path`, a file or a directory.
+pub(crate) fn entry_at(
+    repo: &gix::Repository,
+    commit: CommitId,
+    path: &str,
+) -> Result<Option<gix::ObjectId>> {
+    let tree = repo.find_tree(tree_of(repo, commit)?).map_err(git_err)?;
+    Ok(tree
+        .lookup_entry_by_path(path)
+        .map_err(git_err)?
+        .map(|e| e.object_id()))
+}
+
 /// Whether `commit` and the index both have `path`.
 pub(crate) fn holds(repo: &gix::Repository, commit: CommitId, path: &str) -> Result<bool> {
     if !indexed(repo, path)? {

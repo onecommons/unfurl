@@ -761,7 +761,7 @@ impl SyncedDir {
             db::worktree::update_commit(self.db(), self.worktree_id(), Some(oid)).await?;
         }
         if let (Some(repo), Some(head)) = (self.repository(), meta.head_oid) {
-            stats.caught_up = repo.catch_up_merged(&stats.merged_owners, head).await;
+            stats.caught_up = repo.catch_up_branches(&stats.to_catch_up, head).await;
         }
 
         // Auto-pick a default file_path for new records on the first

@@ -446,6 +446,134 @@ async fn a_reviewers_commit_on_the_branch_catches_it_up(sync: &SyncedRepo, tmp: 
 }
 crud_test!(a_reviewers_commit_on_the_branch_catches_it_up);
 
+/// Main squash-merges `commit` in one commit, as GitLab's fast-forward
+/// method does, then scans.
+async fn squash_into_main(
+    sync: &SyncedRepo,
+    tmp: &TempDir,
+    commit: &str,
+    reviewed: bool,
+) -> unfurl_git_sync::SyncOutcome {
+    git(tmp.path(), &["merge", "-q", "--squash", commit]);
+    if reviewed {
+        common::rename_name_in(tmp, SUBMITTED, "submitted", "reviewed");
+    }
+    git(tmp.path(), &["commit", "-qam", "squashed"]);
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan")
+}
+
+/// A squash merge that keeps the branch's files catches the branch up:
+/// fresh, its ref at main's commit.
+async fn a_clean_squash_catches_up(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, commit) = submitted(sync, Some(PREFIX)).await;
+    let scanned = squash_into_main(sync, tmp, &commit, false).await;
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let fresh = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(fresh, [(sub, "submitted".to_string())]);
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
+}
+crud_test!(a_clean_squash_catches_up);
+
+/// GitLab's merge-commit method with squash makes a squash commit on the
+/// branch's base and merges that into main: it catches the branch up too.
+async fn a_squash_under_a_merge_commit_catches_up(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, _) = submitted(sync, Some(PREFIX)).await;
+    let base = git(tmp.path(), &["merge-base", "HEAD", "sub"]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("squash");
+    let at = path.to_str().expect("utf8");
+    git(
+        tmp.path(),
+        &["worktree", "add", "-q", "--detach", at, &base],
+    );
+    git(&path, &["merge", "-q", "--squash", "sub"]);
+    git(&path, &["commit", "-qm", "squashed"]);
+    let squash = git(&path, &["rev-parse", "HEAD"]);
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-edit", &squash],
+    );
+    let scanned = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let fresh = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(fresh, [(sub, "submitted".to_string())]);
+}
+crud_test!(a_squash_under_a_merge_commit_catches_up);
+
+/// A squash with the reviewer's change leaves the branch stale until
+/// `reset_branch` brings it to main: the reviewer's value, its pending
+/// edit kept, its ref at main's commit.
+async fn a_squash_with_a_change_waits_for_a_reset(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, commit) = submitted(sync, Some(PREFIX)).await;
+    let scanned = squash_into_main(sync, tmp, &commit, true).await;
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    let stale = layered(sync, sub, KEY).await;
+    assert!(matches!(stale, Err(Error::Stale { .. })), "{stale:?}");
+    let rebased = sync.rebase_branch("sub", commit_id(&git(tmp.path(), &["rev-parse", "HEAD"])));
+    assert!(matches!(rebased.await, Ok(BranchRebased::Refused(_))));
+    write(sync, OTHER, "pending").await;
+    let main = git(tmp.path(), &["rev-parse", "HEAD"]);
+    let reset = sync
+        .reset_branch("sub", commit_id(&main))
+        .await
+        .expect("reset");
+    let expected = BranchRebased::Moved {
+        from: commit_id(&commit),
+        to: commit_id(&main),
+    };
+    assert_eq!(reset, expected);
+    let reviewed = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(reviewed, [(sub, "reviewed".to_string())]);
+    assert_eq!(name_in(sync, sub, OTHER).await.as_deref(), Some("pending"));
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), main);
+    let again = sync.reset_branch("sub", commit_id(&main)).await;
+    assert_eq!(again.expect("reset"), BranchRebased::Ahead);
+}
+crud_test!(a_squash_with_a_change_waits_for_a_reset);
+
+/// A branch that committed again after the commit main squashed stays
+/// where it is.
+async fn a_branch_committed_after_the_squash_stays_behind(sync: &SyncedRepo, tmp: &TempDir) {
+    let (_, first) = submitted(sync, Some(PREFIX)).await;
+    write(sync, OTHER, "later").await;
+    let later = sync
+        .commit_branch("sub", "later")
+        .await
+        .expect("commit")
+        .expect("a commit")
+        .to_string();
+    let scanned = squash_into_main(sync, tmp, &first, false).await;
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+    assert_eq!(git(tmp.path(), &["rev-parse", "sub"]), later);
+}
+crud_test!(a_branch_committed_after_the_squash_stays_behind);
+
+/// A user branch whose commit the repository lost doesn't stop main's scan
+/// of a commit that changes its prefix.
+async fn a_branch_whose_commit_is_gone_doesnt_stop_the_scan(sync: &SyncedRepo, tmp: &TempDir) {
+    submitted(sync, Some(PREFIX)).await;
+    git(tmp.path(), &["branch", "-q", "-D", "sub"]);
+    git(tmp.path(), &["reflog", "expire", "--expire=now", "--all"]);
+    git(tmp.path(), &["gc", "-q", "--prune=now"]);
+    let notes = tmp.path().join(PREFIX).join("notes.txt");
+    std::fs::create_dir_all(notes.parent().expect("a parent")).expect("mkdir");
+    std::fs::write(&notes, "notes\n").expect("write");
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "-qm", "notes"]);
+    let scanned = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert!(scanned.caught_up.is_empty(), "{:?}", scanned.caught_up);
+}
+crud_test!(a_branch_whose_commit_is_gone_doesnt_stop_the_scan);
+
 /// A clean merge catches the branch up too, which was fresh already.
 async fn a_clean_merge_catches_up_too(sync: &SyncedRepo, tmp: &TempDir) {
     let (sub, _) = submitted(sync, Some(PREFIX)).await;

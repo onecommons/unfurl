@@ -147,12 +147,16 @@ draft.
   in the database. `apply_batch_on` writes to it, `commit_branch`
   commits its draft and points its ref at the commit, and
   `rebase_branch` brings it up to a commit that merged it, keeping its
-  pending edits.
+  pending edits. `reset_branch` brings it to a commit that holds a copy
+  of its changes instead, as after a squash merge: its commits drop out,
+  with any records only they held.
 - **After a merge:** when a scan of main takes in a merge that brought
   in a user branch's commit, directly or under a reviewer's commits, it
-  rebases that branch onto main and lists it in `SyncOutcome::caught_up`.
-  It leaves alone a branch with a checkout, and one that committed again
-  after the merged commit.
+  rebases that branch onto main. When it changes the files under a
+  branch's prefix to exactly those of the branch's commit, as a squash
+  or rebase merge does, it resets the branch onto main. It lists both in
+  `SyncOutcome::caught_up`, and leaves alone a branch with a checkout,
+  and one that committed again after the commit merged.
 
 ### Merging submissions on GitLab
 
@@ -160,8 +164,13 @@ Set the cloud map project's merge method to **Merge commit** and its
 squash option to **Do not allow**. A squash merge puts a copy of the
 branch's changes on main, not the branch's commits. So do the
 fast-forward and semi-linear methods once main has moved, since they
-need the branch rebased onto main first, which copies its commits. The branch then stays stale: its layered reads
-fail, and `rebase_branch` refuses it. A squash message template such as
+need the branch rebased onto main first, which copies its commits.
+
+Main's scan still catches the branch up when the copy matches the
+branch's files. When it doesn't, as after a reviewer's change, the
+branch stays stale: its layered reads fail, and `rebase_branch` refuses
+it, until something that knows the merge happened, such as the merge
+request's state, calls `reset_branch`. A squash message template such as
 `%{all_commits}` doesn't help: it copies the commits' messages, not the
 commits.
 

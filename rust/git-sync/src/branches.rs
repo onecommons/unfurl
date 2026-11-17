@@ -260,15 +260,35 @@ impl SyncedRepo {
         self.rebase_worktree(w, branch, onto).await
     }
 
-    /// After a scan took in, at `head`, merges of the commits of `owners`,
-    /// worktrees owning a path prefix, bring each with no checkout up to
-    /// `head`, as [`Self::rebase_branch`] does: the branches it moved. A
-    /// failure is logged and leaves that one as it was, since the scan is
-    /// done.
-    pub(crate) async fn catch_up_merged(&self, owners: &[i64], head: CommitId) -> Vec<String> {
+    /// Bring the family's worktree on `branch`, which has no checkout, to
+    /// `onto` as [`Self::rebase_branch`] does, whether or not `onto`'s
+    /// history holds the branch's commit: the branch's commits it lacks drop
+    /// out, with any records only they held, and its ref, if it has one,
+    /// moves to `onto`.
+    ///
+    /// [`BranchRebased::Moved`] when done, and [`BranchRebased::Ahead`] when
+    /// `onto` is in the branch's history already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::rebase_branch`].
+    pub async fn reset_branch(&self, branch: &str, onto: CommitId) -> Result<BranchRebased> {
+        let w = self.branch_worktree(branch).await?;
+        self.reset_worktree(w, branch, onto).await
+    }
+
+    /// After a scan brought the family's root up to `head`, bring each of
+    /// `owners`, worktrees owning a path prefix, with no checkout, up to it
+    /// as its [`CatchUp`] says: the branches it moved. A failure is logged
+    /// and leaves that one as it was, since the scan is done.
+    pub(crate) async fn catch_up_branches(
+        &self,
+        owners: &[(i64, CatchUp)],
+        head: CommitId,
+    ) -> Vec<String> {
         let mut moved = Vec::new();
-        for &w in owners {
-            match self.catch_up(w, head).await {
+        for &(w, how) in owners {
+            match self.catch_up(w, how, head).await {
                 Ok(Some(branch)) => moved.push(branch),
                 Ok(None) => {}
                 Err(e) => tracing::warn!(worktree = w, "catching up after a merge: {e}"),
@@ -277,27 +297,23 @@ impl SyncedRepo {
         moved
     }
 
-    /// [`Self::catch_up_merged`] of worktree `w`: its branch, if it moved.
-    async fn catch_up(&self, w: i64, head: CommitId) -> Result<Option<String>> {
+    /// [`Self::catch_up_branches`] of worktree `w`: its branch, if it moved.
+    async fn catch_up(&self, w: i64, how: CatchUp, head: CommitId) -> Result<Option<String>> {
         let worktree = db::worktree::get(self.db(), w).await?;
         if git::checked_out(&self.repo()?, &worktree.branch)? {
             return Ok(None);
         }
-        Ok(
-            match self.rebase_worktree(w, &worktree.branch, head).await? {
-                BranchRebased::Moved { .. } => Some(worktree.branch),
-                BranchRebased::Ahead | BranchRebased::Refused(_) => None,
-            },
-        )
+        let moved = match how {
+            CatchUp::Rebase => self.rebase_worktree(w, &worktree.branch, head).await?,
+            CatchUp::Reset => self.reset_worktree(w, &worktree.branch, head).await?,
+        };
+        Ok(matches!(moved, BranchRebased::Moved { .. }).then_some(worktree.branch))
     }
 
     /// [`Self::rebase_branch`] of worktree `w`, on `branch`.
     async fn rebase_worktree(&self, w: i64, branch: &str, onto: CommitId) -> Result<BranchRebased> {
+        let base = self.unchecked_base(w, branch).await?;
         let repo = self.repo()?;
-        refuse_checked_out(&repo, branch)?;
-        let Some(base) = db::worktree::get(self.db(), w).await?.commit_id else {
-            return Err(Error::Other(format!("{branch}: no commit to rebase")));
-        };
         if base == onto || git::is_ancestor(&repo, onto, base)? {
             return Ok(BranchRebased::Ahead);
         }
@@ -306,23 +322,48 @@ impl SyncedRepo {
                 "{branch}'s commit {base} isn't in {onto}'s history: merge it there first"
             )));
         }
-        catch_up_ref(&repo, branch, base)?;
+        self.move_worktree(&Move { w, base, onto }, branch).await
+    }
+
+    /// [`Self::reset_branch`] of worktree `w`, on `branch`.
+    async fn reset_worktree(&self, w: i64, branch: &str, onto: CommitId) -> Result<BranchRebased> {
+        let base = self.unchecked_base(w, branch).await?;
+        if base == onto || git::is_ancestor(&self.repo()?, onto, base)? {
+            return Ok(BranchRebased::Ahead);
+        }
+        self.move_worktree(&Move { w, base, onto }, branch).await
+    }
+
+    /// The commit of worktree `w`, on `branch`, which no worktree of the
+    /// repository has checked out.
+    async fn unchecked_base(&self, w: i64, branch: &str) -> Result<CommitId> {
+        refuse_checked_out(&self.repo()?, branch)?;
+        db::worktree::get(self.db(), w)
+            .await?
+            .commit_id
+            .ok_or_else(|| Error::Other(format!("{branch}: no commit to rebase")))
+    }
+
+    /// Worktree `m.w`, on `branch`, rebuilt from `m.base` onto `m.onto`, and
+    /// its ref, if it has one, moved there.
+    async fn move_worktree(&self, m: &Move, branch: &str) -> Result<BranchRebased> {
+        let repo = self.repo()?;
+        catch_up_ref(&repo, branch, m.base)?;
         let files = self
-            .sibling_unscoped(w)
-            .head_files(&repo, Some(onto), &Default::default(), false)?
+            .sibling_unscoped(m.w)
+            .head_files(&repo, Some(m.onto), &Default::default(), false)?
             .files;
         let mut history =
             crate::ids::History::open(self.formats(), self.repo()?, self.db(), self.family_id())
                 .await?;
         let family = self.family_id();
-        let move_to = Move { w, base, onto };
-        on_pool!(self.db(), pool => branch_onto_in_pool(pool, &mut history, family, &move_to, &files).await)?;
+        on_pool!(self.db(), pool => branch_onto_in_pool(pool, &mut history, family, m, &files).await)?;
         if git::branch_tip(&repo, branch)?.is_some() {
-            git::move_branch(&repo, branch, base, onto)?;
+            git::move_branch(&repo, branch, m.base, m.onto)?;
         }
         Ok(BranchRebased::Moved {
-            from: base,
-            to: onto,
+            from: m.base,
+            to: m.onto,
         })
     }
 
@@ -351,6 +392,17 @@ impl SyncedRepo {
             .set_push_pending(self.worktree_id(), pending)
             .await
     }
+}
+
+/// How a scan of the family's root brings a branch owning a path prefix up
+/// to its new head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatchUp {
+    /// The scan brought in the branch's commit: [`SyncedRepo::rebase_branch`].
+    Rebase,
+    /// The scan made the files under the branch's prefix those of its
+    /// commit, as a squash or rebase merge does: [`SyncedRepo::reset_branch`].
+    Reset,
 }
 
 /// A branch's worktree `w`, at `base`, rebuilt onto `onto`.

@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::branches::CatchUp;
 use crate::commit::CommitId;
 use crate::conflict::{classify_conflict, drop_conflict_row, refresh_conflict_row, TheirSide};
 use crate::db::store::{Filter, Scope, Store};
@@ -825,36 +826,64 @@ pub(crate) struct Head<'a, 's> {
 
 /// When the scan of worktree `w`, `family`'s root, which they're read
 /// over, brings its head up to `head` with the merges `merged`: the
-/// worktrees of the family owning a path prefix whose commit it brings in,
-/// merged itself or under a later commit, such as a reviewer's.
-async fn merged_owners<DB: Store>(
+/// worktrees of the family owning a path prefix it brings in, and how. One
+/// whose commit it brings in, merged itself or under a later commit such as
+/// a reviewer's, is rebased; one whose files under its prefix it makes those
+/// of its commit, as a squash or rebase merge does, is reset.
+async fn owners_to_catch_up<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     history: Option<&mut History<'_>>,
     family: i64,
     w: i64,
     head: CommitId,
     merged: &[crate::fork::Merged],
-) -> Result<Vec<i64>> {
-    let Some(history) = history.filter(|_| w == family && !merged.is_empty()) else {
+) -> Result<Vec<(i64, CatchUp)>> {
+    let Some(history) = history.filter(|_| w == family) else {
         return Ok(Vec::new());
     };
     let owners = DB::owned_prefixes(tx, family).await?;
-    let Some(recorded) = DB::head_commit(tx, w).await?.filter(|_| !owners.is_empty()) else {
+    let Some(recorded) = DB::head_commit(tx, w)
+        .await?
+        .filter(|&r| r != head && !owners.is_empty())
+    else {
         return Ok(Vec::new());
     };
-    let brought: BTreeSet<CommitId> = crate::git::commits_between(history.repo(), recorded, head)?
-        .into_iter()
-        .collect();
+    let brought: BTreeSet<CommitId> = match merged.is_empty() {
+        true => BTreeSet::new(),
+        false => crate::git::commits_between(history.repo(), recorded, head)?
+            .into_iter()
+            .collect(),
+    };
     let mut found = Vec::new();
-    for (u, ..) in owners {
-        if DB::head_commit(tx, u)
-            .await?
-            .is_some_and(|c| brought.contains(&c))
-        {
-            found.push(u);
+    for (u, _, prefix) in owners {
+        let Some(c) = DB::head_commit(tx, u).await? else {
+            continue;
+        };
+        if brought.contains(&c) {
+            found.push((u, CatchUp::Rebase));
+        } else if c != head && copied(history.repo(), &prefix, recorded, head, c)? {
+            found.push((u, CatchUp::Reset));
         }
     }
     Ok(found)
+}
+
+/// Whether `head` changed what `recorded` held under `prefix` to what
+/// commit `c` holds there.
+fn copied(
+    repo: &gix::Repository,
+    prefix: &str,
+    recorded: CommitId,
+    head: CommitId,
+    c: CommitId,
+) -> Result<bool> {
+    if !crate::git::has_commit(repo, c)? {
+        return Ok(false);
+    }
+    let dir = prefix.trim_end_matches('/');
+    let now = crate::git::entry_at(repo, head, dir)?;
+    Ok(now != crate::git::entry_at(repo, recorded, dir)?
+        && now == crate::git::entry_at(repo, c, dir)?)
 }
 
 /// One scan's changes to the database, in one transaction: the committed
@@ -888,7 +917,7 @@ pub(crate) async fn scan_in_pool<DB: Store>(
             head,
         )
         .await?;
-        stats.merged_owners = merged_owners(
+        stats.to_catch_up = owners_to_catch_up(
             &mut tx,
             history.as_deref_mut(),
             sync.family_id(),

@@ -1030,7 +1030,7 @@ pub enum Rebased {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchRebased {
     /// The branch's head is rebuilt on `to` from `from`, its draft kept,
-    /// and its ref, if it has one, fast-forwarded.
+    /// and its ref, if it has one, moved to `to`.
     Moved { from: CommitId, to: CommitId },
     /// The commit is in the branch's history already: nothing changed.
     Ahead,
@@ -1278,13 +1278,15 @@ pub struct SyncOutcome {
     /// rebuild would have lost to.
     pub recovered: Option<Exported>,
     /// The branches this scan of the family's root brought up to the commit
-    /// it took in, as [`crate::SyncedRepo::rebase_branch`] does: each owns a
-    /// path prefix, has no checkout, and had its commit merged by a merge
-    /// the scan took in.
+    /// it took in: each owns a path prefix and has no checkout. One whose
+    /// commit a merge brought in is rebased, as by
+    /// [`crate::SyncedRepo::rebase_branch`]; one whose files under its prefix
+    /// the scan made those of its commit, as a squash or rebase merge does,
+    /// is reset, as by [`crate::SyncedRepo::reset_branch`].
     pub caught_up: Vec<String>,
-    /// The worktrees owning a path prefix whose commit this scan of the
-    /// family's root brought in with a merge.
-    pub(crate) merged_owners: Vec<i64>,
+    /// The worktrees owning a path prefix this scan of the family's root
+    /// brings in, and how to catch each up.
+    pub(crate) to_catch_up: Vec<(i64, crate::branches::CatchUp)>,
     /// Tracked files visited by the sync pass.
     pub files_seen: usize,
     /// Files whose database state was refreshed — records re-extracted
