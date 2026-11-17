@@ -67,6 +67,7 @@ fn report_scan(scan: &unfurl_git_sync::SyncOutcome, level: ScanAbortLevel) -> bo
         invalid_files = scan.invalid.len(),
         skipped_files = fatal,
         refused = refused,
+        caught_up = ?scan.caught_up,
         "cloudmap startup scan complete"
     );
     let aborts = level.aborts(fatal, refused);

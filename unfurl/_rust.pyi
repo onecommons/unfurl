@@ -169,6 +169,7 @@ class Outcome(TypedDict):
     records_upserted: int
     records_deleted: int
     written: List[str]
+    caught_up: List[str]
     conflicts: List[Tuple[str, str, str]]
     failed: List[Tuple[str, str]]
     unparsed: List[Tuple[str, str]]

@@ -65,9 +65,9 @@ fn to_py(error: Error) -> PyErr {
     }
 }
 
-/// An outcome as a dict: the counts, the files written, and what didn't go
-/// through, as `(file, section, key)` conflicts and `(file, message)`
-/// failures.
+/// An outcome as a dict: the counts, the files written, the branches caught
+/// up, and what didn't go through, as `(file, section, key)` conflicts and
+/// `(file, message)` failures.
 fn outcome_dict<'py>(py: Python<'py>, outcome: &SyncOutcome) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("files_seen", outcome.files_seen)?;
@@ -80,6 +80,7 @@ fn outcome_dict<'py>(py: Python<'py>, outcome: &SyncOutcome) -> PyResult<Bound<'
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     dict.set_item("written", written)?;
+    dict.set_item("caught_up", &outcome.caught_up)?;
     let conflicts: Vec<(&str, &str, &str)> = outcome
         .conflicts
         .iter()
