@@ -113,6 +113,51 @@ def test_remote_refs_credentials_only_for_the_server(monkeypatch, url, gets_cred
     assert ("the-token" in asked_url) == gets_credentials, asked_url
 
 
+@pytest.mark.parametrize(
+    "url, on_server",
+    [
+        ("https://unfurl.cloud/org/proj", True),
+        ("https://unfurl.cloud.example.com/org/proj", False),
+        ("https://unfurl.cloudy.example.com/org/proj", False),
+    ],
+)
+def test_load_yaml_uses_the_server_cache_only_for_the_server(monkeypatch, url, on_server):
+    """Only the server's own repositories load through its shared cache."""
+    from types import SimpleNamespace
+    from unfurl.server import cache as server_cache
+
+    class ServerCacheUsed(Exception):
+        pass
+
+    def server_cache_entry(*args, **kw):
+        raise ServerCacheUsed()
+
+    monkeypatch.setattr(server_cache, "CacheEntry", server_cache_entry)
+    monkeypatch.setattr(server_cache, "_get_local_project_dir", lambda project_id: None)
+    monkeypatch.setattr(
+        server_cache.SimpleCacheResolver,
+        "load_yaml",
+        lambda self, url, fragment, ctx: ("loaded privately", False),
+    )
+    monkeypatch.setitem(server.app.config, "UNFURL_CLOUD_SERVER", "https://unfurl.cloud")
+    monkeypatch.setitem(server.app.config, "UNFURL_GUI_MODE", None)
+    monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_PULL_TIMEOUT", 120)
+
+    resolver = object.__new__(server_cache.ServerCacheResolver)
+    resolver.root_cache_request = None
+    repo_view = SimpleNamespace(url=url, repo=None, path="", package=None, revision=None)
+    ctx = (False, repo_view, "", "ensemble.yaml")
+    with server.app.app_context():
+        if on_server:
+            with pytest.raises(ServerCacheUsed):
+                resolver.load_yaml(url + "/ensemble.yaml", None, ctx)
+        else:
+            assert resolver.load_yaml(url + "/ensemble.yaml", None, ctx) == (
+                "loaded privately",
+                False,
+            )
+
+
 def test_default_branch(tmp_path):
     """GitRepo.default_branch reads origin/HEAD, and says "" when there is none.
 

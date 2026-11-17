@@ -520,7 +520,7 @@ class ServerCacheResolver(SimpleCacheResolver):
         if current_app.config.get("UNFURL_GUI_MODE"):
             private = True
         else:
-            private = not repo_view.url.startswith(base_url)
+            private = not _under(repo_view.url, base_url)
             project_id = project_id_from_urlresult(urlparse(repo_view.url))
             if private:
                 logger.trace(
