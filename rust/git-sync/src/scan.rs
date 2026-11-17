@@ -823,29 +823,38 @@ pub(crate) struct Head<'a, 's> {
     pub(crate) history: Option<&'a mut History<'s>>,
 }
 
-/// The worktrees of `family` owning a path prefix whose commit is one of
-/// `merged`'s, when `w`, whose scan merged them, is the family's root,
-/// which they're read over.
+/// When the scan of worktree `w`, `family`'s root, which they're read
+/// over, brings its head up to `head` with the merges `merged`: the
+/// worktrees of the family owning a path prefix whose commit it brings in,
+/// merged itself or under a later commit, such as a reviewer's.
 async fn merged_owners<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
+    history: Option<&mut History<'_>>,
     family: i64,
     w: i64,
+    head: CommitId,
     merged: &[crate::fork::Merged],
 ) -> Result<Vec<i64>> {
-    if w != family || merged.is_empty() {
+    let Some(history) = history.filter(|_| w == family && !merged.is_empty()) else {
         return Ok(Vec::new());
-    }
-    let commits: BTreeSet<CommitId> = merged.iter().map(crate::fork::Merged::merged).collect();
-    let mut owners = Vec::new();
-    for (u, ..) in DB::owned_prefixes(tx, family).await? {
+    };
+    let owners = DB::owned_prefixes(tx, family).await?;
+    let Some(recorded) = DB::head_commit(tx, w).await?.filter(|_| !owners.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let brought: BTreeSet<CommitId> = crate::git::commits_between(history.repo(), recorded, head)?
+        .into_iter()
+        .collect();
+    let mut found = Vec::new();
+    for (u, ..) in owners {
         if DB::head_commit(tx, u)
             .await?
-            .is_some_and(|c| commits.contains(&c))
+            .is_some_and(|c| brought.contains(&c))
         {
-            owners.push(u);
+            found.push(u);
         }
     }
-    Ok(owners)
+    Ok(found)
 }
 
 /// One scan's changes to the database, in one transaction: the committed
@@ -879,6 +888,15 @@ pub(crate) async fn scan_in_pool<DB: Store>(
             head,
         )
         .await?;
+        stats.merged_owners = merged_owners(
+            &mut tx,
+            history.as_deref_mut(),
+            sync.family_id(),
+            w,
+            head,
+            &merged,
+        )
+        .await?;
         let named = match history {
             Some(history) => Named::Walk(history),
             None => Named::Rollup(&BTreeMap::new()),
@@ -900,7 +918,6 @@ pub(crate) async fn scan_in_pool<DB: Store>(
         }
         DB::set_head_commit(&mut tx, w, head).await?;
         crate::fork::record_merges(&mut tx, sync.family_id(), w, &merged).await?;
-        stats.merged_owners = merged_owners(&mut tx, sync.family_id(), w, &merged).await?;
     }
     for (from, to) in renames {
         rename_file(&mut tx, sync, from, to).await?;

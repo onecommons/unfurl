@@ -414,6 +414,38 @@ async fn mains_scan_catches_up_a_user_branch_it_merged(sync: &SyncedRepo, tmp: &
 }
 crud_test!(mains_scan_catches_up_a_user_branch_it_merged);
 
+/// Main merging a reviewer's commit made on the user branch, as a merge
+/// request's reviewer pushes to its source branch, catches the branch up
+/// too: its own commit comes in under the reviewer's.
+async fn a_reviewers_commit_on_the_branch_catches_it_up(sync: &SyncedRepo, tmp: &TempDir) {
+    let (sub, _) = submitted(sync, Some(PREFIX)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let review = dir.path().join("review");
+    let at = review.to_str().expect("utf8");
+    git(
+        tmp.path(),
+        &["worktree", "add", "-q", "-b", "review", at, "sub"],
+    );
+    let file = review.join(SUBMITTED);
+    let text = std::fs::read_to_string(&file).expect("read");
+    let reviewed = text.replace("name: submitted", "name: reviewed");
+    assert_ne!(reviewed, text);
+    std::fs::write(&file, reviewed).expect("write");
+    git(&review, &["commit", "-qam", "review"]);
+    git(
+        tmp.path(),
+        &["merge", "-q", "--no-ff", "--no-edit", "review"],
+    );
+    let scanned = sync
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    assert_eq!(scanned.caught_up, ["sub"]);
+    let fresh = layered(sync, sub, KEY).await.expect("fresh");
+    assert_eq!(fresh, [(sub, "reviewed".to_string())]);
+}
+crud_test!(a_reviewers_commit_on_the_branch_catches_it_up);
+
 /// A clean merge catches the branch up too, which was fresh already.
 async fn a_clean_merge_catches_up_too(sync: &SyncedRepo, tmp: &TempDir) {
     let (sub, _) = submitted(sync, Some(PREFIX)).await;

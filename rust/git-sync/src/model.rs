@@ -1282,8 +1282,8 @@ pub struct SyncOutcome {
     /// path prefix, has no checkout, and had its commit merged by a merge
     /// the scan took in.
     pub caught_up: Vec<String>,
-    /// The worktrees owning a path prefix whose commit a merge this scan of
-    /// the family's root took in brought in.
+    /// The worktrees owning a path prefix whose commit this scan of the
+    /// family's root brought in with a merge.
     pub(crate) merged_owners: Vec<i64>,
     /// Tracked files visited by the sync pass.
     pub files_seen: usize,
