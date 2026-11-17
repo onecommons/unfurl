@@ -44,6 +44,7 @@ from .repo import (
 )
 from .util import (
     API_VERSION,
+    JsonValue,
     UnfurlError,
     filter_env,
     get_base_dir,
@@ -935,6 +936,30 @@ class Project:
         )
 
 
+# the interface classes Unfurl itself names in ``.interfaces``
+SAFE_INTERFACE_CLASSES = frozenset(("unfurl.support.DelegateAttributes",))
+
+
+def _safe_interfaces(local_name: str, interfaces: JsonValue) -> Dict[str, JsonValue]:
+    """The entries of ``interfaces`` that name a class in
+    :data:`SAFE_INTERFACE_CLASSES`."""
+    if not isinstance(interfaces, dict):
+        logger.warning("Ignoring %s's .interfaces in safe mode", local_name)
+        return {}
+    allowed: Dict[str, JsonValue] = {}
+    for name, class_name in interfaces.items():
+        if isinstance(class_name, str) and class_name in SAFE_INTERFACE_CLASSES:
+            allowed[name] = class_name
+        else:
+            logger.warning(
+                "Ignoring %s's interface %s in safe mode: %s isn't allowed",
+                local_name,
+                name,
+                class_name,
+            )
+    return allowed
+
+
 class LocalConfig:
     """
     Represents the local configuration file, which provides the environment that ensembles run in, including:
@@ -1029,10 +1054,15 @@ class LocalConfig:
     def get_default_manifest_tpl(self):
         return self._get_default_manifest_tpl(self.ensembles)
 
-    def create_local_instance(self, localName, attributes):
+    def create_local_instance(self, localName, attributes, safe_mode: bool = False):
         # local or secret
         from .runtime import NodeInstance
+        from .support import AttributeManager
 
+        if safe_mode and ".interfaces" in attributes:
+            attributes[".interfaces"] = _safe_interfaces(
+                localName, attributes[".interfaces"]
+            )
         if "default" in attributes:
             attributes.setdefault(".interfaces", {})["default"] = (
                 "unfurl.support.DelegateAttributes"
@@ -1042,6 +1072,10 @@ class LocalConfig:
                 "unfurl.support.DelegateAttributes"
             )
         instance = NodeInstance(localName, attributes)
+        if safe_mode:
+            # evaluates inheritFrom and default in the safe context
+            instance.attributeManager = AttributeManager()
+            instance.attributeManager.safe_mode = True
         # preload
         instance._get_interface("inherit")
         instance._get_interface("default")
@@ -1781,7 +1815,7 @@ class LocalEnv:
         return None
 
     def get_local_instance(
-        self, name: str, context: dict
+        self, name: str, context: dict, safe_mode: Optional[bool] = None
     ) -> Tuple["NodeInstance", dict]:
         # returns NodeInstance, spec
         assert name in ["locals", "secrets", "local", "secret"]
@@ -1789,7 +1823,11 @@ class LocalEnv:
         # schema is reserved property name
         spec = dict(schema=attributes.pop("schema", None))
         return (
-            self.config.create_local_instance(name.rstrip("s"), attributes),
+            self.config.create_local_instance(
+                name.rstrip("s"),
+                attributes,
+                self.safe_mode if safe_mode is None else safe_mode,
+            ),
             spec,
         )
 

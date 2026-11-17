@@ -519,7 +519,9 @@ class YamlManifest(ReadOnlyManifest):
 
         if localEnv:
             for name in ["locals", "secrets"]:
-                instance, local_spec = localEnv.get_local_instance(name, self.context)
+                instance, local_spec = localEnv.get_local_instance(
+                    name, self.context, self.safe_mode
+                )
                 self.imports.add_import(name.rstrip("s"), instance, local_spec)
 
         rootResource = self.create_topology_instance(status)

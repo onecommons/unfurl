@@ -116,6 +116,10 @@ CAPABILITY = """      requirements:
 PROJECT = "apiVersion: unfurl/v1alpha1\nkind: Project\n"
 
 
+def _locals(entries: str) -> str:
+    return PROJECT + "environments:\n  defaults:\n    locals:\n" + entries
+
+
 @pytest.fixture
 def marker_module(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -300,3 +304,83 @@ def test_a_local_env_in_safe_mode_maps_values_safely(tmp_path: Path) -> None:
 
     _cli_env(project).map_value(unsafe, None)
     assert _ran(project) == {"env"}
+
+
+def test_locals_evaluate_safely_as_a_safe_manifest_loads(
+    tmp_path: Path, marker_module: Dict[str, str]
+) -> None:
+    """``inheritFrom`` is evaluated when the manifest creates ``locals``."""
+    unfurl_yaml = _locals(
+        "      inheritFrom:\n        eval:\n          python: marker.py#inherit\n"
+    )
+    project = _deployment(tmp_path, marker_module, unfurl_yaml=unfurl_yaml)
+
+    _refused(
+        lambda: _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    )
+    # a safe manifest through an environment that isn't in safe mode, as
+    # the cloud map's analysis loads a cloned repository's ensemble
+    _refused(
+        lambda: YamlManifest(
+            localEnv=_cli_env(project, "ensemble.yaml"), safe_mode=True
+        )
+    )
+    assert _ran(project) == set()
+
+    _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    assert _ran(project) == {"inherit"}
+
+
+def test_a_local_s_default_evaluates_safely(tmp_path: Path) -> None:
+    project = _project(tmp_path, PROJECT)
+    context = {"locals": {"default": {"eval": {"python": "marker.py#local_default"}}}}
+
+    local, _ = _server_env(project).get_local_instance("locals", context)
+    _refused(lambda: local._get_interface("default")("missing"))
+    assert _ran(project) == set()
+
+    local, _ = _cli_env(project).get_local_instance("locals", context)
+    local._get_interface("default")("missing")
+    assert _ran(project) == {"local_default"}
+
+
+def test_safe_mode_loads_only_unfurl_s_own_interface_classes(
+    tmp_path: Path, marker_module: Dict[str, str]
+) -> None:
+    name = marker_module["name"]
+    project = _deployment(
+        tmp_path,
+        marker_module,
+        unfurl_yaml=_locals(f"      .interfaces:\n        inherit: {name}.Marker\n"),
+    )
+
+    to_json.to_environments(_server_env(project, format="environments"), "")
+    # a safe manifest through an environment that isn't in safe mode
+    YamlManifest(localEnv=_cli_env(project, "ensemble.yaml"), safe_mode=True)
+    assert not _module_ran(marker_module)
+    assert name not in sys.modules, "safe mode imports nothing it refuses"
+
+    YamlManifest(localEnv=_cli_env(project, "ensemble.yaml"), safe_mode=False)
+    assert _module_ran(marker_module)
+
+
+def test_safe_mode_ignores_an_interface_that_isn_t_a_class_name(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, PROJECT)
+    context = {"locals": {".interfaces": {"inherit": ["not", "a", "name"]}}}
+    local, _ = _server_env(project).get_local_instance("locals", context)
+    assert local._get_interface("inherit") is None
+
+
+def test_safe_mode_still_gives_locals_a_default(tmp_path: Path) -> None:
+    """Unfurl itself names ``DelegateAttributes`` for a ``default``."""
+    project = _project(tmp_path, PROJECT)
+    local, _ = _server_env(project).get_local_instance(
+        "locals", {"locals": {"default": "fallback"}}
+    )
+    default = local._get_interface("default")
+    assert isinstance(default, DelegateAttributes)
+    assert default("missing") == "fallback"
