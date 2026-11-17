@@ -442,8 +442,9 @@ class _VarTrackerDict(dict):
             return val
 
 
-# evaluate expressions with a context, or a templar, that a template doesn't choose
-_UNSAFE_TEMPLATE_ATTRIBUTES = frozenset(("context", "query", "templar"))
+# evaluate expressions with a context, or a templar, that a template doesn't
+# choose, or read the process's environment
+_UNSAFE_TEMPLATE_ATTRIBUTES = frozenset(("context", "query", "templar", "environ"))
 
 
 class _UnfurlSandbox(SandboxedEnvironment):

@@ -684,6 +684,8 @@ class YamlManifest(ReadOnlyManifest):
         if not self.safe_mode:
             self._set_root_environ()
         else:
+            # the process's environment isn't the project's to read
+            root._environ = {}
             logger.trace(
                 "Safe mode is enabled, skipping setting environment variables on root resource"
             )
