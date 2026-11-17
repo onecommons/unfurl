@@ -513,3 +513,68 @@ def test_an_environments_export_without_an_ensemble_runs_nothing_unsafe(tmp_path
     # the same variables run outside safe mode
     YamlManifest(localEnv=_cli_localenv(project), safe_mode=False)
     assert (project / "ran-variable").exists()
+
+
+# ---------------------------------------------------------------------------
+# A .unfurl or _unfurl project widens only within its own repository
+# ---------------------------------------------------------------------------
+
+
+def _git_init(path):
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True)
+
+
+def _include_project(project, include, target, content):
+    target.write_text(content)
+    (project / "unfurl.yaml").write_text(
+        f"apiVersion: unfurl/v1alpha1\nkind: Project\n+include: {include}\n"
+    )
+
+
+def test_a_clone_named_unfurl_can_t_include_a_sibling_s_file(tmp_path):
+    """A working tree whose own directory is ``_unfurl`` is its own top, so
+    its root doesn't widen to the directory holding its siblings."""
+    from unfurl.server.serve import app, _make_readonly_localenv
+    from unfurl.yamlloader import YamlConfig
+
+    clone = tmp_path / "ns" / "_unfurl"
+    _git_init(clone)
+    _include_project(
+        clone,
+        "../sibling.yaml",
+        tmp_path / "ns" / "sibling.yaml",
+        "environments:\n  stolen: {}\n",
+    )
+
+    with app.app_context():
+        app.config["UNFURL_OPTIONS"] = {}
+        app.config.pop("UNFURL_GUI_MODE", None)
+        app.config.pop("UNFURL_CURRENT_WORKING_DIR", None)
+        err, local_env = _make_readonly_localenv(str(clone), "")
+    assert local_env is None
+    assert "outside of" in str(err) and "_unfurl in safe mode" in str(err), err
+
+    # outside safe mode the include reads the sibling
+    config = YamlConfig(path=str(clone / "unfurl.yaml"), validate=False)
+    assert "stolen" in config.expanded["environments"]
+
+
+def test_a_project_in_its_repository_s_unfurl_directory_includes_from_it(tmp_path):
+    from unfurl.yamlloader import YamlConfig
+
+    repository = tmp_path / "myrepo"
+    _git_init(repository)
+    project = repository / ".unfurl"
+    project.mkdir()
+    _include_project(
+        project,
+        "../shared.yaml",
+        repository / "shared.yaml",
+        "environments:\n  shared: {}\n",
+    )
+
+    config = YamlConfig(
+        path=str(project / "unfurl.yaml"), validate=False, safe_mode=True
+    )
+    assert "shared" in config.expanded["environments"]

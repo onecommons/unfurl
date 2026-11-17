@@ -133,8 +133,11 @@ def yaml_dict_type(readonly: bool) -> type:
 def is_inside(path: str, root: str) -> bool:
     """Whether ``path`` resolves to somewhere inside ``root``."""
     root = root.rstrip("/")
-    if root.endswith(("/.unfurl", "/_unfurl")):
-        # special case for projects in .unfurl directory to allow access to file inside the parent directory
+    if root.endswith(("/.unfurl", "/_unfurl")) and not os.path.exists(
+        os.path.join(root, ".git")
+    ):
+        # a project kept in its repository's .unfurl directory can reach the
+        # rest of the repository; a working tree named _unfurl is its own top
         root = os.path.dirname(root)
 
     # Accept if either the un-resolved (abspath) form or the symlink-resolved
