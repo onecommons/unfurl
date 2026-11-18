@@ -31,9 +31,9 @@ from ..cloudmap.db import CloudMapDB, CloudMapStore, extends_children, subtype_c
 from ..cloudmap.provenance import strip_analysis_marks, strip_applied
 from ..localenv import LocalEnv
 from ..logs import getLogger
-from ..repo import GitRepo
+from ..repo import GitRepo, credentials_config, git_config_env, sanitize_url
 from ..tosca_plugins.cloudmap_defs import get_repository_url
-from ..util import API_VERSION, UnfurlError, assert_not_none, lock_file
+from ..util import API_VERSION, UnfurlError, assert_not_none, is_relative_to, lock_file
 from ..yamlloader import yaml
 
 from .schemas import (
@@ -64,9 +64,12 @@ from .serve import (
     git_lock,
     guess_branch,
     serving_local_path,
+    _beneath,
     _get_project_repo_dir,
     _git_credentials,
     _outside_error,
+    _refuse_repo_dir,
+    _resolves_inside,
 )
 from .endpoints import _commit_and_push, _get_author, _get_body, _get_commit_msg
 
@@ -1493,21 +1496,75 @@ def _analysis_clone_root(local_env: Optional[LocalEnv]) -> str:
     return str(current_app.config.get("UNFURL_CLONE_ROOT", "."))
 
 
-def _analysis_repo_locator(clone_root: str) -> "RepoLocator":
-    """Where analysis finds and clones a repository: the server's own checkout
-    of a project on the unfurl cloud server (see `_get_project_repo_dir`),
-    otherwise ``<clone_root>/<host>/<path>``."""
-    server_host = urlparse(current_app.config["UNFURL_CLOUD_SERVER"]).hostname
+def _readable(project_id: str, credentials: Tuple[str, str]) -> bool:
+    """Whether ``credentials`` can read ``project_id`` on the unfurl cloud server."""
+    url = get_project_url(project_id)
+    gitcmd = git.cmd.Git()
+    env = {**os.environ, **gitcmd.environment()}
+    config = credentials_config(url, *credentials)
+    try:
+        with gitcmd.custom_environment(**git_config_env(config, env)):
+            gitcmd.ls_remote(url, "HEAD")
+    except Exception as e:
+        # not the exception's message: it can hold the credentials
+        logger.info(
+            "the request's credentials can't read %s: %s", project_id, type(e).__name__
+        )
+        return False
+    return True
 
-    def locate(url: str, branch: str, private: bool) -> str:
+
+def _analysis_repo_locator(clone_root: str) -> "RepoLocator":
+    """Where analysis finds and clones a repository for the current request:
+    the server's own checkout of a project on the unfurl cloud server (see
+    `_get_project_repo_dir`), never cloning there, and its private checkout only
+    if the request's credentials can read the project; otherwise
+    ``<clone_root>/<host>/<path>``."""
+    server_host = urlparse(current_app.config["UNFURL_CLOUD_SERVER"]).hostname
+    server_root = os.path.realpath(current_app.config.get("UNFURL_CLONE_ROOT", "."))
+    server_checkouts = [
+        os.path.realpath(os.path.join(server_root, v)) for v in ("public", "private")
+    ]
+    credentials = _git_credentials(request)
+    readable: Dict[str, bool] = {}
+
+    def can_read(project_id: str) -> bool:
+        if not credentials:
+            return False
+        if project_id not in readable:
+            readable[project_id] = _readable(project_id, credentials)
+        return readable[project_id]
+
+    def locate(url: str, branch: str, clone: bool) -> str:
         parts = urlparse(url)
         path = parts.path.strip("/")
         if path.endswith(".git"):
             path = path[: -len(".git")]
+        if not _beneath(path):
+            _refuse_repo_dir(f"not a repository to analyze: {sanitize_url(url)}")
         if parts.hostname == server_host:
-            visibility = "private" if private else "public"
-            return _get_project_repo_dir(path, branch, dict(visibility=visibility))
-        return os.path.join(clone_root, parts.hostname or "", path)
+            public = _get_project_repo_dir(path, branch, dict(visibility="public"))
+            private = _get_project_repo_dir(path, branch, dict(visibility="private"))
+            if public == private:
+                # a local project's directory, not one of the server's checkouts
+                return public
+            if clone:
+                _refuse_repo_dir(f"can't clone {path!r} into the server's checkouts")
+            if os.path.isdir(os.path.join(private, ".git")) and can_read(path):
+                return private
+            return public
+        host = parts.hostname or ""
+        located = os.path.join(clone_root, host, path)
+        if (
+            not _beneath(host)
+            or not _resolves_inside(path, os.path.join(clone_root, host))
+            or any(
+                is_relative_to(os.path.realpath(located), checkouts)
+                for checkouts in server_checkouts
+            )
+        ):
+            _refuse_repo_dir(f"not a repository to analyze: {sanitize_url(url)}")
+        return located
 
     return locate
 

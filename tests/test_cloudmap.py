@@ -1,4 +1,6 @@
 import json
+import logging
+import base64
 import os
 from pathlib import Path
 import difflib
@@ -5187,23 +5189,206 @@ class TestAnalyzeCheckout:
         )
 
 
-def test_analyze_endpoint_repo_locator():
+_CREDENTIALS = {"X-Git-Credentials": base64.b64encode(b"user:s3cret").decode()}
+
+
+def _server_config(clones: Path) -> Dict[str, str]:
+    return dict(UNFURL_CLONE_ROOT=str(clones), UNFURL_CLOUD_SERVER="https://unfurl.cloud")
+
+
+def test_analyze_endpoint_repo_locator(tmp_path):
+    from werkzeug.exceptions import HTTPException
+
     from unfurl.server.cloudmap import _analysis_repo_locator
     from unfurl.server.serve import app
 
-    config = dict(UNFURL_CLONE_ROOT="/srv/clones", UNFURL_CLOUD_SERVER="https://unfurl.cloud")
-    with app.app_context(), patch.dict(app.config, config):
-        locate = _analysis_repo_locator("/srv/other")
+    clones, other = tmp_path / "clones", tmp_path / "other"
+    (other / "example.com").mkdir(parents=True)
+    (other / "example.com" / "link").symlink_to(tmp_path)
+    # a host's directory that leads into the server's checkouts
+    (clones / "private/group").mkdir(parents=True)
+    (clones / "evil.example").symlink_to(clones / "private/group")
+    with app.test_request_context(), patch.dict(app.config, _server_config(clones)):
+        locate = _analysis_repo_locator(str(other))
         # the server's own checkout of a project on the unfurl cloud server
-        assert locate("git://unfurl.cloud/group/project.git", "main", False) == (
-            "/srv/clones/public/group/project/main"
-        )
-        assert locate("git://unfurl.cloud/group/project.git", "trunk", True) == (
-            "/srv/clones/private/group/project/trunk"
+        assert locate("git://unfurl.cloud/group/project.git", "main", False) == str(
+            clones / "public/group/project/main"
         )
         # anything else by host and path
-        assert locate("git://github.com/owner/repo.git", "main", False) == (
-            "/srv/other/github.com/owner/repo"
+        assert locate("git://github.com/owner/repo.git", "main", True) == str(
+            other / "github.com/owner/repo"
+        )
+        for url in (
+            "git://github.com/../private/group/project/main.git",
+            "git://github.com/owner//repo.git",
+            "git://../private/group/project/main.git",
+            "git:///group/project.git",
+            "git://example.com/link/elsewhere/repo.git",
+            "git://github.com/owner/re\0po.git",
+            "git://unfurl.cloud/.git",
+            # nor a clone into the server's checkouts
+            "git://unfurl.cloud/group/project.git#clone",
+        ):
+            with pytest.raises(HTTPException):
+                locate(url.removesuffix("#clone"), "main", url.endswith("#clone"))
+        # never in the server's checkouts, from any root
+        for root, url in (
+            (clones, "git://private/group/project/main.git"),
+            (clones, "git://public/group/project/main.git"),
+            (tmp_path, "git://clones/private/group/project/main.git"),
+            (clones, "git://evil.example/project/main.git"),
+        ):
+            with pytest.raises(HTTPException):
+                _analysis_repo_locator(str(root))(url, "main", False)
+
+
+def test_analysis_takes_no_local_path(tmp_path, memory_store: MemoryStore):
+    """With located repositories, as the server's are, a url without a scheme
+    isn't a path on its filesystem."""
+    checkout = tmp_path / "checkout"
+    git.Repo.init(checkout, initial_branch="main").create_remote(
+        "origin", "https://example.com/group/project.git"
+    )
+    (checkout / "Dockerfile").write_text("FROM scratch\n")
+    cloud_map = CloudMap(
+        None,
+        "",
+        localrepo_root=str(tmp_path / "root"),
+        db=memory_store({}),
+        repo_locator=lambda url, branch, clone: str(tmp_path / "located"),
+    )
+    url, from_path = cloud_map._normalize_analyzed_url(str(checkout / "Dockerfile"))
+    assert not from_path and url.startswith("pkg:oci"), url
+    assert not cloud_map.directory.repos
+
+
+def test_analysis_reads_a_private_checkout_only_with_access(tmp_path):
+    """The server's private checkout of a project, only for a request whose
+    credentials can read the project, checked once per request."""
+    from unfurl.server import cloudmap as server_cloudmap
+    from unfurl.server.serve import app
+
+    clones = tmp_path / "clones"
+    private = clones / "private/group/project/main"
+    (private / ".git").mkdir(parents=True)
+    public = clones / "public/group/project/main"
+    url = "git://unfurl.cloud/group/project.git"
+    checks: List[Tuple[str, Tuple[str, str]]] = []
+    access = False
+
+    def readable(project_id: str, credentials: Tuple[str, str]) -> bool:
+        checks.append((project_id, credentials))
+        return access
+
+    for access, headers, expected in (
+        (True, {}, public),
+        (False, _CREDENTIALS, public),
+        (True, _CREDENTIALS, private),
+    ):
+        checks.clear()
+        with app.test_request_context(headers=headers), patch.dict(
+            app.config, _server_config(clones)
+        ), patch.object(server_cloudmap, "_readable", readable):
+            locate = server_cloudmap._analysis_repo_locator(str(tmp_path / "other"))
+            assert locate(url, "main", False) == str(expected), headers
+            assert locate(url, "main", False) == str(expected), headers
+        assert checks == ([("group/project", ("user", "s3cret"))] if headers else [])
+
+
+def test_the_read_check_keeps_credentials_out_of_sight(caplog):
+    """The read check gives git the request's credentials in its environment,
+    not its command line, and never logs them."""
+    from unfurl.server.cloudmap import _readable
+    from unfurl.server.serve import app
+
+    calls: List[Tuple[List[str], Dict[str, str]]] = []
+
+    def execute(self, command, **kw):
+        calls.append((list(command), dict(self._environment)))
+        raise git.GitCommandError(
+            command, 128, stderr="can't read https://user:s3cret@unfurl.cloud/"
+        )
+
+    with app.app_context(), patch.dict(
+        app.config, UNFURL_CLOUD_SERVER="https://unfurl.cloud"
+    ), patch.object(git.cmd.Git, "execute", execute), caplog.at_level(logging.DEBUG):
+        assert not _readable("group/project", ("user", "s3cret"))
+    [(command, env)] = calls
+    assert "ls-remote" in command and "https://unfurl.cloud/group/project.git" in command
+    assert "s3cret" not in " ".join(command)
+    assert any("s3cret" in value for value in env.values()), env
+    assert "group/project" in caplog.text
+    assert "s3cret" not in caplog.text
+
+
+def test_directory_takes_only_the_url_s_checkout(tmp_path, memory_store: MemoryStore):
+    """A located checkout of another repository isn't found, nor kept for
+    another lookup to find."""
+    located = tmp_path / "located"
+    git.Repo.init(located, initial_branch="main").create_remote(
+        "origin", "https://example.com/group/other.git"
+    )
+    directory = CloudMap(
+        None,
+        "",
+        localrepo_root=str(tmp_path / "root"),
+        db=memory_store({}),
+        repo_locator=lambda url, branch, clone: str(located),
+    ).directory
+    assert directory.find_repo("git://example.com/group/project.git", "") is None
+    assert not directory.repos
+    found = directory.find_repo("git://example.com/group/other.git", "")
+    assert found and os.path.samefile(found.working_dir, located)
+
+
+def test_analysis_never_clones_into_the_server_s_checkouts(
+    tmp_path, memory_store: MemoryStore
+):
+    """A host's download for analysis goes in that host's directory, never in
+    the server's own checkouts, though they share a root."""
+    from werkzeug.exceptions import HTTPException
+
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.server.cloudmap import _analysis_repo_locator
+    from unfurl.server.serve import app
+
+    upstream = git.Repo.init(tmp_path / "upstream", initial_branch="main")
+    (tmp_path / "upstream" / "f").write_text("x")
+    upstream.index.add(["f"])
+    upstream.index.commit("initial")
+    clone_from = git.Repo.clone_from
+
+    def fetch(url: str, to_path: str, **kw) -> git.Repo:
+        return clone_from(str(tmp_path / "upstream"), to_path, **kw)
+
+    clones = tmp_path / "clones"
+    host = RepositoryHost("", "", "", getLogger("unfurl"))
+    with app.test_request_context(), patch.dict(
+        app.config, _server_config(clones)
+    ), patch.object(git.Repo, "clone_from", fetch):
+        directory = CloudMap(
+            None,
+            "",
+            localrepo_root=str(clones),
+            db=memory_store({}),
+            repo_locator=_analysis_repo_locator(str(clones)),
+        ).directory
+        server_project = Repository(
+            url="git://unfurl.cloud/group/project.git", path="group/project"
+        )
+        with pytest.raises(HTTPException) as refused:
+            host.fetch_repo(
+                "https://unfurl.cloud/group/project.git", server_project, directory
+            )
+        assert refused.value.response
+        assert "can't clone" in refused.value.response.get_json()["message"]
+        assert not (clones / "public").exists() and not (clones / "private").exists()
+        elsewhere = Repository(url="git://example.com/group/project.git", path="group/project")
+        cloned, _ = host.fetch_repo(
+            "https://example.com/group/project.git", elsewhere, directory
+        )
+        assert cloned and os.path.samefile(
+            cloned.working_dir, clones / "example.com/group/project"
         )
 
 
@@ -5213,8 +5398,11 @@ def test_directory_repo_locator(tmp_path, memory_store: MemoryStore):
     url = "git://example.com/group/project.git"
     located = tmp_path / "located"
 
-    def locate(repo_url, branch, private):
-        assert (repo_url, branch, private) == (url, "main", False)
+    clones: List[bool] = []
+
+    def locate(repo_url, branch, clone):
+        assert (repo_url, branch) == (url, "main")
+        clones.append(clone)
         return str(located)
 
     upstream = git.Repo.init(tmp_path / "upstream", initial_branch="main")
@@ -5240,6 +5428,7 @@ def test_directory_repo_locator(tmp_path, memory_store: MemoryStore):
         None, "", localrepo_root=str(tmp_path / "root"), db=db, repo_locator=locate
     ).directory.find_repo(url, "")
     assert found and os.path.samefile(found.working_dir, located)
+    assert clones == [False, True, False]
 
 
 def test_matches_source_by_branch():

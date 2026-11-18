@@ -353,7 +353,7 @@ class AnalyzerRegistry:
 
 Analyze_Options = Literal["yes", "no", "save-only", "default", "metadata"]
 
-# (repository url, branch, private) -> the path of its checkout
+# (repository url, branch, whether it's for a new clone) -> the path of its checkout
 RepoLocator = Callable[[str, str, bool], str]
 
 
@@ -483,25 +483,33 @@ class Directory(_LocalGitRepos):
         if self.tmp_dir:
             self.tmp_dir.cleanup()
 
-    def _locate(self, url: str) -> str:
+    def _locate(self, url: str, clone: bool) -> str:
         assert self.repo_locator
         record = self.context.get_repository(url)
         branch = record.get_default_branch() if record else "main"
-        return self.repo_locator(url, branch, bool(record and record.private))
+        return self.repo_locator(url, branch, clone)
 
     def find_repo(self, url: str, hint: str) -> Optional[GitRepo]:
         repo = super().find_repo(url, hint)
         if repo or not self.repo_locator:
             return repo
-        path = self._locate(url)
+        path = self._locate(url, False)
         if not os.path.isdir(os.path.join(path, ".git")):
             return None
-        self._add_repo(GitRepo(git.Repo(path)))
+        located = GitRepo(git.Repo(path))
+        wanted = get_repository_url(url)
+        if not any(
+            remote.url and get_repository_url(remote.url) == wanted
+            for remote in located.repo.remotes
+        ):
+            # a checkout of another repository
+            return None
+        self._add_repo(located)
         return super().find_repo(url, hint)
 
     def clone_repo(self, repo_info: Repository, url: str) -> GitRepo:
         if self.repo_locator:
-            download_path = self._locate(repo_info.url)
+            download_path = self._locate(repo_info.url, True)
         else:
             # XXX handle conflict when same path, different host
             assert self.repos_root
@@ -1753,8 +1761,13 @@ class CloudMap:
         """
         if urlparse(url).scheme:
             return url, False
-        # No scheme - see if it's a local path inside a git repository
-        repo = os.path.exists(url) and Repo.find_containing_git_repo(url)
+        # No scheme - see if it's a local path inside a git repository, unless
+        # repositories are located: the server's own files are never analyzed
+        repo = (
+            not self.directory.repo_locator
+            and os.path.exists(url)
+            and Repo.find_containing_git_repo(url)
+        )
         if repo:
             self.directory._add_repo(repo)
             # don't include "." as a path to examine
