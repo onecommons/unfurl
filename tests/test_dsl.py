@@ -3314,6 +3314,196 @@ def test_reset_safe_mode(monkeypatch):
         state._all_templates, state.context, state.modules = saved
 
 
+_HOOKS_SOURCE = (
+    "import tosca\n"
+    "called = []\n"
+    "class N(tosca.nodes.Root):\n"
+    "    port: int = 1\n"
+    "{node_hooks}"
+    "class NS(tosca.Namespace):\n"
+    "    class M(tosca.nodes.Root):\n"
+    "        pass\n"
+    "{namespace_hook}"
+    "class V(tosca.ValueType, int):\n"
+    "    pass\n"
+    "{value_hook}"
+    "v = V(3)\n"
+    "class Mixin:\n"
+    "    pass\n"
+    "{mixin_hook}"
+    "class M(Mixin, tosca.nodes.Root):\n"
+    "    pass\n"
+    "{duck}"
+    "n = N('n', port=2)\n"
+)
+_NODE_HOOKS = (
+    "    def to_template_yaml(self, converter):\n"
+    "        called.append(type(converter.import_resolver).__name__)\n"
+    "        return {}\n"
+    "    @classmethod\n"
+    "    def _cls_to_yaml(cls, converter):\n"
+    "        called.append('type')\n"
+    "        return {}\n"
+    "    @classmethod\n"
+    "    def tosca_bases(cls, section=None):\n"
+    "        return iter(())\n"
+    "    def get_instance_field_values(self):\n"
+    "        return {}\n"
+    "    def _get_instance_field_values(self):\n"
+    "        return iter(())\n"
+    "    @classmethod\n"
+    "    def _get_parameter_and_explicit_fields(cls):\n"
+    "        return iter(())\n"
+)
+_NAMESPACE_HOOK = (
+    "    @classmethod\n"
+    "    def to_yaml(cls, converter):\n"
+    "        called.append('namespace')\n"
+    "    @classmethod\n"
+    "    def get_defs(cls):\n"
+    "        return {}\n"
+)
+_VALUE_HOOK = (
+    "    @classmethod\n"
+    "    def simple_type(cls):\n"
+    "        return float\n"
+)
+_MIXIN_HOOK = (
+    "    def to_template_yaml(self, converter):\n"
+    "        called.append('mixin')\n"
+    "        return {}\n"
+)
+_DUCK = (
+    "class Duck:\n"
+    "    _template_section = 'repositories'\n"
+    "    def to_yaml(self, dict_cls):\n"
+    "        called.append('duck')\n"
+    "        return {'duck': {'url': 'file:duck'}}\n"
+    "duck = Duck()\n"
+)
+
+
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_converter_hooks_are_inert(safe_mode, caplog):
+    """A DSL class that defines the converter's old hooks, or tosca's helpers
+    other than ``tosca_type_name``, changes nothing in the YAML and never gets
+    the converter."""
+    from unfurl.yamlloader import ImportResolver
+
+    def convert(src: str) -> Tuple[dict, dict]:
+        namespace: dict = {}
+        yaml = python_src_to_yaml_obj(
+            src,
+            namespace,
+            safe_mode=safe_mode,
+            modules=get_allowed_modules() if safe_mode else None,
+            import_resolver=ImportResolver(None),
+        )
+        return yaml, namespace
+
+    plain, _ = convert(
+        _HOOKS_SOURCE.format(
+            node_hooks="", namespace_hook="", value_hook="", mixin_hook="", duck=""
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="tosca"):
+        hooked, namespace = convert(
+            _HOOKS_SOURCE.format(
+                node_hooks=_NODE_HOOKS,
+                namespace_hook=_NAMESPACE_HOOK,
+                value_hook=_VALUE_HOOK,
+                mixin_hook=_MIXIN_HOOK,
+                duck=_DUCK,
+            )
+        )
+    assert hooked == plain
+    assert namespace["called"] == []
+    for warned in (
+        'N defines "to_template_yaml"',
+        'N defines "_cls_to_yaml"',
+        'NS defines "to_yaml"',
+        'M defines "to_template_yaml"',
+        'Not converting "duck" to YAML',
+    ):
+        assert warned in caplog.text
+    # a constant of a value type is a value, not a definition
+    assert 'Not converting "v"' not in caplog.text
+
+
+def test_template_of_two_kinds_is_written_as_the_most_derived():
+    """A template whose class has two of tosca's kinds is written as the first in its MRO."""
+    yaml = _to_yaml(
+        "import tosca\n"
+        "class PG(tosca.policies.Root, tosca.groups.Root):\n"
+        "    pass\n"
+        "class GP(tosca.groups.Root, tosca.policies.Root):\n"
+        "    pass\n"
+        "class NA(tosca.nodes.Root, tosca.artifacts.Root):\n"
+        "    pass\n"
+        "n = tosca.nodes.Root('n')\n"
+        "pg = PG('pg', _targets=[n], _members=[n])\n"
+        "gp = GP('gp', _targets=[n], _members=[n])\n"
+        "na = NA('na', _directives=['select'], file='x.txt')\n",
+        True,
+    )
+    topology = yaml["topology_template"]
+    assert topology["policies"]["pg"]["targets"] == ["n"]
+    assert "members" not in topology["policies"]["pg"]
+    assert topology["groups"]["gp"]["members"] == ["n"]
+    assert "targets" not in topology["groups"]["gp"]
+    na = topology["node_templates"]["na"]
+    assert na["directives"] == ["select"] and "file" not in na
+    # written as a node, it isn't also a global artifact
+    assert "__global_artifacts" not in topology["node_templates"]
+
+
+def test_no_method_takes_the_converter():
+    """No DSL class, namespace or field of tosca's or unfurl's takes the converter."""
+    import importlib
+    import inspect
+    import pkgutil
+
+    from tosca._tosca import Namespace, ToscaObject, _Tosca_Field
+
+    import unfurl.configurators.templates
+    import unfurl.tosca_plugins
+
+    # every DSL module of unfurl's, whatever earlier tests imported
+    for package in (unfurl.tosca_plugins, unfurl.configurators.templates):
+        for module in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
+            importlib.import_module(module.name)
+
+    pending: list = [ToscaObject, Namespace, _Tosca_Field]
+    visited = set()
+    takers = []
+    while pending:
+        cls = pending.pop()
+        if cls in visited:
+            continue
+        visited.add(cls)
+        pending.extend(cls.__subclasses__())
+        if not cls.__module__.startswith(("tosca.", "unfurl.")):
+            continue
+        for name, attr in vars(cls).items():
+            func = getattr(attr, "__func__", attr)
+            if isinstance(func, type) or not callable(func):
+                continue
+            try:
+                parameters = inspect.signature(func).parameters.values()
+            except (TypeError, ValueError):
+                continue
+            if any(
+                p.name in ("converter", "visitor")
+                or "PythonToYaml" in str(p.annotation)
+                or "YamlVisitor" in str(p.annotation)
+                for p in parameters
+            ):
+                takers.append(f"{cls.__module__}.{cls.__qualname__}.{name}")
+    assert tosca.nodes.Root in visited
+    assert any(c.__module__ == "unfurl.tosca_plugins.k8s" for c in visited)
+    assert not takers
+
+
 def test_sandbox_guards_what_the_policy_doesnt_see():
     """Writes, and names and attributes in annotation strings, follow the
     safe-mode rules without the compile-time policy."""

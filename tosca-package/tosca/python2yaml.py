@@ -27,7 +27,6 @@ from ._tosca import (
     _TopologyParameter,
     ToscaFieldType,
     ToscaObject,
-    metadata_to_yaml,
     to_tosca_value,
     ArtifactEntity,
     _DataclassType,
@@ -58,12 +57,13 @@ from .loader import (
     get_allowed_modules,
 )
 from . import PATCH, WritePolicy, Repository, yaml_path_for
+from ._yaml_visitor import YamlVisitor
 
 logger = logging.getLogger("tosca")
 
 GLOBAL_ARTIFACTS_TEMPLATE_NAME = "__global_artifacts"
 
-class PythonToYaml:
+class PythonToYaml(YamlVisitor):
     def __init__(
         self,
         namespace: dict,
@@ -233,9 +233,9 @@ class PythonToYaml:
         assert name
         module_name = self.current_module
         if module_name:
-            obj = obj.register_template(module_name, name)
+            obj = ToscaType.register_template(obj, module_name, name)
         section[name] = obj  # placeholder to prevent circular references
-        section[name] = obj.to_template_yaml(self)
+        section[name] = self.template_yaml(obj)
         if referenced and not obj._name and isinstance(obj, Node):
             # add "dependent" directive to anonymous, inline templates
             directives = section[name].setdefault("directives", [])
@@ -268,7 +268,7 @@ class PythonToYaml:
             if value._name:  # named, not inline
                 rel: Union[str, dict] = self.add_template(value, "", True)
             else:  # inline
-                rel = value.to_template_yaml(self)
+                rel = self.template_yaml(value)
             req["relationship"] = rel
             if isinstance(value._target, Node):
                 node = value._target
@@ -356,7 +356,7 @@ class PythonToYaml:
             _docstrings = self.docstrings.get(name)
             if isinstance(_docstrings, dict):
                 obj._docstrings = _docstrings  # type: ignore
-            as_yaml = obj._cls_to_yaml(self)  # type: ignore
+            as_yaml = self.type_yaml(obj)
         if as_yaml:
             self.sections.setdefault(section, self.yaml_cls()).update(as_yaml)
 
@@ -390,7 +390,7 @@ class PythonToYaml:
             if isinstance(obj, ModuleType):
                 continue
             if isinstance(obj, type) and issubclass(obj, Namespace):
-                obj.to_yaml(self)
+                self.namespace_yaml(obj)
                 continue
             if name in ["dsl_definitions", "tosca_metadata"]:
                 self.sections[name.lstrip("tosca_")] = obj
@@ -456,20 +456,29 @@ class PythonToYaml:
                             _docstrings = self.docstrings.get(name)
                             if isinstance(_docstrings, dict):
                                 obj._docstrings = _docstrings  # type: ignore
-                            as_yaml = obj._cls_to_yaml(self)
+                            as_yaml = self.type_yaml(obj)
                             self.sections.setdefault(section, self.yaml_cls()).update(
                                 as_yaml
                             )
+                    elif isinstance(obj, ValueType):
+                        pass  # a value, which nothing defines in the YAML
+                    elif not isinstance(obj, (Repository, _TopologyParameter)):
+                        logger.warning(
+                            'Not converting "%s" to YAML: only a Repository or topology parameter can add to "%s"',
+                            name,
+                            section,
+                        )
                     else:
-                        to_yaml = getattr(obj, "to_yaml")
                         parent = self.sections
                         if section in topology_template.SECTIONS:
                             parent = topology_sections
-                        if to_yaml:
-                            parent.setdefault(section, self.yaml_cls()).update(
-                                to_yaml(self.yaml_cls)
-                            )
-                        if obj._type_section == "topology_template":
+                        parent.setdefault(section, self.yaml_cls()).update(
+                            obj.to_yaml(self.yaml_cls)
+                        )
+                        if (
+                            isinstance(obj, _TopologyParameter)
+                            and obj._type_section == "topology_template"
+                        ):
                             self._type2yaml(obj.__class__.__name__, obj.__class__, seen)
 
     def _add_global_artifacts(self) -> None:
@@ -555,67 +564,6 @@ class PythonToYaml:
                         logger.warning(
                             f"import look up in {current_module} failed, can't find {module_name}",
                         )
-
-    def _shared_cls_to_yaml(self, cls: Type[ToscaType]) -> dict:
-        # XXX version
-        dict_cls = self.yaml_cls
-        body: Dict[str, Any] = dict_cls()
-        self.set_bases(cls, body)
-        tosca_name = cls.tosca_type_name()
-        doc = cls.__doc__ and cls.__doc__.strip()
-        if doc:
-            body["description"] = doc
-        if cls._version:
-            body["version"] = str(cls._version)
-        if cls._type_metadata:
-            body["metadata"] = metadata_to_yaml(cls._type_metadata)
-        for f_cls, field in cls._get_parameter_and_explicit_fields():
-            assert field.name, field
-            if f_cls._docstrings:
-                field.description = f_cls._docstrings.get(field.name)
-            item = field.to_yaml(self)
-            if item:
-                if field.section == "requirements":
-                    body.setdefault("requirements", []).append(item)
-                elif not field.section:  # _target
-                    body.update(item)
-                else:  # properties, attribute, capabilities, artifacts
-                    if f_cls is not cls and f_cls._metadata_key:
-                        # its an inherited input or output, set metadata to will be treated as an input when invoking an operation
-                        item[field.tosca_name].setdefault("metadata", {})[
-                            f_cls._metadata_key
-                        ] = f_cls.__name__
-                    body.setdefault(field.section, {}).update(item)
-                    if field.declare_attribute:
-                        # a property that is also declared as an attribute
-                        item = {field.tosca_name: field._to_attribute_yaml()}
-                        body.setdefault("attributes", {}).update(item)
-        interfaces = self._interfaces_yaml(None, cls)
-        if interfaces:
-            body["interfaces"] = interfaces
-
-        if not body:  # skip this
-            return {}
-        tpl = dict_cls({tosca_name: body})
-        return tpl
-
-    def set_bases(self, t_cls: Type[ToscaObject], body):
-        tosca_name = t_cls.tosca_type_name()
-        bases: Union[list, str] = [
-            b.tosca_type_name() for b in t_cls.tosca_bases() if b != tosca_name
-        ]
-        super_fields = {}
-        if bases:
-            if len(bases) == 1:
-                bases = bases[0]
-            body["derived_from"] = bases
-            for b in t_cls.tosca_bases():
-                if issubclass(b, ToscaType):
-                    if b.__module__ != self.current_module:
-                        module_path = self.globals.get("__file__")
-                        self._import_module(module_path, b.__module__)
-                    super_fields.update(b.__dataclass_fields__)
-        return super_fields
 
     def _interfaces_yaml(
         self,
@@ -840,7 +788,7 @@ class PythonToYaml:
             if _is_abstract_executable_artifact(result):
                 primary = dict(type=result.tosca_type_name())
             else:
-                primary = result.to_template_yaml(self)
+                primary = self.template_yaml(result)
             implementation = dict_cls(primary=primary)
         elif isinstance(result, FieldProjection):
             # assume it's to an artifact
@@ -933,7 +881,7 @@ def _get_parameters(
 
 
 def _set_output(outputs: dict, field: _Tosca_Field, converter) -> None:
-    output_def = field.to_yaml(converter)
+    output_def = converter.field_yaml(field)
     if field.tosca_name in outputs:  # preserve the attribute mapping
         output_def[field.tosca_name]["mapping"] = outputs[field.tosca_name]
     outputs.update(output_def)
@@ -954,7 +902,7 @@ def _set_outputs(
 
 
 def _set_input_def(inputs: dict, field: _Tosca_Field, converter):
-    input_def = field.to_yaml(converter)
+    input_def = converter.field_yaml(field)
     if field.tosca_name in inputs:
         input_def[field.tosca_name]["default"] = inputs[field.tosca_name]
     inputs.update(input_def)

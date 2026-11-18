@@ -61,7 +61,6 @@ from toscaparser import functions
 from .scalars import *
 
 if typing.TYPE_CHECKING:
-    from .python2yaml import PythonToYaml
     from ._fields import (
         Property,
         Options,
@@ -175,6 +174,21 @@ class ToscaObject:
     _type_section: ClassVar[str] = ""
     _docstrings: ClassVar[Optional[Dict[str, str]]] = None
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        for hook in ("to_template_yaml", "_cls_to_yaml"):
+            # on the class, or on a mixin it adds
+            if hook in cls.__dict__ or any(
+                hook in vars(base)
+                for base in cls.__bases__
+                if not issubclass(base, ToscaObject)
+            ):
+                logger.warning(
+                    '%s defines "%s", which converting to YAML no longer calls',
+                    cls.__qualname__,
+                    hook,
+                )
+
     @classmethod
     def tosca_type_name(cls) -> str:
         # "_type_name" if set on the class or the Python class name
@@ -186,15 +200,7 @@ class ToscaObject:
 
     @classmethod
     def tosca_bases(cls, section=None) -> Iterator[Type["ToscaObject"]]:
-        for c in cls.__bases__:
-            # only include classes of the same tosca type as this class
-            # and exclude the base class defined in this module
-            if issubclass(c, ToscaObject):
-                if (
-                    c._type_section == (section or cls._type_section)
-                    and c.__module__ != __name__
-                ):
-                    yield c
+        return _tosca_bases(cls, section)
 
     @classmethod
     def _resolve_class(cls, _type, is_item=False) -> type:
@@ -378,26 +384,30 @@ class schema(DataConstraint[T]):
 
 
 class Namespace(types.SimpleNamespace):
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        hook = cls.__dict__.get("to_yaml")
+        func = getattr(hook, "__func__", hook)
+        try:
+            takes_converter = (
+                callable(func) and "converter" in inspect.signature(func).parameters
+            )
+        except (TypeError, ValueError):
+            takes_converter = False
+        if takes_converter:
+            logger.warning(
+                '%s defines "to_yaml", which converting to YAML no longer calls',
+                cls.__qualname__,
+            )
+
     @classmethod
     def get_defs(cls) -> Dict[str, Any]:
-        ignore = ("__doc__", "__module__", "__dict__", "__weakref__", "_tosca_name")
-        defs = {k: v for k, v in cls.__dict__.items() if k not in ignore}
-        defs["__name__"] = cls.__module__
-        if cls.__module__ in sys.modules:
-            mod = sys.modules[cls.__module__]
-            if hasattr(mod, "__file__"):
-                defs["__file__"] = mod.__file__
-        return defs
+        return _namespace_defs(cls)
 
     @classmethod
     def set_name(cls, obj, name):
         parent_name = getattr(cls, "_tosca_name", cls.__name__)
         obj._name = parent_name + "." + name
-
-    @classmethod
-    def to_yaml(cls, converter: "PythonToYaml") -> None:
-        if __name__ != cls.__module__:  # must be subclass
-            converter._namespace2yaml(cls.get_defs())
 
 
 class ServiceTemplate(Namespace):
@@ -415,36 +425,7 @@ class DeploymentBlueprint(Namespace):
 
     @classmethod
     def get_defs(cls) -> Dict[str, Any]:
-        ignore = (
-            "to_yaml",
-            "_fields",
-            "get_defs",
-            "__doc__",
-            "__module__",
-            "__dict__",
-            "__weakref__",
-            "_tosca_name",
-        )
-        return {k: v for k, v in cls.__dict__.items() if k not in ignore + cls._fields}
-
-    @classmethod
-    def to_yaml(cls, converter: "PythonToYaml") -> None:
-        name = cls.__dict__.get("_tosca_name", cls.__name__)
-        if name == "DeploymentBlueprint":  # must be subclass
-            return
-        blueprints = converter.sections.setdefault(
-            "deployment_blueprints", converter.yaml_cls()
-        )
-        blueprint = blueprints[name] = converter.yaml_cls()
-        for fieldname in cls._fields:
-            field = cls.__dict__.get(fieldname)
-            if field:
-                if fieldname == "_cloud" and hasattr(field, "tosca_type_name"):
-                    field = field.tosca_type_name()
-                blueprint[fieldname[1:]] = field
-        converter.topology_templates.append(blueprint)
-        converter._namespace2yaml(cls.get_defs())
-        converter.topology_templates.pop()
+        return _blueprint_defs(cls)
 
 
 F = TypeVar("F", bound=Callable[..., Any], covariant=False)
@@ -1116,7 +1097,7 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
         self._tosca_field_type = field_type
         self._tosca_name = name
         # note self.name and self.type are set later (in dataclasses._get_field)
-        self.description: Optional[str] = None  # set in _shared_cls_to_yaml
+        self.description: Optional[str] = None  # set in the YAML visitor
         self.title = title
         self.status = status
         self.declare_attribute = declare_attribute
@@ -1461,22 +1442,22 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
             return factory(_DataclassTypeProxy(self.owner, obj))  # type: ignore
         return factory()
 
-    def to_yaml(
-        self,
-        converter: Optional["PythonToYaml"],
-        template: Optional["ToscaType"] = None,
-    ) -> dict:
+    def definition_yaml(self, field_def: Optional[Dict[str, Any]] = None) -> dict:
+        """``{tosca_name: definition}`` for this field, using ``field_def`` for a requirement or an artifact if given."""
         if self.tosca_field_type == ToscaFieldType.property:
             field_def = self._to_property_yaml()
         elif self.tosca_field_type == ToscaFieldType.attribute:
             field_def = self._to_attribute_yaml()
         elif self.tosca_field_type == ToscaFieldType.requirement:
-            field_def = self._to_requirement_yaml(converter, template)
+            if field_def is None:
+                field_def = self._requirement_constraints_yaml(False)
+                self._add_requirement_occurrences(field_def)
         elif self.tosca_field_type == ToscaFieldType.capability:
             field_def = self._to_capability_yaml()
         elif self.tosca_field_type == ToscaFieldType.artifact:
-            field_def = self._to_artifact_yaml(converter)
-        elif self.name == "_target":  # _target handled in _to_requirement_yaml
+            if field_def is None:
+                field_def = self._artifact_type_def()
+        elif self.name == "_target":  # _target is part of the requirement's definition
             return {}
         elif self.name in [
             "_targets",
@@ -1497,6 +1478,30 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
         if self.metadata:
             field_def.setdefault("metadata", {}).update(metadata_to_yaml(self.metadata))
         return {self.tosca_name: field_def}
+
+    def _requirement_constraints_yaml(
+        self, constrained_template: bool
+    ) -> Dict[str, Any]:
+        req_def: Dict[str, Any] = yaml_cls()
+        self._add_constraints_yaml(
+            req_def, constrained_template and not self.has_node_filter()
+        )
+        return req_def
+
+    def _add_requirement_occurrences(self, req_def: Dict[str, Any]) -> None:
+        if self.super_field:
+            default_occurrences = self.super_field._get_occurrences()
+        else:
+            default_occurrences = [1, 1]
+        self._add_occurrences(req_def, default_occurrences)
+
+    def _artifact_type_def(self) -> Dict[str, Any]:
+        info = self.get_type_info_checked()
+        if not info:
+            return yaml_cls()
+        _type = info.type
+        assert issubclass(_type, _ToscaType), (self, _type)
+        return yaml_cls(type=_type.tosca_type_name())
 
     def _get_occurrences(self):
         occurrences = [1, 1]
@@ -1570,42 +1575,6 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
         if self.node_filter:
             req_def["node_filter"] = to_tosca_value(self.node_filter)
 
-    def _to_requirement_yaml(
-        self,
-        converter: Optional["PythonToYaml"],
-        template: Optional["ToscaType"] = None,
-    ) -> Dict[str, Any]:
-        req_def: Dict[str, Any] = yaml_cls()
-        if template:
-            value = template.__dict__[self.name]  # skip __getattribute__
-        else:
-            value = self.default
-        self._add_constraints_yaml(
-            req_def,
-            bool(template and value is CONSTRAINED and not self.has_node_filter()),
-        )
-        if converter:
-            if value not in [MISSING, CONSTRAINED, SUBSTITUTE, REQUIRED, DEFAULT]:
-                # if value is None or () only set if we're overriding an explicit default
-                if value or (
-                    self.super_field
-                    and (
-                        (
-                            self.super_field.has_explicit_default_value()
-                            and self.super_field.default
-                        )
-                        or self.super_field.has_node_filter()
-                    )
-                ):
-                    # XXX handle when value is a sequence
-                    converter.set_requirement_value(req_def, self, value, self.name)
-        if self.super_field:
-            default_occurrences = self.super_field._get_occurrences()
-        else:
-            default_occurrences = [1, 1]
-        self._add_occurrences(req_def, default_occurrences)
-        return req_def
-
     def _to_capability_yaml(self) -> Dict[str, Any]:
         info = self.get_type_info_checked()
         if not info:
@@ -1634,18 +1603,6 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
             return self.default_factory()
         else:
             return dataclasses.MISSING
-
-    def _to_artifact_yaml(self, converter: Optional["PythonToYaml"]) -> Dict[str, Any]:
-        default = self._get_default_value()
-        if default and default is not dataclasses.MISSING:
-            return default.to_template_yaml(converter)
-        info = self.get_type_info_checked()
-        if not info:
-            return yaml_cls()
-        _type = info.type
-        assert issubclass(_type, _ToscaType), (self, type)
-        type_only_def: dict = yaml_cls(type=_type.tosca_type_name())
-        return type_only_def
 
     def pytype_to_tosca_schema(self, _type) -> Tuple[dict, bool]:
         # Strings reach us when `from __future__ import annotations` is
@@ -2469,14 +2426,7 @@ class _DataclassType(type):
 
 class _Tosca_Fields_Getter:
     def __get__(self, obj, objtype=None) -> List[_Tosca_Field]:
-        # only get the fields explicitly declared on the obj or class
-        target = obj or objtype
-        annotations = get_annotations(target)
-        return [
-            f
-            for f in dataclasses.fields(target)
-            if isinstance(f, _Tosca_Field) and f.name in annotations
-        ]
+        return _explicit_tosca_fields(obj or objtype)
 
 
 class _FieldDescriptor:
@@ -2564,6 +2514,10 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
 
     # list of _ToscaFields explicitly declared on the class or object (not inherited)
     explicit_tosca_fields = _Tosca_Fields_Getter()
+
+    if typing.TYPE_CHECKING:
+        # the metaclass makes every subclass a dataclass
+        __dataclass_fields__: ClassVar[Dict[str, dataclasses.Field[Any]]]
 
     # see RestrictedPython/Guards.py
     _guarded_writes: ClassVar[bool] = True
@@ -2958,16 +2912,6 @@ class ToscaInputs(_ToscaType):
     _metadata_key: ClassVar[str] = "input_match"
 
     @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        dict_cls = converter and converter.yaml_cls or yaml_cls
-        body: Dict[str, Any] = dict_cls()
-        for field in cls.explicit_tosca_fields:
-            assert field.name, field
-            item = field.to_yaml(converter)
-            body.update(item)
-        return body
-
-    @classmethod
     def _post_field_init(cls, field: _Tosca_Field) -> _Tosca_Field:
         field.owner_type = ToscaInputs
         return field
@@ -3005,7 +2949,7 @@ class ToscaInputs(_ToscaType):
         body = dict_cls()
         for field in dataclasses.fields(self):
             if isinstance(field, _Tosca_Field):
-                input_def = field.to_yaml(None)
+                input_def = field.definition_yaml()
                 input_def[field.tosca_name]["default"] = getattr(self, field.name)
                 body.update(input_def)
         return body
@@ -3485,17 +3429,10 @@ class ToscaType(_ToscaType):
         from_owner = anymethod(from_owner, keyword="cls_or_obj")
 
     @classmethod
-    def _get_parameter_and_explicit_fields(cls):
-        for b in cls.__bases__:
-            if issubclass(b, _ToscaType) and not issubclass(b, ToscaType):
-                # include fields from directly inherited input and output classes
-                # because they are not inherited at the tosca level
-                for f in dataclasses.fields(b):  # type: ignore
-                    if isinstance(f, _Tosca_Field):
-                        yield b, f
-        # include directly inherited parameters fields
-        for f in cls.explicit_tosca_fields:
-            yield cls, f
+    def _get_parameter_and_explicit_fields(
+        cls,
+    ) -> Iterator[Tuple[Type["_ToscaType"], "_Tosca_Field"]]:
+        return _parameter_and_explicit_fields(cls)
 
     def to_yaml(self, dict_cls=dict) -> Any:
         return self._name
@@ -3511,112 +3448,9 @@ class ToscaType(_ToscaType):
 
     _find_template = anymethod(_find_template, keyword="cls_or_obj")
 
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        # TOSCA templates can add requirements, capabilities and operations that are not defined on the type
-        # so we need to look for _ToscaFields and operation function in the object's __dict__ and generate yaml for them too
-        dict_cls = converter.yaml_cls
-        body = dict_cls(type=self.tosca_type_name())
-        if self._description and self._description.strip():
-            body["description"] = self._description.strip()
-        if self._metadata:
-            body["metadata"] = metadata_to_yaml(self._metadata)
-        instance_values = self.get_instance_field_values()
-        for field, value in instance_values.values():
-            if value is SUBSTITUTE:
-                continue  # supplied by the substituting topology
-            if field.section == "requirements":
-                if field.name in self._instance_fields:
-                    # requirement was set directly on the instance
-                    req = field.to_yaml(converter, self)
-                    if req[field.tosca_name]:
-                        body.setdefault("requirements", []).append(req)
-                elif value is CONSTRAINED:
-                    # requirement with node types if class doesn't have a node_filter
-                    if not field.has_node_filter():
-                        req_def: Dict[str, Any] = dict_cls()
-                        field._add_constraints_yaml(req_def, True)
-                        body.setdefault("requirements", []).append(
-                            {field.tosca_name: req_def}
-                        )
-                elif value:
-                    if not isinstance(value, (list, tuple)):
-                        value = [value]
-                    for i, item in enumerate(value):
-                        req = dict_cls()
-                        shorthand = converter.set_requirement_value(
-                            req,
-                            field,
-                            item,
-                            self._name + "_" + field.name + (str(i) if i else ""),
-                        )
-                        if shorthand or req:
-                            body.setdefault("requirements", []).append(
-                                {field.tosca_name: shorthand or req}
-                            )
-                else:
-                    # explicitly set node to null if class requirement has node or a node filter
-                    if field.has_node_filter() or field.has_explicit_default_value():
-                        body.setdefault("requirements", []).append(
-                            {field.tosca_name: None}
-                        )
-            elif field.section in ["capabilities", "artifacts"]:
-                if value:
-                    assert isinstance(value, (CapabilityEntity, ArtifactEntity))
-                    tpl = value.to_template_yaml(converter)
-                    body.setdefault(field.section, {})[field.tosca_name] = tpl
-            elif field.section in ["properties", "attributes"]:
-                if has_function(value) or field.get_type_info().instance_check(value):
-                    body.setdefault(field.section, {})[field.tosca_name] = (
-                        to_tosca_value(value, dict_cls)
-                    )
-                else:
-                    # exclude fields with values of unexpected type (e.g None or REQUIRED)
-                    msg = f'{field.tosca_field_type.name} "{field.name}" on "{self._name or type(self)}"\'s  value has wrong type: it\'s a {type(value)}, not a {field.type}: {value}'
-                    if value in [None, DEFAULT, MISSING, REQUIRED, CONSTRAINED]:
-                        logger.debug("Skipping: " + msg)
-                    else:
-                        raise TypeError(msg)
-            elif field.section:
-                assert False, "unexpected section in {field}"
-
-        for field in self.__dataclass_fields__.values():
-            if (
-                field.default is CONSTRAINED
-                and isinstance(field, _Tosca_Field)
-                and field.section == "requirements"
-                and not field.has_node_filter()
-                and field.name not in instance_values
-            ):
-                # having a requirement with a node type declared on the template directs the solver to match by type
-                # and here the template hasn't set a value and the field (class) default is CONSTRAINED
-                # without any node filter constraints, so we set the type constraint by rendering the requirement now.
-                body.setdefault("requirements", []).append(field.to_yaml(converter))
-
-        # this only adds interfaces defined directly on this object
-        interfaces = converter._interfaces_yaml(self, self.__class__)
-        if interfaces:
-            body["interfaces"] = interfaces
-
-        return body
-
 
 class _TopologyParameter(ToscaType):
     _type_section: ClassVar[str] = "topology_template"
-
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        dict_cls = converter and converter.yaml_cls or yaml_cls
-        body: Dict[str, Any] = dict_cls()
-        for f_cls, field in cls._get_parameter_and_explicit_fields():
-            assert field.name, field
-            if f_cls._docstrings:
-                field.description = f_cls._docstrings.get(field.name)
-            item = field.to_yaml(converter)
-            body.update(item)
-        if body:
-            return {cls._type_name: body}
-        else:
-            return {}
 
     def to_yaml(self, dict_cls=dict):
         body = dict_cls()
@@ -3823,11 +3657,6 @@ class Node(ToscaType):
     _node_filter: Optional[Dict[str, Any]] = None
     "Optional node_filter to use when 'select' directive is set."
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        yaml = converter._shared_cls_to_yaml(cls)
-        return yaml
-
     def __post_init__(self) -> None:
         self._directives = self._get_directives()
         super().__post_init__()
@@ -3845,15 +3674,6 @@ class Node(ToscaType):
             if directive in ("select", "substitute", "partial"):
                 return False
         return super()._enforce_required_fields()
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        tpl = super().to_template_yaml(converter)
-        directives = self._get_directives()
-        if directives:
-            tpl["directives"] = directives
-        if self._node_filter:
-            tpl["node_filter"] = to_tosca_value(self._node_filter)
-        return tpl
 
     def find_artifact(self, name_or_tpl) -> Optional["ArtifactEntity"]:
         if isinstance(name_or_tpl, str):
@@ -3932,12 +3752,8 @@ class _BaseDataType(ToscaObject):
     def get_tosca_datatype(cls):
         from .python2yaml import PythonToYaml
 
-        custom_defs = cls._cls_to_yaml(PythonToYaml({}))
+        custom_defs = PythonToYaml({}).type_yaml(cls)
         return ToscaParserDataType(cls.tosca_type_name(), custom_defs)
-
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        return {}
 
 
 class ValueType(_BaseDataType):
@@ -3951,45 +3767,22 @@ class ValueType(_BaseDataType):
     @classmethod
     def simple_type(cls) -> type:
         "The Python type that this data type is derived from."
-        for c in cls.__mro__:
-            if c.__name__ in PYTHON_TO_TOSCA_TYPES:
-                return c
-        raise TypeError("ValueType must be derived from a simple type.")
+        return _simple_type(cls)
 
     @classmethod
     def simple_tosca_type(cls) -> str:
         "The TOSCA simple type that this data types is derived from."
-        return PYTHON_TO_TOSCA_TYPES[cls.simple_type().__name__]
+        return _simple_tosca_type(cls)
 
     def to_yaml(self, dict_cls=dict):
         # find the simple type this is derived from and convert value to that type
         return self.simple_type()(self)
-
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        dict_cls = converter and converter.yaml_cls or yaml_cls
-        body: Dict[str, Any] = dict_cls()
-        body[cls.tosca_type_name()] = dict_cls()
-        doc = cls.__doc__ and cls.__doc__.strip()
-        if doc:
-            body[cls.tosca_type_name()]["description"] = doc
-        body[cls.tosca_type_name()]["type"] = cls.simple_tosca_type()
-        if cls._constraints:
-            body[cls.tosca_type_name()]["constraints"] = to_tosca_value(
-                cls._constraints
-            )
-        return body
 
 
 class DataEntity(_BaseDataType, _OwnedToscaType):
     "A complex TOSCA data type."
 
     _type_section: ClassVar[str] = "data_types"
-
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        yaml = converter._shared_cls_to_yaml(cls)
-        return yaml
 
     def to_yaml(self, dict_cls=dict):
         body = dict_cls()
@@ -4030,15 +3823,6 @@ class CapabilityEntity(_OwnedToscaType):
 
     _type_section: ClassVar[str] = "capability_types"
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        return converter._shared_cls_to_yaml(cls)
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        tpl = super().to_template_yaml(converter)
-        del tpl["type"]
-        return tpl
-
     def get_embedded_name(self) -> str:
         if self._node:
             return f"{self._node._name}::.capabilities::[.name={self._local_name}]"
@@ -4061,31 +3845,8 @@ class Relationship(_OwnedToscaType):
     _target: Node = field(default=None, builtin=True)
     "The node template this relationship is targeting."
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        yaml = converter._shared_cls_to_yaml(cls)
-        # only use _valid_target_types if declared directly
-        _valid_target_types = cls.__dict__.get("_valid_target_types")
-        if _valid_target_types:
-            # a derived class declared concrete types
-            target_types = [t.tosca_type_name() for t in _valid_target_types]
-            yaml[cls.tosca_type_name()]["valid_target_types"] = target_types
-        return yaml
-
     def __set_name__(self, owner, name):
         pass  # override super implementation -- we don't want to set the name, an empty name indicates template is inline
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        tpl = super().to_template_yaml(converter)
-        if self._default_for:
-            if isinstance(self._default_for, _DataclassType):
-                _default_for = self._default_for.tosca_type_name()
-            elif isinstance(self._default_for, ToscaType):
-                _default_for = self._default_for._name
-            else:
-                _default_for = self._default_for
-            tpl["default_for"] = _default_for
-        return tpl
 
     def __getitem__(self, target: Node) -> Self:
         if self._target:
@@ -4116,41 +3877,6 @@ class Interface(ToscaObject):
     "Set this in the class definition to set metadata for the TOSCA interface type."
     _interface_requirements: ClassVar[Optional[List[str]]] = None
     "Set this in the class definition to include as the `requirements <Extensions>` key on the TOSCA YAML ``interface`` declarations (an Unfurl extension for specifying the :std:ref:`connections` that its operations need to function)."
-
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        body: Dict[str, Any] = converter.yaml_cls()
-        tosca_type_name = cls.tosca_type_name()
-        doc = cls.__doc__ and cls.__doc__.strip()
-        if doc:
-            body["description"] = doc
-        if cls._type_metadata:
-            body["metadata"] = metadata_to_yaml(cls._type_metadata)
-
-        for name, obj in cls.__dict__.items():
-            # add empty operations
-            if name[0] != "_" and converter.is_operation(obj):
-                doc = obj.__doc__ and obj.__doc__.strip()
-                if doc:
-                    op = converter.yaml_cls(description=doc)
-                else:
-                    op = None
-                op_name = getattr(obj, "operation_name", name)
-                body.setdefault("operations", converter.yaml_cls())[op_name] = op
-            elif isinstance(obj, _DataclassType) and issubclass(obj, ToscaInputs):
-                body["inputs"] = obj._cls_to_yaml(converter)
-        # _interfaces_yaml returns {short name: body} for the interface:
-        implementation_yaml = converter._interfaces_yaml(None, cls)
-        if not implementation_yaml:
-            if not body:
-                return implementation_yaml  # return empty dict to skip
-            return {tosca_type_name: body}
-        else:
-            implementation_body = next(iter(implementation_yaml.values()))
-            implementation_body.pop("type", None)
-            converter.set_bases(cls, body)
-            body.update(implementation_body)
-            return {tosca_type_name: body}
 
 
 InterfaceType = Interface  # deprecated
@@ -4232,24 +3958,6 @@ class ArtifactEntity(_OwnedToscaType):
                 return _field
         return None
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        yaml = converter._shared_cls_to_yaml(cls)
-        if cls._mime_type:
-            yaml[cls.tosca_type_name()]["mime_type"] = cls._mime_type
-        if cls._file_ext:
-            yaml[cls.tosca_type_name()]["file_ext"] = cls._file_ext
-        return yaml
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        converter._global_artifacts.pop(id(self), None)
-        tpl = super().to_template_yaml(converter)
-        for field in self._builtin_fields:
-            val = getattr(self, field, None)
-            if val is not None:
-                tpl[field] = to_tosca_value(val)
-        return tpl
-
     def to_yaml(self, dict_cls=dict) -> Optional[Dict]:
         return dict_cls(get_artifact=["SELF", self._name or self._local_name])
 
@@ -4276,16 +3984,6 @@ class Policy(ToscaType):
         default=(), builtin=True, name="targets"
     )
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        return converter._shared_cls_to_yaml(cls)
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        tpl = super().to_template_yaml(converter)
-        if self._targets:
-            tpl["targets"] = to_tosca_value(self._targets)
-        return tpl
-
 
 PolicyType = Policy  # deprecated
 
@@ -4299,15 +3997,86 @@ class Group(ToscaType):
         default=(), builtin=True, name="members"
     )
 
-    @classmethod
-    def _cls_to_yaml(cls, converter: "PythonToYaml") -> dict:
-        return converter._shared_cls_to_yaml(cls)
-
-    def to_template_yaml(self, converter: "PythonToYaml") -> dict:
-        tpl = super().to_template_yaml(converter)
-        if self._members:
-            tpl["members"] = to_tosca_value(self._members)
-        return tpl
-
 
 GroupType = Group  # deprecated
+
+
+# the implementations of tosca's own helpers, which the YAML visitor calls
+# directly so a DSL class's override of a helper doesn't change the YAML
+
+
+def _tosca_bases(
+    cls: Type[ToscaObject], section: Optional[str] = None
+) -> Iterator[Type[ToscaObject]]:
+    for c in cls.__bases__:
+        # only include classes of the same tosca type as this class
+        # and exclude the base class defined in this module
+        if issubclass(c, ToscaObject):
+            if (
+                c._type_section == (section or cls._type_section)
+                and c.__module__ != __name__
+            ):
+                yield c
+
+
+def _namespace_defs(cls: Type[Namespace]) -> Dict[str, Any]:
+    ignore = ("__doc__", "__module__", "__dict__", "__weakref__", "_tosca_name")
+    defs = {k: v for k, v in cls.__dict__.items() if k not in ignore}
+    defs["__name__"] = cls.__module__
+    if cls.__module__ in sys.modules:
+        mod = sys.modules[cls.__module__]
+        if hasattr(mod, "__file__"):
+            defs["__file__"] = mod.__file__
+    return defs
+
+
+def _blueprint_defs(cls: Type[DeploymentBlueprint]) -> Dict[str, Any]:
+    ignore = (
+        "to_yaml",
+        "_fields",
+        "get_defs",
+        "__doc__",
+        "__module__",
+        "__dict__",
+        "__weakref__",
+        "_tosca_name",
+    )
+    return {k: v for k, v in cls.__dict__.items() if k not in ignore + cls._fields}
+
+
+def _explicit_tosca_fields(
+    target: Union[_ToscaType, Type[_ToscaType]],
+) -> List[_Tosca_Field]:
+    # only get the fields explicitly declared on the obj or class
+    annotations = get_annotations(target)
+    return [
+        f
+        for f in dataclasses.fields(target)
+        if isinstance(f, _Tosca_Field) and f.name in annotations
+    ]
+
+
+def _parameter_and_explicit_fields(
+    cls: Type[ToscaType],
+) -> Iterator[Tuple[Type[_ToscaType], _Tosca_Field]]:
+    for b in cls.__bases__:
+        if issubclass(b, _ToscaType) and not issubclass(b, ToscaType):
+            # include fields from directly inherited input and output classes
+            # because they are not inherited at the tosca level
+            for f in dataclasses.fields(b):
+                if isinstance(f, _Tosca_Field):
+                    yield b, f
+    # include directly inherited parameters fields
+    for f in _explicit_tosca_fields(cls):
+        yield cls, f
+
+
+def _simple_type(cls: Type[ValueType]) -> type:
+    for c in cls.__mro__:
+        if c.__name__ in PYTHON_TO_TOSCA_TYPES:
+            return c
+    raise TypeError("ValueType must be derived from a simple type.")
+
+
+def _simple_tosca_type(cls: Type[ValueType]) -> str:
+    return PYTHON_TO_TOSCA_TYPES[_simple_type(cls).__name__]
