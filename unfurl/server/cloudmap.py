@@ -37,7 +37,7 @@ from ..cloudmap.db import (
 from ..cloudmap.provenance import strip_analysis_marks, strip_applied
 from ..localenv import LocalEnv
 from ..logs import getLogger
-from ..repo import GitRepo, credentials_config, git_config_env, sanitize_url
+from ..repo import GitRepo, credentials_env, sanitize_url
 from ..tosca_plugins.cloudmap_defs import get_repository_url
 from ..util import API_VERSION, UnfurlError, assert_not_none, is_relative_to, lock_file
 from ..yamlloader import yaml
@@ -1285,9 +1285,8 @@ def _readable(project_id: str, credentials: Tuple[str, str]) -> bool:
     url = get_project_url(project_id)
     gitcmd = git.cmd.Git()
     env = {**os.environ, **gitcmd.environment()}
-    config = credentials_config(url, *credentials)
     try:
-        with gitcmd.custom_environment(**git_config_env(config, env)):
+        with gitcmd.custom_environment(**credentials_env(url, *credentials, env)):
             gitcmd.ls_remote(url, "HEAD")
     except Exception as e:
         # not the exception's message: it can hold the credentials

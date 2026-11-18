@@ -8,7 +8,7 @@ import unittest.mock
 from click.testing import CliRunner
 from git import Repo
 from multiprocessing import Process
-from typing import Iterable, Iterator, List, Set, Tuple
+from typing import Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo
 from unfurl.server import serve as server
@@ -58,7 +58,7 @@ def test_remote_refs_cached_as_plain_tuple(monkeypatch):
     monkeypatch.setattr(
         server_cache,
         "get_remote_refs",
-        lambda url, pattern: RemoteRefs(["v1.0"], "main"),
+        lambda url, pattern, env=None: RemoteRefs(["v1.0"], "main"),
     )
     monkeypatch.setitem(server.app.config, "UNFURL_CLOUD_SERVER", "")
     monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT", 300)
@@ -98,10 +98,10 @@ def test_remote_refs_credentials_only_for_the_server(monkeypatch, url, gets_cred
     from unfurl.repo import RemoteRefs
     from unfurl.server import cache as server_cache
 
-    asked: List[str] = []
+    asked: List[Tuple[str, Optional[Mapping[str, str]]]] = []
 
-    def get_remote_refs(url, pattern):
-        asked.append(url)
+    def get_remote_refs(url, pattern, env=None):
+        asked.append((url, env))
         return RemoteRefs(["v1.0"], "main")
 
     monkeypatch.setattr(server_cache, "get_cache", lambda: None)
@@ -113,8 +113,10 @@ def test_remote_refs_credentials_only_for_the_server(monkeypatch, url, gets_cred
     args = dict(username="user", private_token="the-token")
     with server.app.app_context():
         server_cache.get_remote_refs_cached(url, "*", args)
-    (asked_url,) = asked
-    assert ("the-token" in asked_url) == gets_credentials, asked_url
+    ((asked_url, env),) = asked
+    assert "the-token" not in asked_url
+    given = (env or {}).get("UNFURL_GIT_PASSWORD") == "the-token"
+    assert given == gets_credentials, env
 
 
 @pytest.mark.parametrize(
@@ -649,9 +651,9 @@ def ls_remotes(clone_root, monkeypatch):
     asked: List[str] = []
     get_remote_refs = server_cache.get_remote_refs
 
-    def counted(url, pattern="*"):
+    def counted(url, pattern="*", env=None):
         asked.append(url)
-        return get_remote_refs(url, pattern)
+        return get_remote_refs(url, pattern, env)
 
     monkeypatch.setattr(server_cache, "get_remote_refs", counted)
     return asked
@@ -661,7 +663,7 @@ def _refuse_ls_remote(monkeypatch, asked: List[str]) -> None:
     from git.exc import GitCommandError
     from unfurl.server import cache as server_cache
 
-    def refused(url, pattern="*"):
+    def refused(url, pattern="*", env=None):
         asked.append(url)
         raise GitCommandError(["git", "ls-remote", url], 128)
 

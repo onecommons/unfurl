@@ -1,3 +1,4 @@
+import contextlib
 import unittest
 import os
 import traceback
@@ -1202,21 +1203,6 @@ def test_saving_keeps_a_nested_projects_spec_url(tmp_path, monkeypatch, remote):
         assert spec_url.startswith("git-local://") and spec_url.endswith("/sub")
 
 
-def test_add_transient_credentials_rewrites_the_url():
-    import git as gitpython
-    from unfurl.repo import add_transient_credentials
-
-    url = "https://gitlab.example.com/org/repo.git"
-    cmd = gitpython.Git()
-    add_transient_credentials(cmd, url, "deploy", "t=k@n:x/y")
-    # applies to the next command only
-    assert (
-        cmd.ls_remote("--get-url", url)
-        == "https://deploy:t%3Dk%40n%3Ax%2Fy@gitlab.example.com/org/repo.git"
-    )
-    assert cmd.ls_remote("--get-url", url) == url
-
-
 USER, TOKEN = "deploy", "t=k@n:x/y"
 
 
@@ -1263,14 +1249,84 @@ def _git(*args, cwd):
     )
 
 
+def _serve_git(handler, root, remote_user=""):
+    """Answer ``handler``'s request with `git http-backend` serving the
+    repositories in ``root``, pushes too for ``remote_user``."""
+    import subprocess
+
+    path, _, query = handler.path.partition("?")
+    length = int(handler.headers.get("Content-Length") or 0)
+    env = dict(
+        os.environ,
+        GIT_PROJECT_ROOT=str(root),
+        GIT_HTTP_EXPORT_ALL="1",
+        PATH_INFO=path,
+        QUERY_STRING=query,
+        REQUEST_METHOD=handler.command,
+        CONTENT_TYPE=handler.headers.get("Content-Type", ""),
+        HTTP_CONTENT_ENCODING=handler.headers.get("Content-Encoding", ""),
+        HTTP_GIT_PROTOCOL=handler.headers.get("Git-Protocol", ""),
+        REMOTE_USER=remote_user,
+    )
+    out = subprocess.run(
+        ["git", "http-backend"],
+        input=handler.rfile.read(length),
+        env=env,
+        capture_output=True,
+    ).stdout
+    sep = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
+    head, _, body = out.partition(sep)
+    status, headers = 200, []
+    for line in head.decode().splitlines():
+        key, _, value = line.partition(":")
+        if key.lower() == "status":
+            status = int(value.split()[0])
+        else:
+            headers.append((key, value.strip()))
+    handler.send_response(status)
+    for key, value in headers:
+        handler.send_header(key, value)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+@contextlib.contextmanager
+def _http_server(handle):
+    """The port of an HTTP server on 127.0.0.1 that answers every request with
+    ``handle(handler)``."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            handle(self)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+
+
+def _challenge(handler):
+    handler.send_response(401)
+    handler.send_header("WWW-Authenticate", 'Basic realm="git"')
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()
+
+
 @pytest.fixture
 def auth_git_server(tmp_path, monkeypatch):
     """An AuthGitServer with repository "repo" (a README). Git is isolated
     from this machine's config, so nothing prompts or stores the token."""
     import base64
-    import subprocess
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -1282,60 +1338,16 @@ def auth_git_server(tmp_path, monkeypatch):
     (tmp_path / "served").mkdir()
     expected = "Basic " + base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
 
-    class Handler(BaseHTTPRequestHandler):
-        def backend(self):
-            if self.headers.get("Authorization") != expected:
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="git"')
-                self.end_headers()
-                return
-            path, _, query = self.path.partition("?")
-            length = int(self.headers.get("Content-Length") or 0)
-            env = dict(
-                os.environ,
-                GIT_PROJECT_ROOT=str(tmp_path / "served"),
-                GIT_HTTP_EXPORT_ALL="1",
-                PATH_INFO=path,
-                QUERY_STRING=query,
-                REQUEST_METHOD=self.command,
-                CONTENT_TYPE=self.headers.get("Content-Type", ""),
-                HTTP_CONTENT_ENCODING=self.headers.get("Content-Encoding", ""),
-                HTTP_GIT_PROTOCOL=self.headers.get("Git-Protocol", ""),
-                REMOTE_USER=USER,
-            )
-            out = subprocess.run(
-                ["git", "http-backend"],
-                input=self.rfile.read(length),
-                env=env,
-                capture_output=True,
-            ).stdout
-            sep = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
-            head, _, body = out.partition(sep)
-            status, headers = 200, []
-            for line in head.decode().splitlines():
-                key, _, value = line.partition(":")
-                if key.lower() == "status":
-                    status = int(value.split()[0])
-                else:
-                    headers.append((key, value.strip()))
-            self.send_response(status)
-            for key, value in headers:
-                self.send_header(key, value)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    def handle(handler):
+        if handler.headers.get("Authorization") != expected:
+            _challenge(handler)
+        else:
+            _serve_git(handler, tmp_path / "served", USER)
 
-        do_GET = do_POST = backend
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    git_server = AuthGitServer(tmp_path, server.server_address[1])
-    git_server.commit("repo", {"README": "hi\n"})
-    yield git_server
-    server.shutdown()
+    with _http_server(handle) as port:
+        git_server = AuthGitServer(tmp_path, port)
+        git_server.commit("repo", {"README": "hi\n"})
+        yield git_server
 
 
 def test_a_credentialed_clone_stores_no_credentials(auth_git_server, tmp_path):
@@ -1980,3 +1992,123 @@ def test_switching_to_a_branch_pulls_it_with_upstream_checks(
     repo, _, _ = env.find_or_create_working_dir(url, "main")
     assert isinstance(repo, GitRepo) and repo.active_branch == "main"
     assert repo.revision == (cloned if skip_upstream_check else latest)
+
+
+def test_credentials_reach_no_command_line_or_config(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """A credentialed clone, fetch, push and ls-remote, and the server's read
+    check and remote refs, give git the credentials in its environment alone:
+    no command line it runs, its curl trace or the clone's config holds them."""
+    import base64
+    from unittest.mock import patch
+
+    from unfurl.repo import Repo as UnfurlRepo
+    from unfurl.server import cache as server_cache
+    from unfurl.server.cloudmap import _readable
+    from unfurl.server.serve import app
+
+    trace, curl = tmp_path / "trace", tmp_path / "curl"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    monkeypatch.setenv("GIT_TRACE_CURL", str(curl))
+    monkeypatch.setattr(server_cache, "get_cache", lambda: None)
+    url = auth_git_server.url("repo")
+    dest = tmp_path / "clone"
+    repo = UnfurlRepo.create_working_dir(url, str(dest), username=USER, password=TOKEN)
+    (dest / "new").write_text("x\n")
+    _git("add", "-A", cwd=dest)
+    _git("commit", "-q", "-m", "new", cwd=dest)
+    with repo.with_credentials(url, USER, TOKEN):
+        repo.repo.git.fetch()
+        repo.repo.git.push("origin", "main")
+    server = f"http://127.0.0.1:{auth_git_server.port}/"
+    config = dict(UNFURL_CLOUD_SERVER=server, CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT=0)
+    with app.app_context(), patch.dict(app.config, config):
+        assert _readable("repo", (USER, TOKEN))
+        refs = server_cache.get_remote_refs_cached(
+            url, "*", {"username": USER, "private_token": TOKEN}, True
+        )
+        assert refs.default_branch == "main"
+
+    traced = trace.read_text()
+    # the transport ran under the trace
+    assert "remote-http" in traced
+    basic = base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
+    for secret in (TOKEN, quote(TOKEN, safe=""), basic):
+        assert secret not in traced
+        assert secret not in curl.read_text()
+        assert secret not in (dest / ".git" / "config").read_text()
+
+
+@pytest.mark.parametrize("redirect", [False, True], ids=["direct", "redirected"])
+@pytest.mark.parametrize("challenge", [True, False], ids=["challenges", "open"])
+def test_another_host_gets_no_credentials(auth_git_server, challenge, redirect):
+    """Credentials for one host reach no other: not one git's url names, nor
+    one that host redirects git to."""
+    import git as gitpython
+
+    from unfurl.repo import credentials_env
+
+    seen = []
+
+    def other_host(handler):
+        seen.append(handler.headers.get("Authorization"))
+        if challenge and not handler.headers.get("Authorization"):
+            _challenge(handler)
+        else:
+            _serve_git(handler, auth_git_server.root / "served")
+
+    with contextlib.ExitStack() as stack:
+        # localhost: a host other than the 127.0.0.1 the credentials are for
+        other = f"http://localhost:{stack.enter_context(_http_server(other_host))}"
+        if redirect:
+
+            def redirector(handler):
+                handler.send_response(302)
+                handler.send_header("Location", other + handler.path)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+
+            url = f"http://127.0.0.1:{stack.enter_context(_http_server(redirector))}"
+            credentialed = url
+        else:
+            url = other
+            credentialed = auth_git_server.url("repo")
+        gitcmd = gitpython.Git()
+        env = {**os.environ, **gitcmd.environment()}
+        with gitcmd.custom_environment(
+            **credentials_env(credentialed, USER, TOKEN, env)
+        ):
+            try:
+                gitcmd.ls_remote(url + "/repo.git")
+            except gitpython.GitCommandError:
+                assert challenge  # without credentials of its own
+    assert seen and not any(seen), seen
+
+
+def test_given_credentials_outrank_a_configured_helper(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """A credential helper the machine's git configures doesn't answer
+    instead of the credentials a command is given."""
+    from unfurl.repo import Repo as UnfurlRepo
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv(
+        "GIT_CONFIG_VALUE_0", "!f() { echo username=decoy; echo password=wrong; }; f"
+    )
+    dest = tmp_path / "clone"
+    UnfurlRepo.create_working_dir(
+        auth_git_server.url("repo"), str(dest), username=USER, password=TOKEN
+    )
+    assert (dest / "README").exists()
+
+
+def test_credentials_with_a_newline_are_refused():
+    from unfurl.repo import credentials_env
+    from unfurl.util import UnfurlError
+
+    with pytest.raises(UnfurlError):
+        credentials_env("https://example.com/repo.git", USER, "a\nb", {})
+    assert credentials_env("/local/path", USER, "a\nb", {}) == {}

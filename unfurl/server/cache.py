@@ -41,7 +41,7 @@ from .serve import (
 from ..repo import (
     RemoteRefs,
     RepoView,
-    add_user_to_url,
+    credentials_env,
     normalize_git_url_hard,
     split_git_url,
     get_remote_refs,
@@ -375,6 +375,7 @@ def get_remote_refs_cached(
             # a proxy-served entry can't answer this, so fall through to git
             # and replace it with what ls-remote reports
     private = False
+    env: Dict[str, str] = {}
     base_url = current_app.config["UNFURL_CLOUD_SERVER"] and normalize_git_url_hard(
         current_app.config["UNFURL_CLOUD_SERVER"]
     )
@@ -386,7 +387,7 @@ def get_remote_refs_cached(
         )
         if username and password:
             private = True
-            url = add_user_to_url(url, username, password)
+            env = credentials_env(url, username, password, os.environ)
     refs = None
     if not private and not need_default_branch:
         # the proxy serves a tag list only, so the default branch stays unknown
@@ -394,7 +395,7 @@ def get_remote_refs_cached(
         if proxy_tags is not None:
             refs = RemoteRefs(proxy_tags, "")
     if refs is None:
-        refs = get_remote_refs(url, pattern)
+        refs = get_remote_refs(url, pattern, env)
     timeout = current_app.config["CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT"]
     if cache:
         cache.set(cache_key, tuple(refs), timeout)

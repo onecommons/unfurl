@@ -29,7 +29,7 @@ from git.objects import Commit
 
 from .logs import getLogger, PY_COLORS
 from contextvars import ContextVar
-from urllib.parse import quote, urlparse, unquote, urlsplit
+from urllib.parse import urlparse, unquote, urlsplit
 from .util import (
     UnfurlError,
     assert_not_none,
@@ -222,7 +222,9 @@ class RemoteRefs(NamedTuple):
 
 
 # git fetch <remote> 'refs/tags/*:refs/tags/*' if our clones are shallow
-def get_remote_refs(url: str, pattern: str = "*") -> RemoteRefs:
+def get_remote_refs(
+    url: str, pattern: str = "*", env: Optional[Mapping[str, str]] = None
+) -> RemoteRefs:
     """Query ``url`` for its tags and its default branch in a single request.
 
     The default branch is the target of the remote's symbolic HEAD, which
@@ -236,9 +238,11 @@ def get_remote_refs(url: str, pattern: str = "*") -> RemoteRefs:
     # https://myshittycode.com/2020/10/02/git-querying-tags-without-cloning-the-repository/
     # -v:refname is version sort in reverse order
     # -c versionsort.suffix=- ensures 1.0.0-XXXXXX comes before 1.0.0.
-    blob = git.cmd.Git()(c="versionsort.suffix=-").ls_remote(
-        url, f"refs/tags/{pattern}", "HEAD", symref=True, sort="-v:refname"
-    )
+    gitcmd = git.cmd.Git()
+    with gitcmd.custom_environment(**(env or {})):
+        blob = gitcmd(c="versionsort.suffix=-").ls_remote(
+            url, f"refs/tags/{pattern}", "HEAD", symref=True, sort="-v:refname"
+        )
     tags: List[str] = []
     default_branch = ""
     for line in blob.splitlines():
@@ -639,8 +643,9 @@ class Repo(abc.ABC):
                 kept = git_config_env([("core.symlinks", "false")], os.environ)
             transient = {}
             if username:
-                credentials = credentials_config(gitUrl, username, password)
-                transient = git_config_env(credentials, {**os.environ, **kept})
+                transient = credentials_env(
+                    gitUrl, username, password or "", {**os.environ, **kept}
+                )
             gitcmd.update_environment(**{**kept, **transient})
             repo = git.Repo._clone(
                 gitcmd,
@@ -1117,24 +1122,35 @@ def request_credentials_for(url: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def credentials_config(url: str, username: str, password: str) -> List[Tuple[str, str]]:
-    """The git config, as (key, value) pairs, that makes git connect to
-    ``url``'s host with ``username`` and ``password``: a ``url.<...>.insteadOf``
-    rewrite, which git applies when it connects and doesn't store. For the
-    whole host, so a submodule there has them too. Empty when ``url`` can't
-    carry them."""
+#: A git credential helper that answers with the username and password in its
+#: environment. printf, not echo: a shell's echo can rewrite backslashes.
+_CREDENTIAL_HELPER = (
+    '!f() { test "$1" = get &&'
+    " printf 'username=%s\\npassword=%s\\n'"
+    ' "$UNFURL_GIT_USERNAME" "$UNFURL_GIT_PASSWORD"; }; f'
+)
+
+
+def credentials_env(
+    url: str, username: str, password: str, env: Mapping[str, str]
+) -> Dict[str, str]:
+    """The environment, added to ``env``, that makes a git command connect to
+    ``url``'s host with ``username`` and ``password``: a credential helper for
+    that host, which reads them from the environment. For the whole host, so a
+    submodule there has them too. Empty when ``url`` can't carry them."""
     parts = urlsplit(url)
-    if parts.scheme in ("http", "https") and parts.hostname:
-        url = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/"
-    # percent-encoded: a raw "@" or ":" would end the credentials early, and
-    # `-c` splits at the first "="
-    credentialed = add_user_to_url(
-        url, quote(username, safe=""), quote(password or "", safe="")
-    )
-    if credentialed == url:
-        return []
-    # unquoted: git takes quotes in `-c` literally, so the rewrite would never match
-    return [(f"url.{credentialed}.insteadOf", url)]
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return {}
+    if "\n" in username or "\n" in password:
+        # git's credential protocol is line based
+        raise UnfurlError("git credentials can't contain a newline")
+    key = f"credential.{parts.scheme}://{parts.netloc.rpartition('@')[2]}.helper"
+    # the empty value first, so no helper configured earlier answers instead
+    return {
+        **git_config_env([(key, ""), (key, _CREDENTIAL_HELPER)], env),
+        "UNFURL_GIT_USERNAME": username,
+        "UNFURL_GIT_PASSWORD": password,
+    }
 
 
 def git_config_env(
@@ -1148,18 +1164,6 @@ def git_config_env(
         added[f"GIT_CONFIG_KEY_{i}"] = key
         added[f"GIT_CONFIG_VALUE_{i}"] = value
     return added
-
-
-def add_transient_credentials(git, url, username, password):
-    config = credentials_config(url, username, password)
-    if not config:
-        return url
-    ((key, value),) = config
-    # _git_options get cleared after next git command is issued
-    git._git_options = git.transform_kwargs(
-        split_single_char_options=True, c=f"{key}={value}"
-    )
-    return key[len("url.") : -len(".insteadOf")]
 
 
 def make_actor(
@@ -1239,15 +1243,6 @@ class GitRepo(Repo):
                 self.repo.git.config("--add", name, url)
         self.url = sanitize_url(self.url, False)
         self.push_url = None
-
-    def add_transient_push_credentials(self, username: str, password: str) -> str:
-        if not self.remote:
-            return ""
-        if self.push_url is None:
-            self.push_url = self.repo.git.remote("get-url", "--push", self.remote.name)
-        return add_transient_credentials(
-            self.repo.git, self.push_url, username, password
-        )
 
     def set_url_credentials(
         self, username: str, password: str, fetch_only=False
@@ -1457,8 +1452,9 @@ class GitRepo(Repo):
         ``password`` for ``url``, without storing them."""
         gitcmd = self.repo.git
         env = {**os.environ, **gitcmd.environment()}
-        config = credentials_config(url, username, password or "")
-        with gitcmd.custom_environment(**git_config_env(config, env)):
+        with gitcmd.custom_environment(
+            **credentials_env(url, username, password or "", env)
+        ):
             yield
 
     def add_to_local_git_ignore(self, rule):
