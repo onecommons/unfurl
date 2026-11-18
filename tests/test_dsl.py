@@ -3479,6 +3479,24 @@ def test_types_with_only_their_own_keys_convert(safe_mode):
     }
 
 
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_type_named_like_its_base_does_not_derive_from_it(safe_mode):
+    """A type that reuses a base's type name leaves that base out of ``derived_from``."""
+    yaml = _to_yaml(
+        "import tosca\n"
+        "class R(tosca.relationships.Root):\n"
+        "    _type_name = 'tosca.relationships.Root'\n"
+        "    _valid_target_types = [tosca.capabilities.Root]\n"
+        "class D(tosca.relationships.DependsOn, tosca.relationships.Root):\n"
+        "    _type_name = 'tosca.relationships.DependsOn'\n",
+        safe_mode,
+    )
+    assert yaml["relationship_types"] == {
+        "tosca.relationships.Root": {"valid_target_types": ["tosca.capabilities.Root"]},
+        "tosca.relationships.DependsOn": {"derived_from": "tosca.relationships.Root"},
+    }
+
+
 def test_field_definitions_use_the_converters_yaml_cls():
     """Requirement and artifact definitions use the converter's mapping class, not the module's."""
 

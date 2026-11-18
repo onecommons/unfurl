@@ -117,7 +117,9 @@ class YamlVisitor:
         """Sets ``derived_from`` in ``body`` for ``t_cls``'s TOSCA bases, and returns their fields."""
         tosca_name = t_cls.tosca_type_name()
         bases: Union[list, str] = [
-            b.tosca_type_name() for b in _tosca_bases(t_cls) if b != tosca_name
+            b.tosca_type_name()
+            for b in _tosca_bases(t_cls)
+            if b.tosca_type_name() != tosca_name
         ]
         super_fields = {}
         if bases:
