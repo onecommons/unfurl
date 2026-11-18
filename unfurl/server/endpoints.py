@@ -60,6 +60,8 @@ from .serve import (
     _get_filepath,
     _get_project_repo,
     _hosted,
+    _ensemble_outside_error,
+    _outside_error,
     set_request_credentials,
     localenv_from_cache_checked,
     app,
@@ -980,6 +982,17 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
     project = local_env.project
     assert project
     localConfig = project.localConfig
+    # before applying any of the patch
+    for patch_inner in patch:
+        if (
+            isinstance(patch_inner, dict)
+            and patch_inner.get("__typename") == "DeploymentPath"
+        ):
+            outside = _outside_error(
+                patch_inner["name"], project.projectRoot, "DeploymentPath name"
+            )
+            if outside:
+                return outside
     for patch_inner in patch:
         assert isinstance(patch_inner, dict)
         typename = patch_inner.get("__typename")
@@ -1258,6 +1271,13 @@ def _patch_ensemble(
     assert isinstance(patch, list)
     environment = body.get("environment") or ""  # cloud_vars_url need the ""!
     deployment_path = body.get("deployment_path") or ""
+    if not app.config.get("UNFURL_GUI_MODE") and (
+        os.path.isabs(deployment_path) or os.pardir in deployment_path.split("/")
+    ):
+        return create_error_response(
+            "BAD_REQUEST",
+            f'deployment_path "{deployment_path}" must be a path inside the project',
+        )
     if create:
         # can't commit to reserved folder names
         invalid = Folders.has_excluded_path(deployment_path)
@@ -1314,9 +1334,15 @@ def _patch_ensemble(
         and parent_localenv.project
         and parent_localenv.project.project_repoview.repo
     )
-    clone_location = os.path.join(
-        parent_localenv.project.project_repoview.repo.working_dir, deployment_path
-    )
+    clone_root = parent_localenv.project.project_repoview.repo.working_dir
+    clone_location = os.path.join(clone_root, deployment_path)
+    # a link in the project can still lead out of it
+    outside = _outside_error(deployment_path, clone_root, "deployment_path")
+    if outside:
+        if isinstance(existing_repo, GitRepo):
+            existing_repo.repo.__del__()
+            gc.collect()
+        return outside
 
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "deployment", project_id)
@@ -1394,6 +1420,9 @@ def _patch_ensemble(
         overrides=overrides,
     )
     local_env.make_resolver = make_resolver
+    outside = _ensemble_outside_error(local_env, clone_root)
+    if outside:
+        return outside
     # don't validate in case we are still an incomplete draft
     manifest = local_env.get_manifest(skip_validation=True, safe_mode=True)
     # logger.info("vault secrets %s", manifest.manifest.vault.secrets)

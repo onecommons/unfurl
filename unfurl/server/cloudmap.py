@@ -66,6 +66,7 @@ from .serve import (
     serving_local_path,
     _get_project_repo_dir,
     _git_credentials,
+    _outside_error,
 )
 from .endpoints import _commit_and_push, _get_author, _get_body, _get_commit_msg
 
@@ -1265,6 +1266,9 @@ def _write_cloudmap_sections(
     """:func:`_apply_cloudmap_sections`, holding the git lock on ``repo``."""
     from .cache import load_yaml_from_cache
 
+    outside = _outside_error(cloudmap_path, repo.working_dir, "cloudmap_path")
+    if outside:
+        return outside
     full_path = os.path.join(repo.working_dir, cloudmap_path)
     starting_revision = repo.revision
 

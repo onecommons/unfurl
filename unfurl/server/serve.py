@@ -569,6 +569,44 @@ def _refuse_repo_dir(message: str) -> NoReturn:
     raise UnfurlError(message)
 
 
+def _resolves_inside(path: str, root: str) -> bool:
+    """Whether ``path``, joined to ``root`` and symlinks resolved, is inside ``root``."""
+    if "\0" in path:
+        return False
+    real_root = os.path.realpath(root)
+    real_path = os.path.realpath(os.path.join(root, path))
+    return os.path.commonpath([real_root, real_path]) == real_root
+
+
+def _is_relative_inside(path: str, root: str) -> bool:
+    """Whether ``path`` is relative and, symlinks resolved, names a place inside ``root``."""
+    return not os.path.isabs(path) and _resolves_inside(path, root)
+
+
+def _ensemble_outside_error(local_env: "LocalEnv", root: str) -> Optional[Response]:
+    """Except in GUI mode, a BAD_REQUEST response if the ensemble ``local_env``
+    loads isn't inside ``root``."""
+    if (
+        app.config.get("UNFURL_GUI_MODE")
+        or not local_env.manifestPath
+        or _resolves_inside(local_env.manifestPath, root)
+    ):
+        return None
+    return create_error_response(
+        "BAD_REQUEST", "the deployment's ensemble must be inside the project"
+    )
+
+
+def _outside_error(path: str, root: str, name: str) -> Optional[Response]:
+    """Except in GUI mode, a BAD_REQUEST response for a request's ``path``,
+    its field ``name``, unless it's relative and inside ``root``."""
+    if app.config.get("UNFURL_GUI_MODE") or _is_relative_inside(path, root):
+        return None
+    return create_error_response(
+        "BAD_REQUEST", f'{name} "{path}" must be a path inside the project'
+    )
+
+
 def _get_managed_project_repo_dir(
     project_id: str, branch: str, args: Optional[dict]
 ) -> str:
@@ -2462,6 +2500,9 @@ def _make_readonly_localenv(
     parent_localenv=None,
     requested_format: Optional[str] = None,
 ):
+    outside = _outside_error(deployment_path, clone_root, "deployment_path")
+    if outside:
+        return outside, None
     gui_local_env = app.config.get("UNFURL_GUI_MODE")
     try:
         # we don't want to decrypt secrets because the export is cached and shared
@@ -2494,6 +2535,9 @@ def _make_readonly_localenv(
             readonly=True,
             overrides=overrides,
         )
+        outside = _ensemble_outside_error(local_env, clone_root)
+        if outside:
+            return outside, None
         # In standalone gui mode the parent LocalEnv caches YamlManifest
         # objects by path in `_manifests`. When the on-disk manifest is
         # modified out-of-band (e.g. by a `unfurl deploy` CLI run), the

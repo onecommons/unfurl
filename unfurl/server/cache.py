@@ -32,6 +32,7 @@ from .serve import (
     Cache,
     _get_local_project_dir,
     _get_project_repo,
+    _outside_error,
     get_cache,
     DEFAULT_BRANCH,
     project_id_from_urlresult,
@@ -74,7 +75,11 @@ def load_yaml_from_cache(
     def _work(
         cache_entry: CacheEntry, latest_commit: Optional[str]
     ) -> Tuple[CacheError, Any, bool]:
-        path = os.path.join(cache_entry.checked_repo.working_dir, cache_entry.file_path)
+        working_dir = cache_entry.checked_repo.working_dir
+        outside = _outside_error(cache_entry.file_path, working_dir, "path")
+        if outside:
+            return outside, None, False
+        path = os.path.join(working_dir, cache_entry.file_path)
         doc = load_yaml(path)
         return None, doc, True
 
