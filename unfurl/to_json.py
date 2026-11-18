@@ -1451,6 +1451,16 @@ def get_local_project_path(repo: Repo):
     return "local:" + repo.working_dir.rstrip("/")
 
 
+def _without_credentials(repositories: dict) -> dict:
+    """``repositories``, each definition without its credential."""
+    return {
+        name: {key: value for key, value in repository.items() if key != "credential"}
+        if isinstance(repository, dict)
+        else repository
+        for name, repository in repositories.items()
+    }
+
+
 def _add_repositories(db: dict, tpl: dict):
     imports_tpl = tpl.get("imports")
     repositories = {}
@@ -1472,7 +1482,7 @@ def _add_repositories(db: dict, tpl: dict):
                 ):
                     repositories[repository] = repositories_tpl[repository]
     if repositories:
-        db["repositories"] = repositories
+        db["repositories"] = _without_credentials(repositories)
 
 
 def _add_node_templates(
@@ -1589,7 +1599,7 @@ def _build_environment_db(
         primary_provider=connections.get("primary_provider")
         or connections.get("_default_provider"),
         instances=environment_instances,
-        repositories=manifest.context.get("repositories") or {},
+        repositories=_without_credentials(manifest.context.get("repositories") or {}),
     )
     return db, env, types, connection_types
 

@@ -1823,12 +1823,20 @@ def _dependency_ensemble(url, credential, token=DEP_TOKEN):
 
 
 def _dependency_exports(
-    auth_git_server, tmp_path, monkeypatch, projects, token=DEP_TOKEN, fmt="deployment"
+    auth_git_server,
+    tmp_path,
+    monkeypatch,
+    projects,
+    token=DEP_TOKEN,
+    fmt="deployment",
+    unfurl_yaml="apiVersion: unfurl/v1alpha1\nkind: Project\n",
+    then=None,
 ):
     """Export each of ``projects`` (name: whether its repository definition
     holds the credential, ``token``) in turn through the hosted server, in
     format ``fmt``. Each imports type DepMarker from a repository on another
-    host that serves only DEP_USER and DEP_TOKEN. Returns each export's status and text; for each request to
+    host that serves only DEP_USER and DEP_TOKEN. Then, with the hosts still
+    up, calls ``then`` with the server's test client. Returns each export's status and text; for each request to
     that host, the project being exported and whether it carried them; and
     the paths the package proxy was asked for."""
     import base64
@@ -1839,7 +1847,9 @@ def _dependency_exports(
         "dep",
         {
             "types.yaml": "tosca_definitions_version: tosca_simple_unfurl_1_0_0\n"
-            "node_types:\n  DepMarker:\n    derived_from: tosca.nodes.Root\n"
+            "node_types:\n  DepMarker:\n    derived_from: tosca.nodes.Root\n",
+            "more.yaml": "tosca_definitions_version: tosca_simple_unfurl_1_0_0\n"
+            "node_types:\n  MoreMarker:\n    derived_from: tosca.nodes.Root\n",
         },
     )
     expected = "Basic " + base64.b64encode(f"{DEP_USER}:{DEP_TOKEN}".encode()).decode()
@@ -1867,9 +1877,7 @@ def _dependency_exports(
     with _http_server(handle) as port, _http_server(proxy) as proxy_port:
         monkeypatch.setenv("GOPROXY", f"http://127.0.0.1:{proxy_port}/")
         for name, credential in projects.items():
-            auth_git_server.commit(
-                name, {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
-            )
+            auth_git_server.commit(name, {"unfurl.yaml": unfurl_yaml})
             (auth_git_server.root / "work" / name / "ensemble").mkdir()
             ensemble = _dependency_ensemble(
                 f"http://127.0.0.1:{port}/dep.git", credential, token
@@ -1889,6 +1897,8 @@ def _dependency_exports(
                 headers=_git_credentials_header(),
             )
             exports[name] = (res.status_code, res.get_data(as_text=True))
+        if then:
+            then(serve.app.test_client())
     return exports, seen, proxied
 
 
@@ -1963,6 +1973,126 @@ def test_an_error_response_holds_no_url_credentials():
     body = json.loads(res.get_data(as_text=True))
     assert "example.com/r.git" in body["message"] and "ValueError" in body["details"]
     assert "s3cr3t-t0k" not in json.dumps(body)
+
+
+ENV_USER, ENV_TOKEN = "envuser", "env-t0k=9q"
+ENVIRONMENT_REPOSITORY = (
+    "apiVersion: unfurl/v1alpha1\nkind: Project\nenvironments:\n  defaults:\n"
+    "    repositories:\n      envrepo:\n        url: https://example.com/env.git\n"
+    f"        credential:\n          user: {ENV_USER}\n"
+    f'          token: "{ENV_TOKEN}"\n'
+)
+
+
+def _repository_definitions(export):
+    yield from (export.get("repositories") or {}).values()
+    environments = export.get("DeploymentEnvironment") or {}
+    if "repositories" in environments:
+        # a deployment's own environment, not environments by name
+        environments = {"": environments}
+    for environment in environments.values():
+        yield from (environment.get("repositories") or {}).values()
+
+
+@pytest.mark.parametrize("fmt", ["deployment", "blueprint", "environments"])
+def test_an_export_holds_no_repository_credentials(
+    auth_git_server, tmp_path, monkeypatch, fmt
+):
+    """An export's repository definitions, the ensemble's and its
+    environments', come without their credentials."""
+    import base64
+    import json
+
+    exports, _, _ = _dependency_exports(
+        auth_git_server,
+        tmp_path,
+        monkeypatch,
+        {"a": True},
+        fmt=fmt,
+        unfurl_yaml=ENVIRONMENT_REPOSITORY,
+    )
+    status, text = exports["a"]
+    assert status == 200, text
+    definitions = list(_repository_definitions(json.loads(text)))
+    urls = [definition["url"] for definition in definitions]
+    assert any(url.endswith("/dep.git") for url in urls)
+    if fmt != "blueprint":
+        assert "https://example.com/env.git" in urls
+    assert not [definition for definition in definitions if "credential" in definition]
+    secrets = ["$ANSIBLE_VAULT"]
+    for user, token in ((DEP_USER, DEP_TOKEN), (ENV_USER, ENV_TOKEN)):
+        basic = base64.b64encode(f"{user}:{token}".encode()).decode()
+        secrets += [token, quote(token, safe=""), basic]
+    for secret in secrets:
+        assert secret not in text
+
+
+def test_patching_an_export_back_keeps_the_repository_credentials(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """The ensemble and environment patches a client builds from an export,
+    which has no credentials, leave the stored ones as they are, including an
+    ensemble patch that imports another file from a repository it declares."""
+    from unfurl.server import endpoints
+
+    monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
+    served = auth_git_server.root / "served" / "a.git"
+
+    def patch_back(client):
+        export = client.get(
+            "/export",
+            query_string={
+                "auth_project": "a",
+                "format": "deployment",
+                "branch": "main",
+            },
+            headers=_git_credentials_header(),
+        ).get_json()
+        dep_type = export["ResourceTemplate"]["n"]["type"]
+        source = export["ResourceType"][dep_type]["_sourceinfo"]
+        assert source["repository"] == "dep"
+        connection = {"name": "added", "type": "tosca.relationships.ConnectsTo"}
+        patches = {
+            "/update_ensemble": {
+                "__typename": "ResourceTemplate",
+                "name": "added",
+                "type": "MoreMarker@" + dep_type.partition("@")[2],
+                "_sourceinfo": {**source, "file": "more.yaml"},
+            },
+            "/update_environment": {
+                **export["DeploymentEnvironment"],
+                "__typename": "DeploymentEnvironment",
+                "name": "defaults",
+                "connections": {"added": connection},
+            },
+        }
+        for path, patch in patches.items():
+            head = _git_out("rev-parse", "main", cwd=served)
+            res = client.post(
+                f"{path}?auth_project=a",
+                json={
+                    "patch": [patch],
+                    "branch": "main",
+                    "latest_commit": head,
+                    "username": USER,
+                    "private_token": TOKEN,
+                },
+            )
+            assert res.status_code == 200, res.get_data(as_text=True)
+            assert _git_out("rev-parse", "main", cwd=served) != head
+
+    _dependency_exports(
+        auth_git_server,
+        tmp_path,
+        monkeypatch,
+        {"a": True},
+        unfurl_yaml=ENVIRONMENT_REPOSITORY,
+        then=patch_back,
+    )
+    ensemble = _git_out("show", "main:ensemble/ensemble.yaml", cwd=served)
+    assert "more.yaml" in ensemble and DEP_TOKEN in ensemble
+    project = _git_out("show", "main:unfurl.yaml", cwd=served)
+    assert "added" in project and ENV_TOKEN in project
 
 
 def test_a_dependency_checkout_serves_only_its_own_project(
