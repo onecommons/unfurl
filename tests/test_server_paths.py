@@ -18,6 +18,7 @@ from tests.server_utils import (
     _start_gui_server,
     _terminate_process,
     deployment,
+    server_env,
     set_up_deployment,
 )
 from tests.utils import init_project
@@ -92,15 +93,21 @@ def _add_links(project: str, other: str, ensemble: str) -> GitRepo:
     return repo
 
 
-@pytest.fixture
-def hosted() -> Iterator[Setup]:
+@pytest.fixture(params=server_env)
+def hosted(request: pytest.FixtureRequest) -> Iterator[Setup]:
     runner = CliRunner()
     ensemble = deployment.format("initial")
     with runner.isolated_filesystem():
         other, other_repo = _other_project()
         p = None
         try:
-            p, port, _ = set_up_deployment(runner, ensemble)
+            p, port, _ = set_up_deployment(
+                runner,
+                ensemble,
+                server_env=request.param,
+                # the test's own cache namespace
+                name=request.node.originalname,
+            )
             remote = _add_links("remote", other, ensemble)
             remote.repo.git.push("origin", remote.active_branch)
             assert remote.revision
@@ -350,7 +357,12 @@ def test_a_patch_is_refused_before_its_project_is_fetched(hosted: Setup) -> None
         path = _escapes(hosted)[name]
         res = requests.post(
             url,
-            json={"patch": PATCH, "branch": "no-such-branch", "deployment_path": path},
+            json={
+                "patch": PATCH,
+                "branch": "no-such-branch",
+                "deployment_path": path,
+                "latest_commit": hosted.last_commit,
+            },
         )
         assert res.status_code == 400, (name, res.text)
         assert "must be a path inside the project" in res.text, (name, res.text)
