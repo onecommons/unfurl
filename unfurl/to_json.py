@@ -1060,6 +1060,12 @@ primary_name = "__primary"
 def _generate_primary(
     spec: ToscaSpec, db: GraphqlDB, node_tpl=None, requirements=None
 ) -> NodeTemplate:
+    assert spec.topology
+    existing = spec.topology.node_templates.get(primary_name)
+    if existing:
+        # an earlier export of this cached spec added it, and it's a root's
+        # source now, so generating it again would leave out that root
+        return _describe_primary(spec, db, existing)
     base_type = node_tpl["type"] if node_tpl else "tosca.nodes.Root"
     topology = spec.template.topology_template
     assert topology
@@ -1100,8 +1106,15 @@ def _generate_primary(
     if not node_tpl and roots:
         tpl["requirements"] = [{node.name: dict(node=node.name)} for node in roots]
     node_spec = spec.topology.add_template(primary_name, tpl, False)
-    node_template = cast(NodeTemplate, node_spec.toscaEntityTemplate)
+    return _describe_primary(spec, db, node_spec)
 
+
+def _describe_primary(
+    spec: ToscaSpec, db: GraphqlDB, node_spec: NodeSpec
+) -> NodeTemplate:
+    """Add the primary's type and template to ``db``."""
+    assert spec.topology
+    node_template = cast(NodeTemplate, node_spec.toscaEntityTemplate)
     types = db.get_types()
     assert node_template.type_definition
     node_type_to_graphql(spec.topology, node_template.type_definition, types)

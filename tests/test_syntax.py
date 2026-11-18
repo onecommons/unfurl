@@ -422,3 +422,44 @@ spec:
     assert ensemble.context["deployment_blueprint"] == "test"
     assert ensemble.get_deployment_blueprints()
     assert ensemble.get_root_resource()
+
+
+TWO_NODES = """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    topology_template:
+      node_templates:
+        bar:
+          type: tosca.nodes.Root
+        foo:
+          type: tosca.nodes.Root
+          requirements:
+            - dependency: bar
+"""
+
+
+def test_a_cached_manifest_exports_alike_twice(tmp_path) -> None:
+    """The export adds a ``__primary`` template to the manifest's spec."""
+    import git
+
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+    )
+    (tmp_path / "ensemble.yaml").write_text(TWO_NODES)
+    repo = git.Repo.init(tmp_path, initial_branch="main")
+    repo.index.add(["unfurl.yaml", "ensemble.yaml"])
+    repo.index.commit("project")
+    local = LocalEnv(str(tmp_path / "ensemble.yaml"), can_be_empty=True)
+    first = to_deployment(local)
+    second = to_deployment(local)
+
+    def roots(db) -> list:
+        primary = db["ResourceTemplate"]["__primary"]
+        return [dependency["name"] for dependency in primary["dependencies"]]
+
+    assert roots(first) == roots(second) == ["foo"]
+    assert json.dumps(first, sort_keys=True, default=str) == json.dumps(
+        second, sort_keys=True, default=str
+    )
