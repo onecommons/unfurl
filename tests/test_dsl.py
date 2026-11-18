@@ -3278,6 +3278,42 @@ def test_tosca_and_unfurl_classes_count_as_shared():
     assert not unshared
 
 
+def test_reset_safe_mode(monkeypatch):
+    """reset_safe_mode() clears what a conversion leaves in the global state when
+    safe mode is forced, and leaves that state alone without safe mode."""
+    state = tosca.global_state
+    saved = (state._all_templates, state.context, state.modules)
+    context = object()
+    try:
+        state._all_templates = {}
+        state.modules = {}
+        # as the server does: forced, so every conversion runs in safe mode
+        monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "1")
+        _to_yaml(
+            "import tosca\nnode = tosca.nodes.Root('node')\n",
+            tosca.loader.get_safe_mode(),
+        )
+        assert not state.safe_mode
+        assert ("service_template", "node") in state._all_templates["node_templates"]
+        assert state.modules
+        state.context = context
+        tosca.reset_safe_mode()
+        assert state._all_templates == {}
+        assert state.context is None
+        assert state.modules == {}
+
+        monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", None)
+        templates: dict = {"node_templates": {}}
+        modules: dict = {"tosca": tosca}
+        state._all_templates, state.context, state.modules = templates, context, modules
+        tosca.reset_safe_mode()
+        assert state._all_templates is templates
+        assert state.context is context
+        assert state.modules is modules
+    finally:
+        state._all_templates, state.context, state.modules = saved
+
+
 def test_sandbox_guards_what_the_policy_doesnt_see():
     """Writes, and names and attributes in annotation strings, follow the
     safe-mode rules without the compile-time policy."""

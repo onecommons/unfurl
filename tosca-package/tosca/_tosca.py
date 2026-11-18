@@ -113,9 +113,12 @@ def global_state_mode() -> str:
 
 def reset_safe_mode():
     """
-    If currently in safe mode, reset any global state as needed to maintain isolation.
+    If currently in safe mode, or safe mode is forced for every load, reset any
+    global state as needed to maintain isolation.
     """
-    if global_state.safe_mode:
+    from .loader import get_safe_mode
+
+    if global_state.safe_mode or get_safe_mode():
         global_state._all_templates = {}
         global_state.context = None
         global_state.modules = {}
