@@ -1348,6 +1348,12 @@ class YamlManifest(ReadOnlyManifest):
         self.manifest.loadHook = self.load_yaml_include
         # XXX: RepoViews won't have yaml set, only used by commit(), so set there if needed
         if self.rootResource:
+            # the pickle leaves it out, so its instances would evaluate unsafely;
+            # attach it as a fresh load does, without what the last job cached
+            self.attributes = {}
+            self.statuses = {}
+            self.super_maps = {}
+            self.rootResource.set_attribute_manager(self)
             # reset computed outputs:
             self.rootResource._attributes = dict(
                 outputs=cast(TopologySpec, self.rootResource.template).outputs

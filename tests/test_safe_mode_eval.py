@@ -41,6 +41,7 @@ ROUTES = (
     "env",
     "inherit",
     "local_default",
+    "restored",
 )
 
 MARKER = "import os\n" + "".join(
@@ -1432,3 +1433,83 @@ def test_a_safe_template_has_no_self(
         skip_validation=True, safe_mode=False
     )
     assert _foo(cli).attributes["has_self"] is True
+
+
+CACHED_ENSEMBLE = (
+    """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    tosca_definitions_version: tosca_simple_unfurl_1_0_0
+    node_types:
+      Cached:
+        derived_from: tosca.nodes.Root
+        attributes:
+          unsafe:
+            type: string
+            required: false
+            default:
+              eval:
+                python: marker.py#restored
+    topology_template:
+      node_templates:
+        foo:
+          type: Cached
+"""
+    + STATUS
+)
+
+
+def _restored(
+    project: Path, monkeypatch: pytest.MonkeyPatch, **overrides: bool
+) -> YamlManifest:
+    """``project``'s manifest, saved to the pickle cache and loaded from it
+    again, through a top-level LocalEnv with ``overrides``."""
+    monkeypatch.setenv("UNFURL_USE_CACHE", "save,load")
+
+    def load() -> YamlManifest:
+        return LocalEnv(
+            str(project / "ensemble.yaml"),
+            can_be_empty=True,
+            readonly=True,
+            overrides=dict(
+                UNFURL_SKIP_VAULT_DECRYPT=True,
+                UNFURL_SKIP_UPSTREAM_CHECK=True,
+                **overrides,
+            ),
+        ).get_manifest(skip_validation=True)
+
+    load()._save_cache()
+    restored: List[Optional[YamlManifest]] = []
+    restore = YamlManifest.restore_from_pickle
+
+    def spy(pickle_path: str, local_env: LocalEnv) -> Optional[YamlManifest]:
+        restored.append(restore(pickle_path, local_env))
+        return restored[-1]
+
+    monkeypatch.setattr(YamlManifest, "restore_from_pickle", staticmethod(spy))
+    manifest = load()
+    assert len(restored) == 1 and restored[0] is manifest
+    return manifest
+
+
+def test_a_manifest_restored_from_the_cache_evaluates_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pickle leaves out the root's attribute manager, which is what puts
+    its instances in safe mode."""
+    project = _project(tmp_path, PROJECT, CACHED_ENSEMBLE)
+    manifest = _restored(project, monkeypatch, safe_mode=True, use_local_cache=True)
+    assert manifest.safe_mode
+    with pytest.raises(UnfurlEvalError, match="unsafe"):
+        _foo(manifest).attributes["unsafe"]
+    assert _ran(project) == set()
+
+
+def test_a_manifest_restored_from_the_cache_manages_its_attributes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(tmp_path, PROJECT, CACHED_ENSEMBLE)
+    manifest = _restored(project, monkeypatch)
+    assert not manifest.safe_mode and manifest.rootResource
+    assert manifest.rootResource.attributeManager is manifest
