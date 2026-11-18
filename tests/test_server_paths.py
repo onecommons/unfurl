@@ -368,6 +368,78 @@ def test_a_patch_is_refused_before_its_project_is_fetched(hosted: Setup) -> None
         assert "must be a path inside the project" in res.text, (name, res.text)
 
 
+def _local_blueprints(other: str) -> Dict[str, str]:
+    """Forms of ``blueprint_url`` that read this machine's files."""
+    return {
+        "absolute": other,
+        "ensemble file": os.path.join(other, "ensemble.yaml"),
+        "relative": "../" * 20 + other.lstrip("/"),
+        "home": "~/" + os.path.basename(other),
+        "file url": "file://" + other,
+        "file url with host": "file://localhost" + other,
+        "git+file": "git+file://" + other,
+        "dot git": other + ".git",
+        "fragment": other + "#main:ensemble.yaml",
+        "at sign": other + "@x",
+        "cloudmap": "cloudmap:other",
+        "no host": "https://" + other,
+        "option": "--upload-pack@localhost:x",
+    }
+
+
+def _create_requests(setup: Setup, blueprint_url: str) -> Iterator[requests.Response]:
+    """A create of "created" from ``blueprint_url``, alone and in a batch."""
+    body = {
+        "patch": [],
+        "branch": setup.branch,
+        "latest_commit": setup.last_commit,
+        "deployment_path": "created",
+        "blueprint_url": blueprint_url,
+    }
+    yield requests.post(
+        f"{setup.base}/create_ensemble?auth_project={setup.auth_project}", json=body
+    )
+    yield requests.post(
+        f"{setup.base}/batch_patch?auth_project={setup.auth_project}",
+        json={
+            "branch": setup.branch,
+            "latest_commit": setup.last_commit,
+            "requests": [dict(body, endpoint="create_ensemble")],
+        },
+    )
+
+
+def test_a_blueprint_url_names_a_remote_repository(hosted: Setup) -> None:
+    setup = hosted
+    before = _other_state(setup)
+    pushed = Repo("remote.git").head.commit.hexsha
+    for name, blueprint_url in _local_blueprints(setup.other).items():
+        for res in _create_requests(setup, blueprint_url):
+            assert res.status_code == 400, (name, res.text)
+            assert "blueprint_url" in res.text, (name, res.text)
+    assert _other_state(setup) == before
+    assert Repo("remote.git").head.commit.hexsha == pushed
+    assert not os.path.exists(os.path.join(_project_dir(setup), "created"))
+
+
+def test_a_remote_blueprint_url_creates_the_deployment(hosted: Setup) -> None:
+    from tests.server_utils import _wait_for_new_commit
+    from tests.test_repo import _http_server, _serve_git
+
+    setup = hosted
+    served = os.path.abspath("served-blueprints")
+    os.makedirs(served)
+    Repo.clone_from(setup.other, os.path.join(served, "other.git"), bare=True)
+    pushed = Repo("remote.git").head.commit.hexsha
+    with _http_server(lambda handler: _serve_git(handler, served)) as port:
+        blueprint_url = f"http://127.0.0.1:{port}/other.git#:ensemble.yaml"
+        res = next(_create_requests(setup, blueprint_url))
+        assert res.status_code == 200, res.text
+        _wait_for_new_commit("remote.git", pushed)
+    created = Repo("remote.git").git.show("HEAD:created/ensemble.yaml")
+    assert OTHER_MARKER in created
+
+
 def test_a_deployment_path_name_stays_inside_its_project(hosted: Setup) -> None:
     setup = hosted
     url = f"{setup.base}/update_environment?auth_project={setup.auth_project}"
@@ -406,6 +478,10 @@ def test_gui_mode_serves_the_user_s_own_files(gui: Setup) -> None:
         f"{gui.base}/update_environment?auth_project={gui.auth_project}",
         json={"patch": patch, "branch": gui.branch, "latest_commit": gui.last_commit},
     )
+    assert res.status_code == 200, res.text
+
+    after = gui._replace(last_commit=res.json()["commit"])
+    res = next(_create_requests(after, os.path.join(gui.other, "ensemble.yaml")))
     assert res.status_code == 200, res.text
 
 
@@ -490,3 +566,20 @@ def test_a_link_in_the_clone_stays_inside_its_project(hosted: Setup) -> None:
     )
     assert res.status_code == 400, res.text
     assert _other_state(setup) == before
+
+
+def test_a_remote_git_url_is_told_from_a_local_one() -> None:
+    from unfurl.server.endpoints import _is_remote_git_url
+
+    for url in (
+        "https://unfurl.cloud/group/project.git",
+        "https://unfurl.cloud/group/project.git#main:ensemble.yaml",
+        "git+https://unfurl.cloud/group/project",
+        "git+ssh://git@unfurl.cloud/group/project",
+        "ssh://git@unfurl.cloud/group/project",
+        "git://unfurl.cloud/group/project",
+        "git@github.com:group/project.git",
+    ):
+        assert _is_remote_git_url(url), url
+    for url in _local_blueprints("/srv/other").values():
+        assert not _is_remote_git_url(url), url

@@ -1230,6 +1230,22 @@ def _get_commit_msg(body, default_msg):
 
 
 _CLOUD_VARS_PATH = re.compile(r"/api/v4/projects/[^/]+/variables/?\Z")
+# scp-like git syntax: user@host:path
+_SCP_LIKE_URL = re.compile(r"\A[\w.+-]+@[\w.-]+:(?!//)\S")
+
+
+def _is_remote_git_url(url: str) -> bool:
+    """Whether ``url`` names a git repository on a remote host: an http(s),
+    ssh or git url, or scp-like ``user@host:path``."""
+    if url.startswith("-"):
+        return False
+    parts = urlparse(url)
+    scheme = parts.scheme.lower()
+    if scheme.startswith("git+"):
+        scheme = scheme[len("git+") :]
+    if scheme in ("http", "https", "ssh", "git"):
+        return bool(parts.hostname)
+    return bool(_SCP_LIKE_URL.match(url))
 
 
 def _rejected_cloud_vars_url(url: str) -> str:
@@ -1277,6 +1293,16 @@ def _patch_ensemble(
         return create_error_response(
             "BAD_REQUEST",
             f'deployment_path "{deployment_path}" must be a path inside the project',
+        )
+    blueprint_url = body.get("blueprint_url") or ""
+    if (
+        create
+        and blueprint_url
+        and not app.config.get("UNFURL_GUI_MODE")
+        and not _is_remote_git_url(blueprint_url)
+    ):
+        return create_error_response(
+            "BAD_REQUEST", "blueprint_url must be the url of a remote git repository"
         )
     if create:
         # can't commit to reserved folder names
