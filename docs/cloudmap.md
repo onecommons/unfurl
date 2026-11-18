@@ -148,6 +148,8 @@ environments:
             clone_root: ../repos  # the directory holding the local repositories
 ```
 
+When `unfurl serve` analyzes repositories for a request, outside GUI mode, it ignores each host's `user` and `password` and any credentials in the analyzed URLs. It uses only the request's own credentials, and only for its own cloud server.
+
 ## Anatomy of a cloud map
 
 If you take a look at a {ref}`cloudmap.yaml` file, you'll find YAML that looks like:

@@ -354,6 +354,9 @@ class RepositoryHost:
         if not repo:
             repo = local.find_repo(dest.url, self.name)
         missing = not repo
+        if repo and not local.may_update(repo):
+            # a checkout this analysis didn't make: analyzed as it is
+            return repo, False
         if not repo:
             if local.repos_root:
                 repo = local.clone_repo(dest, push_url)
@@ -384,7 +387,8 @@ class RepositoryHost:
             except ValueError:
                 git.Remote.create(repo.repo, canonical_remote_name, dest.git_url())
         if not missing:  # if it wasn't just cloned
-            dest_remote.fetch()
+            with repo.repo.git.custom_environment(**local.git_env(push_url)):
+                dest_remote.fetch()
         return repo, missing
 
     def canonize(self, url: str) -> str:
@@ -406,7 +410,7 @@ class RepositoryHost:
             repo, cloned = self.fetch_repo(remote_url, r, directory)
             assert repo
             remote_branch = f"{self.name or 'origin'}/{r.default_branch}"
-            if remote_branch in repo.repo.references:
+            if directory.may_update(repo) and remote_branch in repo.repo.references:
                 local = r.default_branch
                 if local not in repo.repo.heads or repo.repo.is_ancestor(
                     repo.repo.heads[local].commit, repo.repo.commit(remote_branch)

@@ -1666,6 +1666,28 @@ def test_credentials_set_during_a_request_end_with_it(tmp_path, monkeypatch):
     assert request_credentials.get() is None
 
 
+def test_a_shared_servers_requests_bring_their_credentials(monkeypatch):
+    """Each request to a server other users share, hosted or `unfurl serve`,
+    binds its credentials; in GUI mode, none does."""
+    import base64
+
+    from unfurl.repo import request_credentials
+    from unfurl.server import serve
+
+    header = {"X-Git-Credentials": base64.b64encode(b"someone:their-token").decode()}
+    for serve_path, gui, bound in (
+        ("", None, True),
+        ("/srv/project", None, True),
+        ("", True, False),
+    ):
+        monkeypatch.setenv("UNFURL_SERVE_PATH", serve_path)
+        monkeypatch.setitem(serve.app.config, "UNFURL_GUI_MODE", gui)
+        with serve.app.test_request_context(headers=header):
+            serve.bind_request_credentials()
+            assert (request_credentials.get() is not None) == bound, (serve_path, gui)
+        assert request_credentials.get() is None
+
+
 def test_the_server_pushes_with_credentials_it_doesnt_store(
     auth_git_server, tmp_path, monkeypatch
 ):
@@ -2112,3 +2134,205 @@ def test_credentials_with_a_newline_are_refused():
     with pytest.raises(UnfurlError):
         credentials_env("https://example.com/repo.git", USER, "a\nb", {})
     assert credentials_env("/local/path", USER, "a\nb", {}) == {}
+
+
+def _shared_directory(tmp_path, locate=None, shared=True):
+    """The directory of a cloud map analyzing for a request to a shared server
+    (``shared``), with an empty in-memory store."""
+    from unfurl.cloudmap import CloudMap
+    from unfurl.cloudmap.db import CloudMapDB
+
+    db = CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
+    return CloudMap(
+        None,
+        "",
+        localrepo_root=str(tmp_path / "analysis"),
+        db=db,
+        repo_locator=locate,
+        backend="python",
+        shared=shared,
+    ).directory
+
+
+def test_a_shared_analysis_clones_with_the_requests_credentials(
+    auth_git_server, tmp_path
+):
+    """Analysis on a shared server clones with the request's credentials for
+    the server's host, which the clone doesn't keep, and with none otherwise."""
+    import git as gitpython
+
+    from unfurl.repo import request_credentials
+    from unfurl.tosca_plugins.cloudmap_defs import Repository
+
+    directory = _shared_directory(tmp_path)
+    url = auth_git_server.url("repo")
+    with pytest.raises(gitpython.GitCommandError):
+        directory.clone_repo(Repository(url=url, path="anonymous"), url)
+    server = f"http://127.0.0.1:{auth_git_server.port}"
+    token = request_credentials.set((server, USER, TOKEN))
+    try:
+        cloned = directory.clone_repo(Repository(url=url, path="repo"), url)
+    finally:
+        request_credentials.reset(token)
+    assert (Path(cloned.working_dir) / "README").exists()
+    config = (Path(cloned.working_dir) / ".git" / "config").read_text()
+    assert quote(TOKEN, safe="") not in config and TOKEN not in config
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_shared_analysis_checks_out_links_as_files(auth_git_server, tmp_path, shared):
+    from unfurl.repo import request_credentials
+    from unfurl.tosca_plugins.cloudmap_defs import Repository
+
+    auth_git_server.commit("repo", {}, symlinks={"link": "README"})
+    directory = _shared_directory(tmp_path, shared=shared)
+    url = auth_git_server.url("repo")
+    token = request_credentials.set(
+        (f"http://127.0.0.1:{auth_git_server.port}", USER, TOKEN)
+    )
+    try:
+        cloned = directory.clone_repo(Repository(url=url, path="repo"), url)
+    finally:
+        request_credentials.reset(token)
+    assert (Path(cloned.working_dir) / "link").is_symlink() == (not shared)
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_shared_analysis_leaves_a_checkout_it_didnt_make(
+    auth_git_server, tmp_path, shared
+):
+    """A checkout analysis finds but didn't clone, such as one of the
+    server's, gets no fetch and no checkout on a shared server."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+    from unfurl.repo import request_credentials
+    from unfurl.tosca_plugins.cloudmap_defs import Repository
+
+    url = auth_git_server.url("repo")
+    found = tmp_path / "found"
+    served = auth_git_server.root / "served" / "repo.git"
+    _git("clone", "-q", str(served), str(found), cwd=tmp_path)
+    _git("checkout", "-q", "-b", "other", cwd=found)
+    _git("remote", "set-url", "origin", url, cwd=found)
+    before = Repo(found).remotes.origin.refs["main"].commit
+    # the repository moves on
+    auth_git_server.commit("repo", {"new": "x\n"})
+    directory = _shared_directory(
+        tmp_path, locate=lambda u, branch, clone: str(found), shared=shared
+    )
+    host = RepositoryHost("", "", "", getLogger("unfurl"))
+    repo_info = Repository(url=url, path="repo", default_branch="main")
+    token = request_credentials.set(
+        (f"http://127.0.0.1:{auth_git_server.port}", USER, TOKEN)
+    )
+    try:
+        host._fetch_and_analyze_repo(repo_info, directory, None, url)
+    finally:
+        request_credentials.reset(token)
+    repo = Repo(found)
+    fetched = repo.remotes.origin.refs["main"].commit != before
+    assert fetched == (not shared)
+    assert (repo.active_branch.name == "other") == shared
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_shared_analysis_refuses_a_checkout_with_credentials(tmp_path, shared):
+    """Credentials in a found checkout's remote url mean someone else's clone."""
+    located = tmp_path / "located"
+    located.mkdir()
+    _git("init", "-q", cwd=located)
+    _git("remote", "add", "origin", "https://A:t0k@example.com/o/r.git", cwd=located)
+    directory = _shared_directory(
+        tmp_path, locate=lambda u, branch, clone: str(located), shared=shared
+    )
+    found = directory.find_repo("git://example.com/o/r.git", "")
+    assert (found is None) == shared
+
+
+def test_a_shared_analysis_drops_host_credentials(tmp_path):
+    """A host for a shared server's analysis has neither its configured
+    credentials nor an analyzed url's; otherwise, as in GUI mode, it keeps them."""
+    from unfurl.cloudmap import CloudMap
+    from unfurl.localenv import LocalEnv
+
+    project = Path(_project_env(tmp_path).project.projectRoot)
+    (project / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nenvironments:\n  defaults:\n"
+        "    cloudmaps:\n      hosts:\n        enterprise:\n          type: github\n"
+        "          url: https://github.example.com/\n          user: deploy\n"
+        "          password: configured-t0k\n"
+    )
+    env = LocalEnv(str(project), homePath="", can_be_empty=True)
+    for name, secret in (
+        ("enterprise", "configured-t0k"),
+        ("https://user:url-t0k@github.com/o/r", "url-t0k"),
+    ):
+        for credentials in (False, True):
+            host = CloudMap.get_host(env, name, "", "", credentials=credentials)
+            assert (getattr(host, "token", None) == secret) == credentials, name
+
+
+def test_a_gitlab_host_logs_no_token(caplog, monkeypatch):
+    import logging
+
+    import gitlab
+
+    from unfurl.cloudmap.gitlab import GitlabManager
+    from unfurl.logs import getLogger
+    from unfurl.tosca_plugins.cloudmap_defs import HostConfig
+
+    monkeypatch.setattr(gitlab.Gitlab, "auth", lambda self: None)
+    config = HostConfig(
+        type="gitlab",
+        url="https://gitlab.example.com/",
+        user="deploy",
+        password="dummy-t0k",
+    )
+    with caplog.at_level(logging.DEBUG):
+        host = GitlabManager("lab", config, logger=getLogger("unfurl"))
+    assert host.token == "dummy-t0k"
+    assert "authenticating with user deploy" in caplog.text
+    assert "dummy-t0k" not in caplog.text
+
+
+def test_gitlab_clone_urls_have_credentials_only_with_a_token():
+    import gitlab
+    from gitlab.v4.objects import Project
+
+    from unfurl.cloudmap.gitlab import GitlabManager
+
+    client = gitlab.Gitlab("https://gitlab.example.com")
+    project = Project(
+        client.projects, {"http_url_to_repo": "https://gitlab.example.com/o/r.git"}
+    )
+    host = GitlabManager.__new__(GitlabManager)
+    host.user, host.token = None, None
+    assert host.git_url_with_auth(project) == "https://gitlab.example.com/o/r.git"
+    host.user, host.token = "deploy", "t0k"
+    assert (
+        host.git_url_with_auth(project)
+        == "https://deploy:t0k@gitlab.example.com/o/r.git"
+    )
+
+
+def test_a_shared_analysis_updates_its_own_clone(auth_git_server, tmp_path):
+    """A checkout the analysis cloned itself is fetched and checked out again."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+    from unfurl.repo import request_credentials
+    from unfurl.tosca_plugins.cloudmap_defs import Repository
+
+    url = auth_git_server.url("repo")
+    directory = _shared_directory(tmp_path)
+    host = RepositoryHost("", "", "", getLogger("unfurl"))
+    repo_info = Repository(url=url, path="repo", default_branch="main")
+    token = request_credentials.set(
+        (f"http://127.0.0.1:{auth_git_server.port}", USER, TOKEN)
+    )
+    try:
+        host._fetch_and_analyze_repo(repo_info, directory, None, url)
+        auth_git_server.commit("repo", {"new": "x\n"})
+        host._fetch_and_analyze_repo(repo_info, directory, None, url)
+    finally:
+        request_credentials.reset(token)
+    assert (tmp_path / "analysis" / "repo" / "new").exists()

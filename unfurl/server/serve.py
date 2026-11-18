@@ -1731,8 +1731,9 @@ def _git_credentials(request: Request) -> Optional[Tuple[str, str]]:
 
 @app.before_request
 def bind_request_credentials() -> None:
-    """On the server, its clones and fetches use the request's credentials."""
-    if not _hosted():
+    """On a server other users share, its clones and fetches use the request's
+    credentials."""
+    if app.config.get("UNFURL_GUI_MODE"):
         return
     credentials = _git_credentials(request)
     if credentials:

@@ -138,9 +138,7 @@ class GitlabManager(RepositoryHost):
         self.gitlab = gitlab.Gitlab(url, private_token=self.token)
         self.logger.info(f"connecting to {self.gitlab.url} namespace {self.path}")
         if self.token:
-            self.logger.debug(
-                "authenticating with user %s token=%s", self.user, self.token
-            )
+            self.logger.debug("authenticating with user %s and a token", self.user)
             self.gitlab.auth()
 
     def _get_project_visibility(self, project: Project):
@@ -336,6 +334,8 @@ class GitlabManager(RepositoryHost):
         return True
 
     def git_url_with_auth(self, project: Project) -> str:
+        if not self.token:
+            return project.http_url_to_repo
         scheme, sep, url = project.http_url_to_repo.rpartition("://")
         return f"{scheme}://{self.user}:{self.token}@{url}"
 

@@ -4247,6 +4247,8 @@ def test_downloading_a_repository_only_fast_forwards_its_branch(
     manager.logger = Mock()
     directory = Mock()
     directory.find_repo.return_value = GitRepo(clone)
+    directory.may_update.return_value = True
+    directory.git_env.return_value = {}
     record = _host_repo("git://example.com/team/repo.git", default_branch="main")
     manager._fetch_and_analyze_repo(record, directory, None, upstream.working_dir)
 

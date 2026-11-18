@@ -119,8 +119,11 @@ from ..util import JsonValue, load_class_from_file, split_url_fragment
 from ..repo import (
     GitRepo,
     Repo,
+    credentials_env,
+    git_config_env,
     normalize_git_url,
     normalize_git_url_hard,
+    request_credentials_for,
     sanitize_url,
     split_git_url,
     split_git_url_with_commit,
@@ -388,9 +391,14 @@ class Directory(_LocalGitRepos):
         local_repo_root: str = "",
         skip_analysis=False,
         repo_locator: Optional[RepoLocator] = None,
+        shared: bool = False,
     ) -> None:
         # Where a repository's checkout goes, instead of under local_repo_root.
         self.repo_locator = repo_locator
+        # see CloudMap's `shared`
+        self.shared = shared
+        # the working dirs of the checkouts this directory cloned
+        self._cloned: Set[str] = set()
         # `store` is where records live: a local document, or a
         # `CloudMapProxy` standing in for one when the cloudmap is served by an
         # upstream server, so nothing here has to know the difference.
@@ -499,7 +507,10 @@ class Directory(_LocalGitRepos):
         located = GitRepo(git.Repo(path))
         wanted = get_repository_url(url)
         if not any(
-            remote.url and get_repository_url(remote.url) == wanted
+            remote.url
+            and get_repository_url(remote.url) == wanted
+            # nor, on a shared server, one cloned with someone's credentials
+            and not (self.shared and urlparse(remote.url).username)
             for remote in located.repo.remotes
         ):
             # a checkout of another repository
@@ -514,11 +525,32 @@ class Directory(_LocalGitRepos):
             # XXX handle conflict when same path, different host
             assert self.repos_root
             download_path = str(Path(self.repos_root) / repo_info.path)
-        self.logger.verbose(f"cloning {sanitize_url(url)} to {download_path}")
-        repo = git.Repo.clone_from(url or repo_info.git_url(), download_path)
+        clone_url = url or repo_info.git_url()
+        self.logger.verbose(f"cloning {sanitize_url(clone_url)} to {download_path}")
+        repo = git.Repo.clone_from(
+            clone_url, download_path, env=self.git_env(clone_url)
+        )
         gitrepo = GitRepo(repo)
+        self._cloned.add(gitrepo.working_dir)
         self._add_repo(gitrepo)
         return gitrepo
+
+    def git_env(self, url: str) -> Dict[str, str]:
+        """The environment for a git command on ``url``: the request's
+        credentials for its host, if any, and on a shared server, symlinks
+        checked out as plain files."""
+        env: Dict[str, str] = {}
+        if self.shared:
+            env.update(git_config_env([("core.symlinks", "false")], os.environ))
+        credentials = request_credentials_for(url)
+        if credentials:
+            env.update(credentials_env(url, *credentials, {**os.environ, **env}))
+        return env
+
+    def may_update(self, repo: GitRepo) -> bool:
+        """Whether analysis may fetch into, or check out in, ``repo``: on a
+        shared server, only a checkout this directory cloned."""
+        return not self.shared or repo.working_dir in self._cloned
 
     def analyze_repo(
         self, repo_info: Repository, repo: GitRepo
@@ -839,6 +871,7 @@ class CloudMap:
         *,
         db_dir: Optional[str] = None,
         backend: "Backend" = "git-sync",
+        shared: bool = False,
     ):
         """Initialize a CloudMap bound to a local cloudmap git checkout.
 
@@ -861,8 +894,13 @@ class CloudMap:
                 ``local/`` (see :py:class:`CloudMapRepositoryConfig`).
             backend: ``python`` to keep the cloudmap in
                 :py:class:`CloudMapDB` alone, instead of git-sync.
+            shared: Analyze for a request to a server other users share: with
+                no credentials from repository host configuration or analyzed
+                urls, only the request's, checking symlinks out as plain files,
+                and changing no checkout this cloud map didn't clone.
         """
         self.logger = logger
+        self.shared = shared
         self.host_branch = host_branch or source_branch
         self.source_branch = source_branch
         self.local_env = local_env
@@ -918,7 +956,7 @@ class CloudMap:
             self._opened_store = db
         db.set_cloudmap(self)
         self.directory = Directory(
-            self, db, localrepo_root, skip_analysis, repo_locator
+            self, db, localrepo_root, skip_analysis, repo_locator, shared
         )
 
     def close(self) -> None:
@@ -1483,6 +1521,7 @@ class CloudMap:
         repos_root: str,
         visibility: Optional[str] = None,
         repo_filter: str = "",
+        credentials: bool = True,
     ) -> RepositoryHost:
         """
         Find a repository host in the cloudmap config with a hostname matching the given URL
@@ -1495,6 +1534,7 @@ class CloudMap:
             repos_root: Optional root directory for local repositories
             visibility: Optional visibility filter for repositories
             repo_filter: Optional repository identifier to match and use as repo_filter
+            credentials: False to drop the credentials in the host's config and url
         Returns:
             RepositoryHost instance
         """
@@ -1554,6 +1594,11 @@ class CloudMap:
                 host_config, local_env.get_context().get("variables")
             )
         assert host_config
+        if not credentials:
+            host_config = host_config.copy()
+            host_config.pop("user", None)
+            host_config.pop("password", None)
+            host_config["url"] = sanitize_url(host_config["url"], False)
         if visibility:
             host_config["visibility"] = visibility
         clone_root = repos_root
@@ -1762,6 +1807,7 @@ class CloudMap:
             namespace="",
             repos_root=self.directory.repos_root,
             repo_filter=canonical_url,
+            credentials=not self.shared,
         )
         return get_repository_url(host.canonize(repo_url))
 
@@ -1967,6 +2013,7 @@ class CloudMap:
                     namespace="",
                     repos_root=self.directory.repos_root,
                     repo_filter=canonical_url,
+                    credentials=not self.shared,
                 )
                 if analyze == "metadata":
                     # the import replaces the record, so keep the one it replaces;
@@ -2068,6 +2115,7 @@ class CloudMap:
                     namespace="",
                     repos_root=self.directory.repos_root,
                     repo_filter=canonical_url,
+                    credentials=not self.shared,
                 )
             if host:
                 try:

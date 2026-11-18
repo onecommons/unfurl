@@ -1498,6 +1498,7 @@ def update_cloudmap(
 
     local_env = _cloudmap_local_env()
     clone_root = _analysis_clone_root(local_env)
+    shared = not current_app.config.get("UNFURL_GUI_MODE")
     cloud_map = CloudMap(
         None,  # records are saved through the store, not committed by the CloudMap
         "",
@@ -1508,6 +1509,7 @@ def update_cloudmap(
         logger=logger,
         local_env=local_env,
         db=store,
+        shared=shared,
     )
     added, skipped, commit_msg = update(cloud_map)
     cloud_map.directory.compare_forks()
