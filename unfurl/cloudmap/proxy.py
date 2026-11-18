@@ -33,7 +33,7 @@ from urllib.parse import parse_qsl, urlparse, urlunparse
 import requests
 
 from . import CloudMapDB
-from .db import CloudMapStore, extends_children, subtype_closure
+from .db import CloudMapStore, _record_matcher, extends_children, subtype_closure
 from ..logs import getLogger, UnfurlLogger
 from ..tosca_plugins.cloudmap_defs import (
     section_of,
@@ -918,18 +918,67 @@ class CloudMapProxy(CloudMapStore):
         those records (``exists=``) rather than walking every section, then
         answering from the cache, where what's staged here stands."""
         pointer = "/metadata/discovery/sources/" + url.replace("~", "~0").replace("/", "~1")
+        self._fetch_selected([("exists", pointer)])
+        return self._cache.find_by_source(url)
+
+    def search(
+        self,
+        kind: str = "",
+        type: str = "",
+        filter: Sequence[str] = (),
+        exists: Sequence[str] = (),
+        text: str = "",
+    ) -> Iterator[CloudMapRecord]:
+        """:py:meth:`CloudMapStore.search`: the records the server selects and
+        those staged here, each matched against the arguments here."""
+        if kind and kind not in _SECTIONS:
+            raise ValueError(f"{kind!r} isn't a cloudmap section")
+        # checks the arguments before any request
+        matcher = _record_matcher({}, None, filter, exists, text)
+        if type:
+            # the subtypes come from every `extends` edge
+            self._ensure_section("types")
+            matcher = _record_matcher(self._cache.types, type, filter, exists, text)
+        params = [(name, value) for name, value in (("kind", kind), ("type", type)) if value]
+        params += [("filter", expr) for expr in filter]
+        params += [("exists", path) for path in exists]
+        if text:
+            params.append(("text", text))
+        keys = self._fetch_selected(params)
+        keys += [
+            (section, key)
+            for section, staged in self._pending_writes.items()
+            for key in staged
+        ]
+        sections = (kind,) if kind else _SECTIONS
+        found: Dict[Tuple[str, str], CloudMapRecord] = {}
+        for section, key in keys:
+            if section not in sections or (section, key) in found:
+                continue
+            record = self._cache.get_record(section, key)
+            # None for a delete staged here; the matcher also catches what a
+            # server that predates a parameter returned by ignoring it
+            if record is not None and (matcher is None or matcher(record.asdict())):
+                found[(section, key)] = record
+        return iter(found.values())
+
+    def _fetch_selected(self, params: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """Page through ``GET /cloudmap`` with ``params``, merging the records
+        into the cache except those staged here; the ``(section, key)`` of
+        each record merged."""
+        keys: List[Tuple[str, str]] = []
         token: Optional[str] = None
         while True:
-            params = self._query_params(
-                exists=pointer, limit=self._page_size or None, page_token=token
+            body = self._get(
+                self._query_params(limit=self._page_size or None, page_token=token)
+                + params
             )
-            body = self._get(params)
             self._drop_staged(body)
-            _, next_token = self._cache.ingest_response(body)
+            page, next_token = self._cache.ingest_response(body)
+            keys += page
             if not next_token or next_token == token:
-                break
+                return keys
             token = next_token
-        return self._cache.find_by_source(url)
 
     def _drop_staged(self, body: Any) -> None:
         """Leave the records with a write or delete staged here out of

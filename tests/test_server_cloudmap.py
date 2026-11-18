@@ -1336,6 +1336,28 @@ def test_cloudmap_proxy_round_trip(server_env):
             start_server_process(p, port, is_rust=is_rust)
 
             base_url = f"http://{HOST}:{port}"
+
+            # search: the server selects what CloudMapDB does from the same file
+            from unfurl.cloudmap.db import CloudMapDB
+            from unfurl.tosca_plugins.cloudmap_defs import section_of
+
+            local = CloudMapDB(cloudmap_path)
+            searcher = CloudMapProxy(base_url)
+            for args in (
+                {"text": "oDoO"},
+                {
+                    "kind": "repositories",
+                    "text": "unfurl",
+                    "filter": ["/metadata/topics=documentation"],
+                },
+                {"type": "SoftwareService@unfurl.cloud/onecommons/std:generic_types"},
+                {"kind": "repositories", "exists": ["/metadata/topics"]},
+            ):
+                expected = {(section_of(r), r.key) for r in local.search(**args)}
+                assert expected, args
+                found = {(section_of(r), r.key) for r in searcher.search(**args)}
+                assert found == expected, args
+
             proxy = CloudMapProxy(base_url)
 
             # find_repositories triggers a per-section fetch and returns

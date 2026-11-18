@@ -153,6 +153,63 @@ def test_find_by_source_asks_once_and_keeps_what_is_staged() -> None:
     assert found[("Artifact", "pkg:generic/edited")].metadata.title == "staged"
 
 
+def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
+    def titled(title: str) -> Dict[str, Any]:
+        return {
+            "metadata": {"title": title},
+            "unfurl.server.version": 5,
+            "unfurl.server.commit": "deadbeef",
+        }
+
+    def staged(url: str, title: str) -> Artifact:
+        return Artifact(url=url, metadata=ArtifactMetadata(title=title))
+
+    server = _response(
+        {
+            "artifacts": {
+                "pkg:generic/a": titled("Grafana"),
+                "pkg:generic/edited": titled("grafana"),
+                "pkg:generic/deleted": titled("grafana"),
+                # as a server that ignores `text` returns it
+                "pkg:generic/other": titled("other"),
+            }
+        }
+    )
+    proxy, session = _make_proxy(get_returns=[_make_response(server)])
+    proxy.add_record(staged("pkg:generic/edited", "edited"))
+    deleted = staged("pkg:generic/deleted", "grafana")
+    proxy.add_record(deleted)
+    proxy.delete_record(deleted)
+    proxy.add_record(staged("pkg:generic/new", "new grafana"))
+
+    found = proxy.search(
+        kind="artifacts",
+        filter=["/metadata/title"],
+        exists=["/metadata/title"],
+        text="GRAFANA",
+    )
+
+    assert session.get.call_count == 1
+    params = session.get.call_args.kwargs["params"]
+    for param in (
+        ("kind", "artifacts"),
+        ("filter", "/metadata/title"),
+        ("exists", "/metadata/title"),
+        ("text", "GRAFANA"),
+    ):
+        assert param in params
+    assert {record.key for record in found} == {"pkg:generic/a", "pkg:generic/new"}
+
+
+def test_search_refuses_a_text_without_asking() -> None:
+    proxy, session = _make_proxy()
+    with pytest.raises(ValueError, match="letters or digits"):
+        proxy.search(text="ab")
+    with pytest.raises(ValueError, match="letters or digits"):
+        proxy.search(type="unfurl.artifacts.OCIImage", text="ab")
+    assert session.get.call_count == 0
+
+
 def test_a_sweep_sends_what_it_changes() -> None:
     """A sweep through the proxy sends the sources and claims it drops, and
     deletes nothing."""

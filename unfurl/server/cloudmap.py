@@ -15,7 +15,6 @@ from typing import (
     Iterator,
     List,
     Optional,
-    Sequence,
     Set,
     Tuple,
     Union,
@@ -27,7 +26,14 @@ import git
 from flask import Response, abort, current_app, jsonify, request
 from flask.typing import ResponseReturnValue
 
-from ..cloudmap.db import CloudMapDB, CloudMapStore, extends_children, subtype_closure
+from ..cloudmap.db import (
+    CloudMapDB,
+    CloudMapStore,
+    _pointer_tokens,
+    _record_matcher,
+    extends_children,
+    subtype_closure,
+)
 from ..cloudmap.provenance import strip_analysis_marks, strip_applied
 from ..localenv import LocalEnv
 from ..logs import getLogger
@@ -293,236 +299,10 @@ def _decode_page_token(token: str) -> Tuple[str, str]:
     return "/" + section, key
 
 
-def _declares_type(record: Any, type_names: Set[str]) -> bool:
-    """True when the record's ``type`` typeRef object declares one of
-    ``type_names`` as a key."""
-    if not isinstance(record, dict):
-        return False
-    type_ref = record.get("type")
-    return isinstance(type_ref, dict) and any(k in type_names for k in type_ref)
-
-
-def _pointer_tokens(path: str) -> List[str]:
-    """Parse a JSON Pointer (RFC 6901) into unescaped reference tokens.
-
-    A leading ``/`` is optional.
-
-    Raises:
-        ValueError: If the path is empty or has an empty segment.
-    """
-    if not path.startswith("/"):
-        path = "/" + path
-    tokens = [t.replace("~1", "/").replace("~0", "~") for t in path.split("/")[1:]]
-    if not tokens or not all(tokens):
-        raise ValueError(f"path {path!r} needs non-empty segments")
-    return tokens
-
-
 def _pointer_text(tokens: List[str]) -> str:
     """Render reference tokens back to normalized JSON Pointer text,
     re-escaping per RFC 6901 -- the inverse of :func:`_pointer_tokens`."""
     return "/" + "/".join(t.replace("~", "~0").replace("/", "~1") for t in tokens)
-
-
-def _json_literal(raw: str) -> Any:
-    """Parse a ``filter`` value the way JSON would, defaulting to a string.
-
-    ``"42"`` (quoted) stays the string ``42`` -- the escape hatch for values
-    that would otherwise be read as a number, a keyword or an array.
-
-    Raises:
-        ValueError: If the value is an object literal (address a member by
-            putting its key in the path instead) or a malformed array.
-    """
-    if len(raw) > 1 and raw.startswith('"') and raw.endswith('"'):
-        return raw[1:-1]
-    if raw.startswith("{"):
-        raise ValueError(
-            "filter value can't be an object: address a member by putting its "
-            "key in the path"
-        )
-    if raw.startswith("["):
-        # an array literal is an exact match; a bad one is an error rather
-        # than a string, which would silently never match
-        try:
-            return json.loads(raw)
-        except ValueError as err:
-            raise ValueError(f"filter value {raw!r} is not valid JSON: {err}") from err
-    if raw in ("true", "false"):
-        return raw == "true"
-    if raw == "null":
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        pass
-    try:
-        return float(raw)
-    except ValueError:
-        return raw
-
-
-def _parse_json_filter(expr: str) -> Tuple[List[str], Any, str]:
-    """Split a ``filter`` param into JSON Pointer tokens and the value to match.
-
-    Args:
-        expr: ``<json pointer>=<value>``, e.g. ``/metadata/version=1.0``;
-            ``<json pointer>^=<prefix>`` for prefix matching; or a bare
-            ``<json pointer>`` to test that the path exists. A leading "/" is
-            optional; tokens are unescaped per RFC 6901.
-
-    Returns:
-        The pointer's reference tokens, the parsed value, and the operator:
-        ``"eq"``, ``"prefix"`` or ``"exists"``.
-
-    Raises:
-        ValueError: If the filter has an empty path segment.
-    """
-    path, sep, raw = expr.partition("=")
-    path = path.strip()
-    # "^=" is prefix matching; the "^" is at the end of the path half
-    prefix = path.endswith("^")
-    if prefix:
-        path = path[:-1]
-    try:
-        tokens = _pointer_tokens(path)
-    except ValueError:
-        raise ValueError(
-            f"filter {expr!r} needs a path of non-empty segments"
-        ) from None
-    if not sep:
-        # a bare path: the filter is satisfied when the path resolves
-        return tokens, None, "exists"
-    if prefix:
-        # a prefix is textual, so it is never parsed as JSON -- only unquoted,
-        # so a prefix that looks like a number can be written either way
-        if len(raw) > 1 and raw.startswith('"') and raw.endswith('"'):
-            raw = raw[1:-1]
-        return tokens, raw, "prefix"
-    return tokens, _json_literal(raw), "eq"
-
-
-def _json_filter_matches(
-    record: Any, tokens: List[str], value: Any, op: str = "eq"
-) -> bool:
-    """Whether ``value`` is at ``tokens`` in ``record``.
-
-    Mirrors what the rust path pushes into SQL: a scalar ``value`` matches if
-    the value at the path equals it or is an array containing it, while an
-    array ``value`` is an exact match (same elements, same order). With
-    ``op="prefix"``, a string value at the path -- or any string element of an
-    array there -- has to start with ``value``; with ``op="exists"`` the path
-    just has to resolve. A member of
-    an object is addressed by putting its key in the path, not by searching the
-    object's values -- postgres can't serve that from a GIN index. A path that
-    doesn't resolve never matches.
-    """
-    current: Any = record
-    for token in tokens:
-        if not isinstance(current, dict) or token not in current:
-            return False
-        current = current[token]
-    if op == "exists":
-        # the walk above resolved, so the path is there -- a null or an empty
-        # container counts, only a missing path doesn't
-        return True
-    if op == "prefix":
-        # strings only: a number never matches a prefix, matching postgres'
-        # `starts with` and the sqlite clause's `jq.type = 'text'` guard
-        candidates = current if isinstance(current, list) else [current]
-        return any(isinstance(c, str) and c.startswith(value) for c in candidates)
-    if isinstance(value, list):
-        return current == value
-    if isinstance(current, list):
-        return value in current
-    return current == value
-
-
-_ASCII_LOWER = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
-)
-
-
-def _search_text(text: str) -> str:
-    """``text``, a ``text`` parameter, with its ASCII letters lowered, under
-    the rules git-sync's ``RecordQuery::text`` has.
-
-    Raises:
-        ValueError: For a text over 256 characters, with a line break or a
-            NUL, or without 3 letters or digits in a row.
-    """
-    if len(text) > 256:
-        raise ValueError(
-            f"can't search for {text[:256]!r}...: it's longer than 256 characters"
-        )
-    if "\n" in text or "\0" in text:
-        raise ValueError(f"can't search for {text!r}: it has a line break or a NUL")
-    runs = "".join(c if c.isalnum() else " " for c in text).split()
-    if max((len(run) for run in runs), default=0) < 3:
-        raise ValueError(
-            f"can't search for {text!r}: it needs 3 letters or digits in a row"
-        )
-    return text.translate(_ASCII_LOWER)
-
-
-def _has_text(value: Any, text: str) -> bool:
-    """Whether a string in ``value``, its ASCII letters lowered, contains
-    ``text``: not an object key, a number or a boolean."""
-    if isinstance(value, str):
-        return text in value.translate(_ASCII_LOWER)
-    if isinstance(value, list):
-        return any(_has_text(item, text) for item in value)
-    if isinstance(value, dict):
-        return any(_has_text(item, text) for item in value.values())
-    return False
-
-
-def _record_matcher(
-    doc: Dict[str, Any],
-    type_name: Optional[str],
-    filter_exprs: List[str],
-    exists_paths: Sequence[str] = (),
-    text: Optional[str] = None,
-) -> Optional[Callable[[Any], bool]]:
-    """Build the record predicate for the shared selection parameters.
-
-    One construction serves ``/cloudmap`` and ``/cloudmap/facets`` so the
-    ``type`` and ``filter`` semantics (and any future extension of them)
-    can't drift between the endpoints. ``filter`` repeats: every
-    expression must match, each independently (two filters may be
-    satisfied by different elements of the same array) -- mirroring the
-    ANDed SQL clauses the rust fast-path emits. Each of ``exists_paths`` is
-    a path that has to exist in the record, and ``text``, if given, has to
-    be in one of its string values. Returns ``None`` when nothing filters,
-    which callers can use to keep their unfiltered fast paths.
-
-    Raises:
-        ValueError: If a filter expression doesn't parse, or ``text`` can't
-            be searched for (callers return either as a 400).
-    """
-    search = _search_text(text) if text else None
-    type_names: Optional[Set[str]] = None
-    if type_name:
-        type_names = _subtype_names(doc.get("types") or {}, type_name)
-    json_filters: List[Tuple[List[str], Any, str]] = [
-        _parse_json_filter(expr) for expr in filter_exprs if expr.strip()
-    ]
-    json_filters += [
-        (_pointer_tokens(path), None, "exists") for path in exists_paths if path.strip()
-    ]
-    if type_names is None and not json_filters and search is None:
-        return None
-
-    def _matches(record: Any) -> bool:
-        if type_names is not None and not _declares_type(record, type_names):
-            return False
-        if search is not None and not _has_text(record, search):
-            return False
-        return all(
-            _json_filter_matches(record, *json_filter) for json_filter in json_filters
-        )
-
-    return _matches
 
 
 def _selected_records(
@@ -715,7 +495,11 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     filter_params = request.args.getlist("filter")
     try:
         matcher = _record_matcher(
-            doc, query.type, filter_params, request.args.getlist("exists"), query.text
+            doc.get("types") or {},
+            query.type,
+            filter_params,
+            request.args.getlist("exists"),
+            query.text,
         )
     except ValueError as err:
         return create_error_response("BAD_REQUEST", str(err))
@@ -991,7 +775,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     try:
         # `filter` repeats like `facet` does; getlist for the same reason.
         matcher = _record_matcher(
-            doc,
+            doc.get("types") or {},
             query.type,
             request.args.getlist("filter"),
             request.args.getlist("exists"),

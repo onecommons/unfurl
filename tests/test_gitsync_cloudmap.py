@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import git
 from click.testing import Result
@@ -15,7 +15,7 @@ import pytest
 from unfurl.cloudmap.db import CloudMapDB
 from tests.utils import cloudmap_document
 from unfurl.repo import GitRepo
-from unfurl.tosca_plugins.cloudmap_defs import Artifact, Repository
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, Repository, section_of
 
 _rust = pytest.importorskip("unfurl._rust")
 if not hasattr(_rust, "GitSyncDB"):
@@ -100,6 +100,64 @@ def test_a_change_made_in_place_saves(both) -> None:
         assert db.save()
     assert "ftp" in Path(git_sync.file).read_text()
     assert cloudmap_document(git_sync.file) == cloudmap_document(python.file)
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string value in ``value``; object keys aren't values."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+
+
+def _found(db: CloudMapDB, **args: Any) -> Set[Tuple[str, str]]:
+    return {(section_of(record), record.key) for record in db.search(**args)}
+
+
+STD = ("repositories", "git://unfurl.cloud/onecommons/std.git")
+
+
+def test_search_selects_as_the_endpoint_does(both) -> None:
+    """``search`` takes ``GET /cloudmap``'s selection parameters."""
+    for db in both:
+        assert _found(db) == {(section_of(r), r.key) for r in db.records()}
+        by_text = _found(db, text="oDoO")
+        assert by_text and by_text != _found(db)
+        for record in db.records():
+            has = any("odoo" in s.lower() for s in _strings(record.asdict()))
+            assert ((section_of(record), record.key) in by_text) == has, record.key
+        assert _found(db, text="zzqqxxnomatch") == set()
+        assert _found(
+            db,
+            kind="repositories",
+            text="unfurl",
+            filter=["/metadata/topics=documentation"],
+        ) == {STD}
+        assert _found(db, kind="repositories", exists=["/metadata/topics"]) == {STD}
+        assert _found(db, kind="artifacts", exists=["/metadata/topics"]) == set()
+        # a subtype's record
+        assert _found(db, type="SoftwareService@unfurl.cloud/onecommons/std:generic_types") == {
+            ("services", "https://example.com/oodo")
+        }
+        for bad in ({"text": "ab"}, {"kind": "nosuch"}, {"filter": ["/metadata//title=x"]}):
+            with pytest.raises(ValueError):
+                db.search(**bad)
+
+
+def test_search_sees_changes_not_saved_yet(both) -> None:
+    for db in both:
+        db.add_record(Repository(url="git://example.com/zzqqxx.git", path="zzqqxx"))
+        db.repositories["git://unfurl.cloud/feb20a/dashboard.git"].protocols.append("zzqqxx")
+        db.delete_record(db.repositories[STD[1]])
+        assert _found(db, text="zzqqxx") == {
+            ("repositories", "git://example.com/zzqqxx.git"),
+            ("repositories", "git://unfurl.cloud/feb20a/dashboard.git"),
+        }
+        assert _found(db, kind="repositories", exists=["/metadata/topics"]) == set()
 
 
 def test_saved_changes_commit_and_reload(both, tmp_path: Path) -> None:
