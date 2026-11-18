@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::db::store::{Records, Store};
 use crate::db::tables::{AcrossRow, AcrossRows, At, Coverage, CoveredWorktree, SegmentGraph};
 use crate::error::Result;
-use crate::model::Record;
+use crate::model::{Record, RecordQuery};
 
 /// Sets of covered worktrees, by their index in [`Covered`], `words` bit
 /// words each, one after another.
@@ -245,6 +245,32 @@ impl Bases {
     }
 }
 
+/// A read's [`RecordQuery::file_path`] filter, per row: rows in its file, or
+/// every file, and where [`RecordQuery::file_worktree`] restricts it to one
+/// worktree, every row of a segment some other covered view holds too.
+pub(crate) struct FileFilter<'q> {
+    file: Option<&'q str>,
+    /// The segments it restricts, where not every one.
+    only: Option<HashSet<i64>>,
+}
+
+impl FileFilter<'_> {
+    /// Whether a row of `segment` in `file_path` passes.
+    pub(crate) fn passes(&self, segment: i64, file_path: &str) -> bool {
+        match self.file {
+            None => true,
+            Some(file) => {
+                file_path == file || self.only.as_ref().is_some_and(|s| !s.contains(&segment))
+            }
+        }
+    }
+
+    /// The file, if any, and the segments it restricts where not every one.
+    pub(crate) fn parts(&self) -> (Option<&str>, Option<&HashSet<i64>>) {
+        (self.file, self.only.as_ref())
+    }
+}
+
 /// The worktrees a read covers, the views holding each segment, and each
 /// two's merge bases.
 pub(crate) struct Covered {
@@ -321,6 +347,29 @@ impl Covered {
     /// worktrees have a merge base, as only a family's can.
     pub(crate) fn may_drop(&self) -> bool {
         !self.bases.classes.is_empty()
+    }
+
+    /// `query`'s file filter over the covered views.
+    pub(crate) fn file_filter<'q>(&self, query: &'q RecordQuery) -> FileFilter<'q> {
+        FileFilter {
+            file: query.file_path.as_deref(),
+            only: query.file_worktree.map(|w| self.held_only_by(w)),
+        }
+    }
+
+    /// The segments worktree `worktree_id`'s view holds and no other
+    /// covered view does: none where it isn't covered.
+    fn held_only_by(&self, worktree_id: i64) -> HashSet<i64> {
+        let Some(i) = self.worktrees.iter().position(|w| w.id == worktree_id) else {
+            return HashSet::new();
+        };
+        let mut alone = vec![0; self.words];
+        set(&mut alone, i);
+        self.holds
+            .iter()
+            .filter(|(_, held)| **held == alone)
+            .map(|(segment, _)| *segment)
+            .collect()
     }
 
     /// The covered views' segments.
@@ -483,12 +532,13 @@ impl Covered {
             .collect())
     }
 
-    /// Those of the rows `candidates` some covered view shows and the rule
-    /// keeps.
+    /// Those of the rows `candidates` some covered view shows, the rule
+    /// keeps and `file` passes.
     pub(crate) async fn kept<DB: Store>(
         &self,
         tx: &mut sqlx::Transaction<'_, DB>,
         mut candidates: Vec<i64>,
+        file: &FileFilter<'_>,
     ) -> Result<Vec<i64>> {
         if candidates.is_empty() {
             return Ok(Vec::new());
@@ -497,7 +547,7 @@ impl Covered {
         let batches = Batches::new(Records::OfRows(&candidates), candidates.len());
         let mut out = Vec::new();
         self.kept_of(tx, batches, |r| {
-            if candidates.binary_search(&r.id).is_ok() {
+            if candidates.binary_search(&r.id).is_ok() && file.passes(r.segment_id, &r.file_path) {
                 out.push(r.id);
             }
         })
@@ -505,12 +555,12 @@ impl Covered {
         Ok(out)
     }
 
-    /// Every covered row some covered view shows and the rule keeps, and
-    /// the live `/types` rows among them in `types_in`, or every file.
+    /// Every covered row some covered view shows, the rule keeps and `file`
+    /// passes, and the live `/types` rows among them.
     pub(crate) async fn kept_every<DB: Store>(
         &self,
         tx: &mut sqlx::Transaction<'_, DB>,
-        types_in: Option<&str>,
+        file: &FileFilter<'_>,
     ) -> Result<KeptRows> {
         let batches = Batches::new(Records::Ids(&[]), usize::MAX);
         let mut out = KeptRows {
@@ -518,8 +568,11 @@ impl Covered {
             types: Vec::new(),
         };
         self.kept_of(tx, batches, |r| {
+            if !file.passes(r.segment_id, &r.file_path) {
+                return;
+            }
             out.rows.push(r.id);
-            if r.path == "/types" && !r.deleted && types_in.is_none_or(|f| r.file_path == f) {
+            if r.path == "/types" && !r.deleted {
                 out.types.push(r.id);
             }
         })

@@ -3,7 +3,9 @@
 //! A read of main with a branch that owns a path prefix over it: the
 //! branch's rows under the prefix, main's elsewhere, refused while main's
 //! rows under the prefix aren't those of a merge base of the two
-//! (docs/branch-segments.md C.23, C.24), on both backends.
+//! (docs/branch-segments.md C.23, C.24), on both backends; worktrees of
+//! other families read whole beside it; and a file filter restricting one
+//! worktree of a read.
 
 mod common;
 
@@ -489,8 +491,14 @@ async fn rows_beside(layers: &Layers, key: &str, beside: &[i64]) -> Vec<(i64, St
         .path(SECTION)
         .key(key)
         .worktrees(by_id(beside));
+    found(layers, &q).await
+}
+
+/// The live rows of `q` in the layered read: `(worktree, file, name)`,
+/// sorted.
+async fn found(layers: &Layers, q: &RecordQuery) -> Vec<(i64, String, String)> {
     let mut rows: Vec<(i64, String, String)> = layers
-        .find_records(&q)
+        .find_records(q)
         .await
         .expect("find")
         .into_iter()
@@ -613,3 +621,179 @@ async fn what_the_stack_cant_read_beside_it_is_refused(sync: &SyncedRepo, tmp: &
     );
 }
 crud_test!(what_the_stack_cant_read_beside_it_is_refused);
+
+async fn write(on: &SyncedRepo, file: &str, path: &str, key: &str, json: serde_json::Value) {
+    on.upsert_record(Some(file), path, key, json, None, false)
+        .await
+        .expect("write");
+}
+
+/// A file filter restricting the worktree beside the stack leaves that
+/// worktree's other files out and the stack's rows whole, the branch's
+/// under its prefix included.
+async fn a_file_filter_restricts_the_worktree_beside_alone(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    upsert(&elsewhere, MAIN_FILE, BASE, named("elsewhere's")).await;
+    upsert(&elsewhere, "other.yml", KEY, named("elsewhere's other")).await;
+    let (main, b, e) = (
+        sync.worktree_id(),
+        branch.worktree_id(),
+        elsewhere.worktree_id(),
+    );
+    let q = |key: &str| {
+        RecordQuery::default()
+            .path(SECTION)
+            .key(key)
+            .worktrees(by_id(&[e]))
+            .file_path(MAIN_FILE)
+            .file_worktree(e)
+    };
+    let layers = over(sync, &branch);
+    let submitted = vec![(b, SUBMITTED.to_string(), "submitted".to_string())];
+    assert_eq!(found(&layers, &q(KEY)).await, submitted);
+    let mut bases = vec![
+        (main, MAIN_FILE.to_string(), "base".to_string()),
+        (e, MAIN_FILE.to_string(), "elsewhere's".to_string()),
+    ];
+    bases.sort();
+    assert_eq!(found(&layers, &q(BASE)).await, bases);
+}
+crud_test!(a_file_filter_restricts_the_worktree_beside_alone);
+
+/// A subtype expansion under a file filter restricting one worktree reads
+/// that worktree's types in the file alone and every other one's whole, in
+/// a read across repositories and in one over a stack.
+async fn a_file_filter_restricts_one_worktrees_types_alone(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    let a_type = |name: &str| serde_json::json!({"name": name, "extends": [name, "test.Top"]});
+    let typed = |name: &str| serde_json::json!({"type": {name: {}}});
+    write(sync, "types.yml", "/types", "test.Kid", a_type("test.Kid")).await;
+    write(sync, MAIN_FILE, "/artifacts", "main's", typed("test.Kid")).await;
+    let child = a_type("test.Child");
+    write(&elsewhere, "types.yml", "/types", "test.Child", child).await;
+    write(
+        &elsewhere,
+        MAIN_FILE,
+        "/artifacts",
+        "elsewhere's",
+        typed("test.Child"),
+    )
+    .await;
+    let (main, e) = (sync.worktree_id(), elsewhere.worktree_id());
+    let under_top = |ids: &[i64]| {
+        RecordQuery::default()
+            .path("/artifacts")
+            .type_names(["test.Top"])
+            .subtypes(true)
+            .worktrees(by_id(ids))
+            .file_path(MAIN_FILE)
+            .file_worktree(e)
+    };
+    let keys = |records: Vec<unfurl_git_sync::Record>| {
+        records.into_iter().map(|r| r.key).collect::<Vec<_>>()
+    };
+    let across = sync.find_records(&under_top(&[main, e])).await;
+    assert_eq!(keys(across.expect("across")), ["main's"]);
+    let layered = over(sync, &branch).find_records(&under_top(&[e])).await;
+    assert_eq!(keys(layered.expect("layered")), ["main's"]);
+}
+crud_test!(a_file_filter_restricts_one_worktrees_types_alone);
+
+/// The facet of [`a_file_filter_restricts_the_worktree_beside_alone`]'s
+/// read counts the rows it returns.
+async fn a_facet_counts_what_a_file_filter_for_one_worktree_passes(
+    sync: &SyncedRepo,
+    tmp: &TempDir,
+) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    let tiered = |n: &str| serde_json::json!({ "name": n, "tier": "gold" });
+    upsert(sync, MAIN_FILE, BASE, tiered("main's")).await;
+    upsert(&branch, SUBMITTED, KEY, tiered("the branch's")).await;
+    upsert(
+        &elsewhere,
+        MAIN_FILE,
+        "git://example.com/e/in.git",
+        tiered("in"),
+    )
+    .await;
+    upsert(
+        &elsewhere,
+        "other.yml",
+        "git://example.com/e/out.git",
+        tiered("out"),
+    )
+    .await;
+    let e = elsewhere.worktree_id();
+    let q = RecordQuery::default()
+        .path(SECTION)
+        .worktrees(by_id(&[e]))
+        .file_path(MAIN_FILE)
+        .file_worktree(e);
+    assert_eq!(gold(&over(sync, &branch), &q).await, Some(3));
+}
+crud_test!(a_facet_counts_what_a_file_filter_for_one_worktree_passes);
+
+/// How many records `q` finds with `"tier": "gold"`, by facet.
+async fn gold(layers: &Layers, q: &RecordQuery) -> Option<i64> {
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["tier".into()], false).expect("path"),
+        columns: vec![],
+    };
+    let facets = layers.facet_records(q, &spec).await.expect("facet");
+    facets
+        .groups
+        .iter()
+        .find(|(v, _)| v == &serde_json::json!("gold"))
+        .map(|(_, n)| *n)
+}
+
+/// A facet across one family's worktrees, git's rule resolving them, counts
+/// what a file filter restricting one of them passes, by place and reading
+/// every row: rows it shares with main whole, its own in the file alone.
+#[test]
+fn a_facet_by_the_rule_counts_what_a_file_filter_for_one_worktree_passes() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (sync, tmp) = rt.block_on(common::sqlite_fixture());
+    let (branch, _path, _dir) = rt.block_on(a_branch(&sync, &tmp));
+    let tiered = |n: &str| serde_json::json!({ "name": n, "tier": "gold" });
+    rt.block_on(async {
+        upsert(&sync, MAIN_FILE, BASE, tiered("main's")).await;
+        upsert(&branch, SUBMITTED, KEY, tiered("in")).await;
+        upsert(
+            &branch,
+            MORE,
+            "git://example.com/acme/out.git",
+            tiered("out"),
+        )
+        .await;
+    });
+    let b = branch.worktree_id();
+    let q = RecordQuery::default()
+        .path(SECTION)
+        .worktrees(by_id(&[sync.worktree_id(), b]))
+        .file_path(SUBMITTED)
+        .file_worktree(b);
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["tier".into()], false).expect("path"),
+        columns: vec![],
+    };
+    let count = || {
+        let facets = rt.block_on(sync.facet_records(&q, &spec)).expect("facet");
+        let gold = facets
+            .groups
+            .iter()
+            .find(|(v, _)| v == &serde_json::json!("gold"))
+            .map(|(_, n)| *n);
+        (gold, facets.total)
+    };
+    let by_place = count();
+    assert_eq!(by_place.0, Some(2), "{by_place:?}");
+    assert_eq!(unfurl_git_sync::reading_every_row(count), by_place);
+}

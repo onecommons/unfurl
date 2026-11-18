@@ -183,6 +183,10 @@ pub struct RecordQuery {
     pub worktrees: Option<WorktreeFilter>,
     /// Restrict to one cloudmap file; `None` spans every file in the worktree.
     pub file_path: Option<String>,
+    /// The one worktree [`Self::file_path`] restricts: the rows of every
+    /// other worktree the read covers pass whole, as do those of a segment
+    /// another one's view also holds. `None` restricts every row.
+    pub file_worktree: Option<i64>,
     /// Restrict to one section, e.g. `/artifacts`.
     pub path: Option<String>,
     /// Restrict to one record key.
@@ -373,6 +377,12 @@ impl RecordQuery {
     /// With [`Self::file_path`] set to `file_path`.
     pub fn file_path(mut self, file_path: impl Into<String>) -> Self {
         self.file_path = Some(file_path.into());
+        self
+    }
+
+    /// With [`Self::file_worktree`] set to `worktree_id`.
+    pub fn file_worktree(mut self, worktree_id: i64) -> Self {
+        self.file_worktree = Some(worktree_id);
         self
     }
 

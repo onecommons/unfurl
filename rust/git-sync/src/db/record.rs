@@ -572,15 +572,25 @@ async fn load_covered<DB: Store>(
     .await
 }
 
-/// The `/types` rows in `file_path`, or every file, that a read across the
-/// worktrees `covered` holds keeps.
+/// The `/types` rows `file` passes that a read across the worktrees
+/// `covered` holds keeps.
 async fn across_types<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     covered: &across::Covered,
-    file_path: Option<&str>,
+    file: &across::FileFilter<'_>,
 ) -> Result<Vec<i64>> {
-    let candidates = DB::types_rows(tx, &covered.view_segments(), file_path).await?;
-    covered.kept(tx, candidates).await
+    let segments = covered.view_segments();
+    let candidates = match file.parts() {
+        (Some(file_path), Some(only)) => {
+            let (scoped, whole): (Vec<i64>, Vec<i64>) =
+                segments.into_iter().partition(|s| only.contains(s));
+            let mut rows = DB::types_rows(tx, &whole, None).await?;
+            rows.extend(DB::types_rows(tx, &scoped, Some(file_path)).await?);
+            rows
+        }
+        (file_path, _) => DB::types_rows(tx, &segments, file_path).await?,
+    };
+    covered.kept(tx, candidates, file).await
 }
 
 /// `{column} IN (ids)`, or false where `ids` is empty.
@@ -826,10 +836,7 @@ async fn subtypes(
     // a read across reads the types git's rule keeps, already in the file;
     // one over a branch's prefix, its two views'
     let kept = match (&query.worktrees, query.layered) {
-        (Some(_), None) => Some(id_in(
-            "r.id",
-            &kept_types(db, &scope, query.file_path.as_deref()).await?,
-        )),
+        (Some(_), None) => Some(id_in("r.id", &kept_types(db, &scope, query).await?)),
         _ => None,
     };
     let layer = layer_sql(query);
@@ -839,6 +846,7 @@ async fn subtypes(
             TypeRows::View {
                 ids: &scope.ids,
                 file: 4,
+                file_worktree: query.file_worktree,
                 layer: &layer,
             },
             5,
@@ -885,13 +893,13 @@ async fn subtypes(
     }
 }
 
-/// The `/types` rows in `file_path`, or every file, that a read across
+/// The `/types` rows `query`'s file filter passes that a read across
 /// `scope` keeps.
-async fn kept_types(db: &Db, scope: &WorktreeScope, file_path: Option<&str>) -> Result<Vec<i64>> {
+async fn kept_types(db: &Db, scope: &WorktreeScope, query: &RecordQuery) -> Result<Vec<i64>> {
     on_pool!(db, pool => {
         let mut tx = snapshot(pool, Snapshot::Read).await?;
         let covered = load_covered(&mut tx, scope).await?;
-        across_types(&mut tx, &covered, file_path).await
+        across_types(&mut tx, &covered, &covered.file_filter(query)).await
     })
 }
 
@@ -899,10 +907,12 @@ async fn kept_types(db: &Db, scope: &WorktreeScope, file_path: Option<&str>) -> 
 enum TypeRows<'a> {
     /// Those visible in the [`WorktreeScope`] bound as parameters 1-3,
     /// `ids` its [`WorktreeFilter::ids_sql`], in the file bound as
-    /// parameter `file` (NULL for every file), `layer` its [`layer_sql`].
+    /// parameter `file` (NULL for every file), for `file_worktree`'s rows
+    /// alone where set, `layer` its [`layer_sql`].
     View {
         ids: &'a str,
         file: usize,
+        file_worktree: Option<i64>,
         layer: &'a str,
     },
     /// Those a condition on `r` selects.
@@ -912,11 +922,40 @@ enum TypeRows<'a> {
 impl<'a> TypeRows<'a> {
     /// A facet call's: [`TypeRows::View`] in the file bound as parameter
     /// `file`, or with none, the rows in `facet_types`.
-    fn facet(ids: &'a str, file: Option<usize>, layer: &'a str) -> Self {
+    fn facet(
+        ids: &'a str,
+        file: Option<usize>,
+        file_worktree: Option<i64>,
+        layer: &'a str,
+    ) -> Self {
         match file {
-            Some(file) => TypeRows::View { ids, file, layer },
+            Some(file) => TypeRows::View {
+                ids,
+                file,
+                file_worktree,
+                layer,
+            },
             None => TypeRows::Kept("r.id IN (SELECT id FROM facet_types)"),
         }
+    }
+}
+
+/// `v.worktree_id <> {w} OR ` where the file filter restricts worktree `w`
+/// alone: every other view's rows pass it.
+fn file_elsewhere(file_worktree: Option<i64>) -> String {
+    file_worktree
+        .map(|w| format!("v.worktree_id <> {w} OR "))
+        .unwrap_or_default()
+}
+
+/// The row filter's [`RecordQuery::file_path`] clause, its file bound as
+/// `param`. Restricting one worktree, it reads the view `v`, which the
+/// statements reading through views join; [`filtered_rows_sqlite`]'s rows
+/// have the filter applied already.
+fn file_clause(query: &RecordQuery, param: &str) -> String {
+    match query.file_worktree {
+        Some(w) => format!(" AND (v.worktree_id <> {w} OR r.file_path = {param})"),
+        None => format!(" AND r.file_path = {param}"),
     }
 }
 
@@ -928,12 +967,18 @@ fn type_edges_cte_sqlite(rows: TypeRows<'_>, materialized: bool) -> String {
     // members have text keys and a scalar's key is NULL.
     let materialized = if materialized { "MATERIALIZED " } else { "" };
     let (join, within) = match rows {
-        TypeRows::View { ids, file, layer } => (
+        TypeRows::View {
+            ids,
+            file,
+            file_worktree,
+            layer,
+        } => (
             view_join(false, ids),
             format!(
                 "{}{layer} AND r.path = '/types' AND r.deleted = 0 AND r.conflict IS NULL \
-                 AND (?{file} IS NULL OR r.file_path = ?{file})",
-                visible(false, ids)
+                 AND (?{file} IS NULL OR {}r.file_path = ?{file})",
+                visible(false, ids),
+                file_elsewhere(file_worktree)
             ),
         ),
         TypeRows::Kept(within) => (String::new(), within.to_string()),
@@ -949,12 +994,18 @@ fn type_edges_cte_sqlite(rows: TypeRows<'_>, materialized: bool) -> String {
 #[cfg(feature = "postgres")]
 fn type_edges_cte_pg(rows: TypeRows<'_>) -> String {
     let (join, within) = match rows {
-        TypeRows::View { ids, file, layer } => (
+        TypeRows::View {
+            ids,
+            file,
+            file_worktree,
+            layer,
+        } => (
             view_join(true, ids),
             format!(
                 "{}{layer} AND r.path = '/types' AND r.deleted = FALSE AND r.conflict IS NULL \
-                 AND (${file}::text IS NULL OR r.file_path = ${file})",
-                visible(true, ids)
+                 AND (${file}::text IS NULL OR {}r.file_path = ${file})",
+                visible(true, ids),
+                file_elsewhere(file_worktree)
             ),
         ),
         TypeRows::Kept(within) => (String::new(), within.to_string()),
@@ -988,7 +1039,7 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         sql.push_str(" AND r.conflict IS NULL");
     }
     if query.file_path.is_some() {
-        sql.push_str(&format!(" AND r.file_path = ?{idx}"));
+        sql.push_str(&file_clause(query, &format!("?{idx}")));
         *idx += 1;
     }
     if query.path.is_some() {
@@ -1308,7 +1359,7 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         sql.push_str(" AND r.conflict IS NULL");
     }
     if query.file_path.is_some() {
-        sql.push_str(&format!(" AND r.file_path = ${idx}"));
+        sql.push_str(&file_clause(query, &format!("${idx}")));
         *idx += 1;
     }
     if query.path.is_some() {
@@ -1730,14 +1781,15 @@ async fn facet_sqlite(
         false => facet_rows_sql(false, &ids),
     };
     sql.push_str(&layer_sql(query));
+    let rows_query = candidates_query(resolve, query);
     let mut idx: usize = 4;
-    push_filter_sql_sqlite(&mut sql, query, &mut idx);
+    push_filter_sql_sqlite(&mut sql, &rows_query, &mut idx);
     let _ = idx;
     let mut args = sqlx::sqlite::SqliteArguments::default();
     args.add(scope.id).map_err(arg_err)?;
     args.add(scope.origin.clone()).map_err(arg_err)?;
     args.add(scope.branch.clone()).map_err(arg_err)?;
-    add_filter_args_sqlite(&mut args, query)?;
+    add_filter_args_sqlite(&mut args, &rows_query)?;
     if let Some(covered) = covered.as_ref().filter(|_| resolve) {
         // enough to choose how the rule reads them
         let probe = format!("{sql} LIMIT {}", across::every_row_past() + 1);
@@ -1750,7 +1802,7 @@ async fn facet_sqlite(
             .execute(&mut *tx)
             .await?;
         if let Some(covered) = covered.as_ref().filter(|_| rolls_up(spec)) {
-            across_types_table(&mut tx, covered, query.file_path.as_deref()).await?;
+            across_types_table(&mut tx, covered, query).await?;
         }
     }
     let (total,): (i64,) = sqlx::query_as(FACET_TOTAL).fetch_one(&mut *tx).await?;
@@ -1810,6 +1862,20 @@ fn facet_candidates_sql(pg: bool, ids: &str) -> String {
     )
 }
 
+/// `query` for a facet's rows statement: without a file filter restricting
+/// one worktree where it's [`facet_candidates_sql`], which reads no view;
+/// the rule's reading applies that one ([`across::FileFilter`]).
+fn candidates_query(resolve: bool, query: &RecordQuery) -> std::borrow::Cow<'_, RecordQuery> {
+    match (resolve, query.file_worktree) {
+        (true, Some(_)) => std::borrow::Cow::Owned(RecordQuery {
+            file_path: None,
+            file_worktree: None,
+            ..query.clone()
+        }),
+        _ => std::borrow::Cow::Borrowed(query),
+    }
+}
+
 /// Whether `spec` rolls a path up by type.
 fn rolls_up(spec: &FacetSpec) -> bool {
     spec.group.rollup || spec.columns.iter().flatten().any(|m| m.rollup)
@@ -1820,8 +1886,8 @@ fn rolls_up(spec: &FacetSpec) -> bool {
 /// does, from those of the rows `candidates` some worktree `covered`
 /// holds shows and the rule keeps, or past [`across::every_row_past`] of
 /// them, from every row it keeps that `query`'s filters match; and when
-/// `spec` rolls up, `facet_types`, the `/types` rows in `query`'s file,
-/// or every file, it keeps.
+/// `spec` rolls up, `facet_types`, the `/types` rows `query`'s file filter
+/// passes that it keeps.
 async fn across_tables<DB: AcrossReads>(
     tx: &mut sqlx::Transaction<'_, DB>,
     covered: &across::Covered,
@@ -1829,14 +1895,20 @@ async fn across_tables<DB: AcrossReads>(
     spec: &FacetSpec,
     query: &RecordQuery,
 ) -> Result<()> {
-    let file = query.file_path.as_deref();
+    let file = covered.file_filter(query);
     let types = if candidates.len() > across::every_row_past() {
-        // the types are among the rows it reads
-        let kept = covered.kept_every(tx, file).await?;
-        DB::filtered_rows(tx, query, kept.rows).await?;
+        // the types are among the rows it reads; `kept_every` applies the
+        // file filter, which a statement without views can't for one worktree
+        let kept = covered.kept_every(tx, &file).await?;
+        let rest = RecordQuery {
+            file_path: None,
+            file_worktree: None,
+            ..query.clone()
+        };
+        DB::filtered_rows(tx, &rest, kept.rows).await?;
         Some(kept.types)
     } else {
-        let kept = covered.kept(tx, candidates).await?;
+        let kept = covered.kept(tx, candidates, &file).await?;
         let rows = facet_rows_table("SELECT id, path, key FROM record WHERE {ids}");
         DB::exec_ids(tx, &rows, &kept).await?;
         None
@@ -1844,22 +1916,22 @@ async fn across_tables<DB: AcrossReads>(
     if rolls_up(spec) {
         let types = match types {
             Some(types) => types,
-            None => across_types(tx, covered, file).await?,
+            None => across_types(tx, covered, &file).await?,
         };
         DB::exec_ids(tx, FACET_TYPES_TABLE, &types).await?;
     }
     Ok(())
 }
 
-/// Make `facet_types` for a facet across worktrees: the `/types` rows in
-/// `file_path`, or every file, that a read across the worktrees `covered`
+/// Make `facet_types` for a facet across worktrees: the `/types` rows
+/// `query`'s file filter passes that a read across the worktrees `covered`
 /// holds keeps.
 async fn across_types_table<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     covered: &across::Covered,
-    file_path: Option<&str>,
+    query: &RecordQuery,
 ) -> Result<()> {
-    let types = across_types(tx, covered, file_path).await?;
+    let types = across_types(tx, covered, &covered.file_filter(query)).await?;
     DB::exec_ids(tx, FACET_TYPES_TABLE, &types).await
 }
 
@@ -2016,7 +2088,7 @@ async fn facet_aggregate_sqlite(
 
     let mut sql = String::new();
     if with_pairs {
-        let rows = TypeRows::facet(&ids, types_file_idx, &layer);
+        let rows = TypeRows::facet(&ids, types_file_idx, query.file_worktree, &layer);
         // MATERIALIZED so the pairs are computed once and the planner
         // can build an automatic index for the joins below; the edges
         // too, or sqlite reruns them, visibility check and all, in each
@@ -2124,14 +2196,15 @@ async fn facet_pg(
         false => facet_rows_sql(true, &ids),
     };
     sql.push_str(&layer_sql(query));
+    let rows_query = candidates_query(resolve, query);
     let mut idx: usize = 4;
-    push_filter_sql_pg(&mut sql, query, &mut idx);
+    push_filter_sql_pg(&mut sql, &rows_query, &mut idx);
     let _ = idx;
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(scope.id).map_err(arg_err)?;
     args.add(scope.origin.clone()).map_err(arg_err)?;
     args.add(scope.branch.clone()).map_err(arg_err)?;
-    add_filter_args_pg(&mut args, query)?;
+    add_filter_args_pg(&mut args, &rows_query)?;
     // unnamed, so planned with its values, as `find_pg` explains
     if let Some(covered) = covered.as_ref().filter(|_| resolve) {
         // enough to choose how the rule reads them
@@ -2147,7 +2220,7 @@ async fn facet_pg(
             .execute(&mut *tx)
             .await?;
         if let Some(covered) = covered.as_ref().filter(|_| rolls_up(spec)) {
-            across_types_table(&mut tx, covered, query.file_path.as_deref()).await?;
+            across_types_table(&mut tx, covered, query).await?;
         }
     }
     let (total,): (i64,) = sqlx::query_as(FACET_TOTAL)
@@ -2214,7 +2287,7 @@ async fn facet_aggregate_pg(
 
     let mut sql = String::new();
     if with_pairs {
-        let rows = TypeRows::facet(&ids, types_file_idx, &layer);
+        let rows = TypeRows::facet(&ids, types_file_idx, query.file_worktree, &layer);
         sql.push_str(&format!(
             "WITH RECURSIVE {}, {TYPE_CLOSURE_CTE}, \
              rollup_pairs(decl, anc) AS MATERIALIZED (\
