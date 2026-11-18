@@ -435,11 +435,51 @@ def _json_filter_matches(
     return current == value
 
 
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def _search_text(text: str) -> str:
+    """``text``, a ``text`` parameter, with its ASCII letters lowered, under
+    the rules git-sync's ``RecordQuery::text`` has.
+
+    Raises:
+        ValueError: For a text over 256 characters, with a line break or a
+            NUL, or without 3 letters or digits in a row.
+    """
+    if len(text) > 256:
+        raise ValueError(
+            f"can't search for {text[:256]!r}...: it's longer than 256 characters"
+        )
+    if "\n" in text or "\0" in text:
+        raise ValueError(f"can't search for {text!r}: it has a line break or a NUL")
+    runs = "".join(c if c.isalnum() else " " for c in text).split()
+    if max((len(run) for run in runs), default=0) < 3:
+        raise ValueError(
+            f"can't search for {text!r}: it needs 3 letters or digits in a row"
+        )
+    return text.translate(_ASCII_LOWER)
+
+
+def _has_text(value: Any, text: str) -> bool:
+    """Whether a string in ``value``, its ASCII letters lowered, contains
+    ``text``: not an object key, a number or a boolean."""
+    if isinstance(value, str):
+        return text in value.translate(_ASCII_LOWER)
+    if isinstance(value, list):
+        return any(_has_text(item, text) for item in value)
+    if isinstance(value, dict):
+        return any(_has_text(item, text) for item in value.values())
+    return False
+
+
 def _record_matcher(
     doc: Dict[str, Any],
     type_name: Optional[str],
     filter_exprs: List[str],
     exists_paths: Sequence[str] = (),
+    text: Optional[str] = None,
 ) -> Optional[Callable[[Any], bool]]:
     """Build the record predicate for the shared selection parameters.
 
@@ -449,13 +489,15 @@ def _record_matcher(
     expression must match, each independently (two filters may be
     satisfied by different elements of the same array) -- mirroring the
     ANDed SQL clauses the rust fast-path emits. Each of ``exists_paths`` is
-    a path that has to exist in the record. Returns ``None`` when nothing
-    filters, which callers can use to keep their unfiltered fast paths.
+    a path that has to exist in the record, and ``text``, if given, has to
+    be in one of its string values. Returns ``None`` when nothing filters,
+    which callers can use to keep their unfiltered fast paths.
 
     Raises:
-        ValueError: If a filter expression doesn't parse (callers
-            return it as a 400).
+        ValueError: If a filter expression doesn't parse, or ``text`` can't
+            be searched for (callers return either as a 400).
     """
+    search = _search_text(text) if text else None
     type_names: Optional[Set[str]] = None
     if type_name:
         type_names = _subtype_names(doc.get("types") or {}, type_name)
@@ -465,11 +507,13 @@ def _record_matcher(
     json_filters += [
         (_pointer_tokens(path), None, "exists") for path in exists_paths if path.strip()
     ]
-    if type_names is None and not json_filters:
+    if type_names is None and not json_filters and search is None:
         return None
 
     def _matches(record: Any) -> bool:
         if type_names is not None and not _declares_type(record, type_names):
+            return False
+        if search is not None and not _has_text(record, search):
             return False
         return all(
             _json_filter_matches(record, *json_filter) for json_filter in json_filters
@@ -668,7 +712,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     filter_params = request.args.getlist("filter")
     try:
         matcher = _record_matcher(
-            doc, query.type, filter_params, request.args.getlist("exists")
+            doc, query.type, filter_params, request.args.getlist("exists"), query.text
         )
     except ValueError as err:
         return create_error_response("BAD_REQUEST", str(err))
@@ -944,7 +988,11 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     try:
         # `filter` repeats like `facet` does; getlist for the same reason.
         matcher = _record_matcher(
-            doc, query.type, request.args.getlist("filter"), request.args.getlist("exists")
+            doc,
+            query.type,
+            request.args.getlist("filter"),
+            request.args.getlist("exists"),
+            query.text,
         )
     except ValueError as parse_err:
         return create_error_response("BAD_REQUEST", str(parse_err))

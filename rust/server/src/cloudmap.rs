@@ -1159,14 +1159,14 @@ enum LocalError {
     Internal(String),
 }
 
-/// A git-sync read error: [`unfurl_git_sync::Error::Reset`] is the
-/// client's to handle, anything else is ours.
+/// A git-sync read error: [`unfurl_git_sync::Error::Reset`], a cursor across
+/// families and a text that can't be searched for are the client's to
+/// handle, anything else is ours.
 fn read_error(what: &str, e: unfurl_git_sync::Error) -> LocalError {
     match e {
         unfurl_git_sync::Error::Reset { .. } => LocalError::Reset(e.to_string()),
-        unfurl_git_sync::Error::CursorAcrossFamilies { .. } => {
-            LocalError::BadRequest(e.to_string())
-        }
+        unfurl_git_sync::Error::CursorAcrossFamilies { .. }
+        | unfurl_git_sync::Error::InvalidSearch { .. } => LocalError::BadRequest(e.to_string()),
         e => LocalError::Internal(format!("{what}: {e}")),
     }
 }
@@ -1224,6 +1224,8 @@ struct Selection {
     path: Option<&'static str>,
     type_name: Option<String>,
     json_filters: Vec<JsonQuery>,
+    /// See [`RecordQuery::text`].
+    text: Option<String>,
 }
 
 impl Selection {
@@ -1233,6 +1235,7 @@ impl Selection {
         type_param: Option<&str>,
         filters: &[String],
         exists: &[String],
+        text: Option<&str>,
         cloudmap_path: Option<&str>,
     ) -> Result<Self, LocalError> {
         // Scope the read to one cloudmap file when the request names one;
@@ -1273,6 +1276,7 @@ impl Selection {
             path,
             type_name: type_param.filter(|t| !t.is_empty()).map(str::to_string),
             json_filters,
+            text: text.filter(|t| !t.is_empty()).map(str::to_string),
         })
     }
 
@@ -1286,6 +1290,7 @@ impl Selection {
         query.file_path = self.file_path;
         query.path = self.path.map(str::to_string);
         query.type_names = self.type_name.map(|t| vec![t]);
+        query.text = self.text;
         query
     }
 }
@@ -1564,6 +1569,7 @@ async fn build_response(
         params.r#type.as_deref(),
         params.filter.as_deref().unwrap_or_default(),
         params.exists.as_deref().unwrap_or_default(),
+        params.text.as_deref(),
         params.cloudmap_path.as_deref(),
     )?;
 
@@ -1877,6 +1883,7 @@ async fn build_facets_response(
         params.r#type.as_deref(),
         params.filter.as_deref().unwrap_or_default(),
         params.exists.as_deref().unwrap_or_default(),
+        params.text.as_deref(),
         params.cloudmap_path.as_deref(),
     )?;
 

@@ -1440,6 +1440,8 @@ pub struct GetCloudmapFacetsRequestQuery {
     ///
     /// Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, an array has to be valid JSON (``["a","b"]``, not ``[a,b]``), and anything else is a string. Wrap a value in double quotes to force a string (``="42"``). Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
     pub filter: Option<Vec<String>>,
+    /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
+    pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
     /// JSON Pointer path (RFC 6901) to group the selected records by; a path without a leading ``/`` gets one prepended. The value found at the path becomes the group: each element of an array, each key of an object, or the scalar itself. A record without the path lands in no group (but still counts toward ``total``).
@@ -1508,6 +1510,8 @@ pub struct GetCloudmapRequestQuery {
     ///
     /// Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, an array has to be valid JSON (``["a","b"]``, not ``[a,b]``), and anything else is a string. Wrap a value in double quotes to force a string (``="42"``). Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
     pub filter: Option<Vec<String>>,
+    /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
+    pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
     /// Record key (URL) within the selected ``kind`` section; ignored when ``kind`` is omitted.

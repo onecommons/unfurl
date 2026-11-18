@@ -319,6 +319,40 @@ def test_server_cloudmap(server_env):
             )
             assert res.status_code == 400, res.text
 
+            # ----- GET /cloudmap?text=... (a string value contains it,
+            # ASCII case ignored; the rust fast-path and the Python fallback
+            # must agree) -----
+            def has_text(value, text):
+                if isinstance(value, str):
+                    return text in value.lower()
+                if isinstance(value, list):
+                    return any(has_text(item, text) for item in value)
+                if isinstance(value, dict):
+                    return any(has_text(item, text) for item in value.values())
+                return False
+
+            res = requests.get(cloudmap_url, params={"text": "oDoO"})
+            assert res.status_code == 200, res.text
+            found = res.json()["result"]
+            assert found, found
+            for section in found.values():
+                for key, record in section.items():
+                    assert has_text(record, "odoo"), (key, record)
+            res = requests.get(
+                cloudmap_url,
+                params={"text": "unfurl", "filter": "/metadata/topics=documentation"},
+            )
+            assert res.status_code == 200, res.text
+            assert {s: list(r) for s, r in res.json()["result"].items()} == {
+                "repositories": ["git://unfurl.cloud/onecommons/std.git"]
+            }
+            res = requests.get(cloudmap_url, params={"text": "zzqqxxnomatch"})
+            assert res.status_code == 200, res.text
+            assert res.json()["result"] == {}
+            res = requests.get(cloudmap_url, params={"text": "ab"})
+            assert res.status_code == 400, res.text
+            assert "letters or digits" in res.text, res.text
+
             # ----- GET /cloudmap?filter=... (content filter; the rust
             # fast-path pushes it into SQL, the Python fallback runs the
             # same predicate over the loaded document — they must agree) -----

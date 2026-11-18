@@ -257,6 +257,17 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "to match all of them."
         ),
     )
+    text: Optional[str] = Field(
+        default=None,
+        description=(
+            "Select only records with a string value that contains this "
+            "text, ignoring the case of ASCII letters. Object keys, numbers "
+            "and booleans aren't searched, and a match lies within one "
+            "value. The text needs 3 letters or digits in a row, no line "
+            "break, and at most 256 characters; otherwise the request is a "
+            "400. Combines with the other selection parameters."
+        ),
+    )
     exists: Optional[List[str]] = Field(
         default=None,
         description=(

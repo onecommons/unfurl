@@ -565,6 +565,89 @@ async fn follow_caps_a_keyless_walk() {
     assert_eq!(total, 3, "follow caps the walk regardless of root count");
 }
 
+/// Whether `value` holds a string containing `text`, both with their ASCII
+/// letters lowered, as `text=` matches.
+fn has_text(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(s) => s.to_ascii_lowercase().contains(&text.to_ascii_lowercase()),
+        Value::Array(items) => items.iter().any(|v| has_text(v, text)),
+        Value::Object(map) => map.values().any(|v| has_text(v, text)),
+        _ => false,
+    }
+}
+
+/// The `(section, key)` of each record a `/cloudmap` response returned.
+fn returned(body: &Value) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (section, records) in body["result"].as_object().into_iter().flatten() {
+        for key in records.as_object().into_iter().flatten().map(|(k, _)| k) {
+            found.push((section.clone(), key.clone()));
+        }
+    }
+    found
+}
+
+/// `text=` finds the records with a string value containing it, ignoring
+/// the case of ASCII letters; one with no match finds none.
+#[tokio::test]
+async fn get_text_searches_string_values() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let (status, body) = get_json(router(make_state(cm.clone())), "/cloudmap?text=oDoO").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert!(!returned(&body).is_empty(), "{body:?}");
+    for records in body["result"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, r)| r)
+    {
+        for (key, record) in records.as_object().into_iter().flatten() {
+            assert!(has_text(record, "odoo"), "{key}: {record}");
+        }
+    }
+
+    let (status, body) = get_json(router(make_state(cm)), "/cloudmap?text=zzqqxxnomatch").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(returned(&body), Vec::<(String, String)>::new());
+}
+
+/// A text that can't be searched for is the client's error, on both
+/// endpoints that take one.
+#[tokio::test]
+async fn get_text_that_cant_be_searched_for_is_a_400() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    for uri in [
+        "/cloudmap?text=ab",
+        "/cloudmap/facets?group_by=/type&text=ab",
+    ] {
+        let (status, body) = get_json(router(make_state(cm.clone())), uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body:?}");
+        assert!(
+            body.to_string().contains("letters or digits"),
+            "{uri}: {body:?}"
+        );
+    }
+}
+
+/// `text=` combines with `filter`: a record has to match both.
+#[tokio::test]
+async fn get_text_combines_with_filter() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let (_, by_text) = get_json(router(make_state(cm.clone())), "/cloudmap?text=unfurl").await;
+    assert!(returned(&by_text).len() > 1, "{by_text:?}");
+    let uri = format!(
+        "/cloudmap?text=unfurl&filter={}",
+        urlencoding::encode("/metadata/topics=documentation")
+    );
+    let (status, body) = get_json(router(make_state(cm)), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let std = (
+        "repositories".to_string(),
+        "git://unfurl.cloud/onecommons/std.git".to_string(),
+    );
+    assert_eq!(returned(&body), [std]);
+}
+
 #[tokio::test]
 async fn get_filter_searches_record_contents() {
     // `filter=<json pointer>=<value>` is pushed into the SQL WHERE clause
