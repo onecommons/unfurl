@@ -3680,3 +3680,475 @@ async fn an_absent_token_creates_only(sync: &SyncedRepo, _tmp: &TempDir) {
     assert_eq!(names, [serde_json::json!("third")]);
 }
 crud_test!(an_absent_token_creates_only);
+
+const TEXT_FILE: &str = "cloudmap.yaml";
+
+/// Write `json` at `key` under `section` in the fixture's file.
+async fn put_text(sync: &SyncedRepo, section: &str, key: &str, json: serde_json::Value) {
+    sync.upsert_record(Some(TEXT_FILE), section, key, json, None, false)
+        .await
+        .expect("write");
+}
+
+/// The keys of the records `query` finds.
+async fn keys_found(sync: &SyncedRepo, query: RecordQuery) -> Vec<String> {
+    sync.find_records(&query)
+        .await
+        .expect("find")
+        .into_iter()
+        .map(|r| r.key)
+        .collect()
+}
+
+/// A facet of records by their `name`.
+fn by_name() -> unfurl_git_sync::FacetSpec {
+    unfurl_git_sync::FacetSpec {
+        group: unfurl_git_sync::FacetPath::new(vec!["name".to_string()], false)
+            .expect("facet path"),
+        columns: vec![],
+    }
+}
+
+/// A text matches a substring of one string value, across `/` and `.` and
+/// ignoring the case of ASCII letters alone; not one spanning two values, a
+/// number or an object key.
+async fn a_text_search_finds_a_substring_of_one_string_value(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let key = "git://example.com/wombat.git";
+    let json = serde_json::json!({
+        "url": "https://gitlab.example.org/zyxqv/wombat.lib",
+        "name": "Qorvo",
+        "note": "plumb",
+        "school": "ÉCOLE Zyxqv",
+        "count": 4242,
+        "glorpkey": {"inner": "x"},
+        "tags": ["arraytagged", {"deep": ["nestedvalue"]}],
+    });
+    put_text(sync, "/repositories", key, json).await;
+    let search = |text: &str| keys_found(sync, RecordQuery::default().text(text));
+    for text in [
+        "wombat",
+        "zyxqv/wom",
+        "at.lib",
+        "QORVO",
+        "qorvo",
+        "Écol",
+        "ÉCOL",
+        "arraytag",
+        "nestedval",
+    ] {
+        assert_eq!(search(text).await, [key], "{text}");
+    }
+    // `é` isn't an ASCII letter: no case folding for it
+    for text in ["qorvoplumb", "4242", "glorpkey", "inner", "écol"] {
+        assert!(search(text).await.is_empty(), "{text}");
+    }
+}
+crud_test!(a_text_search_finds_a_substring_of_one_string_value);
+
+/// `%`, `_`, `*`, `"` and `\` in a text are matched as themselves.
+async fn a_text_search_matches_special_characters_literally(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let key = "git://example.com/special.git";
+    let json = serde_json::json!({"name": r#"100%_off "quoted" *star* back\slash"#});
+    put_text(sync, "/repositories", key, json).await;
+    // has "quoted" but not with quotes around it
+    let unquoted = serde_json::json!({"name": "unquoted words"});
+    put_text(
+        sync,
+        "/repositories",
+        "git://example.com/plain.git",
+        unquoted,
+    )
+    .await;
+    let search = |text: &str| keys_found(sync, RecordQuery::default().text(text));
+    for text in [
+        "100%_off",
+        r#""quoted""#,
+        r#"off "quo"#,
+        "*star*",
+        r"back\sla",
+    ] {
+        assert_eq!(search(text).await, [key], "{text}");
+    }
+    // as wildcards, these would match the first record
+    for text in ["100%off", "10_%_off", "quo*ed"] {
+        assert!(search(text).await.is_empty(), "{text}");
+    }
+}
+crud_test!(a_text_search_matches_special_characters_literally);
+
+/// A text without 3 letters or digits in a row, counted in characters,
+/// with a line break or a NUL, or over 256 characters, is refused by every
+/// read that takes it.
+async fn an_unsearchable_text_is_refused(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let spec = by_name();
+    let long = "x".repeat(300);
+    for text in [
+        "ab",
+        "éé",
+        "://",
+        "a.b.c",
+        "word\nwrap",
+        "abc\0def",
+        long.as_str(),
+    ] {
+        let query = RecordQuery::default().text(text);
+        let found = sync.find_records(&query).await;
+        assert!(
+            matches!(found, Err(Error::InvalidSearch { .. })),
+            "{text}: {found:?}"
+        );
+        let faceted = sync.facet_records(&query, &spec).await;
+        assert!(
+            matches!(faceted, Err(Error::InvalidSearch { .. })),
+            "{text}"
+        );
+    }
+    for text in ["ééé", "git://x"] {
+        let found = sync.find_records(&RecordQuery::default().text(text)).await;
+        assert!(found.is_ok(), "{text}: {found:?}");
+    }
+}
+crud_test!(an_unsearchable_text_is_refused);
+
+/// After an edit, the text it replaced no longer finds the record and the
+/// new text does; after a delete, neither does.
+async fn a_text_search_follows_edits_and_deletes(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let key = "git://example.com/frob.git";
+    let search = |text: &str| keys_found(sync, RecordQuery::default().text(text));
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "frobnicate-alpha"}),
+    )
+    .await;
+    sync.commit_repository("alpha", Default::default())
+        .await
+        .expect("commit");
+    assert_eq!(search("frobnicate-alpha").await, [key]);
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "frobnicate-beta"}),
+    )
+    .await;
+    assert!(search("frobnicate-alpha").await.is_empty());
+    assert_eq!(search("frobnicate-beta").await, [key]);
+    sync.delete_record(Some(TEXT_FILE), "/repositories", key, None, false)
+        .await
+        .expect("delete");
+    assert!(search("frobnicate").await.is_empty());
+}
+crud_test!(a_text_search_follows_edits_and_deletes);
+
+/// The text filter narrows with the others: path, type names, a limit and
+/// a cursor; and a facet counts only the records it matches.
+async fn a_text_search_combines_with_the_other_filters(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let typed = serde_json::json!({"name": "snorkelfish", "type": {"snorkel.Type": null}});
+    put_text(sync, "/repositories", "git://example.com/a.git", typed).await;
+    for key in ["git://example.com/b.git", "git://example.com/c.git"] {
+        put_text(
+            sync,
+            "/repositories",
+            key,
+            serde_json::json!({"name": "snorkelfish"}),
+        )
+        .await;
+    }
+    put_text(
+        sync,
+        "/artifacts",
+        "pkg:snorkel/x",
+        serde_json::json!({"name": "snorkelfish"}),
+    )
+    .await;
+    let text = || RecordQuery::default().text("snorkelfish");
+
+    let in_repositories = keys_found(sync, text().path("/repositories")).await;
+    let all = [
+        "git://example.com/a.git",
+        "git://example.com/b.git",
+        "git://example.com/c.git",
+    ];
+    assert_eq!(in_repositories, all);
+    let typed = keys_found(sync, text().type_names(["snorkel.Type"])).await;
+    assert_eq!(typed, ["git://example.com/a.git"]);
+
+    let first = sync
+        .find_records(&text().path("/repositories").limit(2))
+        .await
+        .expect("page");
+    assert_eq!(
+        first.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+        all[..2]
+    );
+    let last = first.last().expect("a page");
+    let cursor = unfurl_git_sync::Cursor {
+        path: last.path.clone(),
+        key: last.key.clone(),
+        file_path: Some(last.file_path.clone()),
+        worktree_id: Some(last.worktree_id),
+    };
+    let rest = keys_found(sync, text().path("/repositories").after(cursor)).await;
+    assert_eq!(rest, all[2..]);
+
+    let spec = by_name();
+    let rows = sync
+        .facet_records(&text().path("/repositories"), &spec)
+        .await
+        .expect("facet");
+    assert_eq!(rows.total, 3);
+}
+crud_test!(a_text_search_combines_with_the_other_filters);
+
+/// In a read across two worktrees, the text filter finds what the same
+/// test of a value does. Main's draft changed the record, so its copy shows
+/// and the branch's unchanged one doesn't, as in git's three-dot diff.
+async fn a_text_search_across_worktrees_matches_a_value_test(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let key = "git://example.com/porcupine.git";
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "porcupine"}),
+    )
+    .await;
+    sync.commit_repository("porcupine", Default::default())
+        .await
+        .expect("commit");
+    let head = common::head_commit(sync).await;
+    let sub = sync
+        .fork_branch("sub", head)
+        .await
+        .expect("fork")
+        .worktree_id;
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "hedgehog"}),
+    )
+    .await;
+
+    let both = WorktreeFilter {
+        ids: Some(vec![sync.worktree_id(), sub]),
+        ..Default::default()
+    };
+    let found = |query: RecordQuery| {
+        let query = query.worktrees(both.clone());
+        async move {
+            let mut found: Vec<(i64, String)> = sync
+                .find_records(&query)
+                .await
+                .expect("find")
+                .into_iter()
+                .map(|r| (r.worktree_id, r.key))
+                .collect();
+            found.sort();
+            found
+        }
+    };
+    let main = sync.worktree_id();
+    for (name, expected) in [
+        ("porcupine", vec![]),
+        ("hedgehog", vec![(main, key.to_string())]),
+    ] {
+        let by_value =
+            JsonQuery::new(vec!["name".to_string()], serde_json::json!(name)).expect("query");
+        let by_text = found(RecordQuery::default().text(name)).await;
+        assert_eq!(
+            by_text,
+            found(RecordQuery::default().json_queries([by_value])).await,
+            "{name}"
+        );
+        assert_eq!(by_text, expected, "{name}");
+    }
+}
+crud_test!(a_text_search_across_worktrees_matches_a_value_test);
+
+/// The ids of the rows `sql` selects on `db`, as each backend spells it.
+async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i64> {
+    // unread without the postgres feature
+    let _ = postgres;
+    match db {
+        unfurl_git_sync::Db::Sqlite(pool) => sqlx::query_scalar(sqlite)
+            .fetch_all(pool)
+            .await
+            .expect(sqlite),
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Db::Postgres(pool) => sqlx::query_scalar(postgres)
+            .fetch_all(pool)
+            .await
+            .expect(postgres),
+    }
+}
+
+/// Run each of the statements for `db`'s backend.
+async fn run_on(db: &unfurl_git_sync::Db, sqlite: &[&str], postgres: &[&str]) {
+    // unread without the postgres feature
+    let _ = postgres;
+    match db {
+        unfurl_git_sync::Db::Sqlite(pool) => {
+            for sql in sqlite {
+                sqlx::query(sql).execute(pool).await.expect(sql);
+            }
+        }
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Db::Postgres(pool) => {
+            for sql in postgres {
+                sqlx::query(sql).execute(pool).await.expect(sql);
+            }
+        }
+    }
+}
+
+/// The text index's row ids and the record table's, which should agree.
+async fn text_index_rows(db: &unfurl_git_sync::Db) -> (Vec<i64>, Vec<i64>) {
+    let index = ids_on(
+        db,
+        "SELECT rowid FROM record_text ORDER BY rowid",
+        "SELECT id FROM record_text ORDER BY id",
+    )
+    .await;
+    let all = "SELECT id FROM record ORDER BY id";
+    (index, ids_on(db, all, all).await)
+}
+
+/// The text index holds a row for each `record` row and no other, through
+/// a delete, a commit, a branch's deletion, whose rows go by `ON DELETE
+/// CASCADE`, and a rewrite of a row's json.
+async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempDir) {
+    let db = sync.db();
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records, "scanned");
+
+    let head = common::head_commit(sync).await;
+    sync.fork_branch("sub", head).await.expect("fork");
+    let op = BatchOp::Upsert {
+        file_path: Some(TEXT_FILE.to_string()),
+        path: "/repositories".to_string(),
+        key: "git://example.com/sub.git".to_string(),
+        json: serde_json::json!({"name": "branchonly"}),
+        expected: None,
+        resolve: false,
+    };
+    sync.apply_batch_on("sub", vec![op], true, None)
+        .await
+        .expect("branch write");
+    let key = "git://example.com/gone.git";
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "goner"}),
+    )
+    .await;
+    sync.delete_record(Some(TEXT_FILE), "/repositories", key, None, false)
+        .await
+        .expect("delete");
+    sync.commit_repository("gone", Default::default())
+        .await
+        .expect("commit");
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records, "written, deleted and committed");
+
+    let branch = "SELECT id FROM record WHERE key = 'git://example.com/sub.git'";
+    assert!(!ids_on(db, branch, branch).await.is_empty());
+    sync.delete_branch("sub").await.expect("delete branch");
+    assert!(
+        ids_on(db, branch, branch).await.is_empty(),
+        "the branch's rows go by cascade"
+    );
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records, "a branch deleted");
+
+    // a rewrite of a row's json, as `rebase_edit` makes of a tombstone's
+    let id = *records.last().expect("a record");
+    run_on(
+        db,
+        &[&format!(
+            "UPDATE record SET json = jsonb('{{\"name\": \"Rewritten\"}}') WHERE id = {id}"
+        )],
+        &[&format!(
+            "UPDATE record SET json = '{{\"name\": \"Rewritten\"}}'::jsonb WHERE id = {id}"
+        )],
+    )
+    .await;
+    let found = ids_on(
+        db,
+        "SELECT rowid FROM record_text WHERE record_text MATCH '\"rewritten\"'",
+        "SELECT id FROM record_text WHERE body LIKE '%rewritten%'",
+    )
+    .await;
+    assert_eq!(found, [id]);
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records, "a row's json rewritten");
+}
+crud_test!(the_text_index_follows_the_record_table);
+
+/// Migration 15 indexes the records a database already holds: its backfill,
+/// on a database put back as it was before it.
+async fn the_text_index_migration_indexes_existing_records(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let json = serde_json::json!({"name": "backfilled"});
+    put_text(sync, "/repositories", "git://example.com/old.git", json).await;
+    let db = sync.db();
+    run_on(
+        db,
+        &[
+            "DROP TRIGGER record_text_insert",
+            "DROP TRIGGER record_text_update",
+            "DROP TRIGGER record_text_delete",
+            "DROP TABLE record_text",
+            "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
+        ],
+        &[
+            "DROP TRIGGER record_text_insert ON record",
+            "DROP TRIGGER record_text_update ON record",
+            "DROP TABLE record_text",
+            "DROP FUNCTION record_text_inserted(), record_text_rewritten(), record_strings(jsonb)",
+            "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
+        ],
+    )
+    .await;
+    match db {
+        unfurl_git_sync::Db::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite")
+            .run(pool)
+            .await
+            .expect("migrate"),
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Db::Postgres(pool) => sqlx::migrate!("./migrations/postgres")
+            .run(pool)
+            .await
+            .expect("migrate"),
+    }
+    let found = keys_found(sync, RecordQuery::default().text("backfilled")).await;
+    assert_eq!(found, ["git://example.com/old.git"]);
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records);
+}
+crud_test!(the_text_index_migration_indexes_existing_records);

@@ -344,3 +344,65 @@ async fn a_mode_change_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
     assert!(why.contains("mode changed"), "{why}");
 }
 crud_test!(a_mode_change_is_refused);
+
+/// The ids of the rows `sqlite` or `postgres` selects, for `db`'s backend.
+async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i64> {
+    // unread without the postgres feature
+    let _ = postgres;
+    match db {
+        unfurl_git_sync::Db::Sqlite(pool) => sqlx::query_scalar(sqlite)
+            .fetch_all(pool)
+            .await
+            .expect(sqlite),
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Db::Postgres(pool) => sqlx::query_scalar(postgres)
+            .fetch_all(pool)
+            .await
+            .expect(postgres),
+    }
+}
+
+/// A pending delete over a local commit's edit, rebased onto upstream:
+/// `rebase_edit` sets the tombstone's json to the edit's base, and the text
+/// index finds each row by the string values its json has now, as read from
+/// the json itself.
+async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: &TempDir) {
+    scan(sync).await;
+    let b = head_commit(sync).await;
+    commit_name(sync, DASHBOARD, "localdash").await;
+    sync.delete_record(
+        Some("cloudmap.yaml"),
+        "/repositories",
+        DASHBOARD,
+        None,
+        false,
+    )
+    .await
+    .expect("delete");
+    let u = upstream(tmp, b, "name: std", "name: stdlib");
+    let rebased = sync.rebase_onto(u).await.expect("rebase");
+    assert!(matches!(rebased, Rebased::Unfolded { .. }), "{rebased:?}");
+    for text in ["localdash", "dashboard"] {
+        let indexed = ids_on(
+            sync.db(),
+            &format!(
+                "SELECT rowid FROM record_text WHERE record_text MATCH '\"{text}\"' ORDER BY rowid"
+            ),
+            &format!("SELECT id FROM record_text WHERE body LIKE '%{text}%' ORDER BY id"),
+        )
+        .await;
+        let holding = ids_on(
+            sync.db(),
+            &format!(
+                "SELECT id FROM record WHERE EXISTS (SELECT 1 FROM json_tree(record.json) \
+                 WHERE type = 'text' AND lower(value) LIKE '%{text}%') ORDER BY id"
+            ),
+            &format!(
+                "SELECT id FROM record WHERE record_strings(json) LIKE '%{text}%' ORDER BY id"
+            ),
+        )
+        .await;
+        assert_eq!(indexed, holding, "{text}");
+    }
+}
+crud_test!(a_rebased_tombstone_is_indexed_by_its_new_json);

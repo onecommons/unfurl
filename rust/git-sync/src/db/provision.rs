@@ -312,8 +312,20 @@ fn log(outcome: &Outcome) {
     }
 }
 
+/// The extensions git-sync's migrations use, installed in `target`'s
+/// database as the admin, so the role needn't be able to.
+async fn install_extensions(target: &Target) -> Result<()> {
+    let options = target.admin.clone().database(&target.database);
+    let mut conn = PgConnection::connect_with(&options).await?;
+    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
+        .await?;
+    conn.close().await?;
+    Ok(())
+}
+
 /// Creates the role and database `app_url` names, connected as `admin` to
-/// the same server, and gives the role `app_password`.
+/// the same server, gives the role `app_password`, and installs the
+/// `pg_trgm` extension in the database.
 ///
 /// A role that exists has its password set, or kept without
 /// `app_password`; an empty one counts as none. A database that exists is
@@ -339,6 +351,7 @@ pub async fn provision(
     let role_change = ensure_role(&mut conn, &target.role, app_password).await?;
     let database_state = ensure_database(&mut conn, &target.database, &target.role).await?;
     conn.close().await?;
+    install_extensions(&target).await?;
     let outcome = Outcome {
         admin: target.admin_user,
         role: target.role,

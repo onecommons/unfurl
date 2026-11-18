@@ -25,7 +25,7 @@ use crate::CommitRef;
 /// 3. **Misuse**: [`UnknownFormat`](Self::UnknownFormat),
 ///    [`InvalidPointer`](Self::InvalidPointer), [`OutOfScope`](Self::OutOfScope),
 ///    [`InvalidPathspec`](Self::InvalidPathspec),
-///    [`Other`](Self::Other).
+///    [`InvalidSearch`](Self::InvalidSearch), [`Other`](Self::Other).
 ///
 /// `Conflict` always rolls back its enclosing transaction before being
 /// returned, so the database is left untouched.
@@ -240,6 +240,14 @@ pub enum Error {
     Stale {
         /// The branch.
         worktree_id: i64,
+    },
+    /// A [`crate::RecordQuery::text`] that can't be searched for.
+    #[error("can't search for {text:?}: {reason}")]
+    InvalidSearch {
+        /// The text, shortened if it's too long.
+        text: String,
+        /// What it lacks or has.
+        reason: String,
     },
     /// A pathspec given to [`crate::SyncedRepo::open_with`] doesn't parse,
     /// uses attribute magic, or reaches outside the working tree.

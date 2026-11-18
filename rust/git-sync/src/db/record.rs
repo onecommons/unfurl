@@ -12,8 +12,8 @@ use crate::db::tables::{At, RecordRow};
 use crate::db::{across, Db};
 use crate::error::{Error, Result};
 use crate::model::{
-    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, QueryOp, Record, RecordQuery,
-    WorktreeFilter,
+    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, QueryOp, Record,
+    RecordQuery, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
 };
 
 impl RecordRow {
@@ -323,6 +323,7 @@ pub(crate) async fn find_whole(
 }
 
 pub(crate) async fn find(db: &Db, worktree_id: i64, query: &RecordQuery) -> Result<Vec<Record>> {
+    check_text(query)?;
     check_reset(db, worktree_id, query).await?;
     let expanded = with_subtypes(db, worktree_id, query).await?;
     let query = expanded.as_ref().unwrap_or(query);
@@ -1007,6 +1008,12 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
             phs.join(", ")
         ));
     }
+    if query.text.is_some() {
+        sql.push_str(&format!(
+            " AND r.id IN (SELECT rowid FROM record_text WHERE record_text MATCH ?{idx})"
+        ));
+        *idx += 1;
+    }
     for jq in &query.json_queries {
         // `json_each` unwraps whatever is at the path: one row per element for
         // an array and a single row for a scalar, so "contains" and "equals"
@@ -1100,33 +1107,50 @@ fn add_filter_args_sqlite<'q>(
             args.add(t.as_str()).map_err(arg_err)?;
         }
     }
+    if let Some(text) = &query.text {
+        // an FTS5 string: in `"`, a `"` doubled, nothing else special
+        let lowered = text.to_ascii_lowercase();
+        let phrase = format!("\"{}\"", lowered.replace('"', "\"\""));
+        args.add(phrase).map_err(arg_err)?;
+    }
     for jq in &query.json_queries {
-        args.add(jq.sql_path()).map_err(arg_err)?;
-        if jq.op == QueryOp::Exists {
-            // the path is the whole clause; nothing else to bind
-        } else if jq.op == QueryOp::StartsWith {
-            args.add(jq.like_pattern()).map_err(arg_err)?;
-        } else {
-            match &jq.value {
-                // the `type` clause carries these; no value to bind
-                serde_json::Value::Bool(_) | serde_json::Value::Null => {}
-                // the whole array, rendered as JSON text for `json()`
-                serde_json::Value::Array(_) => args.add(jq.value.to_string()).map_err(arg_err)?,
-                serde_json::Value::String(s) => args.add(s.as_str()).map_err(arg_err)?,
-                serde_json::Value::Number(n) => {
-                    if let Some(i) = n.as_i64() {
-                        args.add(i).map_err(arg_err)?;
-                    } else {
-                        args.add(n.as_f64().unwrap_or_default()).map_err(arg_err)?;
-                    }
-                }
-                // arrays/objects can't be compared element-wise; match their text
-                other => args.add(other.to_string()).map_err(arg_err)?,
-            }
-        }
+        add_json_query_args_sqlite(args, jq)?;
     }
     if let Some(v) = query.since_version {
         args.add(v).map_err(arg_err)?;
+    }
+    Ok(())
+}
+
+/// [`add_filter_args_sqlite`]'s values for one of the query's JSON
+/// predicates, in the order its clause numbers them.
+fn add_json_query_args_sqlite<'q>(
+    args: &mut sqlx::sqlite::SqliteArguments<'q>,
+    jq: &'q JsonQuery,
+) -> Result<()> {
+    use sqlx::Arguments;
+    args.add(jq.sql_path()).map_err(arg_err)?;
+    if jq.op == QueryOp::Exists {
+        // the path is the whole clause; nothing else to bind
+    } else if jq.op == QueryOp::StartsWith {
+        args.add(jq.like_pattern()).map_err(arg_err)?;
+    } else {
+        match &jq.value {
+            // the `type` clause carries these; no value to bind
+            serde_json::Value::Bool(_) | serde_json::Value::Null => {}
+            // the whole array, rendered as JSON text for `json()`
+            serde_json::Value::Array(_) => args.add(jq.value.to_string()).map_err(arg_err)?,
+            serde_json::Value::String(s) => args.add(s.as_str()).map_err(arg_err)?,
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    args.add(i).map_err(arg_err)?;
+                } else {
+                    args.add(n.as_f64().unwrap_or_default()).map_err(arg_err)?;
+                }
+            }
+            // arrays/objects can't be compared element-wise; match their text
+            other => args.add(other.to_string()).map_err(arg_err)?,
+        }
     }
     Ok(())
 }
@@ -1210,6 +1234,50 @@ async fn find_sqlite(
     rows.into_iter().map(Record::try_from).collect()
 }
 
+/// Why `text`, a [`RecordQuery::text`], can't be searched for, if it
+/// can't: longer than [`MAX_SEARCH_CHARS`]; with a line break, which
+/// separates a record's values in the index, or a NUL, which Postgres text
+/// can't hold; or without [`MIN_SEARCH_CHARS`] letters or digits in a row,
+/// which a trigram index needs.
+fn check_search(text: &str) -> Result<()> {
+    let refuse = |shown: String, reason: String| {
+        Err(Error::InvalidSearch {
+            text: shown,
+            reason,
+        })
+    };
+    if text.chars().count() > MAX_SEARCH_CHARS {
+        let shown = text.chars().take(MAX_SEARCH_CHARS).chain(['…']).collect();
+        return refuse(
+            shown,
+            format!("it's longer than {MAX_SEARCH_CHARS} characters"),
+        );
+    }
+    if text.contains(['\n', '\0']) {
+        return refuse(text.to_string(), "it has a line break or a NUL".to_string());
+    }
+    let run = text
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|word| word.chars().count())
+        .max()
+        .unwrap_or(0);
+    if run < MIN_SEARCH_CHARS {
+        let reason = format!("it needs {MIN_SEARCH_CHARS} letters or digits in a row");
+        return refuse(text.to_string(), reason);
+    }
+    Ok(())
+}
+
+/// [`check_search`] of `query`'s text, if it has one.
+fn check_text(query: &RecordQuery) -> Result<()> {
+    query
+        .text
+        .as_deref()
+        .map(check_search)
+        .transpose()
+        .map(drop)
+}
+
 /// The URLs of a record's discovery sources, as `idx_record_sources_gin`
 /// (migration 13) indexes them. The planner uses the index only for this
 /// exact expression.
@@ -1253,6 +1321,14 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         // is a jsonb operator, not a bind placeholder — Postgres binds
         // are `$N`.)
         sql.push_str(&format!(" AND r.json -> 'type' ?| ${idx}::text[]"));
+        *idx += 1;
+    }
+    if query.text.is_some() {
+        // the text has its ASCII letters lowered, as the pattern does; `\`
+        // is LIKE's escape by default, which `escape_like` uses
+        sql.push_str(&format!(
+            " AND r.id IN (SELECT id FROM record_text WHERE body LIKE ${idx})"
+        ));
         *idx += 1;
     }
     for jq in &query.json_queries {
@@ -1305,6 +1381,13 @@ fn add_filter_args_pg(args: &mut sqlx::postgres::PgArguments, query: &RecordQuer
     }
     if let Some(ts) = query.effective_type_names() {
         args.add(ts).map_err(arg_err)?;
+    }
+    if let Some(text) = &query.text {
+        let pattern = format!(
+            "%{}%",
+            crate::model::escape_like(&text.to_ascii_lowercase())
+        );
+        args.add(pattern).map_err(arg_err)?;
     }
     for jq in &query.json_queries {
         if let Some(key) = jq.indexed_key() {
@@ -1585,6 +1668,7 @@ pub(crate) async fn facet(
     query: &RecordQuery,
     spec: &FacetSpec,
 ) -> Result<FacetRows> {
+    check_text(query)?;
     check_reset(db, worktree_id, query).await?;
     let expanded = with_subtypes(db, worktree_id, query).await?;
     let query = expanded.as_ref().unwrap_or(query);
@@ -2528,7 +2612,7 @@ pub(crate) async fn list_conflicts(
 }
 
 #[cfg(all(test, feature = "postgres"))]
-mod source_urls {
+mod pg_indexes {
     use super::{add_filter_args_pg, push_filter_sql_pg, SOURCE_URLS};
     use crate::db::{Db, DbConfig};
     use crate::error::Result;
@@ -2605,14 +2689,14 @@ mod source_urls {
         }
     }
 
-    /// The plan of [`push_filter_sql_pg`]'s sources clause alone, on a
-    /// database migrated as `config` says.
-    async fn plan(config: &DbConfig) -> Result<Vec<String>> {
+    /// The plan of [`push_filter_sql_pg`]'s clauses for `query` alone, with
+    /// deleted and conflict rows included so no other index can serve it,
+    /// on a database migrated as `config` says.
+    async fn plan(config: &DbConfig, query: RecordQuery) -> Result<Vec<String>> {
         let Db::Postgres(pool) = Db::connect(config).await? else {
             unreachable!("a postgres config")
         };
-        // only the sources clause, so no other index can serve the query
-        let mut query = having_source(CLAIMED).include_deleted(true);
+        let mut query = query.include_deleted(true);
         query.include_conflicts = true;
         let mut sql = String::from("EXPLAIN SELECT r.id FROM record r WHERE TRUE");
         push_filter_sql_pg(&mut sql, &query, &mut 1);
@@ -2629,12 +2713,12 @@ mod source_urls {
         Ok(plan)
     }
 
-    /// The sources filter is the expression the sources index is built over.
-    #[tokio::test]
-    async fn the_sources_filter_plans_as_an_index_scan() {
+    /// The plan of `query` alone, in a schema of its own on the test
+    /// database: `None` without one.
+    async fn plan_in_a_schema(query: RecordQuery) -> Option<Vec<String>> {
         let Ok(base) = std::env::var("UNFURL_TEST_PG_URL") else {
             eprintln!("skip: UNFURL_TEST_PG_URL not set");
-            return;
+            return None;
         };
         let schema = format!("unfurl_test_{}", uuid::Uuid::new_v4().simple());
         let admin = sqlx::PgPool::connect(&base).await.expect("connect");
@@ -2643,19 +2727,41 @@ mod source_urls {
             .await
             .expect("create schema");
         let sep = if base.contains('?') { '&' } else { '?' };
-        let plan = plan(&DbConfig::Postgres {
+        let config = DbConfig::Postgres {
             url: format!("{base}{sep}options=-c%20search_path%3D{schema}"),
             max_connections: Some(1),
-        })
-        .await;
+        };
+        let plan = plan(&config, query).await;
         admin
             .execute(format!("DROP SCHEMA \"{schema}\" CASCADE").as_str())
             .await
             .expect("drop schema");
-        let plan = plan.expect("plan");
+        Some(plan.expect("plan"))
+    }
+
+    /// The sources filter is the expression the sources index is built over.
+    #[tokio::test]
+    async fn the_sources_filter_plans_as_an_index_scan() {
+        let Some(plan) = plan_in_a_schema(having_source(CLAIMED)).await else {
+            return;
+        };
         assert!(
             plan.iter()
                 .any(|line| line.contains("idx_record_sources_gin")),
+            "{}",
+            plan.join("\n")
+        );
+    }
+
+    /// The text filter is the expression the text index is built over.
+    #[tokio::test]
+    async fn the_text_filter_plans_as_an_index_scan() {
+        let Some(plan) = plan_in_a_schema(RecordQuery::default().text("wombat")).await else {
+            return;
+        };
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_record_text_trgm")),
             "{}",
             plan.join("\n")
         );

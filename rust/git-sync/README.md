@@ -20,6 +20,10 @@ Postgres via gitoxide and sqlx.
   (`WorktreeFilter`). A read across leaves out a version unchanged since
   its merge base with another worktree that has changed it since, as
   git's three-dot diff would.
+- **Text search:** `RecordQuery::text` finds records with a string value
+  that contains some text, ignoring the case of ASCII letters, through a
+  trigram index on each backend. The text needs 3 letters or digits in a
+  row, and no line break.
 - **CRUD:** create, update, upsert and delete records, singly or in
   batches, with git commits as optimistic-concurrency tokens.
 - **Write back:** saves edits to the files in place, keeping untouched
@@ -185,7 +189,15 @@ commits.
   role and database `app_url` names, connected as the admin, before
   `Db::connect` migrates as the role: a role that exists has its
   password set, sent as a SCRAM-SHA-256 verifier, unless it is
-  privileged, and a database that exists is left as it is.
+  privileged, and a database that exists is left as it is. It also
+  installs the `pg_trgm` extension in the database.
+
+  Migration 15, which adds text search, needs `pg_trgm`. Without
+  `provision`, install it as an admin first, or the role needs `CREATE`
+  on the database; otherwise the migration fails and `Db::connect` with
+  it. The migration copies every record's text and builds its index in
+  one transaction, and writes to records wait until it commits: about
+  20 seconds for 38,000 records.
 
 ## Status
 

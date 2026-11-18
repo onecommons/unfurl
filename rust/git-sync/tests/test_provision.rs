@@ -301,6 +301,15 @@ async fn a_database_owned_by_another_role_is_left_alone() {
     .unwrap();
     conn.close().await.unwrap();
     assert_eq!(owner, pg.admin_user);
+    // installed by the admin: the role can't create an extension here
+    let mut there = pg.admin(&database).await;
+    let trgm: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'")
+            .fetch_one(&mut there)
+            .await
+            .unwrap();
+    there.close().await.unwrap();
+    assert_eq!(trgm, 1);
     pg.drop_all(&role, &database).await;
 }
 

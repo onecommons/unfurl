@@ -207,6 +207,11 @@ pub struct RecordQuery {
     /// predicate is applied independently — two filters may be
     /// satisfied by different elements of the same array.
     pub json_queries: Vec<JsonQuery>,
+    /// Only records with a string value containing this text, ignoring the
+    /// case of ASCII letters. It needs 3 letters or digits in a row, no line
+    /// break or NUL, and at most 256 characters
+    /// ([`crate::Error::InvalidSearch`]).
+    pub text: Option<String>,
     /// Exclusive lower bound on the result order: the paging cursor.
     /// Being a value rather than a row reference, it stays usable after
     /// the record it names is deleted.
@@ -398,6 +403,12 @@ impl RecordQuery {
         self
     }
 
+    /// With [`Self::text`] set to `text`.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
     /// With [`Self::json_queries`] set to `queries`.
     pub fn json_queries(mut self, queries: impl IntoIterator<Item = JsonQuery>) -> Self {
         self.json_queries = queries.into_iter().collect();
@@ -528,12 +539,7 @@ impl JsonQuery {
     /// with `ESCAPE '\\'`). Unlike jsonpath's `starts with`, `LIKE` would
     /// otherwise read a "%" or "_" in the prefix as a wildcard.
     pub fn like_pattern(&self) -> String {
-        let prefix = self.value.as_str().unwrap_or_default();
-        let escaped = prefix
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        format!("{escaped}%")
+        format!("{}%", escape_like(self.value.as_str().unwrap_or_default()))
     }
 
     /// Whether this query is an exact match on an array rather than the
@@ -1477,6 +1483,20 @@ pub struct ValidationFailure {
     /// cannot hand out a borrow into itself, and a
     /// [`crate::ValidationError`] is not `Clone`.
     pub validation: std::sync::Arc<crate::Validation>,
+}
+
+/// The fewest letters or digits in a row a [`RecordQuery::text`] needs.
+pub(crate) const MIN_SEARCH_CHARS: usize = 3;
+
+/// The most characters a [`RecordQuery::text`] can have.
+pub(crate) const MAX_SEARCH_CHARS: usize = 256;
+
+/// `text` with `\\`, `%` and `_` escaped by `\\`, to match literally in a
+/// LIKE pattern.
+pub(crate) fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// One operation in a batch passed to
