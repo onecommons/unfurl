@@ -232,14 +232,24 @@ def get_remote_refs(
     the tags: passing ``--tags`` would filter HEAD out of the response (it
     keeps only ``refs/tags/*``), so the tag filter goes in as a ref pattern
     instead and ``HEAD`` rides along as a second one.
+
+    Credentials in ``url`` reach git through a credential helper, not its
+    command line.
     """
     # tags are returned in descending order: [v1.0.0, v0.1.0]
     # https://github.com/gitpython-developers/GitPython/issues/1071
     # https://myshittycode.com/2020/10/02/git-querying-tags-without-cloning-the-repository/
     # -v:refname is version sort in reverse order
     # -c versionsort.suffix=- ensures 1.0.0-XXXXXX comes before 1.0.0.
+    env = dict(env or {})
+    clean_url, username, password = split_url_credentials(url)
+    if username and password:
+        helper = credentials_env(clean_url, username, password, {**os.environ, **env})
+        if helper:
+            env.update(helper)
+            url = clean_url
     gitcmd = git.cmd.Git()
-    with gitcmd.custom_environment(**(env or {})):
+    with gitcmd.custom_environment(**env):
         blob = gitcmd(c="versionsort.suffix=-").ls_remote(
             url, f"refs/tags/{pattern}", "HEAD", symref=True, sort="-v:refname"
         )

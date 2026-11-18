@@ -15,6 +15,7 @@ from typing import (
 )
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import copy
+import hashlib
 import os
 
 from ..cloudmap import CloudMapDB, EntitySchema, CloudMap
@@ -43,7 +44,9 @@ from ..repo import (
     RepoView,
     credentials_env,
     normalize_git_url_hard,
+    sanitize_url,
     split_git_url,
+    split_url_credentials,
     get_remote_refs,
 )
 from ..yamlloader import (
@@ -342,6 +345,13 @@ def _under(url: str, base: str) -> bool:
     return url == base or url.startswith(base + "/")
 
 
+def _credentials_digest(credentials: List[Tuple[str, str]]) -> str:
+    digest = hashlib.sha256(b"unfurl-git-credentials")
+    for username, password in credentials:
+        digest.update(f"\0{username}\0{password}".encode())
+    return digest.hexdigest()
+
+
 def get_remote_refs_cached(
     url, pattern, args, need_default_branch: bool = False
 ) -> RemoteRefs:
@@ -364,18 +374,11 @@ def get_remote_refs_cached(
     determined.
     """
     key = normalize_git_url_hard(url)
-    cache_key = f"refs:{key}:{pattern}"
-    cache = get_cache()
-    if cache is not None:
-        cached = cast(Optional[Tuple[List[str], str]], cache.get(cache_key))
-        if cached is not None:
-            cached_refs = RemoteRefs(*cached)
-            if cached_refs.default_branch or not need_default_branch:
-                return cached_refs
-            # a proxy-served entry can't answer this, so fall through to git
-            # and replace it with what ls-remote reports
-    private = False
     env: Dict[str, str] = {}
+    credentials: List[Tuple[str, str]] = []
+    _, url_username, url_password = split_url_credentials(url)
+    if url_username and urlparse(url).scheme in ("http", "https"):
+        credentials.append((url_username, url_password or ""))
     base_url = current_app.config["UNFURL_CLOUD_SERVER"] and normalize_git_url_hard(
         current_app.config["UNFURL_CLOUD_SERVER"]
     )
@@ -386,10 +389,23 @@ def get_remote_refs_cached(
             args.get("private_token", args.get("password")),
         )
         if username and password:
-            private = True
+            credentials.append((username, password))
             env = credentials_env(url, username, password, os.environ)
+    cache_key = f"refs:{key}:{pattern}"
+    if credentials:
+        # tags read with someone's credentials stay theirs
+        cache_key += ":" + _credentials_digest(credentials)
+    cache = get_cache()
+    if cache is not None:
+        cached = cast(Optional[Tuple[List[str], str]], cache.get(cache_key))
+        if cached is not None:
+            cached_refs = RemoteRefs(*cached)
+            if cached_refs.default_branch or not need_default_branch:
+                return cached_refs
+            # a proxy-served entry can't answer this, so fall through to git
+            # and replace it with what ls-remote reports
     refs = None
-    if not private and not need_default_branch:
+    if not credentials and not need_default_branch:
         # the proxy serves a tag list only, so the default branch stays unknown
         proxy_tags = get_tags_from_proxy(url, pattern)
         if proxy_tags is not None:
@@ -484,7 +500,7 @@ class ServerCacheResolver(SimpleCacheResolver):
         )
         if private:
             logger.trace(
-                f"find_repository_path on server falling back to private for {repo_view.url} ({repo_view.repo})"
+                f"find_repository_path on server falling back to private for {repo_view.safe_url} ({repo_view.repo})"
             )
             return self._get_link_to_repo(repo_view, base_path)
         else:
@@ -537,12 +553,12 @@ class ServerCacheResolver(SimpleCacheResolver):
             project_id = project_id_from_urlresult(urlparse(repo_view.url))
             if private:
                 logger.trace(
-                    f"load yaml {file_name} for {url} isn't on {base_url}, skipping cache."
+                    f"load yaml {file_name} for {sanitize_url(url)} isn't on {base_url}, skipping cache."
                 )
             elif repo_view.repo or _get_local_project_dir(project_id):
                 private = True
                 logger.trace(
-                    f"load yaml {file_name} for {url}: local repository found."
+                    f"load yaml {file_name} for {sanitize_url(url)}: local repository found."
                 )
         if private:
             return super().load_yaml(url, fragment, ctx)
@@ -617,7 +633,7 @@ class ServerCacheResolver(SimpleCacheResolver):
 
         if private:
             logger.trace(
-                f"load yaml {file_name} for {url}: server falling back to private with {repo_view.repo} {err}"
+                f"load yaml {file_name} for {sanitize_url(url)}: server falling back to private with {repo_view.repo} {err}"
             )
             doc, cacheable = super().load_yaml(url, fragment, ctx)
             # XXX support private cache deps (need to save last_commit, provide repo_view.working_dir)

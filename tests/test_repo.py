@@ -1720,20 +1720,12 @@ def test_an_environment_patch_pushes_with_credentials_off_the_command_line(
     import logging
     import sys
 
-    from flask_caching import Cache
-
     from unfurl.server import endpoints
 
     auth_git_server.commit(
         "repo", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
     )
-    serve = _serve(monkeypatch, auth_git_server, tmp_path)
-    cache = Cache(config={"CACHE_TYPE": "SimpleCache"})
-    cache.init_app(serve.app)
-    monkeypatch.setattr(serve, "_cache", cache)
-    for timeout in ("CACHE_DEFAULT_PULL_TIMEOUT", "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT"):
-        monkeypatch.setitem(serve.app.config, timeout, 0)
-    monkeypatch.setitem(serve.app.config, "UNFURL_OPTIONS", {"home": ""})
+    serve, _ = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
     monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
     if rejected:
         serve_git = _serve_git
@@ -1777,6 +1769,259 @@ def _git_out(*args, cwd):
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def _serve_in_process(monkeypatch, auth_git_server, tmp_path):
+    """The hosted server's app, as `_serve` sets it up, with a cache, for
+    requests through its test client; and the cache."""
+    from flask_caching import Cache
+
+    serve = _serve(monkeypatch, auth_git_server, tmp_path)
+    cache = Cache(config={"CACHE_TYPE": "SimpleCache"})
+    cache.init_app(serve.app)
+    monkeypatch.setattr(serve, "_cache", cache)
+    for timeout in (
+        "CACHE_DEFAULT_PULL_TIMEOUT",
+        "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT",
+        "CACHE_CONTROL_SERVE_STALE",
+    ):
+        monkeypatch.setitem(serve.app.config, timeout, 0)
+    monkeypatch.setitem(serve.app.config, "UNFURL_OPTIONS", {"home": ""})
+    return serve, cache
+
+
+DEP_USER, DEP_TOKEN = "dep", "d3p=t0k+n"
+
+
+def _dependency_ensemble(url, credential):
+    lines = [
+        "apiVersion: unfurl/v1alpha1",
+        "kind: Ensemble",
+        "spec:",
+        "  service_template:",
+        "    repositories:",
+        "      dep:",
+        f"        url: {url}",
+    ]
+    if credential:
+        lines += [
+            "        credential:",
+            f"          user: {DEP_USER}",
+            f'          token: "{DEP_TOKEN}"',
+        ]
+    lines += [
+        "    imports:",
+        "      - file: types.yaml",
+        "        repository: dep",
+        "    topology_template:",
+        "      node_templates:",
+        "        n:",
+        "          type: DepMarker",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _dependency_exports(auth_git_server, tmp_path, monkeypatch, projects):
+    """Export each of ``projects`` (name: whether its repository definition
+    holds the credential) in turn through the hosted server. Each imports type
+    DepMarker from a repository on another host that serves only DEP_USER and
+    DEP_TOKEN. Returns each export's status and text; for each request to
+    that host, the project being exported and whether it carried them; and
+    the paths the package proxy was asked for."""
+    import base64
+
+    dep_host = AuthGitServer(tmp_path / "dep-host", 0)
+    (dep_host.root / "served").mkdir(parents=True)
+    dep_host.commit(
+        "dep",
+        {
+            "types.yaml": "tosca_definitions_version: tosca_simple_unfurl_1_0_0\n"
+            "node_types:\n  DepMarker:\n    derived_from: tosca.nodes.Root\n"
+        },
+    )
+    expected = "Basic " + base64.b64encode(f"{DEP_USER}:{DEP_TOKEN}".encode()).decode()
+    seen = []
+    exporting = [""]
+
+    def handle(handler):
+        authorized = handler.headers.get("Authorization") == expected
+        seen.append((exporting[0], authorized))
+        if authorized:
+            _serve_git(handler, dep_host.root / "served")
+        else:
+            _challenge(handler)
+
+    proxied = []
+
+    def proxy(handler):
+        proxied.append(handler.path)
+        handler.send_response(404)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    serve, _ = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
+    exports = {}
+    with _http_server(handle) as port, _http_server(proxy) as proxy_port:
+        monkeypatch.setenv("GOPROXY", f"http://127.0.0.1:{proxy_port}/")
+        for name, credential in projects.items():
+            auth_git_server.commit(
+                name, {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+            )
+            (auth_git_server.root / "work" / name / "ensemble").mkdir()
+            ensemble = _dependency_ensemble(
+                f"http://127.0.0.1:{port}/dep.git", credential
+            )
+            auth_git_server.commit(name, {"ensemble/ensemble.yaml": ensemble})
+        for name in projects:
+            exporting[0] = name
+            res = serve.app.test_client().get(
+                "/export",
+                query_string={
+                    "auth_project": name,
+                    "format": "deployment",
+                    "branch": "main",
+                },
+                headers=_git_credentials_header(),
+            )
+            exports[name] = (res.status_code, res.get_data(as_text=True))
+    return exports, seen, proxied
+
+
+def test_a_repository_credential_reaches_git_through_its_credential_helper(
+    auth_git_server, tmp_path, monkeypatch, caplog
+):
+    """A dependency's credential from its repository definition reaches the
+    dependency's host, and no command line git runs, no checkout's config and
+    no log holds it."""
+    import base64
+
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    with caplog.at_level(1), caplog.at_level(1, logger="unfurl"):
+        exports, seen, proxied = _dependency_exports(
+            auth_git_server, tmp_path, monkeypatch, {"a": True}
+        )
+    status, text = exports["a"]
+    assert status == 200 and "DepMarker" in text, text
+    assert ("a", True) in seen
+    assert not [path for path in proxied if "dep" in path]
+    traced = trace.read_text()
+    assert " ls-remote " in traced and " clone " in traced
+    configs = [
+        path.read_text()
+        for path in (tmp_path / "clones").rglob("config")
+        if path.parent.name == ".git"
+    ]
+    assert configs
+    basic = base64.b64encode(f"{DEP_USER}:{DEP_TOKEN}".encode()).decode()
+    for secret in (DEP_TOKEN, quote(DEP_TOKEN, safe=""), basic):
+        assert secret not in traced
+        assert secret not in caplog.text
+        assert not any(secret in config for config in configs)
+
+
+def test_a_dependency_checkout_serves_only_its_own_project(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """Project b, importing the same repository without its credential, neither
+    reads project a's checkout of it nor reaches its host with a's credential."""
+    exports, seen, _ = _dependency_exports(
+        auth_git_server, tmp_path, monkeypatch, {"a": True, "b": False}
+    )
+    assert "DepMarker" in exports["a"][1]
+    status, text = exports["b"]
+    assert status != 200 and "DepMarker" not in text
+    b_requests = [authorized for project, authorized in seen if project == "b"]
+    assert b_requests and not any(b_requests)
+
+
+def test_remote_refs_reach_a_credentialed_url_through_the_credential_helper(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """get_remote_refs authenticates with the credentials in its url, which
+    neither a command line git runs nor its error holds."""
+    from git.exc import GitCommandError
+
+    from unfurl.repo import get_remote_refs
+
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    refs = get_remote_refs(auth_git_server.url("repo", credentials=True))
+    assert refs.default_branch == "main"
+    wrong = "wr=ng+t0k"
+    url = f"http://{USER}:{quote(wrong, safe='')}@127.0.0.1:{auth_git_server.port}/repo.git"
+    with pytest.raises(GitCommandError) as refused:
+        get_remote_refs(url)
+    traced = trace.read_text()
+    assert " ls-remote " in traced
+    for secret in (TOKEN, quote(TOKEN, safe=""), wrong, quote(wrong, safe="")):
+        assert secret not in traced
+        assert secret not in str(refused.value)
+
+
+def test_cached_remote_refs_stay_with_the_credentials_that_read_them(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """The server caches tags read with a url's credentials, its username alone
+    included, or a request's for those credentials only, and shares the tags
+    of a public repository; no cache entry holds the credentials."""
+    import base64
+
+    from git.exc import GitCommandError
+
+    from unfurl.server.cache import get_remote_refs_cached
+
+    monkeypatch.setenv("GOPROXY", "direct")
+    served = auth_git_server.root / "served"
+    _git("tag", "v1.0.0", "main", cwd=served / "repo.git")
+    serve, cache = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
+    plain = auth_git_server.url("repo")
+    username_only = "us3r-t0k"
+    requests_seen = []
+
+    def public(handler):
+        requests_seen.append(handler.path)
+        _serve_git(handler, served)
+
+    def token_as_username(handler):
+        given = handler.headers.get("Authorization")
+        if given == "Basic " + base64.b64encode(f"{username_only}:".encode()).decode():
+            _serve_git(handler, served)
+        else:
+            _challenge(handler)
+
+    with (
+        serve.app.test_request_context(),
+        _http_server(public) as port,
+        _http_server(token_as_username) as token_port,
+    ):
+        token_plain = f"http://127.0.0.1:{token_port}/repo.git"
+        lookups = [
+            (auth_git_server.url("repo", credentials=True), None, plain),
+            (plain, {"username": USER, "private_token": TOKEN}, plain),
+            (
+                f"http://{username_only}@127.0.0.1:{token_port}/repo.git",
+                None,
+                token_plain,
+            ),
+        ]
+        basic = base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
+        secrets = (TOKEN, quote(TOKEN, safe=""), basic, username_only)
+        for url, args, without_credentials in lookups:
+            cache.clear()
+            assert get_remote_refs_cached(url, "*", args).tags == ["v1.0.0"]
+            with pytest.raises(GitCommandError):
+                get_remote_refs_cached(without_credentials, "*", None)
+            for key, (_, value) in cache.cache._cache.items():
+                for secret in secrets:
+                    assert secret not in key
+                    assert secret.encode() not in value
+        public_url = f"http://127.0.0.1:{port}/repo.git"
+        assert get_remote_refs_cached(public_url, "*", None).tags == ["v1.0.0"]
+        served = len(requests_seen)
+        assert get_remote_refs_cached(public_url, "*", None).tags == ["v1.0.0"]
+        assert len(requests_seen) == served
 
 
 def _hostile_git_config(tmp_path, monkeypatch, url):
