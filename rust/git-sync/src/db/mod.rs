@@ -364,6 +364,7 @@ impl Db {
                     .connect_with(opts)
                     .await?;
                 sqlx::migrate!("./migrations/postgres").run(&pool).await?;
+                warn_unless_utf8(&mut *pool.acquire().await?).await?;
                 Ok(Db::Postgres(pool))
             }
         }
@@ -395,6 +396,33 @@ impl Db {
             .await?
             .is_empty())
     }
+}
+
+/// Whether the connection's database is UTF-8 with a UTF-8 `LC_CTYPE`, with
+/// a warning when it isn't: `pg_trgm` then finds no letters in non-ASCII
+/// text, so a text search for it reads every row. The ctype can't change in
+/// place.
+#[cfg(feature = "postgres")]
+pub(crate) async fn warn_unless_utf8(conn: &mut sqlx::PgConnection) -> Result<bool> {
+    let (database, encoding, ctype): (String, String, String) = sqlx::query_as(
+        "SELECT datname::text, pg_encoding_to_char(encoding)::text, datctype::text \
+         FROM pg_database WHERE datname = current_database()",
+    )
+    .fetch_one(conn)
+    .await?;
+    let utf8 = |name: &str| name.to_ascii_lowercase().replace('-', "").ends_with("utf8");
+    let fit = utf8(&encoding) && utf8(&ctype);
+    if !fit {
+        tracing::warn!(
+            database,
+            encoding,
+            ctype,
+            "the database isn't UTF-8 with a UTF-8 LC_CTYPE: a text search with \
+             letters outside ASCII reads every record; recreate it as db::provision \
+             does (README.md)"
+        );
+    }
+    Ok(fit)
 }
 
 async fn check_sqlite_version(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<()> {

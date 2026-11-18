@@ -148,6 +148,58 @@ async fn a_first_run_creates_a_role_git_sync_can_migrate_as() {
     pg.drop_all(&role, &database).await;
 }
 
+/// A new database is UTF-8, with collation `C` and the server's C-family
+/// UTF-8 ctype, so `pg_trgm` takes trigrams from letters outside ASCII: a
+/// search for CJK text narrows by the index and rechecks no row it rules
+/// out.
+#[tokio::test]
+async fn a_new_database_is_utf8_with_c_collation() {
+    let Some(pg) = pg() else { return };
+    let (role, database) = (unique("utf_role"), unique("utf_db"));
+    pg.run(&role, &database, "pw").await;
+    let mut conn = pg.admin(&database).await;
+    let (encoding, collate, ctype): (String, String, String) = sqlx::query_as(
+        "SELECT pg_encoding_to_char(encoding)::text, datcollate::text, datctype::text \
+         FROM pg_database WHERE datname = current_database()",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!((encoding.as_str(), collate.as_str()), ("UTF8", "C"));
+    // the templates here may be en_US.utf8: the ctype is provision's choice
+    let c_utf8: Option<String> = sqlx::query_scalar(
+        "SELECT collctype::text FROM pg_collation WHERE collprovider = 'c' \
+         AND collctype IN ('C.UTF-8', 'C.utf8') ORDER BY collctype = 'C.UTF-8' DESC LIMIT 1",
+    )
+    .fetch_optional(&mut conn)
+    .await
+    .unwrap();
+    let c_utf8 = c_utf8.expect("a C.UTF-8 locale on the test server");
+    assert_eq!(ctype, c_utf8);
+    for sql in [
+        "CREATE TABLE probe (x text)",
+        "INSERT INTO probe SELECT md5(i::text) FROM generate_series(1, 200) i",
+        "INSERT INTO probe VALUES ('日本語のテキスト')",
+        "CREATE INDEX ON probe USING gin (x public.gin_trgm_ops)",
+        "ANALYZE probe",
+        "SET enable_seqscan = off",
+    ] {
+        conn.execute(sql).await.expect(sql);
+    }
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) \
+         SELECT x FROM probe WHERE x LIKE '%日本語%'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("Bitmap Index Scan"), "{plan}");
+    assert!(!plan.contains("Rows Removed by Index Recheck"), "{plan}");
+    pg.drop_all(&role, &database).await;
+}
+
 #[tokio::test]
 async fn a_second_run_keeps_the_database_and_rotates_the_password() {
     let Some(pg) = pg() else { return };

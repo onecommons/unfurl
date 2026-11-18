@@ -241,14 +241,48 @@ async fn database_owner(conn: &mut PgConnection, database: &str) -> Result<Optio
     .await?)
 }
 
-/// Creates `database` owned by `role`, returning false if it already exists.
+/// The UTF-8 locales a new database's `LC_CTYPE` is taken from, the first
+/// the server has.
+const UTF8_LOCALES: [&str; 4] = ["C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8"];
+
+/// The first of `candidates` the server has as a libc locale for UTF-8.
+///
+/// # Errors
+///
+/// [`Error::Other`] when it has none of them.
+pub(crate) async fn utf8_locale(conn: &mut PgConnection, candidates: &[&str]) -> Result<String> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT c.locale FROM unnest($1::text[]) WITH ORDINALITY AS c(locale, n) \
+         WHERE EXISTS (SELECT 1 FROM pg_collation WHERE collprovider = 'c' \
+                       AND collctype = c.locale \
+                       AND collencoding IN (-1, pg_char_to_encoding('UTF8'))) \
+         ORDER BY c.n LIMIT 1",
+    )
+    .bind(candidates)
+    .fetch_optional(conn)
+    .await?;
+    found.ok_or_else(|| {
+        Error::Other(format!(
+            "the server has none of the UTF-8 locales {}: create the database with \
+             ENCODING 'UTF8', LC_COLLATE 'C' and a UTF-8 LC_CTYPE, then provision again",
+            candidates.join(", ")
+        ))
+    })
+}
+
+/// Creates `database` owned by `role`, returning false if it already exists:
+/// UTF-8, with collation `C` and a UTF-8 `LC_CTYPE` (README.md).
 async fn create_database(conn: &mut PgConnection, database: &str, role: &str) -> Result<bool> {
-    let statement: String =
-        sqlx::query_scalar("SELECT format('CREATE DATABASE %I OWNER %I', $1, $2)")
-            .bind(database)
-            .bind(role)
-            .fetch_one(&mut *conn)
-            .await?;
+    let ctype = utf8_locale(conn, &UTF8_LOCALES).await?;
+    let statement: String = sqlx::query_scalar(
+        "SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L \
+         LC_COLLATE %L LC_CTYPE %L', $1, $2, 'UTF8', 'C', $3)",
+    )
+    .bind(database)
+    .bind(role)
+    .bind(&ctype)
+    .fetch_one(&mut *conn)
+    .await?;
     // its own statement: CREATE DATABASE can't run in a transaction or DO block
     match conn.execute(statement.as_str()).await.map_err(Error::from) {
         Ok(_) => Ok(true),
@@ -325,7 +359,9 @@ async fn install_extensions(target: &Target) -> Result<()> {
 
 /// Creates the role and database `app_url` names, connected as `admin` to
 /// the same server, gives the role `app_password`, and installs the
-/// `pg_trgm` extension in the database.
+/// `pg_trgm` extension in the database. A new database is UTF-8, with
+/// collation `C` and a UTF-8 `LC_CTYPE`, the first of [`UTF8_LOCALES`] the
+/// server has.
 ///
 /// A role that exists has its password set, or kept without
 /// `app_password`; an empty one counts as none. A database that exists is
@@ -336,7 +372,8 @@ async fn install_extensions(target: &Target) -> Result<()> {
 ///
 /// [`Error::Other`] for a URL with a password, or without a user or a
 /// database, a user that is the admin, or a name or password with a NUL
-/// in it, all before connecting, and for an existing role with
+/// in it, all before connecting; for a new database on a server with none
+/// of [`UTF8_LOCALES`]; and for an existing role with
 /// `SUPERUSER`, `CREATEROLE`, `REPLICATION`, `CREATEDB` or `BYPASSRLS`;
 /// [`Error::Db`] when Postgres fails.
 pub async fn provision(
@@ -352,6 +389,12 @@ pub async fn provision(
     let database_state = ensure_database(&mut conn, &target.database, &target.role).await?;
     conn.close().await?;
     install_extensions(&target).await?;
+    if database_state != DatabaseState::Created {
+        let options = target.admin.clone().database(&target.database);
+        let mut there = PgConnection::connect_with(&options).await?;
+        super::warn_unless_utf8(&mut there).await?;
+        there.close().await?;
+    }
     let outcome = Outcome {
         admin: target.admin_user,
         role: target.role,
@@ -380,6 +423,40 @@ mod tests {
             assert!(!sql.contains(password), "{sql}");
         }
         conn.close().await.unwrap();
+    }
+
+    /// The first candidate the server has; none, refused, naming them.
+    #[tokio::test]
+    async fn a_server_without_the_utf8_locales_is_refused() {
+        let Some(url) = pg_url() else { return };
+        let mut conn = PgConnection::connect(&url).await.expect("connect");
+        let found = utf8_locale(&mut conn, &UTF8_LOCALES).await;
+        assert!(found.is_ok(), "{found:?}");
+        let none = utf8_locale(&mut conn, &["no_such_locale.UTF-8"]).await;
+        assert!(
+            matches!(&none, Err(Error::Other(m)) if m.contains("no_such_locale")),
+            "{none:?}"
+        );
+        conn.close().await.unwrap();
+    }
+
+    /// Whether the database counts as UTF-8 agrees with its encoding and
+    /// ctype: false on a `C` one, as GDK's are, true on a UTF-8 one.
+    #[tokio::test]
+    async fn the_utf8_check_reads_the_database() {
+        let Some(url) = pg_url() else { return };
+        let mut conn = PgConnection::connect(&url).await.expect("connect");
+        let expected: bool = sqlx::query_scalar(
+            "SELECT pg_encoding_to_char(encoding) = 'UTF8' \
+             AND lower(replace(datctype, '-', '')) LIKE '%utf8' \
+             FROM pg_database WHERE datname = current_database()",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        let found = super::super::warn_unless_utf8(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+        assert_eq!(found, expected);
     }
 
     fn pg_url() -> Option<String> {

@@ -192,6 +192,18 @@ commits.
   privileged, and a database that exists is left as it is. It also
   installs the `pg_trgm` extension in the database.
 
+  A database `provision` creates is UTF-8, with collation `C` and a
+  UTF-8 `LC_CTYPE`: the first of `C.UTF-8`, `C.utf8`, `en_US.UTF-8` and
+  `en_US.utf8` the server has, else it refuses. Collation `C` sorts
+  byte-wise and lets B-tree indexes serve prefix matches. A UTF-8
+  `LC_CTYPE` lets `pg_trgm` index letters outside ASCII: under ctype `C`
+  it ignores them, and a text search for them reads every record. A
+  database that exists keeps its locale, which can't change in place, so
+  `provision` and `Db::connect` warn when its ctype isn't UTF-8. To fix
+  one, recreate it, for example with `CREATE DATABASE ... TEMPLATE
+  template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C.UTF-8'`, and
+  restore into it.
+
   Migration 15, which adds text search, needs `pg_trgm`. Without
   `provision`, install it as an admin first, or the role needs `CREATE`
   on the database; otherwise the migration fails and `Db::connect` with
