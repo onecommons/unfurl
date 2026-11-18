@@ -8,7 +8,7 @@ import base64
 import collections
 import functools
 import importlib
-from collections.abc import MutableSequence, Mapping, Sequence
+from collections.abc import MutableSequence, Mapping
 import math
 import os
 import sys
@@ -138,6 +138,7 @@ from .tosca_plugins.functions import (
     generate_string,
 )
 from tosca import global_state
+from tosca.loader import from_packages, is_read_method
 
 logger = getLogger("unfurl")
 
@@ -468,23 +469,12 @@ class _VarTrackerDict(dict):
             return val
 
 
-_MAPPING_METHODS = frozenset(("get", "items", "keys", "values"))
-_SEQUENCE_METHODS = frozenset(("count", "index"))
-
-
 def _reads_items(obj: object) -> bool:
     """Whether a safe template reads ``obj`` only as data: an object whose class
     comes from Unfurl, other than a string."""
-    package = type(obj).__module__.partition(".")[0]
-    return package in ("unfurl", "tosca", "toscaparser") and not isinstance(
-        obj, (str, bytes)
-    )
-
-
-def _is_read_method(obj: object, attr: str) -> bool:
-    if isinstance(obj, Mapping):
-        return attr in _MAPPING_METHODS
-    return attr in _SEQUENCE_METHODS and isinstance(obj, Sequence)
+    return from_packages(
+        type(obj), ("unfurl", "tosca", "toscaparser")
+    ) and not isinstance(obj, (str, bytes))
 
 
 @runtime_checkable
@@ -512,12 +502,12 @@ class _UnfurlSandbox(ImmutableSandboxedEnvironment):
     sequences are attributes."""
 
     def is_safe_attribute(self, obj: object, attr: str, value: object) -> bool:
-        if _reads_items(obj) and not _is_read_method(obj, attr):
+        if _reads_items(obj) and not is_read_method(type(obj), attr):
             return False
         return super().is_safe_attribute(obj, attr, value)
 
     def getattr(self, obj: object, attribute: str) -> object:
-        if _reads_items(obj) and not _is_read_method(obj, attribute):
+        if _reads_items(obj) and not is_read_method(type(obj), attribute):
             return self._item(obj, attribute)
         return super().getattr(obj, attribute)
 
@@ -525,7 +515,7 @@ class _UnfurlSandbox(ImmutableSandboxedEnvironment):
         if (
             _reads_items(obj)
             and isinstance(argument, str)
-            and not _is_read_method(obj, argument)
+            and not is_read_method(type(obj), argument)
         ):
             # not Jinja's fallback to the Python attribute, which runs its getter
             return self._item(obj, argument)

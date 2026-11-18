@@ -22,6 +22,7 @@ from unfurl.merge import diff_dicts
 from unfurl.dsl import get_allowed_modules
 import sys
 import copy
+import functools
 from click.testing import CliRunner
 from unfurl.__main__ import cli
 
@@ -754,6 +755,45 @@ spec:
     _to_yaml(src, True, namespace)
     with pytest.raises(ImportError, match="load_module"):
         namespace["test"]("aTest").configure()
+
+
+FORCED_COMMAND_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        foo:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              create:
+                implementation: "echo zz-marker # not a class in a file"
+"""
+
+
+def test_forced_safe_mode_loads_no_configurator_from_a_file(monkeypatch):
+    """While safe mode is forced, a job refuses a ``file.py#Class`` configurator,
+    and still runs a command that contains a ``#``."""
+    import io
+    from unfurl.job import JobOptions, Runner
+    from unfurl.localenv import LocalEnv
+    from unfurl.util import UnfurlError
+
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "1")
+    monkeypatch.setattr(tosca.global_state, "mode", tosca.global_state.mode)
+    path = os.path.join(
+        os.path.dirname(__file__), "examples", "import", "testimport-ensemble.yaml"
+    )
+    manifest = LocalEnv(path, homePath="").get_manifest()
+    options = JobOptions(add=True, out=io.StringIO(), skip_save=True, startTime="test")
+    with pytest.raises(UnfurlError, match="Can't load configurator .*configurators.py"):
+        Runner(manifest).run(options)
+
+    options = JobOptions(add=True, out=io.StringIO(), skip_save=True, startTime="test")
+    job = Runner(YamlManifest(FORCED_COMMAND_ENSEMBLE)).run(options)
+    assert job.status.name == "ok", job.stats()
 
 
 def test_interface_inputs():
@@ -3155,6 +3195,309 @@ def test_a_class_normal_code_defines_registers(monkeypatch):
         namespace,
     )
     assert tosca.ToscaType._all__types["zz.Mine"] is namespace["Mine"]
+
+
+HOST_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        foo:
+          type: tosca.nodes.Root
+status:
+  instances:
+    foo:
+      template: foo
+      priority: required
+      readyState:
+        local: ok
+        state: started
+"""
+
+# safe-mode functions that read and write the objects they're given
+HOST_PROBES = """
+def read(obj, name):
+    return getattr(obj, name)
+def read_with_default(obj, name):
+    return getattr(obj, name, None)
+def has(obj, name):
+    return hasattr(obj, name)
+def read_templar(obj):
+    return obj.templar
+def read_templar_off_its_class(obj):
+    return type(obj).templar
+def read_templar_through_super(obj):
+    return super(type(obj), obj).templar
+def read_through_super(cls, obj, name):
+    return getattr(super(cls, obj), name)
+def format_templar(obj):
+    return "{0.templar}".format(obj)
+def item(obj, key):
+    return obj[key]
+def keys(obj):
+    return list(obj.keys())
+def set_attribute(obj):
+    obj.zz_marker = 1
+def delete_attribute(obj):
+    del obj.zz_marker
+def set_item(obj):
+    obj["zz_marker"] = 1
+def delete_item(obj):
+    del obj["zz_marker"]
+def extend(base):
+    class Mine(base):
+        pass
+    return Mine
+def extend_with_type(base):
+    return type("Mine", (base,), {})
+"""
+
+
+def _host_probes() -> Dict[str, Any]:
+    namespace: Dict[str, Any] = {}
+    _to_yaml(HOST_PROBES, True, namespace)
+    return namespace
+
+
+@pytest.fixture
+def host_node(monkeypatch) -> Any:
+    """A live node instance, from a manifest, which sets tosca's mode as it loads."""
+    monkeypatch.setattr(tosca.global_state, "mode", tosca.global_state.mode)
+    manifest = YamlManifest(HOST_ENSEMBLE)
+    assert manifest.rootResource
+    node = manifest.rootResource.find_instance("foo")
+    assert node
+    return node
+
+
+def _refusals(calls: List[Tuple[str, Callable[[], object]]]) -> List[str]:
+    """The labels of ``calls`` that safe mode didn't refuse."""
+    allowed = []
+    for label, call in calls:
+        try:
+            call()
+        except (AttributeError, TypeError) as e:
+            if "safe mode" not in str(e):
+                allowed.append(f"{label}: {e!r}")
+        else:
+            allowed.append(label)
+    return allowed
+
+
+def test_safe_mode_reads_host_objects_only_through_their_api(host_node):
+    """Safe-mode code reads no attribute of unfurl's, toscaparser's, ansible's
+    or jinja2's objects that tosca or an exposed module doesn't declare."""
+    import jinja2
+    from unfurl.eval import RefContext
+    from unfurl.support import TopologyMap
+
+    probes = _host_probes()
+    node = host_node
+    read = probes["read"]
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        (f"NodeInstance.{name}", functools.partial(read, node, name))
+        for name in ("templar", "environ", "attributeManager", "query", "name")
+    ]
+    calls += [
+        ("NodeInstance.templar", lambda: probes["read_templar"](node)),
+        ("templar off its class", lambda: probes["read_templar_off_its_class"](node)),
+        ("templar through super()", lambda: probes["read_templar_through_super"](node)),
+        (
+            "templar with a default",
+            lambda: probes["read_with_default"](node, "templar"),
+        ),
+        ("templar in a format field", lambda: probes["format_templar"](node)),
+        (
+            "RefContext.currentResource",
+            lambda: read(RefContext(node), "currentResource"),
+        ),
+        ("TopologyMap.resource", lambda: read(TopologyMap(node.root), "resource")),
+        ("a mapping's pop", lambda: read(node.attributes, "pop")),
+        (
+            "templar on a capability an item read returns",
+            lambda: read(probes["item"](node, "feature"), "templar"),
+        ),
+        ("ansible's Templar.environment", lambda: read(node.templar, "environment")),
+        ("jinja2's Environment.globals", lambda: read(jinja2.Environment(), "globals")),
+        (
+            "toscaparser's NodeTemplate.name",
+            lambda: read(node.template.toscaEntityTemplate, "name"),
+        ),
+    ]
+    assert _refusals(calls) == []
+    assert probes["has"](node, "templar") is False
+
+
+def test_safe_mode_reads_host_mappings_and_strings_as_data(host_node):
+    """Safe-mode code reads a host mapping's items and its read-only methods,
+    and a host string's methods."""
+    from unfurl.support import TopologyMap
+    from unfurl.util import sensitive_str
+
+    probes = _host_probes()
+    node = host_node
+    attributes = probes["item"](TopologyMap(node.root), "foo")
+    assert attributes is node.attributes
+    assert probes["keys"](attributes) == list(node.attributes.keys())
+    assert probes["read"](attributes, "get")("zz_missing") is None
+    # a host string is a string
+    assert probes["read"](sensitive_str("zz"), "upper")() == "ZZ"
+
+
+def test_safe_mode_changes_no_host_object(host_node):
+    """Safe-mode code sets and deletes no attribute or item of a host object."""
+    probes = _host_probes()
+    node = host_node
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        (f"{label} on {type(obj).__name__}", functools.partial(probes[fn], obj))
+        for obj in (node, node.attributes)
+        for label, fn in (
+            ("setting an attribute", "set_attribute"),
+            ("deleting an attribute", "delete_attribute"),
+            ("setting an item", "set_item"),
+            ("deleting an item", "delete_item"),
+        )
+    ]
+    assert _refusals(calls) == []
+    assert "zz_marker" not in vars(node) and "zz_marker" not in node.attributes
+
+
+def test_safe_mode_extends_no_host_class(host_node):
+    """Safe-mode code can't take a host class as a base."""
+    probes = _host_probes()
+    node_class = type(host_node)
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        ("a class statement", lambda: probes["extend"](node_class)),
+        ("type()", lambda: probes["extend_with_type"](node_class)),
+    ]
+    assert _refusals(calls) == []
+
+
+def test_safe_mode_reads_what_an_exposed_class_declares_over_a_host_base(host_node):
+    """On an exposed module's class with a host base, safe-mode code reads what
+    the class declares, not what it inherits, even through super()."""
+    from unfurl.support import TopologyMap
+
+    class Exposed(TopologyMap):
+        def copy(self):
+            return "declared"
+
+    Exposed.__module__ = "unfurl.tosca_plugins.zz_exposed"
+    probes = _host_probes()
+    exposed = Exposed(host_node.root)
+    assert probes["read"](exposed, "copy")() == "declared"
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        ("an inherited host attribute", lambda: probes["read"](exposed, "resource")),
+        (
+            "the host base's method through super()",
+            lambda: probes["read_through_super"](Exposed, exposed, "copy"),
+        ),
+    ]
+    assert _refusals(calls) == []
+
+
+def test_safe_mode_reads_a_proxy_s_dsl_class(host_node):
+    """On a DSL proxy, safe-mode code reads the fields and methods of the class
+    it stands for, not the proxy's own."""
+    from unfurl.dsl import proxy_instance
+    from unfurl.eval import RefContext
+
+    probes = _host_probes()
+    node = host_node
+    proxy = proxy_instance(node, tosca.nodes.Root, RefContext(node))
+    read = probes["read"]
+    assert callable(read(proxy, "find_configured_by"))
+    with pytest.raises(KeyError):  # allowed, but foo has no value for it
+        read(proxy, "tosca_id")
+    internals = [
+        (name, functools.partial(read, proxy, name))
+        for name in ("_instance", "_context", "_cls")
+    ]
+    assert _refusals(internals) == []
+
+
+def test_safe_mode_uses_its_own_classes_under_an_unfurl_name():
+    """A class safe-mode code defines isn't a host class, even under a module
+    name in the unfurl package: it reads, writes and extends it."""
+    namespace: Dict[str, Any] = {}
+    python_src_to_yaml_obj(
+        "class Mine:\n    marker = 'mine'\n"
+        "Made = type('Made', (), {'marker': 'made'})\n"
+        "class Sub(Mine):\n    pass\n"
+        "def read(obj):\n    return obj.marker\n"
+        "def write(obj):\n    obj.marker = 'written'\n",
+        namespace,
+        full_name="unfurl.zz_project",
+        safe_mode=True,
+        modules=get_allowed_modules(),
+    )
+    assert namespace["read"](namespace["Mine"]()) == "mine"
+    assert namespace["read"](namespace["Made"]()) == "made"
+    mine = namespace["Sub"]()
+    namespace["write"](mine)
+    assert mine.marker == "written"
+
+
+def test_safe_mode_reads_no_function_local_host_class():
+    """A class that host code builds inside a function is a host class, like
+    the DSL proxy classes ``unfurl.dsl`` builds."""
+    from tosca.loader import _is_host_class
+    from unfurl.dsl import get_proxy_class
+
+    def build() -> type:
+        class Local:
+            secret = "host"
+
+        Local.__module__ = "unfurl.zz_host"
+        return Local
+
+    local = build()
+    assert "<locals>" in local.__qualname__
+    assert _is_host_class(get_proxy_class(tosca.nodes.Root))
+    probes = _host_probes()
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        ("its attribute", lambda: probes["read"](local(), "secret")),
+        ("its class's attribute", lambda: probes["read"](local, "secret")),
+    ]
+    assert _refusals(calls) == []
+
+
+def test_a_class_host_code_creates_for_safe_mode_code_is_a_host_class():
+    """A class that host code creates while safe-mode code defines a class
+    stays a host class: only the class that safe-mode code's statement
+    returns is its own."""
+
+    def make() -> type:
+        return type(
+            "HostMade", (tosca.DataEntity,), {"__module__": "unfurl", "secret": "host"}
+        )
+
+    namespace: Dict[str, Any] = {"make": make}
+    _to_yaml(
+        "class Mine:\n    made = make()\ndef read(obj):\n    return obj.secret\n",
+        True,
+        namespace,
+    )
+    made = namespace["Mine"].made
+    assert made.__name__ == "HostMade"
+    calls: List[Tuple[str, Callable[[], object]]] = [
+        ("its attribute", lambda: namespace["read"](made)),
+    ]
+    assert _refusals(calls) == []
+
+
+def test_host_objects_are_readable_outside_safe_mode(host_node):
+    """The rule applies only to code compiled in safe mode."""
+    from tosca.loader import safe_guarded_getattr
+
+    node = host_node
+    namespace: Dict[str, Any] = {}
+    _to_yaml(HOST_PROBES, False, namespace)
+    assert namespace["read_templar"](node) is node.templar
+    # what _lookup_class and the annotation resolver call in every mode
+    assert safe_guarded_getattr(node, "templar") is node.templar
 
 
 def test_sandbox_namespace_leaves_shared_classes():

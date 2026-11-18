@@ -9,6 +9,8 @@ from importlib import invalidate_caches
 from importlib.machinery import FileFinder, ModuleSpec, PathFinder
 from importlib.util import spec_from_file_location, spec_from_loader, module_from_spec
 import traceback
+import weakref
+from typing_extensions import TypeGuard
 from contextlib import contextmanager
 from typing import (
     Any,
@@ -84,6 +86,24 @@ ALLOWED_PRIVATE_PACKAGES = (
     "unfurl.tosca_plugins",
     "unfurl.configurators.templates",
 )
+
+# the modules of the unfurl package that safe mode exposes, with
+# ALLOWED_PRIVATE_PACKAGES' submodules; unfurl.dsl.get_allowed_modules reads this
+EXPOSED_PACKAGES = (
+    "unfurl.tosca_plugins",
+    "unfurl.tosca_plugins.cloudmap_defs",
+    "unfurl.configurators",
+    "unfurl.configurators.templates",
+)
+
+# the host's runtime: safe-mode code reads their objects only through an API
+# that tosca, an exposed module or its own code declares
+_HOST_PACKAGES = ("unfurl", "toscaparser", "ansible", "jinja2")
+
+# what code that reads an object only as data may still call; the template
+# sandbox in unfurl.support uses these too
+MAPPING_READ_METHODS = frozenset(("get", "items", "keys", "values"))
+SEQUENCE_READ_METHODS = frozenset(("count", "index"))
 
 __os_path_safe__ = (
     "normcase",
@@ -873,12 +893,13 @@ class _SafeTypeMeta(type):
         for key in attributes:
             if not _may_bind(key):
                 raise TypeError(f"a class can't define {key!r} in safe mode")
+        _check_bases(bases)
         module = _caller_module()
         if module:
             # type() takes it from its caller's frame, which is this one
             attributes.setdefault("__module__", module)
         with _defining_sandboxed_class():
-            created = type(name, bases, attributes)
+            created = _sandboxed(type(name, bases, attributes))
         return _not_a_metaclass(created)
 
     def __instancecheck__(cls, instance: object) -> bool:
@@ -922,8 +943,9 @@ def _caller_module() -> Optional[str]:
 
 
 def _check_bases(bases: Tuple[object, ...]) -> None:
-    """Raise if a class with ``bases`` would be a metaclass or extend
-    ``SafeType``: checked before the class exists, so its body can't keep it."""
+    """Raise if a class with ``bases`` would be a metaclass, extend ``SafeType``
+    or extend a class of the host's runtime: checked before the class exists, so
+    its body can't keep it."""
     for base in resolve_bases(bases):
         if _is_metaclass(base) or (
             issubclass(type(base), type)
@@ -931,6 +953,12 @@ def _check_bases(bases: Tuple[object, ...]) -> None:
             and SafeType in base.__mro__
         ):
             raise TypeError("a class can't extend type in safe mode")
+        if (
+            issubclass(type(base), type)
+            and isinstance(base, type)
+            and _has_host_class(base)
+        ):
+            raise TypeError(f"a class can't extend {base.__qualname__} in safe mode")
 
 
 def _not_a_metaclass(cls: type) -> type:
@@ -951,7 +979,7 @@ def _guarded_build_class(
         raise TypeError("a class can't name its metaclass in safe mode")
     _check_bases(bases)
     with _defining_sandboxed_class():
-        cls = builtins.__build_class__(func, name, *bases, **kwargs)
+        cls = _sandboxed(builtins.__build_class__(func, name, *bases, **kwargs))
     return _not_a_metaclass(cls)
 
 
@@ -964,15 +992,144 @@ def _is_abc_registry_method(value: object) -> bool:
     return value is ABCMeta.register or value is ABCMeta._dump_registry
 
 
+def from_packages(cls: type, packages: Tuple[str, ...]) -> bool:
+    """Whether ``cls`` was defined in a module of one of ``packages``."""
+    module = vars(cls).get("__module__")
+    return isinstance(module, str) and module.partition(".")[0] in packages
+
+
+def is_read_method(cls: type, name: str) -> bool:
+    """Whether ``name`` is a read-only method of ``cls``, a mapping or a sequence."""
+    if issubclass(cls, Mapping):
+        return name in MAPPING_READ_METHODS
+    return name in SEQUENCE_READ_METHODS and issubclass(cls, Sequence)
+
+
+_PRIVATE_PACKAGE_PREFIXES = tuple(name + "." for name in ALLOWED_PRIVATE_PACKAGES)
+
+# the classes safe-mode code created
+_sandboxed_classes: "weakref.WeakSet[type]" = weakref.WeakSet()
+
+# whether a class's MRO holds a class of the host's runtime
+_host_mros: "weakref.WeakKeyDictionary[type, bool]" = weakref.WeakKeyDictionary()
+
+
+def _sandboxed(cls: type) -> type:
+    _sandboxed_classes.add(cls)
+    return cls
+
+
+def _exposed_module(module: str) -> bool:
+    return module in EXPOSED_PACKAGES or module.startswith(_PRIVATE_PACKAGE_PREFIXES)
+
+
+def _is_host_class(cls: type) -> bool:
+    """Whether ``cls`` is part of the host's runtime: from one of its packages,
+    outside the modules safe mode exposes, and not created by safe-mode code."""
+    if not from_packages(cls, _HOST_PACKAGES):
+        return False
+    return (
+        not _exposed_module(vars(cls)["__module__"]) and cls not in _sandboxed_classes
+    )
+
+
+def _has_host_class(cls: type) -> bool:
+    """Whether a class in ``cls``'s MRO is part of the host's runtime."""
+    try:
+        found = _host_mros.get(cls)
+    except TypeError:  # unhashable
+        return any(_is_host_class(base) for base in cls.__mro__)
+    if found is None:
+        found = _host_mros[cls] = any(_is_host_class(base) for base in cls.__mro__)
+    return found
+
+
+def _declares_api(cls: type) -> bool:
+    """Whether safe-mode code may read the names ``cls`` declares on a host
+    object: ``cls`` is from tosca, a module safe mode exposes, or safe-mode code."""
+    module = vars(cls).get("__module__")
+    if not isinstance(module, str):
+        return False
+    return (
+        module.partition(".")[0] == "tosca"
+        or _exposed_module(module)
+        or cls in _sandboxed_classes
+    )
+
+
+def _declared(mro: Sequence[type], name: str) -> bool:
+    return any(name in vars(base) for base in mro if _declares_api(base))
+
+
+def _proxied_class(cls: type) -> Optional[type]:
+    """The DSL class that a proxy of class ``cls`` stands for, if it's one."""
+    for base in cls.__mro__:
+        proxied = vars(base).get("_cls")
+        if proxied is not None:
+            return proxied if isinstance(proxied, type) else None
+    return None
+
+
+class _Super(Protocol):
+    """A ``super`` object's attributes, which typeshed doesn't describe."""
+
+    __self__: object
+    __thisclass__: type
+
+
+def _is_super(ob: object) -> TypeGuard[_Super]:
+    return type(ob) is super
+
+
+def _refuses_host_attribute(ob: object, name: str) -> bool:
+    """Whether safe-mode code may not read ``name`` on ``ob``, an object of the
+    host's runtime or one looked up through such a class. On one, it reads only
+    a name that tosca, an exposed module or its own code declares, a proxy's DSL
+    fields and methods, and a mapping's or sequence's read-only methods."""
+    after: Optional[type] = None
+    subject = ob
+    if _is_super(ob):
+        # super(C, obj) looks the name up after C in obj's MRO
+        subject, after = ob.__self__, ob.__thisclass__
+    # type() first: isinstance() alone reads `__class__`, which a DeniedModule raises on
+    if issubclass(type(subject), type) and isinstance(subject, type):
+        cls, is_instance = subject, False
+    else:
+        cls, is_instance = type(subject), True
+    if not _has_host_class(cls) or (is_instance and issubclass(cls, (str, bytes))):
+        return False
+    mro = cls.__mro__
+    if after in mro:
+        mro = mro[mro.index(after) + 1 :]
+    if _declared(mro, name) or (is_instance and is_read_method(cls, name)):
+        return False
+    proxied = _proxied_class(cls)
+    if proxied is not None and (
+        name in getattr(proxied, "__dataclass_fields__", {})
+        or _declared(proxied.__mro__, name)
+    ):
+        return False
+    return True
+
+
+def sandbox_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
+    """``getattr`` for safe-mode code, which is also its ``_getattr_``: like
+    :func:`safe_guarded_getattr`, and it reads an object of the host's runtime
+    only through the API :func:`_refuses_host_attribute` allows."""
+    if type(name) is str and _refuses_host_attribute(ob, name):
+        raise AttributeError(f'"{name}" is not accessible in safe mode')
+    return safe_guarded_getattr(ob, name, default)
+
+
 def safe_guarded_getattr(ob: object, name: str, default: object = _MISSING) -> Any:
-    """``getattr`` for safe-mode code, which is also its ``_getattr_``.
+    """``getattr`` with safe mode's guards on names and values.
 
     Raises AttributeError, even with a ``default``, for a name the compile-time
     policy denies, a frame or code attribute, a typing object's ``evaluate``
     methods, or an ABC's registry methods. It returns
     ``SafeType`` in place of a metaclass, such as ``__class__`` of a class,
     and in place of ``str``'s own ``format`` and ``format_map``, ones that
-    look up fields with this function.
+    look up fields with :func:`sandbox_getattr`.
     """
     if type(name) is not str:
         raise TypeError("attribute name must be a string")
@@ -984,10 +1141,10 @@ def safe_guarded_getattr(ob: object, name: str, default: object = _MISSING) -> A
     return _safe_formatting(_without_metaclass(value))
 
 
-def safe_guarded_hasattr(ob: object, name: str) -> bool:
+def sandbox_hasattr(ob: object, name: str) -> bool:
     """``hasattr`` for safe-mode code."""
     try:
-        safe_guarded_getattr(ob, name)
+        sandbox_getattr(ob, name)
     except AttributeError:
         return False
     return True
@@ -1003,7 +1160,7 @@ class _SafeFormatter(string.Formatter):
         first, rest = _string.formatter_field_name_split(field_name)
         obj = self.get_value(first, args, kwargs)
         for is_attr, key in rest:
-            obj = safe_guarded_getattr(obj, key) if is_attr else obj[key]
+            obj = sandbox_getattr(obj, key) if is_attr else obj[key]
         return obj, first
 
 
@@ -1051,9 +1208,21 @@ class _SupportsDelItem(Protocol):
     def __delitem__(self, key: object, /) -> None: ...
 
 
+def _is_host_object(ob: object) -> bool:
+    cls = type(ob)
+    return _has_host_class(cls) and not issubclass(cls, (str, bytes))
+
+
+def _refuse_host_items(ob: object) -> None:
+    if _is_host_object(ob):
+        raise TypeError(
+            f"'{type(ob).__name__}' object's items can not be changed in safe mode"
+        )
+
+
 class _GuardedWrite:
     """What safe-mode code sets and deletes an object's attributes and items
-    through."""
+    through. It changes nothing on an object of the host's runtime."""
 
     __slots__ = ("__ob",)
     __ob: object
@@ -1062,13 +1231,19 @@ class _GuardedWrite:
         object.__setattr__(self, "_GuardedWrite__ob", ob)
 
     def __setattr__(self, name: str, value: object) -> None:
-        setattr(self.__ob, _writable(name), value)
+        ob = self.__ob
+        if _is_host_object(ob):
+            raise AttributeError(f'"{name}" can not be set in safe mode')
+        setattr(ob, _writable(name), value)
 
     def __delattr__(self, name: str) -> None:
+        if _is_host_object(self.__ob):
+            raise AttributeError(f'"{name}" can not be deleted in safe mode')
         delattr(self.__ob, _writable(name))
 
     def __setitem__(self, key: object, value: object) -> None:
         ob = self.__ob
+        _refuse_host_items(ob)
         if not isinstance(ob, _SupportsSetItem):
             raise TypeError(
                 f"'{type(ob).__name__}' object does not support item assignment"
@@ -1077,6 +1252,7 @@ class _GuardedWrite:
 
     def __delitem__(self, key: object) -> None:
         ob = self.__ob
+        _refuse_host_items(ob)
         if not isinstance(ob, _SupportsDelItem):
             raise TypeError(
                 f"'{type(ob).__name__}' object does not support item deletion"
@@ -1382,9 +1558,9 @@ def restricted_exec(
         tosca_builtins[name] = getattr(builtins, name)
     getattr_: Callable[[object, str], Any] = default_guarded_getattr
     if safe_mode:
-        getattr_ = safe_guarded_getattr
-        tosca_builtins["getattr"] = safe_guarded_getattr
-        tosca_builtins["hasattr"] = safe_guarded_hasattr
+        getattr_ = sandbox_getattr
+        tosca_builtins["getattr"] = sandbox_getattr
+        tosca_builtins["hasattr"] = sandbox_hasattr
         tosca_builtins["type"] = SafeType
         tosca_builtins["__build_class__"] = _guarded_build_class
     namespace.update(

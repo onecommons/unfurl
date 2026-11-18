@@ -1038,7 +1038,7 @@ class Provenance:
         )
 
 
-class AnalyzerLogFacade:
+class AnalyzerLogFacade(AnalyzerLogger):
     """The only logging surface analyzers get.
 
     Wraps the real logger so a sandboxed analyzer can emit messages without

@@ -1438,8 +1438,11 @@ def _set_config_spec_args(
     assert className
 
     # load the configurator class
+    if _names_a_file_class(className) and tosca.loader.get_safe_mode():
+        # it runs the project's code with the task; a guess would run it as a command
+        raise UnfurlError(f'Can\'t load configurator "{className}" in safe mode')
     try:
-        if "#" in className and len(shlex.split(className)) == 1:
+        if _names_a_file_class(className):
             klass = load_class_from_file(className, base_dir)
         elif ":" in className and len(shlex.split(className)) == 1:
             # its a dsl method, handle in ConfigurationSpec.create
@@ -1497,6 +1500,15 @@ def _set_config_spec_args(
         # error couldn't resolve className
         logger.warning("could not find configurator class: %s", className)
         return None
+
+
+def _names_a_file_class(className: str) -> bool:
+    """Whether ``className`` names a class in a file, as ``file.py#Class``."""
+    try:
+        return "#" in className and len(shlex.split(className)) == 1
+    except ValueError:  # unbalanced quotes
+        return False
+
 
 def _is_abstract_artifact(artifact: ArtifactSpec) -> bool:
     if not artifact.is_compatible_type("unfurl.artifacts.Executable"):

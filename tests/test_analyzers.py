@@ -4683,6 +4683,62 @@ class Pipeline(PipelineRunAnalyzer):
 """ % (tuple(n for n in _PRIVATE if n != "_AnalyzerFacade__tracker"),)
 
 
+_CONTEXT_PROBE = """
+import tosca
+
+
+class Peek:
+    @staticmethod
+    def context():
+        return tosca.global_state_context()
+
+    @staticmethod
+    def current_resource():
+        return tosca.global_state_context().currentResource
+"""
+
+_LIVE_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        foo:
+          type: tosca.nodes.Root
+status:
+  instances:
+    foo:
+      template: foo
+      priority: required
+      readyState:
+        local: ok
+        state: started
+"""
+
+
+def test_a_sandboxed_analyzer_can_t_use_the_runtime_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandboxed analyzer that asks for the runtime context gets ``None``
+    outside an evaluation, and inside one a context it can't read."""
+    from unfurl.eval import RefContext
+    from unfurl.yamlmanifest import YamlManifest
+
+    (peek,) = _sandboxed(tmp_path, _CONTEXT_PROBE, "Peek")
+    monkeypatch.setattr(global_state, "context", None)
+    assert peek.context() is None
+
+    monkeypatch.setattr(global_state, "mode", global_state.mode)  # loading sets it
+    manifest = YamlManifest(_LIVE_ENSEMBLE)
+    assert manifest.rootResource
+    node = manifest.rootResource.find_instance("foo")
+    assert node
+    monkeypatch.setattr(global_state, "context", RefContext(node))
+    with pytest.raises(AttributeError, match="not accessible in safe mode"):
+        peek.current_resource()
+
+
 def test_an_analyzer_reaches_nothing_private_at_any_call_site(tmp_path: Path) -> None:
     """At each of the four places Unfurl calls an analyzer, a sandboxed one
     reaches none of the tracker's private members, its public members outside

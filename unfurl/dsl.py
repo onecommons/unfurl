@@ -204,13 +204,7 @@ def get_allowed_modules():
     import unfurl.configurators
     import unfurl.configurators.templates
 
-    packages = (
-        "unfurl.tosca_plugins",
-        "unfurl.tosca_plugins.cloudmap_defs",
-        "unfurl.configurators",
-        "unfurl.configurators.templates",
-    )
-    return tosca.loader.get_allowed_modules(packages)
+    return tosca.loader.get_allowed_modules(tosca.loader.EXPOSED_PACKAGES)
 
 
 def get_module_name(path: str, repo_view: Optional[RepoView], base_dir: str) -> str:
