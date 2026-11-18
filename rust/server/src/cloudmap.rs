@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
-    FacetPath, FacetSpec, FormatRegistry, JsonQuery, Record, RecordQuery, ScanOptions, SyncedRepo,
-    TxnMeta, WorktreeFilter,
+    FacetPath, FacetRows, FacetSpec, FormatRegistry, JsonQuery, Layers, Record, RecordQuery,
+    ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
 };
 
 use crate::clone::{relative, Cloner, RequestAccess};
@@ -176,6 +176,9 @@ pub struct CloudMapState {
     /// With none configured, the worktrees a read naming no project reads:
     /// the default cloudmaps'.
     default_cloudmaps: Arc<Vec<i64>>,
+    /// Of them, the one taking submissions: each project's overlay branch
+    /// is a branch of its repository.
+    submissions: Option<i64>,
     /// What pulls the checkouts served, as python pulls its clones.
     fresh: Option<Arc<crate::fresh::Freshener>>,
 }
@@ -428,6 +431,7 @@ impl CloudMapState {
             locks,
             commit_wait: COMMIT_WAIT,
             default_cloudmaps: Arc::new(Vec::new()),
+            submissions: None,
             fresh: None,
         }))
     }
@@ -455,6 +459,7 @@ impl CloudMapState {
             locks: None,
             commit_wait: COMMIT_WAIT,
             default_cloudmaps: Arc::new(Vec::new()),
+            submissions: None,
             fresh: None,
         }
     }
@@ -470,6 +475,34 @@ impl CloudMapState {
     pub fn with_default_cloudmaps(mut self, default_cloudmaps: Vec<i64>) -> Self {
         self.default_cloudmaps = Arc::new(default_cloudmaps);
         self
+    }
+
+    /// This state, with the default cloudmap `entry` names taking
+    /// submissions, if it's among those served.
+    pub fn with_submissions(mut self, entry: Option<&crate::clone::DefaultCloudmap>) -> Self {
+        self.submissions = entry.and_then(|entry| {
+            self.default_checkouts()
+                .into_iter()
+                .find(|c| {
+                    origin_matches(&c.origin, &entry.project)
+                        && entry
+                            .branch
+                            .as_deref()
+                            .is_none_or(|b| branch_matches(&c.branch, b))
+                })
+                .map(|c| c.handle.worktree_id())
+        });
+        self
+    }
+
+    /// The default cloudmaps' checkouts.
+    fn default_checkouts(&self) -> Vec<ServedCheckout> {
+        let checkouts = self.checkouts.read().expect("checkouts");
+        checkouts
+            .iter()
+            .filter(|c| self.default_cloudmaps.contains(&c.handle.worktree_id()))
+            .cloned()
+            .collect()
     }
 
     /// This state, with a write waiting `wait` for its checkout's git lock.
@@ -909,22 +942,30 @@ impl CloudMapState {
     /// that branch reads as having no records; an origin the database has no
     /// worktree for is proxied to python. `dev_mode` always reads the
     /// checked-out worktree, as [`Self::project_check`] does.
+    ///
+    /// A project's read naming no branch, with default cloudmaps served,
+    /// is [`ReadTarget::Combined`] unless the project is a default
+    /// cloudmap's (docs/overlay-branches.md §2.1).
     pub async fn resolve_read(
         &self,
-        project_id: Option<&str>,
-        branch: Option<&str>,
-        dev_mode: bool,
+        read: &ReadRequest<'_>,
         cloud_server: &str,
         access: &RequestAccess,
-        latest_commit: Option<&str>,
     ) -> Result<ReadTarget, unfurl_git_sync::Error> {
-        let project = project_id.map(str::trim).filter(|p| !p.is_empty());
-        let branch = branch
+        let project = read.project.map(str::trim).filter(|p| !p.is_empty());
+        let branch = read
+            .branch
             .map(str::trim)
             .filter(|b| !b.is_empty() && *b != "HEAD");
-        if dev_mode {
+        if read.dev_mode {
             return Ok(ReadTarget::Read(None));
         }
+        if let (Some(p), None) = (project, branch) {
+            if !self.default_cloudmaps.is_empty() && !self.is_default_project(p) {
+                return self.combined(p, read, cloud_server, access).await;
+            }
+        }
+        let latest_commit = read.latest_commit;
         self.freshen_read(project, branch, access, latest_commit)
             .await;
         let origin = match (project, self.configured) {
@@ -965,6 +1006,105 @@ impl CloudMapState {
         })))
     }
 
+    /// Whether `project` is a default cloudmap's.
+    fn is_default_project(&self, project: &str) -> bool {
+        self.default_checkouts()
+            .iter()
+            .any(|c| origin_matches(&c.origin, project))
+    }
+
+    /// `project`'s read naming no branch: the default cloudmaps', its
+    /// overlay, and with `cloudmap_path`, its main, brought up if it must
+    /// be; [`ReadTarget::Proxy`] where it can't be.
+    async fn combined(
+        &self,
+        project: &str,
+        read: &ReadRequest<'_>,
+        cloud_server: &str,
+        access: &RequestAccess,
+    ) -> Result<ReadTarget, unfurl_git_sync::Error> {
+        self.freshen_read(None, None, access, None).await;
+        let mut ids = self.default_cloudmaps.to_vec();
+        let mut main = None;
+        if read.cloudmap_path.is_some_and(|p| !p.trim().is_empty()) {
+            self.freshen_read(Some(project), None, access, read.latest_commit)
+                .await;
+            if !self.readable(project, None, access).await {
+                return Ok(ReadTarget::Proxy);
+            }
+            let Some(id) = self.main_of(project, cloud_server).await? else {
+                return Ok(ReadTarget::Proxy);
+            };
+            ids.push(id);
+            main = Some(id);
+        }
+        Ok(ReadTarget::Combined(Combined {
+            ids,
+            overlay: self.overlay_of(project).await?,
+            project: main,
+        }))
+    }
+
+    /// The worktree of `project`'s default branch, if the database has it.
+    async fn main_of(
+        &self,
+        project: &str,
+        cloud_server: &str,
+    ) -> Result<Option<i64>, unfurl_git_sync::Error> {
+        let of_origin = WorktreeFilter {
+            origin: Some(format!(
+                "{}/{}",
+                cloud_server.trim_end_matches('/'),
+                project.trim_matches('/')
+            )),
+            ..Default::default()
+        };
+        let found = self.inner.worktrees(&of_origin).await?;
+        let Some(any) = found.first() else {
+            return Ok(None);
+        };
+        let main = WorktreeFilter {
+            branch: Some(any.default_branch().to_string()),
+            ..of_origin
+        };
+        Ok(self.inner.worktrees(&main).await?.first().map(|w| w.id))
+    }
+
+    /// `project`'s overlay branch, if the submissions cloudmap has one.
+    async fn overlay_of(&self, project: &str) -> Result<Option<Overlay>, unfurl_git_sync::Error> {
+        let Some(base) = self.submissions else {
+            return Ok(None);
+        };
+        let Some(origin) = self
+            .default_checkouts()
+            .into_iter()
+            .find(|c| c.handle.worktree_id() == base)
+            .map(|c| c.origin)
+        else {
+            return Ok(None);
+        };
+        let branch = overlay_branch(project);
+        let of_branch = WorktreeFilter {
+            origin: Some(origin),
+            branch: Some(branch.clone()),
+            ids: None,
+        };
+        let found = self.inner.worktrees(&of_branch).await?;
+        Ok(found.first().map(|w| Overlay {
+            base,
+            upper: w.id,
+            branch,
+        }))
+    }
+
+    /// The handle of the default cloudmap checkout `worktree_id`.
+    fn default_handle(&self, worktree_id: i64) -> Option<Arc<SyncedRepo>> {
+        self.default_checkouts()
+            .into_iter()
+            .find(|c| c.handle.worktree_id() == worktree_id)
+            .map(|c| c.handle)
+    }
+
     /// The repository's HEAD commit as the recorded in the database.
     ///
     /// Read from the `worktree` row rather than from git. It can be stale if
@@ -997,23 +1137,35 @@ pub async fn handle_cloudmap(
         )
         .await;
     };
-    let worktrees = match serve_or_proxy(
+    let reading = match serve_or_proxy(
         &state,
         &cm,
         params.auth_project.as_deref(),
         params.branch.as_deref(),
+        params.cloudmap_path.as_deref(),
         req,
     )
     .await
     {
-        Ok(worktrees) => worktrees,
+        Ok(reading) => reading,
         Err(answered) => return answered,
     };
 
-    match with_head(&cm, worktrees, &params).await {
+    let body = match reading {
+        Reading::Plain(worktrees) => with_head(&cm, worktrees, &params).await,
+        Reading::Combined(combined) => combined_read(&cm, &combined, &params).await,
+    };
+    match body {
         Ok(body) => Json(body).into_response(),
         Err(err) => local_error_response(err),
     }
+}
+
+/// What a cloudmap read handler reads, once it isn't proxied.
+enum Reading {
+    /// These worktrees: `None` is the checked-out one.
+    Plain(Option<WorktreeFilter>),
+    Combined(Combined),
 }
 
 /// The routing gate shared by the cloudmap read handlers: the worktrees to
@@ -1030,20 +1182,27 @@ async fn serve_or_proxy(
     cm: &CloudMapState,
     auth_project: Option<&str>,
     branch: Option<&str>,
+    cloudmap_path: Option<&str>,
     req: Request<axum::body::Body>,
-) -> Result<Option<WorktreeFilter>, Response> {
+) -> Result<Reading, Response> {
+    let latest_commit = request_field(req.uri().query(), None, "latest_commit");
+    let read = ReadRequest {
+        project: auth_project,
+        branch,
+        cloudmap_path,
+        latest_commit: latest_commit.as_deref(),
+        dev_mode: state.config.dev_mode(),
+    };
     match cm
         .resolve_read(
-            auth_project,
-            branch,
-            state.config.dev_mode(),
+            &read,
             &state.config.cloud_server,
             &request_access(req.headers(), req.uri().query(), None),
-            request_field(req.uri().query(), None, "latest_commit").as_deref(),
         )
         .await
     {
-        Ok(ReadTarget::Read(worktrees)) => Ok(worktrees),
+        Ok(ReadTarget::Read(worktrees)) => Ok(Reading::Plain(worktrees)),
+        Ok(ReadTarget::Combined(combined)) => Ok(Reading::Combined(combined)),
         Ok(ReadTarget::Proxy) => {
             tracing::debug!(
                 "no cloudmap worktree for auth_project {:?}; proxying",
@@ -1089,20 +1248,27 @@ pub async fn handle_cloudmap_facets(
         )
         .await;
     };
-    let worktrees = match serve_or_proxy(
+    let reading = match serve_or_proxy(
         &state,
         &cm,
         params.auth_project.as_deref(),
         params.branch.as_deref(),
+        params.cloudmap_path.as_deref(),
         req,
     )
     .await
     {
-        Ok(worktrees) => worktrees,
+        Ok(reading) => reading,
         Err(answered) => return answered,
     };
 
-    match build_facets_response(&cm, worktrees, &params).await {
+    let body = match reading {
+        Reading::Plain(worktrees) => {
+            build_facets_response(&Plan::plain(&cm, worktrees), &params).await
+        }
+        Reading::Combined(combined) => combined_facets(&cm, &combined, &params).await,
+    };
+    match body {
         Ok(body) => Json(body).into_response(),
         Err(err) => local_error_response(err),
     }
@@ -1132,6 +1298,11 @@ fn local_error_response(err: LocalError) -> Response {
             Json(json!({"code": "RESET", "message": msg})),
         )
             .into_response(),
+        LocalError::Stale(msg) => (
+            StatusCode::CONFLICT,
+            Json(json!({"code": "STALE", "message": msg})),
+        )
+            .into_response(),
         LocalError::Internal(msg) => {
             tracing::error!("cloudmap handler error: {}", msg);
             (
@@ -1156,6 +1327,9 @@ enum LocalError {
     /// A `since_version` from before the view was rebuilt — 409 `RESET`:
     /// the client drops what it holds and reads again from scratch.
     Reset(String),
+    /// An overlay main changed under, which a project's read takes
+    /// without it; 409 `STALE` where nothing does.
+    Stale(String),
     Internal(String),
 }
 
@@ -1165,6 +1339,7 @@ enum LocalError {
 fn read_error(what: &str, e: unfurl_git_sync::Error) -> LocalError {
     match e {
         unfurl_git_sync::Error::Reset { .. } => LocalError::Reset(e.to_string()),
+        unfurl_git_sync::Error::Stale { .. } => LocalError::Stale(e.to_string()),
         unfurl_git_sync::Error::CursorAcrossFamilies { .. }
         | unfurl_git_sync::Error::InvalidSearch { .. } => LocalError::BadRequest(e.to_string()),
         e => LocalError::Internal(format!("{what}: {e}")),
@@ -1176,8 +1351,49 @@ fn read_error(what: &str, e: unfurl_git_sync::Error) -> LocalError {
 pub enum ReadTarget {
     /// Read these worktrees: `None` is the checked-out one.
     Read(Option<WorktreeFilter>),
+    /// A project's read naming no branch (docs/overlay-branches.md §2.1).
+    Combined(Combined),
     /// The database has no worktree for the origin; python resolves it.
     Proxy,
+}
+
+/// What a read request names, for [`CloudMapState::resolve_read`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadRequest<'a> {
+    /// Its `auth_project`.
+    pub project: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub cloudmap_path: Option<&'a str>,
+    pub latest_commit: Option<&'a str>,
+    /// Whether the server reads its checked-out worktree whatever's named.
+    pub dev_mode: bool,
+}
+
+/// A project's read naming no branch: the default cloudmaps', whole, its
+/// overlay, if it has one, and with `cloudmap_path`, its main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combined {
+    /// The worktrees read whole, by id: the default cloudmaps', and with
+    /// `cloudmap_path`, the project's main.
+    pub ids: Vec<i64>,
+    pub overlay: Option<Overlay>,
+    /// The project's main, the only worktree `cloudmap_path` filters.
+    pub project: Option<i64>,
+}
+
+/// A project's overlay branch, read over the submissions cloudmap's main.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlay {
+    /// The submissions cloudmap's main.
+    pub base: i64,
+    /// The overlay branch's worktree.
+    pub upper: i64,
+    pub branch: String,
+}
+
+/// The overlay branch of `project`: a branch of the submissions cloudmap.
+pub fn overlay_branch(project: &str) -> String {
+    format!("submitted_by/{}", project.trim_matches('/'))
 }
 
 /// Outcome of [`CloudMapState::project_check`].
@@ -1406,14 +1622,23 @@ fn add_groups(body: &mut Value, groups: Vec<Value>, wanted: bool) {
 /// same row seen in several worktrees is one record. A tombstone, in an
 /// incremental read, is a deletion: shown where nothing live is, and not
 /// a copy.
-fn partition_copies(mut records: Vec<Record>) -> (Vec<Record>, Vec<Record>) {
+fn partition_copies(mut records: Vec<Record>, rank: &[i64]) -> (Vec<Record>, Vec<Record>) {
     let mut seen = std::collections::HashSet::new();
     records.retain(|r| seen.insert((r.id, r.version, r.file_path.clone())));
     let mut kept: Vec<Record> = Vec::new();
     let mut copies: Vec<Record> = Vec::new();
     for run in records.chunk_by(|a, b| a.path == b.path && a.key == b.key) {
         let live: Vec<&Record> = run.iter().filter(|r| !r.deleted).collect();
-        kept.extend(live.first().copied().or(run.first()).cloned());
+        // the first live copy of the best-ranked worktree
+        let shown = live
+            .iter()
+            .min_by_key(|r| {
+                rank.iter()
+                    .position(|w| *w == r.worktree_id)
+                    .unwrap_or(rank.len())
+            })
+            .copied();
+        kept.extend(shown.or(run.first()).cloned());
         if live.len() > 1 {
             copies.extend(live.into_iter().cloned());
         }
@@ -1440,8 +1665,9 @@ async fn split_copies(
     synced: &SyncedRepo,
     records: Vec<Record>,
     select: Option<&[SelectPath]>,
+    rank: &[i64],
 ) -> Result<(Vec<Record>, Vec<Value>), LocalError> {
-    let (mut kept, copies) = partition_copies(records);
+    let (mut kept, copies) = partition_copies(records, rank);
     if copies.is_empty() {
         return Ok((kept, Vec::new()));
     }
@@ -1526,7 +1752,7 @@ async fn with_head(
         .watermark(worktrees.as_ref())
         .await
         .map_err(|e| read_error("watermark", e))?;
-    let mut body = build_response(cm, worktrees, params).await?;
+    let mut body = build_response(&Plan::plain(cm, worktrees), params).await?;
     if let Some(object) = body.as_object_mut() {
         object.insert(
             "commit".to_string(),
@@ -1552,19 +1778,177 @@ async fn across_worktrees(
                 .into(),
         ));
     }
-    build_response(cm, worktrees, params).await
+    build_response(&Plan::plain(cm, worktrees), params).await
+}
+
+/// [`Combined`]'s read: as [`across_worktrees`]'s, over the project's
+/// overlay, or while that's stale, without it, marked so (D8).
+async fn combined_read(
+    cm: &CloudMapState,
+    combined: &Combined,
+    params: &unfurl_types::GetCloudmapRequestQuery,
+) -> Result<Value, LocalError> {
+    if params.since_version.is_some() {
+        return Err(LocalError::Reset(
+            "a project's read naming no branch spans several worktrees, with no version \
+             to resume from"
+                .into(),
+        ));
+    }
+    match build_response(&Plan::combined(cm, combined, true)?, params).await {
+        Err(LocalError::Stale(_)) => {
+            let mut body = build_response(&Plan::combined(cm, combined, false)?, params).await?;
+            mark_stale(&mut body, combined);
+            Ok(body)
+        }
+        read => read,
+    }
+}
+
+/// [`combined_read`] for `GET /cloudmap/facets`.
+async fn combined_facets(
+    cm: &CloudMapState,
+    combined: &Combined,
+    params: &unfurl_types::GetCloudmapFacetsRequestQuery,
+) -> Result<Value, LocalError> {
+    match build_facets_response(&Plan::combined(cm, combined, true)?, params).await {
+        Err(LocalError::Stale(_)) => {
+            let plan = Plan::combined(cm, combined, false)?;
+            let mut body = build_facets_response(&plan, params).await?;
+            mark_stale(&mut body, combined);
+            Ok(body)
+        }
+        read => read,
+    }
+}
+
+/// `body` with `combined`'s overlay marked stale: read without it.
+fn mark_stale(body: &mut Value, combined: &Combined) {
+    if let (Some(object), Some(overlay)) = (body.as_object_mut(), &combined.overlay) {
+        object.insert(
+            "overlay".to_string(),
+            json!({"branch": overlay.branch, "stale": true}),
+        );
+    }
+}
+
+/// Where a read's records come from: a handle reading across the
+/// worktrees its query names, through a project's overlay where it has
+/// one (docs/overlay-branches.md §2).
+struct Plan<'a> {
+    synced: &'a SyncedRepo,
+    /// The overlay over the submissions cloudmap's main.
+    layers: Option<Layers>,
+    worktrees: Option<WorktreeFilter>,
+    /// The worktree `cloudmap_path` filters alone, where not every one.
+    file_worktree: Option<i64>,
+    /// The worktrees whose copy of a record `result` shows first, in order.
+    rank: Vec<i64>,
+}
+
+impl<'a> Plan<'a> {
+    fn plain(cm: &'a CloudMapState, worktrees: Option<WorktreeFilter>) -> Self {
+        Plan {
+            synced: cm.inner.as_ref(),
+            layers: None,
+            worktrees,
+            file_worktree: None,
+            rank: Vec::new(),
+        }
+    }
+
+    /// `combined`'s read, over its overlay where `layered` and it has one.
+    fn combined(
+        cm: &'a CloudMapState,
+        combined: &Combined,
+        layered: bool,
+    ) -> Result<Self, LocalError> {
+        let overlay = combined.overlay.as_ref().filter(|_| layered);
+        let layers = match overlay {
+            Some(o) => {
+                let base = cm.default_handle(o.base).ok_or_else(|| {
+                    LocalError::Internal(format!(
+                        "no checkout of the submissions cloudmap's worktree {}",
+                        o.base
+                    ))
+                })?;
+                Some(base.layers(&[o.upper]))
+            }
+            None => None,
+        };
+        Ok(Plan {
+            synced: cm.inner.as_ref(),
+            layers,
+            worktrees: Some(WorktreeFilter {
+                ids: Some(combined.ids.clone()),
+                ..Default::default()
+            }),
+            file_worktree: combined.project,
+            rank: combined
+                .project
+                .into_iter()
+                .chain(overlay.map(|o| o.upper))
+                .collect(),
+        })
+    }
+
+    async fn find(&self, q: &RecordQuery) -> unfurl_git_sync::Result<Vec<Record>> {
+        match &self.layers {
+            Some(layers) => layers.find_records(q).await,
+            None => self.synced.find_records(q).await,
+        }
+    }
+
+    /// `q`'s records and their neighbours `follow` deep, which a read over
+    /// an overlay follows without it (D9).
+    async fn find_follow(
+        &self,
+        q: &RecordQuery,
+        follow: u32,
+        exclude: Vec<i64>,
+    ) -> unfurl_git_sync::Result<(Vec<Record>, Vec<Record>)> {
+        let Some(layers) = &self.layers else {
+            return self.synced.find_records_follow(q, follow, exclude).await;
+        };
+        let initial = layers.find_records(q).await?;
+        let followed = match follow {
+            0 => Vec::new(),
+            _ => {
+                self.synced
+                    .follow_records(
+                        &initial,
+                        follow,
+                        exclude,
+                        q.since_version,
+                        q.worktrees.as_ref(),
+                    )
+                    .await?
+            }
+        };
+        Ok((initial, followed))
+    }
+
+    async fn facets(
+        &self,
+        q: &RecordQuery,
+        spec: &FacetSpec,
+    ) -> unfurl_git_sync::Result<FacetRows> {
+        match &self.layers {
+            Some(layers) => layers.facet_records(q, spec).await,
+            None => self.synced.facet_records(q, spec).await,
+        }
+    }
 }
 
 async fn build_response(
-    cm: &CloudMapState,
-    worktrees: Option<WorktreeFilter>,
+    plan: &Plan<'_>,
     params: &unfurl_types::GetCloudmapRequestQuery,
 ) -> Result<Value, LocalError> {
-    let synced = cm.inner.as_ref();
+    let synced = plan.synced;
     let kind = params.kind.as_deref();
     let key = params.key.as_deref();
     let selection = Selection::resolve(
-        worktrees,
+        plan.worktrees.clone(),
         kind,
         params.r#type.as_deref(),
         params.filter.as_deref().unwrap_or_default(),
@@ -1617,6 +2001,7 @@ async fn build_response(
     // A client catching up from a watermark needs to learn what was
     // deleted; one reading a section live does not.
     let mut query = selection.into_query();
+    query.file_worktree = plan.file_worktree;
     query.since_version = params.since_version;
     query.include_deleted = params.since_version.is_some();
 
@@ -1648,7 +2033,7 @@ async fn build_response(
         // than page length is what says whether more remain.
         query.whole_groups = true;
         let body = paged_response(
-            synced,
+            plan,
             &query,
             follow,
             exclude_ids,
@@ -1668,8 +2053,8 @@ async fn build_response(
 
     query.key = key.map(str::to_string);
     query.alias = alias;
-    let (initial, followed_records) = synced
-        .find_records_follow(&query, follow, exclude_ids)
+    let (initial, followed_records) = plan
+        .find_follow(&query, follow, exclude_ids)
         .await
         .map_err(|e| read_error("find_records_follow", e))?;
 
@@ -1688,14 +2073,14 @@ async fn build_response(
     }
 
     let select = select_paths.as_deref();
-    let (initial, mut copies) = split_copies(synced, initial, select).await?;
+    let (initial, mut copies) = split_copies(synced, initial, select, &plan.rank).await?;
     let mut body = Map::new();
     body.insert("result".to_string(), records_to_document(initial, select));
     // Omitted unless the request asked to walk, so a client can tell
     // "you didn't ask" from "there is none".
     if follow > 0 {
         let followed = sorted(followed_records);
-        let (followed, more) = split_copies(synced, followed, select).await?;
+        let (followed, more) = split_copies(synced, followed, select, &plan.rank).await?;
         copies.extend(more);
         body.insert(
             "followed".to_string(),
@@ -1743,15 +2128,16 @@ fn page_boundary(rows: &[Record], limit: usize) -> usize {
 }
 
 async fn paged_response(
-    synced: &SyncedRepo,
+    plan: &Plan<'_>,
     query: &RecordQuery,
     follow: u32,
     exclude_ids: Vec<i64>,
     select: Option<&[SelectPath]>,
     limit: i64,
 ) -> Result<Value, LocalError> {
-    let mut rows = synced
-        .find_records(query)
+    let synced = plan.synced;
+    let mut rows = plan
+        .find(query)
         .await
         .map_err(|e| read_error("find_records", e))?;
 
@@ -1771,8 +2157,8 @@ async fn paged_response(
         // runs on the last page of a walk and on an oversized group, not on
         // every page.
         if let Some(last) = rows.last() {
-            let probe = synced
-                .find_records(
+            let probe = plan
+                .find(
                     &query
                         .clone()
                         .after(unfurl_git_sync::Cursor::new(
@@ -1808,14 +2194,14 @@ async fn paged_response(
         Vec::new()
     };
 
-    let (rows, mut copies) = split_copies(synced, rows, select).await?;
+    let (rows, mut copies) = split_copies(synced, rows, select, &plan.rank).await?;
     let mut body = Map::new();
     body.insert("result".to_string(), records_to_document(rows, select));
     // Each page carries its own neighbourhood, capped at `follow` -- the same
     // per-response bound `limit` puts on the page itself. A record reachable
     // from two pages is reported on both unless the caller excludes it.
     if follow > 0 {
-        let (followed, more) = split_copies(synced, sorted(followed), select).await?;
+        let (followed, more) = split_copies(synced, sorted(followed), select, &plan.rank).await?;
         copies.extend(more);
         body.insert(
             "followed".to_string(),
@@ -1873,12 +2259,11 @@ fn pointer_text(tokens: &[String]) -> String {
 /// over-counts only when one record spells the same object two ways
 /// within one array, which we accept.
 async fn build_facets_response(
-    cm: &CloudMapState,
-    worktrees: Option<WorktreeFilter>,
+    plan: &Plan<'_>,
     params: &unfurl_types::GetCloudmapFacetsRequestQuery,
 ) -> Result<Value, LocalError> {
     let selection = Selection::resolve(
-        worktrees,
+        plan.worktrees.clone(),
         params.kind.as_deref(),
         params.r#type.as_deref(),
         params.filter.as_deref().unwrap_or_default(),
@@ -1938,9 +2323,10 @@ async fn build_facets_response(
             .collect::<Result<Vec<_>, _>>()
             .map_err(bad_path)?,
     };
-    let rows = cm
-        .inner
-        .facet_records(&selection.into_query(), &spec)
+    let mut query = selection.into_query();
+    query.file_worktree = plan.file_worktree;
+    let rows = plan
+        .facets(&query, &spec)
         .await
         .map_err(|e| read_error("facet_records", e))?;
 
@@ -2582,6 +2968,7 @@ async fn post_cloudmap_apply(
             | LocalError::BadRequest(m)
             | LocalError::Unprocessable(m)
             | LocalError::Reset(m)
+            | LocalError::Stale(m)
             | LocalError::Internal(m) => format!("conflict_groups: {m}"),
         })
     })?;
@@ -3278,9 +3665,11 @@ mod tests {
     /// it are copies, and `result` shows the first.
     #[test]
     fn the_same_row_in_two_worktrees_is_one_record() {
-        let (kept, copies) = partition_copies(vec![row(1, "a", 5, false), row(2, "a", 5, false)]);
+        let (kept, copies) =
+            partition_copies(vec![row(1, "a", 5, false), row(2, "a", 5, false)], &[]);
         assert_eq!((kept.len(), copies.len()), (1, 0));
-        let (kept, copies) = partition_copies(vec![row(1, "a", 5, false), row(2, "b", 6, false)]);
+        let (kept, copies) =
+            partition_copies(vec![row(1, "a", 5, false), row(2, "b", 6, false)], &[]);
         assert_eq!(shape(&kept), [("a".to_string(), false)]);
         assert_eq!(copies.len(), 2);
     }
@@ -3290,7 +3679,7 @@ mod tests {
     #[test]
     fn a_moved_record_shows_live() {
         let rows = vec![row(1, "a", 5, true), row(1, "b", 6, false)];
-        let (kept, copies) = partition_copies(rows);
+        let (kept, copies) = partition_copies(rows, &[]);
         assert_eq!(shape(&kept), [("b".to_string(), false)]);
         assert!(copies.is_empty());
     }

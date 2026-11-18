@@ -900,6 +900,22 @@ def test_save_brand_new_record_has_no_occ_keys() -> None:
     assert "unfurl.server.commit" not in record
 
 
+def test_save_writes_the_file_and_branch_it_reads() -> None:
+    """A proxy built for a file and a branch names them in a write's body,
+    which is where the server reads them, not its query."""
+    session = MagicMock()
+    session.post.side_effect = [_make_response({"commit": "abc123", "queueid": 1})]
+    proxy = CloudMapProxy(
+        "https://api.example.com/services/unfurl-server"
+        "?auth_project=acme/prod&cloudmap_path=maps/x.yaml&branch=dev",
+        session=session,
+    )
+    proxy.add_record(Artifact(url="pkg:oci/x@1.0", metadata=ArtifactMetadata(title="x")))
+    proxy.save()
+    body = session.post.call_args.kwargs["json"]
+    assert (body["cloudmap_path"], body["branch"]) == ("maps/x.yaml", "dev")
+
+
 def test_save_marks_a_record_the_server_lacked_as_new() -> None:
     """A record whose key a lookup found missing, or that a loaded section
     lacks, goes with version 0, so the server refuses one another writer

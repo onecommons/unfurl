@@ -781,14 +781,7 @@ async fn a_default_cloudmap_is_cloned_and_read_without_a_project() {
         .find(|(_, origin, branch)| origin.ends_with("/org/default") && branch == "trunk")
         .expect("a worktree row for the default cloudmap's checkout");
     let read = cm
-        .resolve_read(
-            None,
-            None,
-            false,
-            &world.server(),
-            &Default::default(),
-            None,
-        )
+        .resolve_read(&Default::default(), &world.server(), &Default::default())
         .await
         .expect("resolve");
     let ReadTarget::Read(Some(filter)) = read else {
@@ -991,12 +984,12 @@ async fn a_request_for_a_project_with_no_checkout_brings_one_up() {
     world.host("org/read", "main");
     let read = cm
         .resolve_read(
-            Some("org/read"),
-            None,
-            false,
+            &unfurl_server::cloudmap::ReadRequest {
+                project: Some("org/read"),
+                ..Default::default()
+            },
             &world.server(),
             &Default::default(),
-            None,
         )
         .await
         .expect("resolve");
@@ -1288,12 +1281,12 @@ async fn a_read_pulls_what_it_reads() {
     let cm = world.serve_fresh(0).await;
     let new = world.push_upstream("later");
     cm.resolve_read(
-        Some("org/proj"),
-        None,
-        false,
+        &unfurl_server::cloudmap::ReadRequest {
+            project: Some("org/proj"),
+            ..Default::default()
+        },
         &world.server(),
         &Default::default(),
-        None,
     )
     .await
     .expect("read");
@@ -1590,12 +1583,12 @@ async fn a_configured_checkout_is_freshened_for_its_own_project_only() {
     }));
     let read = async |project: &str| {
         cm.resolve_read(
-            Some(project),
-            None,
-            false,
+            &unfurl_server::cloudmap::ReadRequest {
+                project: Some(project),
+                ..Default::default()
+            },
             &world.server(),
             &Default::default(),
-            None,
         )
         .await
         .expect("read");
@@ -2510,12 +2503,12 @@ async fn a_pull_doesnt_push_the_configured_checkout() {
     git(&world.public(), &["add", "."]);
     git(&world.public(), &["commit", "-q", "-m", "mine"]);
     cm.resolve_read(
-        Some("org/proj"),
-        None,
-        false,
+        &unfurl_server::cloudmap::ReadRequest {
+            project: Some("org/proj"),
+            ..Default::default()
+        },
         &world.server(),
         &Default::default(),
-        None,
     )
     .await
     .expect("read");
@@ -2743,4 +2736,256 @@ async fn a_push_pending_at_restart_is_made() {
         })
         .await
     );
+}
+
+const SHARED: &str = "git://example.com/shared.git";
+const BOTH: &str = "git://example.com/both.git";
+const SUBMITTED: &str = "git://example.com/submitted.git";
+const OWN: &str = "git://example.com/own.git";
+const OTHER_FILE: &str = "git://example.com/other-file.git";
+
+/// The served checkout of `project`.
+async fn served(cm: &CloudMapState, project: &str) -> CloudMapState {
+    let check = cm
+        .project_check(Some(project), None, false, &Default::default(), None)
+        .await
+        .expect("check");
+    let ProjectCheck::Serve(served) = check else {
+        panic!("{project} isn't served");
+    };
+    served
+}
+
+async fn upsert(on: &CloudMapState, file: &str, key: &str, name: &str) {
+    on.synced()
+        .upsert_record(
+            Some(file),
+            "/repositories",
+            key,
+            serde_json::json!({ "name": name }),
+            None,
+            false,
+        )
+        .await
+        .expect("write");
+}
+
+/// `org/proj` tracked and served, beside the default cloudmap `org/default`,
+/// which takes submissions: each with records, `BOTH` in both, and
+/// `org/proj`'s overlay holding a copy of `BOTH` and `SUBMITTED`.
+async fn overlay_world() -> (World, CloudMapState) {
+    let world = World::new().await;
+    world.host("org/default", "main");
+    let entry = DefaultCloudmap::parse("org/default").expect("parse");
+    let checkouts = world
+        .prepare_with_defaults(std::slice::from_ref(&entry))
+        .await;
+    let cm = world
+        .serve_all(checkouts)
+        .await
+        .with_submissions(Some(&entry));
+    let default = served(&cm, "org/default").await;
+    let proj = served(&cm, "org/proj").await;
+    upsert(&default, "cloudmap.yaml", SHARED, "shared").await;
+    upsert(&default, "cloudmap.yaml", BOTH, "default's").await;
+    upsert(&proj, "cloudmap.yaml", OWN, "own").await;
+    upsert(&proj, "cloudmap.yaml", BOTH, "project's").await;
+    upsert(&proj, "other.yaml", OTHER_FILE, "other file").await;
+    let checkout = world.root().join("public/org/default/main");
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let branch = unfurl_server::cloudmap::overlay_branch("org/proj");
+    default
+        .synced()
+        .fork_branch(&branch, head.parse().expect("commit"))
+        .await
+        .expect("fork");
+    default
+        .synced()
+        .set_owned_prefix(&branch, Some("submitted_by/org/proj/"))
+        .await
+        .expect("own");
+    // main's writes under the prefix land in the overlay's draft
+    let file = "submitted_by/org/proj/cloudmap.yaml";
+    upsert(&default, file, BOTH, "submitted").await;
+    upsert(&default, file, SUBMITTED, "submitted only").await;
+    (world, cm)
+}
+
+/// `GET uri` of `cm`'s cloudmap handlers.
+async fn get_json(
+    world: &World,
+    cm: &CloudMapState,
+    uri: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use axum::routing::get;
+    use clap::Parser;
+    use tower::util::ServiceExt;
+    let config = unfurl_server::config::Config::parse_from([
+        "unfurl-server",
+        "--cloud-server",
+        &world.server(),
+    ]);
+    let state = unfurl_server::AppState {
+        config: std::sync::Arc::new(config),
+        client: reqwest::Client::new(),
+        redis: None,
+        cloudmap: Some(cm.clone()),
+        grants: None,
+    };
+    let app = axum::Router::new()
+        .route("/cloudmap", get(unfurl_server::cloudmap::handle_cloudmap))
+        .route(
+            "/cloudmap/facets",
+            get(unfurl_server::cloudmap::handle_cloudmap_facets),
+        )
+        .with_state(state);
+    let req = axum::http::Request::builder()
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.expect("handler");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    (status, serde_json::from_slice(&bytes).expect("json"))
+}
+
+/// The `name` of each repository `body`'s `result` shows, by key.
+fn names(body: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    body["result"]["repositories"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, r)| (key.clone(), r["name"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+fn named(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, n)| (k.to_string(), n.to_string()))
+        .collect()
+}
+
+/// A project's read naming no branch spans the default cloudmaps and its
+/// overlay, whose copy of a record it shows, and not the project's own
+/// cloudmap, though the server serves it; with no `version` or `commit`,
+/// which name one worktree's. A default cloudmap project's read is as
+/// before.
+#[tokio::test]
+async fn a_projects_read_spans_the_default_cloudmaps_and_its_overlay() {
+    let (world, cm) = overlay_world().await;
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let expected = named(&[
+        (SHARED, "shared"),
+        (BOTH, "submitted"),
+        (SUBMITTED, "submitted only"),
+    ]);
+    assert_eq!(names(&body), expected, "{body}");
+    assert!(
+        body.get("version").is_none() && body.get("commit").is_none(),
+        "{body}"
+    );
+
+    let uri = "/cloudmap/facets?auth_project=org/proj&kind=repositories&group_by=name";
+    let (status, facets) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{facets}");
+    assert_eq!(facets["total"], 3, "{facets}");
+    assert_eq!(facets["groups"]["submitted only"]["count"], 1, "{facets}");
+    assert!(facets["groups"].get("own").is_none(), "{facets}");
+
+    let uri = "/cloudmap?auth_project=org/default&kind=repositories";
+    let (_, own) = get_json(&world, &cm, uri).await;
+    let expected = named(&[(SHARED, "shared"), (BOTH, "default's")]);
+    assert_eq!(names(&own), expected, "{own}");
+    assert!(own.get("version").is_some(), "{own}");
+}
+
+/// With `cloudmap_path`, a project's read takes in that file of its own
+/// cloudmap, whose copy of a record it shows first, and still reads the
+/// default cloudmaps and its overlay whole.
+#[tokio::test]
+async fn a_projects_read_with_cloudmap_path_takes_in_that_file_of_its_own() {
+    let (world, cm) = overlay_world().await;
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories&cloudmap_path=cloudmap.yaml";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let expected = named(&[
+        (SHARED, "shared"),
+        (BOTH, "project's"),
+        (SUBMITTED, "submitted only"),
+        (OWN, "own"),
+    ]);
+    assert_eq!(names(&body), expected, "{body}");
+    // the read without it, after, is as before it
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories";
+    let (_, again) = get_json(&world, &cm, uri).await;
+    assert!(!names(&again).contains_key(OWN), "{again}");
+}
+
+/// A project's read naming a branch, `main` included, is its own alone,
+/// as before; one naming no branch can't resume from a version.
+#[tokio::test]
+async fn a_projects_read_naming_a_branch_is_its_own() {
+    let (world, cm) = overlay_world().await;
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories&branch=main";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let expected = named(&[
+        (BOTH, "project's"),
+        (OWN, "own"),
+        (OTHER_FILE, "other file"),
+    ]);
+    assert_eq!(names(&body), expected, "{body}");
+    assert!(body.get("version").is_some(), "{body}");
+
+    let uri = "/cloudmap?auth_project=org/proj&since_version=1";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "RESET", "{body}");
+}
+
+/// While main holds a change under the overlay's prefix it hasn't taken
+/// in, a project's read is without the overlay, and says so.
+#[tokio::test]
+async fn a_stale_overlay_is_read_without_and_marked() {
+    let (world, cm) = overlay_world().await;
+    let default = served(&cm, "org/default").await;
+    let branch = unfurl_server::cloudmap::overlay_branch("org/proj");
+    // committed, so main's scan can't catch it up without merging it
+    default
+        .synced()
+        .commit_branch(&branch, "submit")
+        .await
+        .expect("commit");
+    let checkout = world.root().join("public/org/default/main");
+    let dir = checkout.join("submitted_by/org/proj");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        dir.join("outside.yaml"),
+        "apiVersion: unfurl/v1.0.0\nkind: CloudMap\nrepositories:\n  git://example.com/outside.git:\n    name: outside\n",
+    )
+    .expect("write");
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-q", "-m", "outside"]);
+    default
+        .synced()
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let shown = names(&body);
+    assert_eq!(
+        shown.get(BOTH).map(String::as_str),
+        Some("default's"),
+        "{body}"
+    );
+    assert!(!shown.contains_key(SUBMITTED), "{body}");
+    let marker = serde_json::json!({"branch": branch, "stale": true});
+    assert_eq!(body["overlay"], marker, "{body}");
 }

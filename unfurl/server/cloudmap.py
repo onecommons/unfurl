@@ -1436,14 +1436,8 @@ def _analyze_urls(
 def post_cloudmap_analyze(
     query: ProjectAuthQuery, body: CloudMapAnalyzeRequest
 ) -> ResponseReturnValue:
-    project_id = get_project_id_or_abort(request) or default_cloudmap_project()
-    return analyze_into_cloudmap(project_id, body)
-
-
-def analyze_into_cloudmap(
-    project_id: str, body: CloudMapAnalyzeRequest
-) -> ResponseReturnValue:
     """Do what ``POST /cloudmap/analyze`` does to the cloudmap in ``project_id``."""
+    project_id = get_project_id_or_abort(request) or default_cloudmap_project()
     events = body.deleted + body.private + [m.from_ for m in body.moved]
     if not body.add and not events:
         return create_error_response("BAD_REQUEST", "no urls given")
@@ -1453,8 +1447,14 @@ def analyze_into_cloudmap(
             return create_error_response(
                 "BAD_REQUEST", f"{url}: local file urls can't be analyzed"
             )
+    # the project's cloudmap alone, which its saves go to: through the rust
+    # server, a read naming no branch also takes in the default cloudmaps
+    # and its overlay, which a save would write into the project's
     return update_cloudmap(
-        project_id, body, lambda cloud_map: _analyze_urls(cloud_map, body)
+        project_id,
+        body,
+        lambda cloud_map: _analyze_urls(cloud_map, body),
+        name_branch=True,
     )
 
 
@@ -1462,10 +1462,13 @@ def update_cloudmap(
     project_id: str,
     body: CloudMapAnalyzeRequest,
     update: Callable[["CloudMap"], Tuple[List[Dict[str, str]], List[str], str]],
+    name_branch: bool = False,
 ) -> ResponseReturnValue:
     """Open the cloudmap in ``project_id`` and save what ``update`` does to it,
     as ``POST /cloudmap/analyze`` does. ``update`` returns the records added,
-    the urls skipped and a commit message."""
+    the urls skipped and a commit message. With ``name_branch``, a proxied
+    cloudmap is read and saved on ``body.branch``, or the project's default
+    branch."""
     from .cache import CLOUDMAP_PATH, get_cloudmap_proxy, load_cloudmap_db
     from ..cloudmap import CloudMap
     from ..cloudmap.proxy import CloudMapProxyConflict, CloudMapProxyError
@@ -1473,9 +1476,12 @@ def update_cloudmap(
     cloudmap_path = (
         body.cloudmap_path or _current_cloudmap_local_path(project_id) or CLOUDMAP_PATH
     )
-    proxy = get_cloudmap_proxy(project_id, cloudmap_path, body.latest_commit)
+    named = _cloudmap_branch(project_id, body.branch) if name_branch else None
+    proxy = get_cloudmap_proxy(project_id, cloudmap_path, body.latest_commit, named)
     # a proxied cloudmap is read and saved without one
-    branch = "" if proxy is not None else _cloudmap_branch(project_id, body.branch)
+    branch = (
+        "" if proxy is not None else (named or _cloudmap_branch(project_id, body.branch))
+    )
     db: Optional[CloudMapDB] = None
     before: Dict[str, Dict[str, Any]] = {}
     store: CloudMapStore
@@ -1600,6 +1606,7 @@ def get_cloudmap_graph(query: CloudMapQuery) -> ResponseReturnValue:
     # NB: rust server doesn't filter by CLOUDMAP_PATH when cloudmap_path is not specified
     err, db = get_cloudmap_view(
         project_id,
+        query.branch,
         file_name=query.cloudmap_path or _current_cloudmap_local_path(project_id),
     )
     if db is None:

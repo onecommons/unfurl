@@ -321,7 +321,12 @@ async fn open_clones(
         // as startup's: a checkout whose scan it refuses isn't served
         move |outcome: &unfurl_git_sync::SyncOutcome| !report_scan(outcome, abort_level),
     );
-    Some(served.with_cloner(cloner))
+    // the first `--default-cloudmap` takes submissions
+    Some(
+        served
+            .with_cloner(cloner)
+            .with_submissions(defaults.first()),
+    )
 }
 
 /// `cm`, pulling the checkouts it serves as python pulls its clones,

@@ -138,12 +138,13 @@ def get_cloudmap_proxy(
     project_id: str,
     file_name: Optional[str] = None,
     latest_commit: Optional[str] = None,
+    branch: Optional[str] = None,
 ) -> Optional["CloudMapProxy"]:
-    """A :class:`CloudMapProxy` for ``file_name`` if the app is configured with
-    ``UNFURL_LOCAL_CLOUDMAP_URL`` (the local Rust proxy server has a
-    cloudmap-sync DB attached), otherwise None -- except for the server's own
-    cloudmap (``project_id`` ``""``) when its local environment configures an
-    upstream server for it.
+    """A :class:`CloudMapProxy` for ``file_name``, on ``branch`` if given, if
+    the app is configured with ``UNFURL_LOCAL_CLOUDMAP_URL`` (the local Rust
+    proxy server has a cloudmap-sync DB attached), otherwise None -- except
+    for the server's own cloudmap (``project_id`` ``""``) when its local
+    environment configures an upstream server for it.
 
     The Rust process then owns the authoritative cloudmap. The proxy sends the
     inbound request's auth headers with every request it makes; one to an
@@ -160,6 +161,8 @@ def get_cloudmap_proxy(
         extra.append(("latest_commit", latest_commit))
     if file_name:
         extra.append(("cloudmap_path", file_name))
+    if branch:
+        extra.append(("branch", branch))
     syncing_url = cast(str, current_app.config.get("UNFURL_LOCAL_CLOUDMAP_URL"))
     if not syncing_url:
         local_env = current_app.config.get("UNFURL_LOCAL_ENV")
@@ -219,20 +222,27 @@ def load_cloudmap_db(
 
 def get_cloudmap_view(
     project_id: str,
-    branch: str = CLOUDMAP_BRANCH,
+    branch: Optional[str] = None,
     file_name: Optional[str] = None,
     root_entry: Optional["CacheEntry"] = None,
     latest_commit: Optional[str] = None,
     validate: bool = False,
 ) -> Tuple[CacheError, Optional[CloudMapView]]:
-    """The cloudmap at ``file_name``: through :func:`get_cloudmap_proxy` if
-    there is one, otherwise from :func:`load_cloudmap_db`."""
+    """The cloudmap at ``file_name``, on ``branch``: through
+    :func:`get_cloudmap_proxy` if there is one, which names the branch only
+    if given, otherwise from :func:`load_cloudmap_db`, on
+    :data:`CLOUDMAP_BRANCH` without one."""
     # called by /get_types and /graph because they have python only logic.
-    proxy = get_cloudmap_proxy(project_id, file_name, latest_commit)
+    proxy = get_cloudmap_proxy(project_id, file_name, latest_commit, branch)
     if proxy is not None:
         return None, proxy
     return load_cloudmap_db(
-        project_id, branch, file_name, root_entry, latest_commit, validate
+        project_id,
+        branch or CLOUDMAP_BRANCH,
+        file_name,
+        root_entry,
+        latest_commit,
+        validate,
     )
 
 

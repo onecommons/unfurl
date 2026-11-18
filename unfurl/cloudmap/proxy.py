@@ -564,13 +564,16 @@ class CloudMapProxy(CloudMapStore):
         )
 
     def _post(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        # ``cloudmap_path`` scopes reads via the query string but writes via the
-        # request body, so carry it over from ``base_url``. Without this a proxy
-        # built for one file would read from it and write to the default one.
-        if "cloudmap_path" not in body:
+        # ``cloudmap_path`` and ``branch`` scope reads via the query string but
+        # writes via the request body, so carry them over from ``base_url``.
+        # Without this a proxy built for one file or branch would read from
+        # it and write to the default one.
+        for name in ("cloudmap_path", "branch"):
+            if name in body:
+                continue
             for key, value in self._base_query:
-                if key == "cloudmap_path" and value:
-                    body = dict(body, cloudmap_path=value)
+                if key == name and value:
+                    body = dict(body, **{name: value})
                     break
         r = self._session.post(
             self._endpoint,
