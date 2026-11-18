@@ -1,5 +1,6 @@
 import json
 import os
+import pickle
 import pytest
 import requests
 import time
@@ -7,9 +8,12 @@ import unittest.mock
 from click.testing import CliRunner
 from git import Repo
 from multiprocessing import Process
-from typing import List
+from typing import Iterable, Iterator, List, Set, Tuple
+from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo
 from unfurl.server import serve as server
+from unfurl.server.cache import ServerCacheResolver
+from unfurl.yamlloader import ImportResolver
 from tests.server_utils import (
     RERUN_ON_SERVER_ERROR,
     HOST,
@@ -1235,3 +1239,68 @@ def test_an_export_cant_read_another_projects_clone(clone_root):
         },
     )
     assert res.status_code == 400, res.get_data(as_text=True)
+
+
+def _request_env(path: str, token: str) -> Tuple[LocalEnv, server.CacheEntry]:
+    """A LocalEnv for ``path`` as a request bringing ``token`` loads it."""
+    entry = server.CacheEntry(
+        "group/project",
+        "main",
+        "ensemble.yaml",
+        "localenv",
+        args={"username": "user", "private_token": token},
+    )
+    local_env = LocalEnv(path, homePath="", can_be_empty=True)
+    local_env.make_resolver = ServerCacheResolver.make_factory(entry)
+    return local_env, entry
+
+
+def _import_resolvers(obj: object, seen: Set[int]) -> Iterator[ImportResolver]:
+    """The import resolvers reachable from ``obj``."""
+    if id(obj) in seen or isinstance(obj, (str, bytes, int, float, type)):
+        return
+    seen.add(id(obj))
+    if isinstance(obj, ImportResolver):
+        yield obj
+    if isinstance(obj, dict):
+        children: Iterable[object] = [*obj.keys(), *obj.values()]
+    elif isinstance(obj, (list, tuple, set, frozenset)):
+        children = obj
+    else:
+        children = getattr(obj, "__dict__", {}).values()
+    for child in children:
+        yield from _import_resolvers(child, seen)
+
+
+def test_a_cached_manifest_holds_no_request_credentials(tmp_path):
+    path = tmp_path / "ensemble.yaml"
+    path.write_text(deployment.format("cached"))
+    with server.app.test_request_context():
+        local_env, _ = _request_env(str(path), "TOKEN-A")
+        manifest = local_env.get_manifest(skip_validation=True)
+        assert manifest.tosca
+        assert manifest.tosca.template.import_resolver.args["private_token"] == "TOKEN-A"
+        assert b"TOKEN-A" not in pickle.dumps(manifest, pickle.HIGHEST_PROTOCOL)
+
+
+def test_a_restored_manifest_resolves_for_the_restoring_request(tmp_path):
+    path = tmp_path / "ensemble.yaml"
+    path.write_text(deployment.format("cached"))
+    with server.app.test_request_context():
+        local_env, _ = _request_env(str(path), "TOKEN-A")
+        manifest = local_env.get_manifest(skip_validation=True)
+        assert manifest.tosca
+        original = manifest.tosca.template.import_resolver
+        restored = pickle.loads(pickle.dumps(manifest, pickle.HIGHEST_PROTOCOL))
+        local_env, entry = _request_env(str(path), "TOKEN-B")
+        assert restored._restore(local_env)
+        resolvers = list(_import_resolvers(restored, set()))
+        assert resolvers
+        for resolver in resolvers:
+            assert resolver.root_cache_request is entry
+            assert resolver.args is entry.args
+            assert (resolver.ignoreFileNotFound, resolver.expand, resolver.config) == (
+                original.ignoreFileNotFound,
+                original.expand,
+                original.config,
+            )

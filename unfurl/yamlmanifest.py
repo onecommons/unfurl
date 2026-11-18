@@ -1339,6 +1339,7 @@ class YamlManifest(ReadOnlyManifest):
 
         # Restore the localEnv and vault that were excluded from pickle
         self.localEnv = local_env
+        self._renew_import_resolver()
         if not self._restore_external_manifests():
             logger.debug("cache invalidated: imported manifest changed")
             return False
@@ -1362,6 +1363,14 @@ class YamlManifest(ReadOnlyManifest):
                 # recompute because os.environ might have changed
                 self._set_root_environ()
         return True
+
+    def _renew_import_resolver(self) -> None:
+        """Give the spec a new import resolver from ``self.localEnv``."""
+        if self.tosca and self.tosca.template.import_resolver:
+            old = self.tosca.template.import_resolver
+            self.tosca.template.import_resolver = self.get_import_resolver(
+                old.ignoreFileNotFound, old.expand, old.config
+            )
 
     def _restore_external_manifests(self) -> bool:
         assert self.localEnv

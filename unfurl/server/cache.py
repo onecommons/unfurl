@@ -406,6 +406,13 @@ class ServerCacheResolver(SimpleCacheResolver):
     root_cache_request: Optional[CacheEntry] = None
     args: Optional[dict] = None
 
+    def __getstate__(self):
+        state = super().__getstate__()
+        # the request's: a restored manifest gets the restoring request's
+        state.pop("args", None)
+        state.pop("root_cache_request", None)
+        return state
+
     @classmethod
     def make_factory(
         cls,
