@@ -260,6 +260,11 @@ class SensitiveFilter(logging.Filter):
             else:
                 record.args = SensitiveFilter.redact(record.args)  # type: ignore
 
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = SensitiveFilter.sanitize_str(record.exc_text)
+
         return record
 
     @staticmethod

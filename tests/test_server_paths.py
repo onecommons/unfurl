@@ -53,6 +53,8 @@ class Setup(NamedTuple):
     # another project's directory, and its repository
     other: str
     other_repo: Repo
+    # the server's log files
+    logs: Tuple[str, ...] = ()
 
 
 def _other_project() -> Tuple[str, Repo]:
@@ -119,6 +121,7 @@ def hosted(request: pytest.FixtureRequest) -> Iterator[Setup]:
                 "",  # the server's clone, which it hasn't made yet
                 other,
                 other_repo,
+                tuple(log for log in (p._py_log_file, p._rust_log_file) if log),
             )
         finally:
             if p:
@@ -583,3 +586,54 @@ def test_a_remote_git_url_is_told_from_a_local_one() -> None:
         assert _is_remote_git_url(url), url
     for url in _local_blueprints("/srv/other").values():
         assert not _is_remote_git_url(url), url
+
+
+def test_a_refused_repository_credential_stays_out_of_responses_and_logs(
+    hosted: Setup,
+) -> None:
+    """An import from a repository whose host refuses its credential fails
+    with the credential in neither the response nor the server's logs."""
+    from base64 import b64encode
+    from urllib.parse import quote
+
+    from tests.test_repo import (
+        DEP_USER,
+        _challenge,
+        _dependency_ensemble,
+        _http_server,
+    )
+
+    setup = hosted
+    wrong = "wr0ng=d3p+t"
+    sent = []
+
+    def refuse(handler):
+        sent.append(handler.headers.get("Authorization"))
+        _challenge(handler)
+
+    with _http_server(refuse) as port:
+        url = f"http://127.0.0.1:{port}/dep.git"
+        with open(os.path.join("remote", "ensemble", "ensemble.yaml"), "w") as f:
+            f.write(_dependency_ensemble(url, True, wrong))
+        last = _push_project("import from a repository that refuses its credential")
+        res = requests.get(
+            f"{setup.base}/export",
+            params={
+                "auth_project": setup.auth_project,
+                "format": "deployment",
+                "branch": setup.branch,
+                "latest_commit": last,
+            },
+        )
+    assert res.status_code == 500 and "types.yaml" in res.text, res.text
+    basic = b64encode(f"{DEP_USER}:{wrong}".encode()).decode()
+    assert f"Basic {basic}" in sent
+    assert setup.logs
+    logs = ""
+    for log in setup.logs:
+        with open(log) as f:
+            logs += f.read()
+    assert "types.yaml" in logs
+    for secret in (wrong, quote(wrong, safe=""), basic):
+        assert secret not in res.text
+        assert secret not in logs

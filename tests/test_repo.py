@@ -1793,7 +1793,7 @@ def _serve_in_process(monkeypatch, auth_git_server, tmp_path):
 DEP_USER, DEP_TOKEN = "dep", "d3p=t0k+n"
 
 
-def _dependency_ensemble(url, credential):
+def _dependency_ensemble(url, credential, token=DEP_TOKEN):
     lines = [
         "apiVersion: unfurl/v1alpha1",
         "kind: Ensemble",
@@ -1807,7 +1807,7 @@ def _dependency_ensemble(url, credential):
         lines += [
             "        credential:",
             f"          user: {DEP_USER}",
-            f'          token: "{DEP_TOKEN}"',
+            f'          token: "{token}"',
         ]
     lines += [
         "    imports:",
@@ -1822,11 +1822,13 @@ def _dependency_ensemble(url, credential):
     return "\n".join(lines)
 
 
-def _dependency_exports(auth_git_server, tmp_path, monkeypatch, projects):
+def _dependency_exports(
+    auth_git_server, tmp_path, monkeypatch, projects, token=DEP_TOKEN, fmt="deployment"
+):
     """Export each of ``projects`` (name: whether its repository definition
-    holds the credential) in turn through the hosted server. Each imports type
-    DepMarker from a repository on another host that serves only DEP_USER and
-    DEP_TOKEN. Returns each export's status and text; for each request to
+    holds the credential, ``token``) in turn through the hosted server, in
+    format ``fmt``. Each imports type DepMarker from a repository on another
+    host that serves only DEP_USER and DEP_TOKEN. Returns each export's status and text; for each request to
     that host, the project being exported and whether it carried them; and
     the paths the package proxy was asked for."""
     import base64
@@ -1870,18 +1872,20 @@ def _dependency_exports(auth_git_server, tmp_path, monkeypatch, projects):
             )
             (auth_git_server.root / "work" / name / "ensemble").mkdir()
             ensemble = _dependency_ensemble(
-                f"http://127.0.0.1:{port}/dep.git", credential
+                f"http://127.0.0.1:{port}/dep.git", credential, token
             )
-            auth_git_server.commit(name, {"ensemble/ensemble.yaml": ensemble})
+            auth_git_server.commit(
+                name,
+                {
+                    "ensemble/ensemble.yaml": ensemble,
+                    "ensemble-template.yaml": ensemble,
+                },
+            )
         for name in projects:
             exporting[0] = name
             res = serve.app.test_client().get(
                 "/export",
-                query_string={
-                    "auth_project": name,
-                    "format": "deployment",
-                    "branch": "main",
-                },
+                query_string={"auth_project": name, "format": fmt, "branch": "main"},
                 headers=_git_credentials_header(),
             )
             exports[name] = (res.status_code, res.get_data(as_text=True))
@@ -1919,6 +1923,46 @@ def test_a_repository_credential_reaches_git_through_its_credential_helper(
         assert secret not in traced
         assert secret not in caplog.text
         assert not any(secret in config for config in configs)
+
+
+@pytest.mark.parametrize("fmt", ["deployment", "blueprint"])
+def test_a_refused_repository_credential_stays_out_of_responses_and_logs(
+    auth_git_server, tmp_path, monkeypatch, caplog, fmt
+):
+    """An import from a repository whose host refuses its credential fails
+    with the credential in neither the response nor any log record."""
+    import base64
+
+    wrong = "wr0ng=d3p+t"
+    with caplog.at_level(1), caplog.at_level(1, logger="unfurl"):
+        exports, seen, _ = _dependency_exports(
+            auth_git_server, tmp_path, monkeypatch, {"a": True}, wrong, fmt
+        )
+    status, text = exports["a"]
+    assert status == 500 and "types.yaml" in text, text
+    assert ("a", False) in seen
+    basic = base64.b64encode(f"{DEP_USER}:{wrong}".encode()).decode()
+    for secret in (wrong, quote(wrong, safe=""), basic):
+        assert secret not in text
+        assert secret not in caplog.text
+
+
+def test_an_error_response_holds_no_url_credentials():
+    """create_error_response masks a url's password in its message and in
+    the error's traceback."""
+    import json
+
+    from unfurl.server.serve import app, create_error_response
+
+    url = "https://deploy:s3cr3t-t0k@example.com/r.git"
+    try:
+        raise ValueError(f"couldn't clone {url}")
+    except ValueError as err:
+        with app.test_request_context():
+            res = create_error_response("INTERNAL_ERROR", f"failed: {url}", err)
+    body = json.loads(res.get_data(as_text=True))
+    assert "example.com/r.git" in body["message"] and "ValueError" in body["details"]
+    assert "s3cr3t-t0k" not in json.dumps(body)
 
 
 def test_a_dependency_checkout_serves_only_its_own_project(

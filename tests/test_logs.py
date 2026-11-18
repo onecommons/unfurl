@@ -278,6 +278,26 @@ class TestSensitiveFilter:
         assert record.msg == "url '%s'"
         assert record.args == ("https://github:XXXXX@unfurl.cloud/",)
 
+    def test_traceback_url_credentials_are_redacted(self):
+        import io
+        import sys
+
+        from unfurl.logs import ColorHandler
+
+        try:
+            raise ValueError("couldn't clone https://deploy:s3cr3t@example.com/r.git")
+        except ValueError:
+            record = logging.LogRecord(
+                msg="clone failed",
+                args=None,
+                **{**self.not_important_args, "exc_info": sys.exc_info()},
+            )
+        handler = ColorHandler(stream=io.StringIO())
+        handler.handle(record)
+        output = handler.stream.getvalue()
+        assert "example.com/r.git" in output and "ValueError" in output
+        assert "s3cr3t" not in output
+
 
 class TestColorHandler:
     def test_exception_is_printed(self, caplog):

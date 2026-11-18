@@ -122,7 +122,13 @@ from ..util import (
     unique_name,
     assert_not_none,
 )
-from ..logs import Levels, get_console_log_level, getLogger, add_log_file
+from ..logs import (
+    Levels,
+    SensitiveFilter,
+    get_console_log_level,
+    getLogger,
+    add_log_file,
+)
 from ..yamlmanifest import YamlManifest
 from .. import __version__, semver_prerelease, DefaultNames, DEFAULT_CLOUD_SERVER
 from .. import to_json
@@ -2806,10 +2812,10 @@ def create_error_response(
     code: str, message: str, err: Optional[Exception] = None
 ) -> Response:
     http_code = ERROR_CODES.get(code, 400)  # default to BAD_REQUEST
-    response = {"code": code, "message": message}
+    response = {"code": code, "message": SensitiveFilter.sanitize_str(message)}
     if err:
-        response["details"] = "".join(
-            traceback.TracebackException.from_exception(err).format()
+        response["details"] = SensitiveFilter.sanitize_str(
+            "".join(traceback.TracebackException.from_exception(err).format())
         )
     return make_response(jsonify(response), http_code)
 

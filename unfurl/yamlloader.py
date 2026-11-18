@@ -67,6 +67,7 @@ from .repo import (
     RepoView,
     add_user_to_url,
     normalize_git_url_hard,
+    sanitize_url,
     split_git_url,
     memoized_remote_tags,
 )
@@ -1130,7 +1131,9 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                 )
 
         repo_view.add_file_ref(file_name)
-        return repo_view.url, (False, repo_view, base, file_name)
+        # tosca-parser only names it in messages; loading goes through repo_view,
+        # which keeps the credentials
+        return sanitize_url(repo_view.url, False), (False, repo_view, base, file_name)
 
     def _resolve_file_path(
         self,
