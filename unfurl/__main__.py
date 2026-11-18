@@ -2065,6 +2065,7 @@ def _cloudmap_gc(
             "no cloudmap repository is configured (cloudmaps.repositories.cloudmap)"
         )
     cloud_map = CloudMap.from_name(local_env, cloudmap, clone_root, "", True, commit)
+    click.get_current_context().call_on_close(cloud_map.close)
     store = cloud_map.directory.store
     assert isinstance(store, CloudMapDB), "--gc needs a local clone of the cloudmap"
     repo = cloud_map.repo
@@ -2416,6 +2417,7 @@ def cloudmap(
         return
     if graph is not None:
         cloud_map = CloudMap.from_name(local_env, cloudmap, clone_root, "", True, False)
+        ctx.call_on_close(cloud_map.close)
         from .reporting import cloudmap_graph_json, cloudmap_graph_console
 
         if graph_format == "json":
@@ -2436,6 +2438,7 @@ def cloudmap(
     if local_cloudmap is not None and not importing:
         # nothing to compare forks after: save the local clones now
         cloud_map = CloudMap.from_name(local_env, cloudmap, clone_root, "", True, False)
+        ctx.call_on_close(cloud_map.close)
         path = local_cloudmap or cloud_map.directory.local_cloudmap
         if not path:
             raise click.UsageError(
@@ -2474,6 +2477,7 @@ def cloudmap(
         # repository host can't, since that merges and commits a local clone
         use_server=bool(add or flushing),
     )
+    ctx.call_on_close(cloud_map.close)
     if local_cloudmap:
         # saved where the import compares forks
         cloud_map.directory.local_cloudmap = local_cloudmap

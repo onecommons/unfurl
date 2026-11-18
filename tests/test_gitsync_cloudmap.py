@@ -1770,3 +1770,74 @@ def test_a_record_deleted_then_added_again_saves(tmp_path: Path) -> None:
     cli.add_record(record)
     assert cli.save()
     assert _open(tmp_path).get_repository(DASHBOARD)
+
+
+def test_a_cloudmap_closes_only_the_store_it_opened(tmp_path: Path) -> None:
+    import unfurl.cloudmap.gitsync_db as module
+    from unfurl.cloudmap import CloudMap
+
+    local_env = _cloudmap_project(tmp_path, "")
+    with CloudMap.from_name(local_env, "cloudmap", None, "", True, False) as cloud_map:
+        opened = cloud_map.directory.store
+        assert opened in module._open
+    assert opened not in module._open
+
+    _repo(tmp_path / "git_sync")
+    passed = _open(tmp_path)
+    CloudMap(None, "", db=passed, skip_analysis=True).close()
+    assert passed in module._open
+    passed.close()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--local-cloudmap", "{tmp}/local-cloudmap.yaml"],
+        ["--graph"],
+        ["--gc", "--dryrun"],
+        ["--commit"],
+    ],
+)
+def test_a_cloudmap_command_closes_the_stores_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: List[str]
+) -> None:
+    """When the command finishes, not when the process exits, so nothing the
+    process forks afterwards inherits a handle."""
+    import unfurl.cloudmap.gitsync_db as module
+    from click.testing import CliRunner
+    from unfurl.__main__ import cli
+
+    stores: List[CloudMapDB] = []
+    real = module.open_cloudmap_db
+
+    def keep(
+        filepath: str,
+        project_root: Optional[str],
+        logger: UnfurlLogger,
+        *,
+        db_dir: Optional[str] = None,
+        backend: Backend = "git-sync",
+        on: Optional[CloudMapDB] = None,
+    ) -> CloudMapDB:
+        stores.append(
+            real(filepath, project_root, logger, db_dir=db_dir, backend=backend, on=on)
+        )
+        return stores[-1]
+
+    monkeypatch.setattr(module, "open_cloudmap_db", keep)
+    _cloudmap_project(tmp_path, "")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--home",
+            "",
+            "cloudmap",
+            "--project",
+            str(tmp_path / "project"),
+            *(arg.format(tmp=tmp_path) for arg in args),
+        ],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert any(isinstance(store, GitSyncCloudMapDB) for store in stores)
+    assert not [store for store in stores if store in module._open]

@@ -59,6 +59,7 @@ Currently you need manually push updates to cloudmap to the upstream cloudmap re
 from dataclasses import dataclass, field, asdict, InitVar
 from operator import attrgetter
 from pathlib import Path
+from types import TracebackType
 import copy
 import tempfile
 import os
@@ -893,6 +894,7 @@ class CloudMap:
 
         # built here rather than by the caller: the store keeps a reference to
         # the cloudmap that owns it, which doesn't exist until now
+        self._opened_store: Optional[CloudMapDB] = None
         if db is None:
             from .gitsync_db import open_cloudmap_db
 
@@ -905,10 +907,28 @@ class CloudMap:
                 db_dir=db_dir,
                 backend=backend,
             )
+            self._opened_store = db
         db.set_cloudmap(self)
         self.directory = Directory(
             self, db, localrepo_root, skip_analysis, repo_locator
         )
+
+    def close(self) -> None:
+        """Close the store this cloud map opened. A store passed to it stays open."""
+        if self._opened_store is not None:
+            self._opened_store.close()
+            self._opened_store = None
+
+    def __enter__(self) -> "CloudMap":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        self.close()
 
     def register_url_analyzer(self, cls: Type[URLAnalyzer]) -> None:
         """Register a :class:`URLAnalyzer` subclass for each of its ``url_schemes``."""
@@ -2199,5 +2219,8 @@ class CloudMapConfigurator(Configurator):
         task: TaskView,
     ):
         cloud_map, host = cast(Tuple[CloudMap, RepositoryHost], task.rendered)
-        changed = cloud_map.to_host(host, False, bool(task.inputs.get("force")), False)
+        with cloud_map:
+            changed = cloud_map.to_host(
+                host, False, bool(task.inputs.get("force")), False
+            )
         return task.done(True, changed)
