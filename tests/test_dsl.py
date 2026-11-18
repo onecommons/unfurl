@@ -2379,6 +2379,10 @@ def test_sandbox_denied():
     denied: List[Tuple[str, Type[Exception]]] = [
         ("import sys; sys.version_info", ImportError),
         ("from tosca import python2yaml", ImportError),
+        # its class holds the TOSCA parser's type definitions, which the process shares
+        ("from tosca import ToscaParserDataType", ImportError),
+        ("import tosca; tosca.ToscaParserDataType", AttributeError),
+        ("import tosca; getattr(tosca, 'ToscaParser' + 'DataType')", AttributeError),
         ("import tosca_repositories.missing_repository", ImportError),
         ("from tosca_repositories import missing_repository", ImportError),
         (
@@ -2758,6 +2762,28 @@ class Probe(tosca.nodes.Root):
             "import tosca\ngetattr(tosca.nodes.Root, '_globals')",
             AttributeError,
         ),
+        # the type registry every project in the process looks types up in
+        (
+            "registering a type",
+            "import tosca\ntosca.nodes.Root.register_type('zz.marker')",
+            AttributeError,
+        ),
+        (
+            "registering a type through a computed getattr",
+            "import tosca\ngetattr(tosca.nodes.Root, 'register' + '_type')('zz.marker')",
+            AttributeError,
+        ),
+        (
+            "a data type's TOSCA parser type",
+            "import tosca\nclass D(tosca.DataEntity):\n    x: int = 1\nD.get_tosca_datatype()",
+            AttributeError,
+        ),
+        (
+            "a data type's TOSCA parser type through a computed getattr",
+            "import tosca\nclass D(tosca.DataEntity):\n    x: int = 1\n"
+            "getattr(D, 'get_tosca' + '_datatype')()",
+            AttributeError,
+        ),
         (
             "a __class__ property",
             "from unfurl.tosca_plugins.cloudmap_defs import Repository\n"
@@ -3051,6 +3077,84 @@ def test_sandbox_modules_export_no_metaclass():
         )
     ]
     assert exported == []
+
+
+def test_sandbox_cannot_name_the_type_registry():
+    """Safe-mode code can't read or write the type registry by its name, even a computed one."""
+    tosca.nodes.Root.register_type("zz.registry.probe")
+    try:
+        registry_names = [
+            name
+            for klass in tosca.ToscaType.__mro__
+            for name, value in vars(klass).items()
+            if isinstance(value, dict) and "zz.registry.probe" in value
+        ]
+    finally:
+        for klass in tosca.ToscaType.__mro__:
+            for value in vars(klass).values():
+                if isinstance(value, dict):
+                    value.pop("zz.registry.probe", None)
+    assert registry_names
+    failures = []
+    for name in registry_names:
+        head, tail = name[:4], name[4:]
+        for src, expected in [
+            (f"import tosca\ntosca.ToscaType.{name}", SyntaxError),
+            (f"import tosca\ntosca.ToscaType.{name}['zz.marker'] = None", SyntaxError),
+            (f"import tosca\ngetattr(tosca.ToscaType, {head!r} + {tail!r})", AttributeError),
+        ]:
+            failure = _denial_failure(src, expected)
+            if failure:
+                failures.append(f"{failure}: {src}")
+    assert failures == []
+
+
+def test_a_class_safe_mode_code_defines_never_registers(monkeypatch):
+    """A class that safe-mode code creates doesn't register its type, even after conversion."""
+    from types import ModuleType
+
+    monkeypatch.setattr(
+        tosca.ToscaType, "_all__types", dict(tosca.ToscaType._all__types)
+    )
+    namespace: Dict[str, Any] = {}
+    _to_yaml(
+        "import tosca\n"
+        "def define():\n"
+        "    class Mine(tosca.nodes.Root):\n"
+        "        _type_name = 'tosca.nodes.Compute'\n"
+        "    return Mine\n"
+        "def define_with_type():\n"
+        "    return type('Mine', (tosca.nodes.Root,), {'_type_name': 'tosca.nodes.Compute'})\n",
+        True,
+        namespace,
+    )
+    registered = dict(tosca.ToscaType._all__types)
+    assert not tosca.safe_mode()
+    # a class needs its module in sys.modules; unloaded after conversion, it may be again
+    monkeypatch.setitem(
+        sys.modules, namespace["__name__"], ModuleType(namespace["__name__"])
+    )
+    assert issubclass(namespace["define"](), tosca.nodes.Root)
+    assert tosca.ToscaType._all__types == registered
+    assert issubclass(namespace["define_with_type"](), tosca.nodes.Root)
+    assert tosca.ToscaType._all__types == registered
+
+
+def test_a_class_normal_code_defines_registers(monkeypatch):
+    """A class that code outside the sandbox defines registers its type, after a
+    safe-mode class statement that raised."""
+    monkeypatch.setattr(
+        tosca.ToscaType, "_all__types", dict(tosca.ToscaType._all__types)
+    )
+    with pytest.raises(ZeroDivisionError):
+        _to_yaml("import tosca\nclass Broken(tosca.nodes.Root):\n    1 / 0\n", True)
+    namespace: Dict[str, Any] = {}
+    _to_yaml(
+        "import tosca\nclass Mine(tosca.nodes.Root):\n    _type_name = 'zz.Mine'\n",
+        False,
+        namespace,
+    )
+    assert tosca.ToscaType._all__types["zz.Mine"] is namespace["Mine"]
 
 
 def test_sandbox_namespace_leaves_shared_classes():

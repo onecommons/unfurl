@@ -345,7 +345,7 @@ def proxy_instance(
         # if target is subtype of cls, use the subtype
         found_cls = cast(
             Optional[Type[ToscaType]],
-            ToscaType._all_types.get(instance.template.type, cls),
+            ToscaType._all__types.get(instance.template.type, cls),
         )
         if not found_cls:
             return None

@@ -82,6 +82,8 @@ class _LocalState(threading.local):
         self.mode = "parse"  # "yaml", "runtime"
         self._in_process_class = False
         self.safe_mode = False
+        # set while safe-mode code creates a class, during conversion or after
+        self.defining_sandboxed_class = False
         self.context: Any = None  # orchestrator specific runtime state
         self.modules = {}
         self._operation_proxy: Any = None
@@ -2531,8 +2533,9 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
     _guarded_writes: ClassVar[bool] = True
     _dataclass_args: ClassVar[Optional[Dict[str, bool]]] = None
 
-    # subtypes can registry themselves, so we can map TOSCA type names to a class
-    _all_types: ClassVar[Dict[str, Type["_ToscaType"]]] = {}
+    # subtypes can registry themselves, so we can map TOSCA type names to a class;
+    # the double underscore keeps safe-mode code from naming it
+    _all__types: ClassVar[Dict[str, Type["_ToscaType"]]] = {}
     _metadata_key: ClassVar[str] = ""
     _instance_fields: Dict[str, _Tosca_Field] = dataclasses.field(
         default_factory=dict, init=False
@@ -2545,9 +2548,9 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
 
     @classmethod
     def register_type(cls, type_name):
-        if global_state.safe_mode:
+        if global_state.safe_mode or global_state.defining_sandboxed_class:
             return
-        cls._all_types[type_name] = cls
+        cls._all__types[type_name] = cls
 
     @classmethod
     def get_field_from_tosca_name(

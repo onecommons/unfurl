@@ -1409,8 +1409,8 @@ def test_a_safe_template_has_no_self(
     the types every project in the process shares."""
     from tosca import ToscaType
 
-    monkeypatch.setattr(ToscaType, "_all_types", dict(ToscaType._all_types))
-    compute = ToscaType._all_types.get("tosca.nodes.Compute")
+    monkeypatch.setattr(ToscaType, "_all__types", dict(ToscaType._all__types))
+    compute = ToscaType._all__types.get("tosca.nodes.Compute")
     marker = tmp_path / "self-ran"
     ensemble = (
         "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
@@ -1428,7 +1428,7 @@ def test_a_safe_template_has_no_self(
         with pytest.raises(UnfurlError):
             _foo(safe).attributes[name]
     assert not marker.exists()
-    assert ToscaType._all_types.get("tosca.nodes.Compute") is compute
+    assert ToscaType._all__types.get("tosca.nodes.Compute") is compute
 
     cli = _cli_env(project, "ensemble.yaml").get_manifest(
         skip_validation=True, safe_mode=False

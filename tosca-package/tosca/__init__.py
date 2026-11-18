@@ -477,7 +477,6 @@ __all__ = [
     "Time",
     "TopologyInputs",
     "TopologyOutputs",
-    "ToscaParserDataType",
     "ToscaType",
     "ToscaInputs",
     "ToscaOutputs",

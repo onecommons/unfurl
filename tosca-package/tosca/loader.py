@@ -801,9 +801,12 @@ def is_safe_name(name: str) -> bool:
         return True
     if name[0] == "_" and "__" in name:
         return False  # dunder names, private methods, and private method backdoor
-    if name.startswith("_abc_") or name in ("_namespace", "_globals"):
-        # an ABC's registry and caches, and the names a DSL class resolves
-        # types with: classes share them across modules
+    if name.startswith("_abc_") or name in ("_namespace", "_globals", "register_type"):
+        # an ABC's registry and caches, the names a DSL class resolves types
+        # with, and the type registry's writer: classes share them across modules
+        return False
+    if name == "get_tosca_datatype":
+        # it returns a TOSCA parser type, which holds state the process shares
         return False
     # the guards compiled code calls, like `_getattr_`
     return not (len(name) > 1 and name[0] == "_" and name[-1] == "_")
@@ -832,6 +835,17 @@ def _is_metaclass(value: object) -> bool:
         and isinstance(value, type)
         and issubclass(value, type)
     )
+
+
+@contextmanager
+def _defining_sandboxed_class() -> Generator[None, None, None]:
+    """Keeps a class that safe-mode code creates from registering its type."""
+    defining = global_state.defining_sandboxed_class
+    global_state.defining_sandboxed_class = True
+    try:
+        yield
+    finally:
+        global_state.defining_sandboxed_class = defining
 
 
 class _SafeTypeMeta(type):
@@ -863,7 +877,9 @@ class _SafeTypeMeta(type):
         if module:
             # type() takes it from its caller's frame, which is this one
             attributes.setdefault("__module__", module)
-        return _not_a_metaclass(type(name, bases, attributes))
+        with _defining_sandboxed_class():
+            created = type(name, bases, attributes)
+        return _not_a_metaclass(created)
 
     def __instancecheck__(cls, instance: object) -> bool:
         return isinstance(instance, type)
@@ -929,12 +945,14 @@ def _guarded_build_class(
     func: Callable[[], object], name: str, *bases: object, **kwargs: object
 ) -> type:
     """``__build_class__`` for safe-mode code, which runs each class
-    statement: the class can't be a metaclass."""
+    statement: the class can't be a metaclass, and its type doesn't register."""
     # RestrictedPython passes every class statement its `__metaclass__`, `type`
     if kwargs.get("metaclass", type) is not type:
         raise TypeError("a class can't name its metaclass in safe mode")
     _check_bases(bases)
-    return _not_a_metaclass(builtins.__build_class__(func, name, *bases, **kwargs))
+    with _defining_sandboxed_class():
+        cls = builtins.__build_class__(func, name, *bases, **kwargs)
+    return _not_a_metaclass(cls)
 
 
 def _is_abc_registry_method(value: object) -> bool:
