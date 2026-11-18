@@ -1347,17 +1347,51 @@ class CloudMap:
             candidates = []
             if repository.get("local_cloudmap"):
                 candidates.append(cls._configured_path(local_env, repository["local_cloudmap"]))
-            if not url and local_env.project:
-                repo, relative = cls._local_cloudmap_path(local_env, path)
-                root = repo.working_dir if repo else local_env.project.projectRoot
-                candidates.append(os.path.join(root, relative))
-            elif url:
-                checkout = local_env.find_repo(url)
-                if checkout:
-                    candidates.append(os.path.join(checkout.working_dir, path))
+            local_file = cls._get_local_file(local_env, url, path)
+            if local_file:
+                candidates.append(local_file)
             if any(os.path.realpath(CloudMapDB.resolve_file(c)) == target for c in candidates):
                 return name, repository
         return None
+
+    @classmethod
+    def _get_local_file(cls, local_env: "LocalEnv", url: str, path: str) -> Optional[str]:
+        """The file of the cloudmap :py:meth:`get_config` gives as ``url`` and
+        ``path``: in the project for a local one, else in a checkout already
+        there, if there is one."""
+        if not url:
+            if not local_env.project:
+                return None
+            repo, relative = cls._local_cloudmap_path(local_env, path)
+            root = repo.working_dir if repo else local_env.project.projectRoot
+            return os.path.join(root, relative)
+        checkout = local_env.find_repo(url)
+        return os.path.join(checkout.working_dir, path) if checkout else None
+
+    @classmethod
+    def get_db_location(
+        cls, local_env: "LocalEnv", name: str
+    ) -> Optional[Tuple[str, str]]:
+        """The working tree git-sync opens for the cloudmap named ``name`` and
+        the path of its database, as :py:meth:`from_name` opens them, without
+        cloning: ``None`` for a cloudmap kept without git-sync or not checked
+        out here.
+
+        Raises:
+            UnfurlError: For an unknown ``backend`` in its configuration.
+        """
+        from .gitsync_db import _db_path, _root
+
+        url, path, _, repository = cls.get_config(local_env, name)
+        if _backend(name, repository) == "python":
+            return None
+        filepath = cls._get_local_file(local_env, url, path)
+        if not filepath:
+            return None
+        project_root = local_env.project.projectRoot if local_env.project else None
+        filepath = CloudMapDB.resolve_file(filepath, project_root)
+        db_dir = cls._configured_path(local_env, repository.get("db_dir")) or None
+        return _root(filepath, project_root), _db_path(filepath, project_root, db_dir)
 
     @classmethod
     def get_config(cls, local_env: "LocalEnv", name: str) -> CloudMapConfig:

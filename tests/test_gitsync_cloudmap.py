@@ -951,6 +951,52 @@ def test_an_unknown_backend_is_an_error(tmp_path: Path) -> None:
     assert '"git-sync"' in message and '"python"' in message and "rust" in message, message
 
 
+@pytest.mark.parametrize("keys", ["", "db_dir: ../dbs"])
+def test_get_db_location_is_where_from_name_opens(tmp_path: Path, keys: str) -> None:
+    from unfurl.cloudmap import CloudMap
+
+    local_env = _cloudmap_project(tmp_path, keys)
+    store = CloudMap.from_name(local_env, "cloudmap", None, "", True, False).directory.store
+    assert isinstance(store, GitSyncCloudMapDB)
+    assert CloudMap.get_db_location(local_env, "cloudmap") == (store._opened[0], store.db_path)
+    (tmp_path / "py").mkdir()
+    python = _cloudmap_project(tmp_path / "py", "backend: python")
+    assert CloudMap.get_db_location(python, "cloudmap") is None
+
+
+def test_serve_uses_the_projects_cloudmap_database(tmp_path: Path, monkeypatch) -> None:
+    """Without a database set, the rust server gets the one the CLI keeps for
+    the project's cloudmap, once there is one, and its working tree unless
+    that's set."""
+    from unfurl.cloudmap import CloudMap
+    from unfurl.cloudmap.gitsync_db import sqlite_url
+    from unfurl.server.serve import _use_project_cloudmap_db
+
+    for name in ("UNFURL_CLOUDMAP_DB_URL", "UNFURL_CLOUDMAP_REPO"):
+        monkeypatch.delenv(name, raising=False)
+    local_env = _cloudmap_project(tmp_path, "")
+    _use_project_cloudmap_db(local_env)
+    assert "UNFURL_CLOUDMAP_DB_URL" not in os.environ
+
+    store = CloudMap.from_name(local_env, "cloudmap", None, "", True, False).directory.store
+    assert isinstance(store, GitSyncCloudMapDB)
+    _use_project_cloudmap_db(local_env)
+    assert os.environ["UNFURL_CLOUDMAP_DB_URL"] == sqlite_url(store.db_path)
+    assert os.environ["UNFURL_CLOUDMAP_REPO"] == store._opened[0]
+
+    monkeypatch.delenv("UNFURL_CLOUDMAP_DB_URL")
+    monkeypatch.setenv("UNFURL_CLOUDMAP_REPO", str(tmp_path / "elsewhere"))
+    _use_project_cloudmap_db(local_env)
+    assert os.environ["UNFURL_CLOUDMAP_DB_URL"] == sqlite_url(store.db_path)
+    assert os.environ["UNFURL_CLOUDMAP_REPO"] == str(tmp_path / "elsewhere")
+
+    monkeypatch.setenv("UNFURL_CLOUDMAP_DB_URL", "sqlite::memory:")
+    monkeypatch.delenv("UNFURL_CLOUDMAP_REPO")
+    _use_project_cloudmap_db(local_env)
+    assert os.environ["UNFURL_CLOUDMAP_DB_URL"] == "sqlite::memory:"
+    assert "UNFURL_CLOUDMAP_REPO" not in os.environ
+
+
 def test_a_markdown_cloudmap_with_the_python_backend_raises(tmp_path: Path) -> None:
     path = tmp_path / "cloudmap.md"
     path.write_text(LITERATE)

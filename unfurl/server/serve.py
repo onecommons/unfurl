@@ -2949,6 +2949,32 @@ def _find_rust_server_bin() -> Optional[str]:
     return None
 
 
+def _use_project_cloudmap_db(local_env: Optional[LocalEnv]) -> None:
+    """Without ``UNFURL_CLOUDMAP_DB_URL``, set it to the git-sync database the
+    CLI keeps for ``local_env``'s cloudmap, if there is one, and
+    ``UNFURL_CLOUDMAP_REPO``, if unset, to the working tree it tracks."""
+    if os.environ.get("UNFURL_CLOUDMAP_DB_URL") or not local_env:
+        return
+    from ..cloudmap import CloudMap
+    from ..cloudmap.gitsync_db import sqlite_url
+
+    try:
+        location = CloudMap.get_db_location(local_env, "cloudmap")
+    except UnfurlError as e:
+        logger.warning("not serving the project's cloudmap database: %s", e)
+        return
+    if not location or not os.path.exists(location[1]):
+        return
+    worktree, db_path = location
+    os.environ["UNFURL_CLOUDMAP_DB_URL"] = sqlite_url(db_path)
+    os.environ.setdefault("UNFURL_CLOUDMAP_REPO", worktree)
+    logger.info(
+        "serving the cloudmap at %s from the project's database %s",
+        os.environ["UNFURL_CLOUDMAP_REPO"],
+        db_path,
+    )
+
+
 def _start_proxy_server(host: str, port: int) -> Optional[subprocess.Popen[bytes]]:
     """Start the unfurl-server binary if available and UNFURL_RUST_SERVER != '0'."""
     if os.environ.get("UNFURL_RUST_SERVER") == "0":
@@ -2960,6 +2986,7 @@ def _start_proxy_server(host: str, port: int) -> Optional[subprocess.Popen[bytes
             logger.warning("UNFURL_RUST_SERVER set but unfurl-server binary not found")
         return None
 
+    _use_project_cloudmap_db(app.config.get("UNFURL_LOCAL_ENV"))
     backend_port = _backend_port(port)
     env = os.environ.copy()
     env["UNFURL_HOST"] = host
