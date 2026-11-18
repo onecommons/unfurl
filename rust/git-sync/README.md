@@ -146,7 +146,8 @@ draft.
   it: the branch's records under its prefix, and main's elsewhere
   (`find_records`, `facet_records`, `list_changes`). These reads fail
   with `Error::Stale` while main has changes under the prefix that the
-  branch hasn't taken in.
+  branch hasn't taken in. A query's `worktrees`, by id, adds worktrees of
+  other families, one of each, read whole beside the two.
 - **Without a checkout:** `fork_branch` makes a branch that exists only
   in the database. `apply_batch_on` writes to it, `commit_branch`
   commits its draft and points its ref at the commit, and

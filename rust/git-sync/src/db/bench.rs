@@ -576,7 +576,11 @@ async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
     .await;
     bench(db, "17. the fork's staleness check alone", || async {
         let mut tx = pool.begin().await?;
-        crate::layers::check(&mut tx, MAIN, FORK).await
+        let pair = crate::model::Layered {
+            base: MAIN,
+            upper: FORK,
+        };
+        crate::layers::check(&mut tx, pair, None).await
     })
     .await;
     own(pool, None).await;

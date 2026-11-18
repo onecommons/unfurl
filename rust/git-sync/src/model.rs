@@ -250,8 +250,17 @@ pub struct RecordQuery {
     pub include_conflicts: bool,
     /// For a read over a branch that owns a path prefix
     /// ([`crate::Layers`]): that branch, whose rows under the prefix the
-    /// read takes, and the handle's worktree's elsewhere.
-    pub(crate) layered: Option<i64>,
+    /// read takes, and the worktree it's read over, whose rows elsewhere.
+    pub(crate) layered: Option<Layered>,
+}
+
+/// The two worktrees of a layered read ([`RecordQuery::layered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Layered {
+    /// The worktree read under the branch.
+    pub(crate) base: i64,
+    /// The branch, which owns a path prefix.
+    pub(crate) upper: i64,
 }
 
 /// Which worktrees in the database a read covers: those matching every

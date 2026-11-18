@@ -445,6 +445,21 @@ async fn a_stack_is_refused_where_it_cant_be_read(sync: &SyncedRepo, tmp: &TempD
         over(sync, &branch).find_records(&named_worktrees).await,
         "worktrees",
     );
+    let (elsewhere, _dir) = another_family(sync).await;
+    let read = sync
+        .layers(&[elsewhere.worktree_id()])
+        .find_records(&q)
+        .await;
+    assert!(
+        matches!(read, Err(Error::CursorAcrossFamilies { .. })),
+        "{read:?}"
+    );
+}
+crud_test!(a_stack_is_refused_where_it_cant_be_read);
+
+/// Another repository on `sync`'s database, scanned: a worktree of another
+/// family, held by the `TempDir`.
+async fn another_family(sync: &SyncedRepo) -> (SyncedRepo, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     common::init_repo_with_fixture(dir.path()).await;
     let elsewhere = SyncedRepo::open_on(
@@ -457,13 +472,144 @@ async fn a_stack_is_refused_where_it_cant_be_read(sync: &SyncedRepo, tmp: &TempD
     .await
     .expect("open");
     scan(&elsewhere).await;
-    let read = sync
-        .layers(&[elsewhere.worktree_id()])
+    (elsewhere, dir)
+}
+
+fn by_id(ids: &[i64]) -> WorktreeFilter {
+    WorktreeFilter {
+        ids: Some(ids.to_vec()),
+        ..Default::default()
+    }
+}
+
+/// `key`'s live rows in the layered read with `beside` named by id:
+/// `(worktree, file, name)`, sorted.
+async fn rows_beside(layers: &Layers, key: &str, beside: &[i64]) -> Vec<(i64, String, String)> {
+    let q = RecordQuery::default()
+        .path(SECTION)
+        .key(key)
+        .worktrees(by_id(beside));
+    let mut rows: Vec<(i64, String, String)> = layers
         .find_records(&q)
-        .await;
+        .await
+        .expect("find")
+        .into_iter()
+        .filter(|r| !r.deleted)
+        .map(|r| {
+            let name = r.json["name"].as_str().unwrap_or("").to_string();
+            (r.worktree_id, r.file_path, name)
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// A worktree of another family named beside the stack reads whole, its
+/// files under the branch's prefix too, while the stack keeps its filter:
+/// the branch's inherited copy of main's record stays out.
+async fn another_familys_rows_read_whole_beside_the_stack(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    upsert(&branch, SUBMITTED, KEY, named("submitted")).await;
+    upsert(&elsewhere, SUBMITTED, KEY, named("elsewhere")).await;
+    let layers = over(sync, &branch);
+    let (main, b, e) = (
+        sync.worktree_id(),
+        branch.worktree_id(),
+        elsewhere.worktree_id(),
+    );
+    let mut expected = vec![
+        (b, SUBMITTED.to_string(), "submitted".to_string()),
+        (e, SUBMITTED.to_string(), "elsewhere".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(rows_beside(&layers, KEY, &[e]).await, expected);
+    let mains = vec![(main, MAIN_FILE.to_string(), "base".to_string())];
+    assert_eq!(rows_beside(&layers, BASE, &[e]).await, mains);
+    // naming the stack's own worktrees beside it adds nothing
+    assert_eq!(rows_beside(&layers, KEY, &[main, b, e]).await, expected);
+}
+crud_test!(another_familys_rows_read_whole_beside_the_stack);
+
+/// A facet over the stack counts the records of a worktree beside it,
+/// under the branch's prefix too.
+async fn a_facet_counts_the_rows_beside_the_stack(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    let tiered = |n: &str| serde_json::json!({ "name": n, "tier": "gold" });
+    upsert(sync, MAIN_FILE, BASE, tiered("main's")).await;
+    upsert(&branch, SUBMITTED, KEY, tiered("the branch's")).await;
+    let only_there = "git://example.com/elsewhere/only.git";
+    upsert(&elsewhere, SUBMITTED, only_there, tiered("elsewhere")).await;
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["tier".into()], false).expect("path"),
+        columns: vec![],
+    };
+    let q = RecordQuery::default()
+        .path(SECTION)
+        .worktrees(by_id(&[elsewhere.worktree_id()]));
+    let facets = over(sync, &branch)
+        .facet_records(&q, &spec)
+        .await
+        .expect("facet");
+    let gold = facets
+        .groups
+        .iter()
+        .find(|(v, _)| v == &serde_json::json!("gold"))
+        .map(|(_, n)| *n);
+    assert_eq!(gold, Some(3), "{facets:?}");
+}
+crud_test!(a_facet_counts_the_rows_beside_the_stack);
+
+/// Worktrees beside the stack are refused when named but by id, of the
+/// stack's family, or two of one family, and a cursor across families is.
+async fn what_the_stack_cant_read_beside_it_is_refused(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let (elsewhere, _other) = another_family(sync).await;
+    let layers = over(sync, &branch);
+    let other = |r: unfurl_git_sync::Result<Vec<unfurl_git_sync::Record>>, what: &str| {
+        assert!(matches!(r, Err(Error::Other(_))), "{what}: {r:?}");
+    };
+    let by_origin = WorktreeFilter {
+        ids: Some(vec![elsewhere.worktree_id()]),
+        origin: Some("git://example.com/elsewhere.git".into()),
+        ..Default::default()
+    };
+    let q = RecordQuery::default();
+    other(
+        layers.find_records(&q.clone().worktrees(by_origin)).await,
+        "by origin",
+    );
+    let head = common::head_commit(sync).await;
+    let sibling = sync.fork_branch("plain", head).await.expect("fork");
+    other(
+        layers
+            .find_records(&q.clone().worktrees(by_id(&[sibling.worktree_id])))
+            .await,
+        "the stack's family",
+    );
+    let theirs = common::head_commit(&elsewhere).await;
+    let cousin = elsewhere.fork_branch("other", theirs).await.expect("fork");
+    let two = by_id(&[elsewhere.worktree_id(), cousin.worktree_id]);
+    other(
+        layers.find_records(&q.clone().worktrees(two)).await,
+        "two of one",
+    );
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["name".into()], false).expect("path"),
+        columns: vec![],
+    };
+    let two = by_id(&[elsewhere.worktree_id(), cousin.worktree_id]);
+    let facets = layers.facet_records(&q.clone().worktrees(two), &spec).await;
+    assert!(matches!(facets, Err(Error::Other(_))), "facets: {facets:?}");
+    let across = q
+        .clone()
+        .worktrees(by_id(&[elsewhere.worktree_id()]))
+        .since_version(0);
+    let read = layers.find_records(&across).await;
     assert!(
         matches!(read, Err(Error::CursorAcrossFamilies { .. })),
         "{read:?}"
     );
 }
-crud_test!(a_stack_is_refused_where_it_cant_be_read);
+crud_test!(what_the_stack_cant_read_beside_it_is_refused);

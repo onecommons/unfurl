@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 //! Reads of a worktree with a branch that owns a path prefix over it: the
 //! branch's rows under the prefix, the worktree's elsewhere
-//! (docs/branch-segments.md C.23).
+//! (docs/branch-segments.md C.23), and beside them, whole, worktrees of
+//! other families the query names.
 
 use crate::db::across::Covered;
 use crate::db::store::Store;
 use crate::error::{Error, Result};
-use crate::model::{FacetRows, FacetSpec, Record, RecordQuery, WorktreeFilter};
+use crate::model::{FacetRows, FacetSpec, Layered, Record, RecordQuery, WorktreeFilter};
 use crate::sync::SyncedRepo;
 
 /// A read of a handle's worktree with branches over it, named per read.
@@ -23,6 +24,10 @@ impl SyncedRepo {
     /// This worktree's view with the worktrees `stack` over it, the last on
     /// top. Each read refuses a `stack` that isn't one worktree of this
     /// family, other than this one, owning a path prefix.
+    ///
+    /// A query's [`RecordQuery::worktrees`], by id alone, adds worktrees of
+    /// other families, one of each, read whole beside the stack; naming
+    /// this worktree or the stack's there adds nothing.
     pub fn layers(&self, stack: &[i64]) -> Layers {
         Layers {
             sync: self.clone(),
@@ -45,7 +50,7 @@ impl Layers {
         }
     }
 
-    /// `q` over the stack: refused where it names worktrees of its own.
+    /// `q` over the stack, with the worktrees it names by id beside it.
     fn query(&self, q: &RecordQuery) -> Result<RecordQuery> {
         over(self.sync.worktree_id(), self.upper()?, q)
     }
@@ -58,8 +63,11 @@ impl Layers {
     ///
     /// [`Error::Stale`] when the worktree's rows under the prefix aren't
     /// those the branch's view was made from; [`Error::Other`] for a stack
-    /// or query it refuses; [`Error::CursorAcrossFamilies`] for a branch of
-    /// another family; and as [`SyncedRepo::find_records`].
+    /// or query it refuses, including other worktrees named but by id, one
+    /// of the stack's family, and two of one family;
+    /// [`Error::CursorAcrossFamilies`] for a branch of another family, and
+    /// for a `since_version` with other families beside the stack; and as
+    /// [`SyncedRepo::find_records`].
     pub async fn find_records(&self, q: &RecordQuery) -> Result<Vec<Record>> {
         self.sync
             .find_records(&find_query(self.sync.worktree_id(), self.upper()?, q)?)
@@ -101,20 +109,34 @@ impl Layers {
     }
 }
 
-/// `q` over worktree `base` with `upper` over it: refused where it names
-/// worktrees of its own.
+/// `q` over worktree `base` with `upper` over it, and beside them the
+/// worktrees `q` names by id: refused where it names them otherwise.
 pub(crate) fn over(base: i64, upper: i64, q: &RecordQuery) -> Result<RecordQuery> {
-    if q.worktrees.is_some() {
-        return Err(Error::Other(
-            "a layered read's worktrees are its stack's; the query names others".into(),
-        ));
+    let beside = match &q.worktrees {
+        None => Vec::new(),
+        Some(WorktreeFilter {
+            origin: None,
+            branch: None,
+            ids: Some(ids),
+        }) => ids.clone(),
+        Some(_) => {
+            return Err(Error::Other(
+                "a layered read names the worktrees beside its stack by id alone".into(),
+            ))
+        }
+    };
+    let mut ids = vec![base, upper];
+    for id in beside {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
     }
     Ok(RecordQuery {
         worktrees: Some(WorktreeFilter {
-            ids: Some(vec![base, upper]),
+            ids: Some(ids),
             ..Default::default()
         }),
-        layered: Some(upper),
+        layered: Some(Layered { base, upper }),
         ..q.clone()
     })
 }
@@ -128,15 +150,17 @@ pub(crate) fn find_query(base: i64, upper: i64, q: &RecordQuery) -> Result<Recor
     })
 }
 
-/// In a read's transaction, that branch `upper` can be read over `base`:
-/// of its family, owning a prefix, and not stale, which `base`'s rows under
-/// the prefix are where they match those of a merge base of the two
-/// (C.24). The prefix.
+/// In a read's transaction, that `pair`'s branch can be read over its base:
+/// of its family, owning a prefix, and not stale, which the base's rows
+/// under the prefix are where they match those of a merge base of the two
+/// (C.24); and that each other worktree of `worktrees` is the only one of
+/// its family in the read. The prefix.
 pub(crate) async fn check<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
-    base: i64,
-    upper: i64,
+    pair: Layered,
+    worktrees: Option<&WorktreeFilter>,
 ) -> Result<String> {
+    let Layered { base, upper } = pair;
     let (family, _) = DB::family_and_prefix(tx, base).await?;
     let (theirs, prefix) = DB::family_and_prefix(tx, upper).await?;
     if theirs != family {
@@ -147,6 +171,24 @@ pub(crate) async fn check<DB: Store>(
             "worktree {upper} owns no prefix to be read over another"
         )));
     };
+    let beside = worktrees
+        .and_then(|w| w.ids.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .filter(|id| **id != base && **id != upper);
+    // git's rule for copies is off in a layered read, so no family may hold
+    // two of its worktrees
+    let mut families = vec![(family, upper)];
+    for id in beside {
+        let (theirs, _) = DB::family_and_prefix(tx, *id).await?;
+        if let Some((_, other)) = families.iter().find(|(f, _)| *f == theirs) {
+            return Err(Error::Other(format!(
+                "a layered read takes one worktree of each family beside its \
+                 stack; worktrees {other} and {id} are of one"
+            )));
+        }
+        families.push((theirs, *id));
+    }
     // fresh against any merge base: main changed nothing under the prefix
     // since a state the branch's view descends from
     let both = WorktreeFilter::ids_sql(Some(&WorktreeFilter {

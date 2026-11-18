@@ -12,8 +12,8 @@ use crate::db::tables::{At, RecordRow};
 use crate::db::{across, Db};
 use crate::error::{Error, Result};
 use crate::model::{
-    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, QueryOp, Record,
-    RecordQuery, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
+    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, Layered, QueryOp,
+    Record, RecordQuery, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
 };
 
 impl RecordRow {
@@ -490,8 +490,8 @@ async fn across_pages<DB: AcrossReads>(
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
     let mut tx = snapshot(pool, Snapshot::Read).await?;
     let first = match layered {
-        Some(upper) => {
-            crate::layers::check(&mut tx, worktree_id, upper).await?;
+        Some(pair) => {
+            crate::layers::check(&mut tx, pair, query.worktrees.as_ref()).await?;
             FirstPage {
                 records: DB::page(&mut tx, worktree_id, &wide).await?,
                 coverage: None,
@@ -770,15 +770,25 @@ fn visible(pg: bool, ids: &str) -> String {
 
 /// [`RecordQuery::layered`]'s filter, after a statement's visibility test
 /// of `r` in view `v`: the branch's rows under the prefix it owns, the
-/// handle's worktree's elsewhere (C.23). Empty without one.
+/// base's elsewhere (C.23), and every row of a worktree beside the two.
+/// Empty without one.
 fn layer_sql(query: &RecordQuery) -> String {
-    match query.layered {
-        None => String::new(),
-        Some(u) => format!(
-            " AND (v.worktree_id = {u}) = (substr(r.file_path, 1, \
-             (SELECT length(owned_prefix) FROM worktree WHERE id = {u})) \
-             = (SELECT owned_prefix FROM worktree WHERE id = {u}))"
-        ),
+    let Some(Layered { base, upper: u }) = query.layered else {
+        return String::new();
+    };
+    let prefix = format!(
+        "(v.worktree_id = {u}) = (substr(r.file_path, 1, \
+         (SELECT length(owned_prefix) FROM worktree WHERE id = {u})) \
+         = (SELECT owned_prefix FROM worktree WHERE id = {u}))"
+    );
+    let beside = query
+        .worktrees
+        .as_ref()
+        .and_then(|w| w.ids.as_deref())
+        .is_some_and(|ids| ids.iter().any(|id| *id != base && *id != u));
+    match beside {
+        true => format!(" AND (v.worktree_id NOT IN ({base}, {u}) OR ({prefix}))"),
+        false => format!(" AND {prefix}"),
     }
 }
 
@@ -1712,7 +1722,7 @@ async fn facet_sqlite(
     // dropped with the transaction, which nothing here commits
     let mut tx = snapshot(pool, Snapshot::Facet).await?;
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    let covered = facet_coverage(&mut tx, worktree_id, query, &scope).await?;
+    let covered = facet_coverage(&mut tx, query, &scope).await?;
     // across separate repositories the rule leaves nothing out: each view's rows
     let resolve = covered.as_ref().is_some_and(across::Covered::may_drop);
     let mut sql = match resolve {
@@ -1767,14 +1777,13 @@ async fn facet_sqlite(
 /// fresh.
 async fn facet_coverage<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
-    worktree_id: i64,
     query: &RecordQuery,
     scope: &WorktreeScope,
 ) -> Result<Option<across::Covered>> {
     match (&query.worktrees, query.layered) {
         (Some(_), None) => Ok(Some(load_covered(tx, scope).await?)),
-        (_, Some(upper)) => {
-            crate::layers::check(tx, worktree_id, upper).await?;
+        (_, Some(pair)) => {
+            crate::layers::check(tx, pair, query.worktrees.as_ref()).await?;
             Ok(None)
         }
         (None, None) => Ok(None),
@@ -2107,7 +2116,7 @@ async fn facet_pg(
     // dropped with the transaction, which nothing here commits
     let mut tx = snapshot(pool, Snapshot::Facet).await?;
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    let covered = facet_coverage(&mut tx, worktree_id, query, &scope).await?;
+    let covered = facet_coverage(&mut tx, query, &scope).await?;
     // across separate repositories the rule leaves nothing out: each view's rows
     let resolve = covered.as_ref().is_some_and(across::Covered::may_drop);
     let mut sql = match resolve {
@@ -2533,7 +2542,7 @@ pub(crate) async fn list_changes_layered(
         check_since(db, &WorktreeScope::new(base, Some(&both)), since).await?;
     }
     on_pool!(db, pool => read(pool, async |tx| {
-        let prefix = crate::layers::check(tx, base, upper).await?;
+        let prefix = crate::layers::check(tx, Layered { base, upper }, None).await?;
         let mut rows = Vec::new();
         let mains = changes_in(tx, base, since, include_conflicts, None).await?;
         rows.extend(
