@@ -140,7 +140,7 @@ class YamlVisitor:
         else:
             value = field.default
         req_def = field._requirement_constraints_yaml(
-            bool(template and value is CONSTRAINED)
+            bool(template and value is CONSTRAINED), self.yaml_cls
         )
         if value not in [MISSING, CONSTRAINED, SUBSTITUTE, REQUIRED, DEFAULT]:
             # if value is None or () only set if we're overriding an explicit default
@@ -161,7 +161,7 @@ class YamlVisitor:
         default = field._get_default_value()
         if default and default is not MISSING:
             return self.template_yaml(default)
-        return field._artifact_type_def()
+        return field._artifact_type_def(self.yaml_cls)
 
     # types
 
@@ -204,7 +204,7 @@ class YamlVisitor:
             body["interfaces"] = interfaces
 
         if not body:  # skip this
-            return {}
+            return dict_cls()
         tpl = dict_cls({tosca_name: body})
         return tpl
 
@@ -252,16 +252,20 @@ class YamlVisitor:
         if _valid_target_types:
             # a derived class declared concrete types
             target_types = [t.tosca_type_name() for t in _valid_target_types]
-            yaml[cls.tosca_type_name()]["valid_target_types"] = target_types
+            self._type_body(yaml, cls)["valid_target_types"] = target_types
         return yaml
 
     def _artifact_type_yaml(self, cls: Type[ArtifactEntity]) -> dict:
         yaml = self._shared_type_yaml(cls)
         if cls._mime_type:
-            yaml[cls.tosca_type_name()]["mime_type"] = cls._mime_type
+            self._type_body(yaml, cls)["mime_type"] = cls._mime_type
         if cls._file_ext:
-            yaml[cls.tosca_type_name()]["file_ext"] = cls._file_ext
+            self._type_body(yaml, cls)["file_ext"] = cls._file_ext
         return yaml
+
+    def _type_body(self, yaml: dict, cls: Type[ToscaObject]) -> dict:
+        """``cls``'s entry in ``yaml``, added if missing."""
+        return yaml.setdefault(cls.tosca_type_name(), self.yaml_cls())
 
     def _interface_type_yaml(self, cls: Type[Interface]) -> dict:
         body: Dict[str, Any] = self.yaml_cls()

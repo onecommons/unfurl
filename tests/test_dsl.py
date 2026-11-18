@@ -3457,6 +3457,55 @@ def test_template_of_two_kinds_is_written_as_the_most_derived():
     assert "__global_artifacts" not in topology["node_templates"]
 
 
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_types_with_only_their_own_keys_convert(safe_mode):
+    """A relationship or artifact type with nothing to write but its own keys converts."""
+    yaml = _to_yaml(
+        "import tosca\n"
+        "class R(tosca.Relationship):\n"
+        "    _valid_target_types = [tosca.capabilities.Root]\n"
+        "class A(tosca.ArtifactEntity):\n"
+        "    _mime_type = 'text/plain'\n"
+        "class E(tosca.ArtifactEntity):\n"
+        "    _file_ext = ['txt']\n",
+        safe_mode,
+    )
+    assert yaml["relationship_types"] == {
+        "R": {"valid_target_types": ["tosca.capabilities.Root"]}
+    }
+    assert yaml["artifact_types"] == {
+        "A": {"mime_type": "text/plain"},
+        "E": {"file_ext": ["txt"]},
+    }
+
+
+def test_field_definitions_use_the_converters_yaml_cls():
+    """Requirement and artifact definitions use the converter's mapping class, not the module's."""
+
+    class Mapping(dict):
+        pass
+
+    class ModulesMapping(dict):
+        pass
+
+    saved = tosca._tosca.yaml_cls
+    tosca._tosca.yaml_cls = ModulesMapping
+    try:
+        yaml = python_src_to_yaml_obj(
+            "import tosca\n"
+            "class N(tosca.nodes.Root):\n"
+            "    host: tosca.nodes.Compute\n"
+            "    tool: tosca.artifacts.Root\n",
+            {},
+            yaml_cls=Mapping,
+        )
+    finally:
+        tosca._tosca.yaml_cls = saved
+    node = yaml["node_types"]["N"]
+    assert type(node["requirements"][0]["host"]) is Mapping
+    assert type(node["artifacts"]["tool"]) is Mapping
+
+
 def test_no_method_takes_the_converter():
     """No DSL class, namespace or field of tosca's or unfurl's takes the converter."""
     import importlib

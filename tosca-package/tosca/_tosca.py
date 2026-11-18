@@ -1450,13 +1450,13 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
             field_def = self._to_attribute_yaml()
         elif self.tosca_field_type == ToscaFieldType.requirement:
             if field_def is None:
-                field_def = self._requirement_constraints_yaml(False)
+                field_def = self._requirement_constraints_yaml(False, yaml_cls)
                 self._add_requirement_occurrences(field_def)
         elif self.tosca_field_type == ToscaFieldType.capability:
             field_def = self._to_capability_yaml()
         elif self.tosca_field_type == ToscaFieldType.artifact:
             if field_def is None:
-                field_def = self._artifact_type_def()
+                field_def = self._artifact_type_def(yaml_cls)
         elif self.name == "_target":  # _target is part of the requirement's definition
             return {}
         elif self.name in [
@@ -1480,9 +1480,9 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
         return {self.tosca_name: field_def}
 
     def _requirement_constraints_yaml(
-        self, constrained_template: bool
+        self, constrained_template: bool, dict_cls: Type[dict]
     ) -> Dict[str, Any]:
-        req_def: Dict[str, Any] = yaml_cls()
+        req_def: Dict[str, Any] = dict_cls()
         self._add_constraints_yaml(
             req_def, constrained_template and not self.has_node_filter()
         )
@@ -1495,13 +1495,13 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
             default_occurrences = [1, 1]
         self._add_occurrences(req_def, default_occurrences)
 
-    def _artifact_type_def(self) -> Dict[str, Any]:
+    def _artifact_type_def(self, dict_cls: Type[dict]) -> Dict[str, Any]:
         info = self.get_type_info_checked()
         if not info:
-            return yaml_cls()
+            return dict_cls()
         _type = info.type
         assert issubclass(_type, _ToscaType), (self, _type)
-        return yaml_cls(type=_type.tosca_type_name())
+        return dict_cls(type=_type.tosca_type_name())
 
     def _get_occurrences(self):
         occurrences = [1, 1]
