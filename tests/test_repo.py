@@ -1709,6 +1709,68 @@ def test_the_server_pushes_with_credentials_it_doesnt_store(
     assert quote(TOKEN, safe="") not in _stored_config(repo)
 
 
+@pytest.mark.parametrize("rejected", [False, True], ids=["pushed", "rejected"])
+def test_an_environment_patch_pushes_with_credentials_off_the_command_line(
+    auth_git_server, tmp_path, monkeypatch, caplog, rejected
+):
+    """/update_environment commits and pushes with the request's credentials,
+    which no command line git runs, no response and no log holds, whether the
+    host takes the push or rejects it."""
+    import base64
+    import logging
+    import sys
+
+    from flask_caching import Cache
+
+    from unfurl.server import endpoints
+
+    auth_git_server.commit(
+        "repo", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+    )
+    serve = _serve(monkeypatch, auth_git_server, tmp_path)
+    cache = Cache(config={"CACHE_TYPE": "SimpleCache"})
+    cache.init_app(serve.app)
+    monkeypatch.setattr(serve, "_cache", cache)
+    for timeout in ("CACHE_DEFAULT_PULL_TIMEOUT", "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT"):
+        monkeypatch.setitem(serve.app.config, timeout, 0)
+    monkeypatch.setitem(serve.app.config, "UNFURL_OPTIONS", {"home": ""})
+    monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
+    if rejected:
+        serve_git = _serve_git
+
+        def no_pushes(handler, root, remote_user=""):
+            # without a user, git http-backend refuses a push
+            serve_git(handler, root)
+
+        monkeypatch.setattr(sys.modules[__name__], "_serve_git", no_pushes)
+    served = auth_git_server.root / "served" / "repo.git"
+    head = _git_out("rev-parse", "main", cwd=served)
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    patch = [{"name": "staging", "__typename": "DeploymentEnvironment"}]
+    with caplog.at_level(logging.DEBUG):
+        res = serve.app.test_client().post(
+            "/update_environment?auth_project=repo",
+            json={
+                "patch": patch,
+                "branch": "main",
+                "latest_commit": head,
+                "username": USER,
+                "private_token": TOKEN,
+            },
+        )
+    response = res.get_data(as_text=True)
+    assert res.status_code == (500 if rejected else 200), response
+    assert (_git_out("rev-parse", "main", cwd=served) != head) == (not rejected)
+    traced = trace.read_text()
+    assert " push " in traced
+    basic = base64.b64encode(f"{USER}:{TOKEN}".encode()).decode()
+    for secret in (TOKEN, quote(TOKEN, safe=""), basic):
+        assert secret not in traced
+        assert secret not in response
+        assert secret not in caplog.text
+
+
 def _git_out(*args, cwd):
     import subprocess
 
@@ -2242,6 +2304,8 @@ def test_a_shared_analysis_refuses_a_checkout_with_credentials(tmp_path, shared)
     located.mkdir()
     _git("init", "-q", cwd=located)
     _git("remote", "add", "origin", "https://A:t0k@example.com/o/r.git", cwd=located)
+    # as fetch_repo adds for a host with a canonical_url
+    _git("remote", "add", "canonical", "https://example.com/o/r.git", cwd=located)
     directory = _shared_directory(
         tmp_path, locate=lambda u, branch, clone: str(located), shared=shared
     )

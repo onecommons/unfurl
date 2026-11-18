@@ -1690,12 +1690,12 @@ def _commit_and_push(
         # Nothing is pushed, so the local repository is what readers read.
         set_branch_head(project_id, branch, repo.revision)
         return None
+    credentials: ContextManager[None] = contextlib.nullcontext()
     if password:
-        url = add_user_to_url(repo.url, username, password)
-    else:
-        url = None
+        credentials = repo.with_credentials(repo.url, username, password)
     try:
-        repo.push(url)
+        with credentials:
+            repo.push()
         logger.info("pushed")
     except Exception as err:
         # Discard the commit we could not push -- mainly for security,

@@ -506,14 +506,12 @@ class Directory(_LocalGitRepos):
             return None
         located = GitRepo(git.Repo(path))
         wanted = get_repository_url(url)
-        if not any(
-            remote.url
-            and get_repository_url(remote.url) == wanted
-            # nor, on a shared server, one cloned with someone's credentials
-            and not (self.shared and urlparse(remote.url).username)
-            for remote in located.repo.remotes
-        ):
+        remotes = [remote.url for remote in located.repo.remotes if remote.url]
+        if not any(get_repository_url(remote) == wanted for remote in remotes):
             # a checkout of another repository
+            return None
+        if self.shared and any(urlparse(remote).username for remote in remotes):
+            # on a shared server, one cloned with someone's credentials
             return None
         self._add_repo(located)
         return super().find_repo(url, hint)
