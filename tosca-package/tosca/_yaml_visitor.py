@@ -450,7 +450,7 @@ def _(obj: Node, visitor: YamlVisitor) -> dict:
     tpl = visitor._base_template_yaml(obj)
     directives = Node._get_directives(obj)
     if directives:
-        tpl["directives"] = directives
+        tpl["directives"] = [str(directive) for directive in directives]
     if obj._node_filter:
         tpl["node_filter"] = to_tosca_value(obj._node_filter)
     return tpl

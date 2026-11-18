@@ -587,10 +587,18 @@ class tosca_timestamp(str):
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}({super().__repr__()})"
 
+    def to_yaml(self, dict_cls=dict) -> str:
+        "Return this value as a plain ``str``."
+        return str(self)
+
 
 class tosca_version(str):
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}({super().__repr__()})"
+
+    def to_yaml(self, dict_cls=dict) -> str:
+        "Return this value as a plain ``str``."
+        return str(self)
 
 
 #  see constraints.PROPERTY_TYPES
@@ -3776,7 +3784,7 @@ class ValueType(_BaseDataType):
 
     def to_yaml(self, dict_cls=dict):
         # find the simple type this is derived from and convert value to that type
-        return self.simple_type()(self)
+        return to_tosca_value(self.simple_type()(self), dict_cls)
 
 
 class DataEntity(_BaseDataType, _OwnedToscaType):

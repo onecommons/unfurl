@@ -3497,6 +3497,54 @@ def test_type_named_like_its_base_does_not_derive_from_it(safe_mode):
     }
 
 
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_versions_timestamps_and_directives_convert_to_plain_strings(safe_mode):
+    """Version, timestamp and directive values convert to plain strings that unfurl's YAML writer dumps."""
+    import io
+
+    tosca_tpl = _to_yaml(
+        "import tosca\n"
+        "from tosca import tosca_version, tosca_timestamp, NodeTemplateDirective\n"
+        "class Ver(tosca.ValueType, tosca_version):\n"
+        "    pass\n"
+        "class N(tosca.nodes.Root):\n"
+        "    _version = tosca_version('1.0')\n"
+        "    v: tosca_version = tosca_version('1.1')\n"
+        "    ts: tosca_timestamp = tosca_timestamp('2024-01-01T00:00:00Z')\n"
+        "    vv: Ver = Ver('1.2')\n"
+        "class Inputs(tosca.TopologyInputs):\n"
+        "    app_version: tosca_version = tosca_version('2.0')\n"
+        "n = N('n', v=tosca_version('3.0'), vv=Ver('3.1'),\n"
+        "      _directives=[NodeTemplateDirective.select])\n",
+        safe_mode,
+    )
+    node_type = tosca_tpl["node_types"]["N"]
+    topology = tosca_tpl["topology_template"]
+    values = [
+        node_type["version"],
+        node_type["properties"]["v"]["default"],
+        node_type["properties"]["ts"]["default"],
+        node_type["properties"]["vv"]["default"],
+        topology["inputs"]["app_version"]["default"],
+        topology["node_templates"]["n"]["properties"]["v"],
+        topology["node_templates"]["n"]["properties"]["vv"],
+        topology["node_templates"]["n"]["directives"][0],
+    ]
+    assert values == [
+        "1.0",
+        "1.1",
+        "2024-01-01T00:00:00Z",
+        "1.2",
+        "2.0",
+        "3.0",
+        "3.1",
+        "select",
+    ]
+    assert [type(value) for value in values] == [str] * len(values)
+    yaml.dump(tosca_tpl, io.StringIO())
+    yaml.dump(_to_yaml(example_helloworld_python, safe_mode), io.StringIO())
+
+
 def test_field_definitions_use_the_converters_yaml_cls():
     """Requirement and artifact definitions use the converter's mapping class, not the module's."""
 
