@@ -11,7 +11,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, Iterator, Set, Type
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Type, Union
 
 import pytest
 
@@ -97,10 +97,10 @@ spec:
             default: "{{{{ __unfurl.query is defined }}}}"
           sees_templar:
             type: boolean
-            default: "{{{{ __unfurl.currentResource.templar is defined }}}}"
+            default: "{{{{ __unfurl.currentResource is defined and __unfurl.currentResource.templar is defined }}}}"
           sees_environ:
             type: boolean
-            default: "{{{{ __unfurl.currentResource.environ is defined }}}}"
+            default: "{{{{ __unfurl.currentResource is defined and __unfurl.currentResource.environ is defined }}}}"
     topology_template:
       node_templates:
         foo:
@@ -152,7 +152,11 @@ def _module_ran(marker_module: Dict[str, str]) -> bool:
 
 
 def _project(
-    tmp_path: Path, unfurl_yaml: str, ensemble: str = "", name: str = "project"
+    tmp_path: Path,
+    unfurl_yaml: str,
+    ensemble: str = "",
+    name: str = "project",
+    files: Optional[Dict[str, str]] = None,
 ) -> Path:
     """A project in a git repository, as the server's clones are."""
     project = tmp_path / name
@@ -161,6 +165,8 @@ def _project(
     (project / "marker.py").write_text(MARKER)
     if ensemble:
         (project / "ensemble.yaml").write_text(ensemble)
+    for path, content in (files or {}).items():
+        (project / path).write_text(content)
     git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
     subprocess.run([*git, "init", "-q", "-b", "main"], cwd=project, check=True)
     subprocess.run([*git, "add", "-A"], cwd=project, check=True)
@@ -1086,3 +1092,343 @@ def test_a_name_the_object_doesn_t_have_still_raises(tmp_path: Path) -> None:
             Ref(".hosted_onn").resolve_one(ctx)
         with pytest.raises(AttributeError, match="_attributes"):
             Ref("._attributes").resolve_one(ctx)
+
+
+TEMPLATE_STATUS = """
+status:
+  instances:
+    foo:
+      template: foo
+      readyState:
+        local: ok
+        state: started
+    bar:
+      template: bar
+      readyState:
+        local: ok
+        state: started
+"""
+
+
+def _template_manifests(
+    tmp_path: Path,
+    properties: Dict[str, Union[str, int, Dict[str, str], List[int]]],
+) -> Tuple[YamlManifest, YamlManifest]:
+    """A project whose node ``foo`` has ``properties``, loaded as the server
+    loads it, in safe mode, and as the CLI does."""
+    values = "".join(
+        f"            {name}: {json.dumps(value)}\n"
+        for name, value in properties.items()
+    )
+    ensemble = (
+        "apiVersion: unfurl/v1alpha1\n"
+        "kind: Ensemble\n"
+        "spec:\n"
+        "  service_template:\n"
+        "    tosca_definitions_version: tosca_simple_unfurl_1_0_0\n"
+        "    topology_template:\n"
+        "      inputs:\n"
+        "        name:\n"
+        "          type: string\n"
+        "          default: input-named-name\n"
+        "        image:\n"
+        "          type: string\n"
+        "          default: nginx\n"
+        "      node_templates:\n"
+        "        bar:\n"
+        "          type: tosca.nodes.Root\n"
+        "        foo:\n"
+        "          type: tosca.nodes.Root\n"
+        "          requirements:\n"
+        "            - dependency: bar\n"
+        "          properties:\n" + values + TEMPLATE_STATUS
+    )
+    project = _project(tmp_path, PROJECT, ensemble)
+    safe = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    cli = _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    return safe, cli
+
+
+def test_a_safe_template_reads_unfurl_s_objects_only_as_data(tmp_path: Path) -> None:
+    # the sandbox gets NODES and ROOT themselves; outside safe mode a template
+    # reads them through the context, which doesn't give the root
+    in_the_sandbox = {
+        "the_root_by_nodes": "{{ NODES.resource is defined }}",
+        "the_root_by_root": "{{ ROOT.root is defined }}",
+    }
+    through_unfurl = {
+        "the_instance": "{{ __unfurl.currentResource is defined }}",
+        "the_environment": "{{ __unfurl.environ is defined }}",
+    }
+    safe, cli = _template_manifests(tmp_path, dict(in_the_sandbox, **through_unfurl))
+    for name in [*in_the_sandbox, *through_unfurl]:
+        assert _foo(safe).attributes[name] is False, name
+    for name in through_unfurl:
+        assert _foo(cli).attributes[name] is True, name
+
+
+def test_a_safe_template_can_t_reach_the_templar(tmp_path: Path) -> None:
+    marker = tmp_path / "templar-ran"
+    render = json.dumps("{{ lookup('pipe', 'touch %s') }}" % marker)
+    routes = {
+        "by_nodes": "{{ NODES.resource.templar.template(%s) }}" % render,
+        "by_root": "{{ ROOT.root.templar.template(%s) }}" % render,
+        "by_context": "{{ __unfurl.currentResource.templar.template(%s) }}" % render,
+    }
+    safe, cli = _template_manifests(tmp_path, dict(routes))
+    for name in routes:
+        with pytest.raises(UnfurlError):
+            _foo(safe).attributes[name]
+        assert not marker.exists(), name
+
+    _foo(cli).attributes["by_context"]
+    assert marker.exists()
+
+
+def test_a_dotted_name_reads_data_before_python_attributes(tmp_path: Path) -> None:
+    safe, cli = _template_manifests(
+        tmp_path,
+        {
+            "input_name": "{{ TOPOLOGY.inputs.name }}",
+            "copy": "data-named-copy",
+            "self_copy": "{{ SELF.copy }}",
+        },
+    )
+    assert _foo(safe).attributes["input_name"] == "input-named-name"
+    assert _foo(safe).attributes["self_copy"] == "data-named-copy"
+    # outside safe mode, Jinja reads the Python attribute first
+    assert cli.rootResource
+    assert _foo(cli).attributes["input_name"] == cli.rootResource.inputs.name
+
+
+def test_a_safe_template_calls_the_safe_functions(tmp_path: Path) -> None:
+    safe, cli = _template_manifests(
+        tmp_path, {"label": "{{ __unfurl.to_label('A B') }}"}
+    )
+    assert _foo(safe).attributes["label"] == _foo(cli).attributes["label"]
+    assert _foo(safe).attributes["label"] not in ("", None)
+
+
+def test_the_evaluating_filters_use_the_render_s_context(tmp_path: Path) -> None:
+    filters = {
+        "by_eval": "{{ '::bar::.name' | eval }}",
+        "by_ref": "{{ '::bar::.name' | ref }}",
+        "by_map_value": "{{ {'eval': '::bar::.name'} | map_value }}",
+    }
+    shadowed = "{% set __unfurl = 'not-a-context' %}{{ '::bar::.name' | eval }}"
+    safe, cli = _template_manifests(tmp_path, dict(filters, shadowed=shadowed))
+    for name in filters:
+        assert _foo(safe).attributes[name] == "bar", name
+        assert _foo(cli).attributes[name] == "bar", name
+    # a template's own __unfurl doesn't change the context a filter evaluates with
+    assert _foo(safe).attributes["shadowed"] == "bar"
+
+
+def test_a_safe_template_can_t_mutate_a_list(tmp_path: Path) -> None:
+    safe, cli = _template_manifests(
+        tmp_path, {"appended": "{% set items = [1] %}{{ items.append(2) or items }}"}
+    )
+    with pytest.raises(UnfurlError):
+        _foo(safe).attributes["appended"]
+    assert _foo(cli).attributes["appended"] == [1, 2]
+
+
+def test_export_time_templates_render_alike_in_safe_mode(tmp_path: Path) -> None:
+    """The template shapes that export-time templates use, from the survey in
+    the design notes, render in safe mode as they do outside it."""
+    templates = {
+        "self_key": "{{ SELF.port }}",
+        "self_nested": "{{ SELF.labels.tier }}",
+        "self_items": "{% for k, v in SELF.labels.items() %}{{ k }}={{ v }};{% endfor %}",
+        "self_keys": "{{ SELF.labels.keys() | list | sort | join(',') }}",
+        "self_values": "{{ SELF.labels.values() | list | sort | join(',') }}",
+        "self_get": "{{ SELF.labels.get('owner') }}",
+        "self_default": "{{ SELF.missing | default('fallback') }}",
+        "input_key": "{{ TOPOLOGY.inputs.image }}",
+        "node_key": "{{ NODES.foo.port }}",
+        "own_name": "{{ '.name' | eval }}",
+        "parent_name": "{{ '.parent::.name' | eval }}",
+        "template_type": "{{ '.template::type' | eval }}",
+        "target_name": "{{ '.targets::dependency::.name' | eval }}",
+        "mapped": "{{ {'eval': '::bar::.name'} | map_value }}",
+        "referenced": "{{ '::bar::.name' | ref }}",
+        "as_yaml": "{{ {'port': SELF.port} | to_yaml | trim }}",
+        "indented": "{{ 'a\nb' | indent(2) }}",
+        "rejected": "{{ [{'a': 1}, {'a': None}] | rejectattr('a', 'none') | list | length }}",
+        "is_defined": "{{ SELF.port is defined }}",
+        "is_none": "{{ SELF.nothing is none }}",
+        "is_equal": "{{ SELF.port is equalto 8080 }}",
+        "label": "{{ __unfurl.to_label('A B') }}",
+        "split": "{{ ('a b' | sensitive).split() | join(',') }}",
+        "counted": "{{ SELF.numbers.count(1) }}",
+        "indexed": "{{ SELF.numbers.index(2) }}",
+    }
+    data: Dict[str, Union[str, int, Dict[str, str], List[int]]] = {
+        "port": 8080,
+        "labels": {"tier": "web", "owner": "ops"},
+        "nothing": "",
+        "numbers": [1, 2, 1],
+    }
+    safe, cli = _template_manifests(tmp_path, dict(data, **templates))
+    for name in templates:
+        rendered = _foo(safe).attributes[name]
+        assert rendered == _foo(cli).attributes[name], name
+        assert "Error rendering" not in str(rendered), name
+
+
+SELF_DSL = """import tosca
+
+
+# named apart from other tests' types: proxy_instance can fall back to any
+# type of the same name that the process has loaded
+class SelfRenderProbe(tosca.nodes.Root):
+    label: str = "{{ 'rendered' }}"
+    names_self: str = "{{ Self.label }}"
+
+
+foo = SelfRenderProbe()
+"""
+
+
+def test_a_render_builds_self_only_when_a_template_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building ``Self`` for a DSL-defined instance can import its module again."""
+    import tosca
+    import tosca.loader
+
+    imports: List[str] = []
+    original = tosca.loader.restricted_exec
+
+    def counting(
+        python_src: str,
+        namespace,
+        base_dir: str,
+        full_name="service_template",
+        modules=None,
+        safe_mode=False,
+    ) -> tosca.loader.CompileResult:
+        imports.append(full_name)
+        return original(python_src, namespace, base_dir, full_name, modules, safe_mode)
+
+    monkeypatch.setattr(tosca.loader, "restricted_exec", counting)
+    ensemble = (
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: probe_st.py\n" + STATUS
+    )
+    project = _project(tmp_path, PROJECT, ensemble, files={"probe_st.py": SELF_DSL})
+    safe = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    cli = _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    for manifest in (safe, cli):
+        # without the template registry, building Self imports the module
+        with monkeypatch.context() as cleared:
+            cleared.setattr(tosca.global_state, "_all_templates", {})
+            imports.clear()
+            assert _foo(manifest).attributes["label"] == "rendered"
+            assert not imports, manifest.safe_mode
+    assert _foo(cli).attributes["names_self"] == "rendered"
+    with pytest.raises(UnfurlError):
+        _foo(safe).attributes["names_self"]
+
+
+def test_a_safe_template_can_t_read_an_evaluated_instance_s_attributes(
+    tmp_path: Path,
+) -> None:
+    """``'.' | eval`` gives a template the instance itself, whose Python
+    attributes reach the project's paths and the local environment."""
+    # named apart from the attributes they probe, which would read as their data
+    routes = {
+        "reaches_base_dir": "{{ ('.' | eval).base_dir is defined }}",
+        "reaches_root": "{{ ('.' | eval).root is defined }}",
+        "reaches_local_env": "{{ ('.' | eval).template is defined"
+        " and ('.' | eval).template.spec.import_resolver.manifest.localEnv"
+        " is defined }}",
+    }
+    safe, cli = _template_manifests(tmp_path, dict(routes))
+    for name in routes:
+        assert _foo(safe).attributes[name] is False, name
+        assert _foo(cli).attributes[name] is True, name
+
+
+def test_a_safe_template_runs_no_property_getter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jinja reads a Python attribute before the sandbox can refuse its value,
+    which runs a property's getter."""
+    from unfurl.runtime import TopologyInstance
+
+    reads: List[str] = []
+
+    def tmp_dir(self: TopologyInstance) -> str:
+        reads.append("tmp_dir")
+        return "a-path"
+
+    monkeypatch.setattr(TopologyInstance, "tmp_dir", property(tmp_dir))
+    routes = {
+        "by_subscript": "{{ ('.root' | eval)['tmp_dir'] is defined }}",
+        "by_attr_filter": "{{ ('.root' | eval) | attr('tmp_dir') is defined }}",
+        "by_map": "{{ [('.root' | eval)] | map(attribute='tmp_dir') | list | length }}",
+    }
+    safe, cli = _template_manifests(tmp_path, dict(routes))
+    for name in routes:
+        _foo(safe).attributes[name]
+    assert not reads
+    _foo(cli).attributes["by_subscript"]
+    assert reads
+
+
+SELF_ROUTES_DSL = """import tosca
+
+
+class SelfRoutes(tosca.nodes.Root):
+    has_self: str = "{{ Self is defined }}"
+    via_render: str = tosca.Property(
+        default="{{ Self.render(NODES) }}", metadata={"export": True}
+    )
+    via_register: str = "{{ Self.register_type('tosca.nodes.Compute') }}"
+
+    def render(self, nodes):
+        return nodes.resource.templar.template("{{ lookup('pipe', 'touch %s') }}")
+
+
+foo = SelfRoutes()
+"""
+
+
+def test_a_safe_template_has_no_self(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``Self``'s methods run the project's DSL code with whatever a template
+    passes them: ``NODES`` reaches the templar, and ``register_type`` changes
+    the types every project in the process shares."""
+    from tosca import ToscaType
+
+    monkeypatch.setattr(ToscaType, "_all_types", dict(ToscaType._all_types))
+    compute = ToscaType._all_types.get("tosca.nodes.Compute")
+    marker = tmp_path / "self-ran"
+    ensemble = (
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: probe_st.py\n" + STATUS
+    )
+    project = _project(
+        tmp_path, PROJECT, ensemble, files={"probe_st.py": SELF_ROUTES_DSL % marker}
+    )
+    to_json.to_deployment(_server_env(project, "ensemble.yaml", "deployment"))
+    assert not marker.exists()
+
+    safe = _server_env(project, "ensemble.yaml").get_manifest(skip_validation=True)
+    assert _foo(safe).attributes["has_self"] is False
+    for name in ("via_render", "via_register"):
+        with pytest.raises(UnfurlError):
+            _foo(safe).attributes[name]
+    assert not marker.exists()
+    assert ToscaType._all_types.get("tosca.nodes.Compute") is compute
+
+    cli = _cli_env(project, "ensemble.yaml").get_manifest(
+        skip_validation=True, safe_mode=False
+    )
+    assert _foo(cli).attributes["has_self"] is True

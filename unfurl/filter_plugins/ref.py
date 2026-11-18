@@ -1,6 +1,7 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
 import io
+from typing import Callable, Dict
 from unfurl.eval import Ref, map_value
 from unfurl.projectpaths import _abspath, _getdir
 from unfurl.tosca_plugins.functions import (
@@ -17,20 +18,26 @@ from unfurl.yamlloader import cleartext_yaml
 from ansible.errors import AnsibleFilterError
 
 
-@pass_context
-def ref(context, ref, *args, **vars):
-    refContext = context["__unfurl"]
+def _ref(refContext, ref, *args, **vars):
     trace = vars.pop("trace", None)
     wantList = vars.pop("wantList", False)
     return Ref(ref, trace=trace, vars=vars).resolve(refContext, wantList=wantList)
 
 
 @pass_context
-def map_value_filter(context, ref, **vars):
-    refContext = context["__unfurl"]
+def ref(context, ref, *args, **vars):
+    return _ref(context["__unfurl"], ref, *args, **vars)
+
+
+def _map_value(refContext, ref, **vars):
     if vars:
         refContext = refContext.copy(vars=vars)
     return map_value(ref, refContext)
+
+
+@pass_context
+def map_value_filter(context, ref, **vars):
+    return _map_value(context["__unfurl"], ref, **vars)
 
 
 @pass_context
@@ -56,12 +63,15 @@ def get_dir(context, relativeTo, mkdir=False):
     return filepath.get()
 
 
-@pass_context
-def inert(context, val, substitute=True):
-    refContext = context["__unfurl"]
+def _inert(refContext, val, substitute=True):
     external = InertValue(val, substitute)
     refContext.add_external_reference(external)
     return external.get()
+
+
+@pass_context
+def inert(context, val, substitute=True):
+    return _inert(context["__unfurl"], val, substitute)
 
 
 def to_yaml(a, *args, **kw):
@@ -102,6 +112,15 @@ SAFE_FILTERS = {
     "scalar": scalar,
     "to_yaml": to_yaml,
     "escape_chars": escape_chars,
+}
+
+# the SAFE_FILTERS that evaluate with a context, taking it as their first argument
+CONTEXT_FILTERS: Dict[str, Callable] = {
+    "ref": _ref,
+    "eval": _ref,
+    "mapValue": _map_value,
+    "map_value": _map_value,
+    "inert": _inert,
 }
 
 ALL_FILTERS = dict(

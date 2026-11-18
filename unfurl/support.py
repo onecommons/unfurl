@@ -6,7 +6,9 @@ Internal classes supporting the runtime.
 
 import base64
 import collections
-from collections.abc import MutableSequence, Mapping
+import functools
+import importlib
+from collections.abc import MutableSequence, Mapping, Sequence
 import math
 import os
 import sys
@@ -17,6 +19,8 @@ import time
 from typing import (
     TYPE_CHECKING,
     Callable,
+    Generic,
+    TypeVar,
     Iterable,
     Iterator,
     List,
@@ -31,7 +35,7 @@ from typing import (
     OrderedDict,
     NamedTuple,
 )
-from typing_extensions import NoReturn
+from typing_extensions import NoReturn, Protocol, runtime_checkable
 from enum import Enum
 from urllib.parse import urlsplit
 
@@ -117,7 +121,7 @@ import ansible.template
 from ansible.parsing.dataloader import DataLoader
 from ansible.utils.unsafe_proxy import AnsibleUnsafeText, AnsibleUnsafeBytes
 from jinja2.runtime import DebugUndefined
-from jinja2.sandbox import SandboxedEnvironment
+from jinja2.sandbox import ImmutableSandboxedEnvironment, SandboxedEnvironment
 from toscaparser.elements.portspectype import PortSpec
 from toscaparser.elements import constraints
 from toscaparser.nodetemplate import NodeTemplate
@@ -427,6 +431,22 @@ def is_template(val, ctx=None):
 DEBUG_EX = os.getenv("UNFURL_TEST_DEBUG_EX")
 
 
+T = TypeVar("T")
+
+
+class _LazyVar(Generic[T]):
+    """A template variable computed when a template first reads it."""
+
+    def __init__(self, compute: Callable[[], T]) -> None:
+        self._compute = compute
+        self._result: Optional[Tuple[T]] = None
+
+    def get(self) -> T:
+        if self._result is None:
+            self._result = (self._compute(),)
+        return self._result[0]
+
+
 class _VarTrackerDict(dict):
     ctx: Optional[RefContext] = None
 
@@ -437,6 +457,9 @@ class _VarTrackerDict(dict):
             if DEBUG_EX:
                 logger.debug('Missing variable "%s" in template', key)
             raise
+        if isinstance(val, _LazyVar):
+            val = val.get()
+            super().__setitem__(key, val)
 
         try:
             assert self.ctx
@@ -445,16 +468,76 @@ class _VarTrackerDict(dict):
             return val
 
 
-# evaluate expressions with a context, or a templar, that a template doesn't
-# choose, or read the process's environment
-_UNSAFE_TEMPLATE_ATTRIBUTES = frozenset(("context", "query", "templar", "environ"))
+_MAPPING_METHODS = frozenset(("get", "items", "keys", "values"))
+_SEQUENCE_METHODS = frozenset(("count", "index"))
 
 
-class _UnfurlSandbox(SandboxedEnvironment):
+def _reads_items(obj: object) -> bool:
+    """Whether a safe template reads ``obj`` only as data: an object whose class
+    comes from Unfurl, other than a string."""
+    package = type(obj).__module__.partition(".")[0]
+    return package in ("unfurl", "tosca", "toscaparser") and not isinstance(
+        obj, (str, bytes)
+    )
+
+
+def _is_read_method(obj: object, attr: str) -> bool:
+    if isinstance(obj, Mapping):
+        return attr in _MAPPING_METHODS
+    return attr in _SEQUENCE_METHODS and isinstance(obj, Sequence)
+
+
+@runtime_checkable
+class _Indexable(Protocol):
+    def __getitem__(self, key: str) -> object: ...
+
+
+class _SafeFunctions:
+    """``__unfurl`` in a safe template: the context's functions, by name."""
+
+    def __init__(self, ctx: SafeRefContext) -> None:
+        self._ctx = ctx
+
+    def __getitem__(self, name: str) -> Callable:
+        try:
+            # RefContext.__getattr__ reads only the function table
+            return self._ctx.__getattr__(name)
+        except AttributeError:
+            raise KeyError(name) from None
+
+
+class _UnfurlSandbox(ImmutableSandboxedEnvironment):
+    """Renders safe-mode templates, which read Unfurl's objects only as data:
+    ``x.y`` is ``x['y']``, and only the read-only methods of mappings and
+    sequences are attributes."""
+
     def is_safe_attribute(self, obj: object, attr: str, value: object) -> bool:
-        if attr in _UNSAFE_TEMPLATE_ATTRIBUTES:
+        if _reads_items(obj) and not _is_read_method(obj, attr):
             return False
         return super().is_safe_attribute(obj, attr, value)
+
+    def getattr(self, obj: object, attribute: str) -> object:
+        if _reads_items(obj) and not _is_read_method(obj, attribute):
+            return self._item(obj, attribute)
+        return super().getattr(obj, attribute)
+
+    def getitem(self, obj: object, argument: object) -> object:
+        if (
+            _reads_items(obj)
+            and isinstance(argument, str)
+            and not _is_read_method(obj, argument)
+        ):
+            # not Jinja's fallback to the Python attribute, which runs its getter
+            return self._item(obj, argument)
+        return super().getitem(obj, argument)
+
+    def _item(self, obj: object, name: str) -> object:
+        if isinstance(obj, _Indexable):
+            try:
+                return obj[name]
+            except (TypeError, LookupError):
+                pass
+        return self.undefined(obj=obj, name=name)
 
 
 def _sandboxed_template(value: str, ctx: SafeRefContext, vars, _UnfurlUndefined):
@@ -469,6 +552,9 @@ def _sandboxed_template(value: str, ctx: SafeRefContext, vars, _UnfurlUndefined)
         env.undefined = _UnfurlUndefined
     ctx.templar = None
     env.filters.update(ref.SAFE_FILTERS)
+    # with this render's context, not whatever a template names __unfurl
+    for name, func in ref.CONTEXT_FILTERS.items():
+        env.filters[name] = functools.partial(func, ctx)
     return env.from_string(value).render(vars)
 
 
@@ -604,17 +690,24 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
     if not fail_on_undefined:  # note: strict is on by default
         templar.environment.undefined = _UnfurlUndefined
 
-    vars = _VarTrackerDict(
-        __unfurl=ctx,
-        __python_executable=sys.executable,
-        __now=time.time(),
-    )
+    vars = _VarTrackerDict(__now=time.time())
+    if isinstance(ctx, SafeRefContext):
+        vars["__unfurl"] = _SafeFunctions(ctx)
+    else:
+        vars["__unfurl"] = ctx
+        vars["__python_executable"] = sys.executable
     from .runtime import EntityInstance
 
     if isinstance(ctx.currentResource, EntityInstance):
         vars["SELF"] = ctx.currentResource.attributes
         if "Self" not in ctx.vars:
-            vars["Self"] = get_Self(ctx)
+            # dsl registers the computed and validate functions as it loads
+            importlib.import_module(".dsl", __package__)
+            # not in safe mode: its methods run the project's code with whatever
+            # a template passes them
+            if not isinstance(ctx, SafeRefContext):
+                # building it can import the DSL module, so only for a template that reads it
+                vars["Self"] = _LazyVar(functools.partial(get_Self, ctx))
         if DEBUG_EX:
             log.debug(
                 "template vars for %s: %s %s ",
