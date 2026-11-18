@@ -42,6 +42,7 @@ ROUTES = (
     "inherit",
     "local_default",
     "restored",
+    "reloaded",
 )
 
 MARKER = "import os\n" + "".join(
@@ -1513,3 +1514,42 @@ def test_a_manifest_restored_from_the_cache_manages_its_attributes(
     manifest = _restored(project, monkeypatch)
     assert not manifest.safe_mode and manifest.rootResource
     assert manifest.rootResource.attributeManager is manifest
+
+
+def _two_mode_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Tuple[LocalEnv, Path]:
+    """A LocalEnv on a project whose ``foo`` has an unsafe ``python:`` default."""
+    monkeypatch.delenv("UNFURL_USE_CACHE", raising=False)
+    ensemble = CACHED_ENSEMBLE.replace("marker.py#restored", "marker.py#reloaded")
+    project = _project(tmp_path, PROJECT, ensemble)
+    env = LocalEnv(
+        str(project / "ensemble.yaml"),
+        can_be_empty=True,
+        readonly=True,
+        overrides=dict(UNFURL_SKIP_VAULT_DECRYPT=True),
+    )
+    return env, project
+
+
+def test_a_safe_load_doesn_t_reuse_a_manifest_loaded_unsafely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, project = _two_mode_env(tmp_path, monkeypatch)
+    unsafe = env.get_manifest(skip_validation=True, safe_mode=False)
+    safe = env.get_manifest(skip_validation=True, safe_mode=True)
+    assert safe.safe_mode and not unsafe.safe_mode
+    with pytest.raises(UnfurlEvalError, match="unsafe"):
+        _foo(safe).attributes["unsafe"]
+    assert _ran(project) == set()
+
+
+def test_an_unsafe_load_doesn_t_reuse_a_manifest_loaded_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, project = _two_mode_env(tmp_path, monkeypatch)
+    safe = env.get_manifest(skip_validation=True, safe_mode=True)
+    unsafe = env.get_manifest(skip_validation=True, safe_mode=False)
+    assert safe.safe_mode and not unsafe.safe_mode
+    _foo(unsafe).attributes["unsafe"]
+    assert _ran(project) == {"reloaded"}

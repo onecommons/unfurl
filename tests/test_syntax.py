@@ -70,7 +70,8 @@ def test_jsonexport():
         # make sure console_url doesn't also appear here:
         assert not resource["computedProperties"]
 
-    manifest = local.get_manifest()
+    # the manifest the export loaded
+    manifest = local.get_manifest(skip_validation=True, safe_mode=True)
     # verify included json was parsed correctly
     app_container = manifest.tosca.topology.node_templates.get("app_container")
     assert app_container and len(app_container.relationships) == 1, app_container and [

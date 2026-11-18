@@ -1575,6 +1575,9 @@ class LocalEnv:
             if safe_mode is None:
                 safe_mode = self.safe_mode
             manifest: Optional[YamlManifest] = self._manifests.get(self.manifestPath)
+            if manifest and manifest.safe_mode != bool(safe_mode):
+                # loaded in the other mode: load it again in this one
+                manifest = None
             if not manifest:
                 # Try to load from pickle cache first (unless disabled via env var)
                 use_cache = os.getenv("UNFURL_USE_CACHE") or ""
