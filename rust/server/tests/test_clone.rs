@@ -3787,3 +3787,196 @@ async fn a_submission_never_defaults_to_a_submitted_file() {
         assert_eq!(key_rows(&default, held).await, [in_place], "{files:?}");
     }
 }
+
+/// [`submit_world`], its checkouts pushed, and staged writes committed
+/// `commit_interval` seconds after they're scheduled.
+async fn submit_world_pushing(commit_interval: u64) -> (World, CloudMapState) {
+    let world = World::new().await;
+    world.host("org/default", "main");
+    let entry = DefaultCloudmap::parse("org/default").expect("parse");
+    let checkouts = world
+        .prepare_with_defaults(std::slice::from_ref(&entry))
+        .await;
+    let settings = unfurl_server::fresh::Settings {
+        timeout: 3600,
+        cache_key_prefix: "test:".into(),
+        cloud_server: world.server(),
+        clone_root: Some(world.root()),
+        grants: None,
+        locks: None,
+        trust: unfurl_git_sync::git::Trust::Reduced,
+        push_interval: 0,
+        commit_interval,
+        record_ttl: 0,
+    };
+    let fresh = unfurl_server::fresh::Freshener::new(None, settings, |_| true);
+    let cm = world
+        .serve_all(checkouts)
+        .await
+        .with_submissions(Some(&entry))
+        .with_freshener(fresh);
+    for project in ["org/default", "org/proj"] {
+        let checkout = world.root().join(format!("public/{project}/main"));
+        recognized(&checkout, &served(&cm, project).await).await;
+    }
+    // the pull a checkout never pulled gets, done
+    let default = served(&cm, "org/default").await;
+    drop(
+        default
+            .hold_checkout(std::time::Duration::from_secs(30))
+            .await,
+    );
+    (world, cm)
+}
+
+/// The default cloudmap's remote.
+fn default_remote(world: &World) -> PathBuf {
+    world.tmp.path().join("server/org/default.git")
+}
+
+/// The commit `name` names on the default cloudmap's remote, if it has it.
+fn remote_ref(world: &World, name: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "-q", "--verify", name])
+        .current_dir(default_remote(world))
+        .output()
+        .expect("git");
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+const OVERLAY_REF: &str = "refs/heads/submitted_by/org/proj";
+
+/// `key`, named `name`, in a submission committing it.
+fn committed_submission(key: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({ "commit": true, "repositories": { key: { "name": name } } })
+}
+
+/// A submission committed commits its overlay branch's draft, and the push
+/// of the submissions cloudmap's checkout pushes the branch, which the
+/// next one fast-forwards.
+#[tokio::test]
+async fn a_submissions_overlay_branch_is_committed_and_pushed() {
+    let (world, cm) = submit_world_pushing(3600).await;
+    let ok = axum::http::StatusCode::OK;
+    let (status, response) =
+        submit_as(&cm, "org/proj", committed_submission(OUTSIDE, "first")).await;
+    assert_eq!(status, ok, "{response}");
+    assert!(
+        eventually(async || remote_ref(&world, OVERLAY_REF).is_some()).await,
+        "pushed"
+    );
+    let first = remote_ref(&world, OVERLAY_REF).expect("ref");
+    let shown = git(
+        &default_remote(&world),
+        &[
+            "show",
+            &format!("{first}:submitted_by/org/proj/cloudmap.yaml"),
+        ],
+    );
+    assert!(shown.contains("first"), "{shown}");
+
+    let other = "git://example.com/other.git";
+    let (status, response) =
+        submit_as(&cm, "org/proj", committed_submission(other, "second")).await;
+    assert_eq!(status, ok, "{response}");
+    let moved = async || remote_ref(&world, OVERLAY_REF).is_some_and(|r| r != first);
+    assert!(eventually(moved).await, "pushed again");
+    let second = remote_ref(&world, OVERLAY_REF).expect("ref");
+    let parent = git(
+        &default_remote(&world),
+        &["rev-parse", &format!("{second}^")],
+    );
+    assert_eq!(parent, first, "a fast-forward");
+}
+
+/// A submission left staged is committed in the background, its overlay
+/// branch with it, and pushed.
+#[tokio::test]
+async fn a_staged_submission_is_pushed_after_its_background_commit() {
+    let (world, cm) = submit_world_pushing(1).await;
+    let body = serde_json::json!({ "repositories": { OUTSIDE: { "name": "staged" } } });
+    let (status, response) = submit_as(&cm, "org/proj", body).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{response}");
+    assert!(
+        eventually(async || remote_ref(&world, OVERLAY_REF).is_some()).await,
+        "pushed"
+    );
+}
+
+/// An overlay branch its remote refuses, as one a reviewer moved on, holds
+/// up no push of main.
+#[tokio::test]
+async fn a_refused_overlay_branch_holds_up_no_push_of_main() {
+    let (world, cm) = submit_world_pushing(3600).await;
+    let ok = axum::http::StatusCode::OK;
+    let (status, response) =
+        submit_as(&cm, "org/proj", committed_submission(OUTSIDE, "first")).await;
+    assert_eq!(status, ok, "{response}");
+    assert!(
+        eventually(async || remote_ref(&world, OVERLAY_REF).is_some()).await,
+        "pushed"
+    );
+    let remote = default_remote(&world);
+    let moved_on = git(
+        &remote,
+        &["commit-tree", "main^{tree}", "-p", "main", "-m", "moved on"],
+    );
+    git(&remote, &["update-ref", OVERLAY_REF, &moved_on]);
+
+    let body = serde_json::json!({ "commit": true, "repositories": {
+        IN_NEW: { "name": "accepted" },
+        "git://example.com/other.git": { "name": "refused" },
+    }});
+    let (status, response) = submit_as(&cm, "org/proj", body).await;
+    assert_eq!(status, ok, "{response}");
+    let checkout = world.root().join("public/org/default/main");
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let main_pushed =
+        async || remote_ref(&world, "refs/heads/main").as_deref() == Some(head.as_str());
+    assert!(eventually(main_pushed).await, "main pushed");
+    assert_eq!(remote_ref(&world, OVERLAY_REF), Some(moved_on));
+}
+
+/// After a restart an overlay branch gets no checkout: its records are read
+/// from the database, as before, and its pushed ref stays.
+#[tokio::test]
+async fn an_overlay_branch_gets_no_checkout_after_a_restart() {
+    let (world, cm) = submit_world_pushing(3600).await;
+    let (status, response) =
+        submit_as(&cm, "org/proj", committed_submission(OUTSIDE, "first")).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{response}");
+    assert!(
+        eventually(async || remote_ref(&world, OVERLAY_REF).is_some()).await,
+        "pushed"
+    );
+    let pushed = remote_ref(&world, OVERLAY_REF);
+    drop(cm);
+
+    let entry = DefaultCloudmap::parse("org/default").expect("parse");
+    let checkouts = world
+        .prepare_with_defaults(std::slice::from_ref(&entry))
+        .await;
+    let branches: Vec<&str> = checkouts.iter().map(|c| c.branch.as_str()).collect();
+    assert!(
+        branches.iter().all(|b| !b.starts_with("submitted_by/")),
+        "{branches:?}"
+    );
+    assert!(!world
+        .root()
+        .join("public/org/default/submitted_by")
+        .exists());
+    let cm = world
+        .serve_all(checkouts)
+        .await
+        .with_submissions(Some(&entry));
+    let uri = "/cloudmap?auth_project=org/proj&kind=repositories";
+    let (_, read) = request(CLOUD, &cm, "GET", uri, None).await;
+    assert_eq!(
+        names(&read).get(OUTSIDE).map(String::as_str),
+        Some("first"),
+        "{read}"
+    );
+    assert_eq!(remote_ref(&world, OVERLAY_REF), pushed);
+}

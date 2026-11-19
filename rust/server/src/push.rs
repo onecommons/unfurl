@@ -317,13 +317,16 @@ fn moved_on(summary: &str) -> bool {
     summary.contains("non-fast-forward") || summary.contains("fetch first")
 }
 
-/// The local `git-sync/` branches its remote hasn't got as they are, but
-/// for those kept from a refused push, which are never pushed.
+/// The local `git-sync/` branches, and overlay branches, its remote hasn't
+/// got as they are, but for those kept from a refused push, which are
+/// never pushed.
 async fn side_branches(path: &Path, access: &Access) -> Result<Vec<String>, RefreshError> {
+    let overlays = format!("refs/heads/{}", crate::cloudmap::OVERLAY_ROOT);
     let list = [
         "for-each-ref",
         "--format=%(refname)",
         "refs/heads/git-sync/",
+        overlays.as_str(),
     ];
     let refs = git(path, access, &list)
         .await

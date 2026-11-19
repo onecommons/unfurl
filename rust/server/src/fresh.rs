@@ -394,6 +394,10 @@ impl Freshener {
             handle.commit_repository(message, Default::default())
         })
         .await;
+        let overlays = match &committed {
+            Ok(_) => crate::cloudmap::commit_overlays(handle, message).await,
+            Err(_) => Ok(false),
+        };
         gitlock::release(lock).await;
         if let Ok(unfurl_git_sync::Committed {
             commit: Some(commit),
@@ -403,7 +407,8 @@ impl Freshener {
         {
             record(tracked, &parent.to_string(), &commit.to_string());
         }
-        committed.map(|_| ()).map_err(|e| e.to_string())
+        committed.map_err(|e| e.to_string())?;
+        overlays.map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Record `commit`, which this process made in `handle`'s checkout on

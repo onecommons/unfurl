@@ -528,7 +528,8 @@ impl CloudMapState {
     }
 
     /// Flush every in-flight record to its file and commit the result,
-    /// returning the new commit oid — or `None` when nothing was staged.
+    /// returning the new commit oid — or `None` when nothing was staged —
+    /// and the drafts of its overlay branches, pushed with it.
     ///
     /// Driven by `commit: true` on `POST /cloudmap`; without it the handler
     /// leaves records staged, committed in the background unless the
@@ -542,6 +543,11 @@ impl CloudMapState {
         {
             let (commit, parent) = (commit.to_string(), parent.to_string());
             fresh.record_commit(&self.inner, &parent, &commit).await;
+        }
+        let overlays = commit_overlays(&self.inner, message).await?;
+        if let (true, None, Some(fresh)) = (overlays, committed.commit, &self.fresh) {
+            // pushed in the background, as a commit of main is
+            fresh.resume(&self.inner).await;
         }
         Ok(committed.commit.map(|c| c.to_string()))
     }
@@ -3124,10 +3130,35 @@ async fn post_submission(
 const SUBMITTED_FILE: &str = "cloudmap.yaml";
 
 /// The directory every overlay's prefix is under.
-const OVERLAY_ROOT: &str = "submitted_by/";
+pub(crate) const OVERLAY_ROOT: &str = "submitted_by/";
 
 /// Where a submission's accepted records go that main doesn't hold.
 const ACCEPTED_ROOT: &str = "accepted_from/";
+
+/// Commit the drafts of `handle`'s overlay branches, which its writes under
+/// their prefixes land in, onto each branch's commit: whether any made a
+/// commit, which a push of its checkout then pushes.
+pub(crate) async fn commit_overlays(
+    handle: &SyncedRepo,
+    message: &str,
+) -> Result<bool, unfurl_git_sync::Error> {
+    let filter = WorktreeFilter {
+        origin: Some(handle.get_worktree().await?.origin),
+        branch: None,
+        ids: None,
+    };
+    let mut committed = false;
+    for worktree in handle.worktrees(&filter).await? {
+        let prefix = worktree.owned_prefix.as_deref().unwrap_or_default();
+        if prefix.starts_with(OVERLAY_ROOT) {
+            committed |= handle
+                .commit_branch(&worktree.branch, message)
+                .await?
+                .is_some();
+        }
+    }
+    Ok(committed)
+}
 
 /// A submitted record, its value's object, and whether it's accepted.
 struct Submitted {
