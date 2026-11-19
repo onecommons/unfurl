@@ -520,6 +520,8 @@ class CloudMapProxy(CloudMapStore):
         return headers
 
     def _get(self, params: List[Tuple[str, str]]) -> Any:
+        """``GET /cloudmap`` with ``params``: the response body without the
+        records staged here, or ``None`` for a 404."""
         r = self._session.get(
             self._endpoint,
             params=params,
@@ -536,7 +538,9 @@ class CloudMapProxy(CloudMapStore):
             raise CloudMapProxyError(
                 f"GET {self._endpoint} -> {r.status_code}: {r.text}"
             )
-        return r.json()
+        body = r.json()
+        self._drop_staged(body)
+        return body
 
     def forward(
         self,
@@ -973,7 +977,6 @@ class CloudMapProxy(CloudMapStore):
                 self._query_params(limit=self._page_size or None, page_token=token)
                 + params
             )
-            self._drop_staged(body)
             page, next_token = self._cache.ingest_response(body)
             keys += page
             if not next_token or next_token == token:
@@ -984,14 +987,20 @@ class CloudMapProxy(CloudMapStore):
         """Leave the records with a write or delete staged here out of
         ``body``, a ``GET /cloudmap`` response, so merging it doesn't
         overwrite them in the cache."""
-        result = body.get("result") if isinstance(body, dict) else None
-        if not isinstance(result, dict):
+        if isinstance(body, dict):
+            docs = [body.get("result"), body.get("followed")]
+        elif isinstance(body, list):
+            docs = body
+        else:
             return
-        for section, staged in self._pending_writes.items():
-            entries = result.get(section)
-            if isinstance(entries, dict):
-                for key in staged:
-                    entries.pop(key, None)
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            for section, staged in self._pending_writes.items():
+                entries = doc.get(section)
+                if isinstance(entries, dict):
+                    for key in staged:
+                        entries.pop(key, None)
 
     def find_artifacts(self, type: str = "") -> Iterator[Artifact]:
         return self._iter_section("artifacts", type)
@@ -1286,7 +1295,15 @@ class CloudMapProxy(CloudMapStore):
         try:
             self._cache._since_version = self._walk_all(since)
         except CloudMapProxyReset:
+            staged = [
+                record
+                for section, keys in self._pending_writes.items()
+                for key in keys
+                if (record := self._cache.get_record(section, key)) is not None
+            ]
             self._cache = CloudMapCache(self._endpoint)
+            for record in staged:
+                self._cache.add_record(record)
             self._cache._since_version = self._walk_all(None)
 
     def _walk_all(self, since_version: Optional[int]) -> Optional[int]:

@@ -625,6 +625,45 @@ def test_find_yields_locally_added_records() -> None:
     ]
 
 
+def test_a_walk_keeps_what_is_staged() -> None:
+    """A page holding a record staged here neither replaces the staged edit
+    nor brings back a staged delete."""
+    page = _paged(
+        {
+            "artifacts": {
+                "pkg:oci/edited": _artifact_payload("pkg:oci/edited"),
+                "pkg:oci/deleted": _artifact_payload("pkg:oci/deleted"),
+            }
+        }
+    )
+    proxy, _session = _make_proxy(get_returns=[_make_response(page)])
+    proxy.add_record(Artifact(url="pkg:oci/edited", metadata=ArtifactMetadata(title="staged")))
+    deleted = Artifact(url="pkg:oci/deleted", metadata=ArtifactMetadata(title="staged"))
+    proxy.add_record(deleted)
+    proxy.delete_record(deleted)
+
+    assert {a.url: a.metadata.title for a in proxy.find_artifacts()} == {
+        "pkg:oci/edited": "staged"
+    }
+    edited = proxy._cache.get_artifact("pkg:oci/edited")
+    assert edited is not None and edited.metadata.title == "staged"
+    assert proxy._cache.get_artifact("pkg:oci/deleted") is None
+
+
+def test_a_followed_record_keeps_a_staged_delete() -> None:
+    body = _response(
+        {"artifacts": {"pkg:oci/other": _artifact_payload("pkg:oci/other")}},
+        {"artifacts": {"pkg:oci/deleted": _artifact_payload("pkg:oci/deleted")}},
+    )
+    proxy, _session = _make_proxy(get_returns=[_make_response(body)])
+    deleted = Artifact(url="pkg:oci/deleted", metadata=ArtifactMetadata(title="staged"))
+    proxy.add_record(deleted)
+    proxy.delete_record(deleted)
+
+    assert proxy.get_artifact("pkg:oci/other") is not None
+    assert proxy._cache.get_artifact("pkg:oci/deleted") is None
+
+
 def test_truncated_walk_is_not_marked_loaded() -> None:
     """The stuck-token guard stops mid-section; recording that as fully
     loaded would freeze the truncated view in place."""
@@ -1226,7 +1265,7 @@ def test_refresh_resumes_from_the_reported_version() -> None:
 def test_refresh_after_a_reset_drops_the_cache_and_rereads() -> None:
     """A 409 RESET means records may have left without tombstones: the
     cache is replaced by a whole re-read, which sets the next cursor, and
-    staged writes survive."""
+    staged writes survive, in the cache too."""
     first = _response({"artifacts": {"pkg:oci/a": _artifact_payload("pkg:oci/a", version=11)}})
     first["version"] = 20
     reread = _response({"artifacts": {"pkg:oci/b": _artifact_payload("pkg:oci/b", version=3)}})
@@ -1250,6 +1289,7 @@ def test_refresh_after_a_reset_drops_the_cache_and_rereads() -> None:
     assert proxy._cache.get_record("artifacts", "pkg:oci/a") is None
     assert proxy._cache.get_record("artifacts", "pkg:oci/b") is not None
     assert "pkg:oci/staged" in proxy._pending_writes["artifacts"]
+    assert proxy._cache.get_record("artifacts", "pkg:oci/staged") is not None
     proxy.refresh()
     assert dict(session.get.call_args.kwargs["params"])["since_version"] == "30"
 
