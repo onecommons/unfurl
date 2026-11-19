@@ -195,6 +195,12 @@ class TestEnsembleInstantiation:
         return manifest
 
     def _run(self, last_job):
+        insts = [r for r in self._added(last_job) if isinstance(r, Instantiation)]
+        assert len(insts) == 1
+        return insts[0]
+
+    def _added(self, last_job, deployment_url=None):
+        """The records the analyzer adds for an ensemble with ``last_job``."""
         analyzer = UnfurlAnalyzer(".", "ensemble.yaml")
         manifest = self._make_manifest(last_job)
         repo_info = MagicMock()
@@ -206,16 +212,12 @@ class TestEnsembleInstantiation:
         artifact.url = "git://example.com/repo.git#:ensemble.yaml"
         artifact.references = {}
         with patch(
-            "unfurl.cloudmap.analyzers.get_deployment_url", return_value=None
+            "unfurl.cloudmap.analyzers.get_deployment_url", return_value=deployment_url
         ):
             analyzer._create_ensemble_instantiation_and_service(
-                manifest, repo_info, directory, "test.Type", artifact
+                manifest, repo_info, directory, "test.Type", artifact, "the_app"
             )
-        # the Instantiation is the record added that isn't the Service
-        added = [c.args[0] for c in directory.add_record.call_args_list]
-        insts = [r for r in added if isinstance(r, Instantiation)]
-        assert len(insts) == 1
-        return insts[0]
+        return [c.args[0] for c in directory.add_record.call_args_list]
 
     @staticmethod
     def _status(inst):
@@ -248,6 +250,25 @@ class TestEnsembleInstantiation:
         }
         inst = self._run(last_job)
         assert self._status(inst) == "failed"
+
+    def test_the_service_has_the_deploy_status_and_the_root_node(self):
+        """The Service's type ref carries the deploy status, so a query can
+        drop failed ones without following, and the Instantiation names the
+        root node the Service is."""
+        last_job = {
+            "changeId": 2,
+            "startTime": "2026-04-01-12-00-00-000000",
+            "endTime": "2026-04-01-12-30-00-000000",
+            "workflow": "deploy",
+            "summary": "1 failed",
+            "readyState": {"effective": "error", "local": "error"},
+        }
+        url = "https://example.com/app"
+        added = self._added(last_job, url)
+        (service,) = [r for r in added if isinstance(r, Service)]
+        (inst,) = [r for r in added if isinstance(r, Instantiation)]
+        assert service.type.types == {"test.Type": {"status": "failed"}}
+        assert inst.instantiated == {("the_app", url): None}
 
     def test_no_lastjob_leaves_status_unset(self):
         inst = self._run(None)
@@ -302,7 +323,7 @@ class TestEnsembleFromInstantiation:
             return_value="ensemble-template.yaml",
         ):
             analyzer._create_ensemble_instantiation_and_service(
-                manifest, MagicMock(), directory, "test.Type", artifact
+                manifest, MagicMock(), directory, "test.Type", artifact, "the_app"
             )
         added = [c.args[0] for c in directory.add_record.call_args_list]
         insts = [r for r in added if isinstance(r, Instantiation)]

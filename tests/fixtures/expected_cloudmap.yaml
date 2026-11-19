@@ -510,7 +510,8 @@ instantiations:
     source_ref: v1.0.0
     source_revision: 2e57b3251bd9f8e292385b9f31774f6408abc4d7
     instantiated:
-      https://example.com/oodo:
+      the_app:
+        https://example.com/oodo:
     inputs:
       git://unfurl.cloud/onecommons/std.git#v1.1.1:.:
         cloudmap.artifacts.unfurl.Package:
@@ -527,7 +528,7 @@ instantiations:
           git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
           - inputs/git:~1~1unfurl.cloud~1onecommons~1std.git#v1.1.1:./cloudmap.artifacts.unfurl.Package/version
           - inputs/pkg:oci~1odoo?repository_url=docker.io~1bitnami~1odoo&tag=latest
-          - instantiated/https:~1~1example.com~1oodo
+          - instantiated/the_app/https:~1~1example.com~1oodo
           - revision
           - source
           - source_ref

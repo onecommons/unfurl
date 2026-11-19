@@ -248,7 +248,12 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             # Create Instantiation and Service for Ensemble artifacts
             if self.artifact_type == EntitySchema.Ensemble and typename:
                 self._create_ensemble_instantiation_and_service(
-                    manifest, repo_info, context, typename, artifact
+                    manifest,
+                    repo_info,
+                    context,
+                    typename,
+                    artifact,
+                    node.name if node else "",
                 )
         else:
             self.artifact_type = EntitySchema.UnfurlProject
@@ -350,6 +355,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         context: AnalyzerContext,
         typename: str,
         artifact: Artifact,
+        node_name: str,
     ) -> None:
         """
         Create an Instantiation and Service for Ensemble artifacts.
@@ -359,6 +365,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             repo_info: Repository information
             context: CloudMapView to add instantiation and service to
             artifact: The ensemble artifact
+            node_name: The name of the root node the service is
         """
 
         # Get spec repository for source information
@@ -372,7 +379,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             inputs=artifact.references,
         )
 
-        self._apply_lastjob(manifest, instantiation)
+        deploy_status = self._apply_lastjob(manifest, instantiation)
 
         if spec_repo_view:
             blueprint_path = get_blueprint_path(manifest)
@@ -397,11 +404,19 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         if deployment_url:
             service = Service(
                 url=deployment_url,
-                type=TypeRefs(types={typename: None}),
+                type=TypeRefs(
+                    types={
+                        typename: (
+                            TypeRefConstraint(status=deploy_status)
+                            if deploy_status
+                            else None
+                        )
+                    }
+                ),
                 instantiated_by={("", instantiation.url): None},
             )
             context.add_record(service)
-            instantiation.instantiated = {("", deployment_url): None}
+            instantiation.instantiated = {(node_name, deployment_url): None}
 
         context.add_record(instantiation)
         if instantiation.source and not context.get_artifact(instantiation.source):
@@ -411,12 +426,13 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         self,
         manifest: YamlManifest,
         instantiation: Instantiation,
-    ) -> None:
+    ) -> Optional[TypeRefStatus]:
         """Set the instantiation's status/created/description from the
-        ensemble's last job, reusing the GraphQL export's ``_add_lastjob``."""
+        ensemble's last job, reusing the GraphQL export's ``_add_lastjob``;
+        return the status."""
         if not manifest.lastJob:
             instantiation.type = TypeRefs(types={EntitySchema.Ensemble: None})
-            return
+            return None
         deployment = cast(Deployment, {})
         _add_lastjob(manifest.lastJob, deployment)
         deploy_status = None
@@ -437,6 +453,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             instantiation.metadata.description = (
                 f"{workflow}: {summary}" if workflow else summary
             )
+        return deploy_status
 
     def _get_artifacttype(self, path: str) -> str:
         if path.endswith(DefaultNames.EnsembleTemplate):
