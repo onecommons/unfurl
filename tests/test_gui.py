@@ -274,3 +274,85 @@ def test_gui_local_repository_outside_project():
         finally:
             if p:
                 _terminate_process(p)
+
+
+@pytest.mark.parametrize("upstream", [True, False])
+def test_the_local_ui_can_turn_the_cloudmap_off(tmp_path, monkeypatch, upstream):
+    """``cloudmaps.enabled: false`` makes ``gon.cloudmap`` false, so the
+    front end reads no cloud map, upstream or not."""
+    import json
+    from types import SimpleNamespace
+
+    import yaml as pyyaml
+
+    cloudmaps: dict = {"enabled": False}
+    if upstream:
+        cloudmaps["servers"] = {"cloudmap": {"url": "https://up.example/"}}
+    (tmp_path / "unfurl.yaml").write_text(
+        pyyaml.safe_dump(
+            {
+                "apiVersion": "unfurl/v1.0.0",
+                "kind": "Project",
+                "environments": {"defaults": {"cloudmaps": cloudmaps}},
+            }
+        )
+    )
+    local_env = LocalEnv(str(tmp_path), homePath="", can_be_empty=True)
+    monkeypatch.setitem(app.config, "UNFURL_LOCAL_ENV", local_env)
+    with app.app_context():
+        params = gui._cloudmap_params(
+            "user/dashboard", SimpleNamespace(working_dir=str(tmp_path))
+        )
+    assert params is False
+    page = gui.dashboard_template.render(
+        home_project="user/dashboard", working_dir_project="", cloudmap=params
+    )
+    (line,) = [line for line in page.splitlines() if "gon.cloudmap =" in line]
+    assert json.loads(line.split("=", 1)[1]) is False
+
+
+@pytest.mark.parametrize(
+    "upstream, home_project, has_file, expected",
+    [
+        (True, "user/dashboard", True, ("user/dashboard", "cloudmap.yaml")),
+        (True, "user/dashboard", False, ("user/dashboard", None)),
+        (True, None, True, (None, None)),
+        # the upstream knows no checkout of this machine's
+        (True, "local:/tmp/ufsv", True, (None, None)),
+        (False, "user/dashboard", True, (None, None)),
+    ],
+)
+def test_the_local_ui_tells_the_front_end_how_to_read_the_cloudmap(
+    tmp_path, monkeypatch, upstream, home_project, has_file, expected
+):
+    """``gon.cloudmap`` names the dashboard, and its cloudmap.yaml if it has
+    one, only when an upstream cloud map server is configured, so that
+    otherwise the front end's read names no project and this server answers
+    it from its own cloud map."""
+    import json
+    from types import SimpleNamespace
+
+    environment = {"cloudmaps": {"servers": {"cloudmap": {"url": "https://up.example/"}}}}
+    import yaml as pyyaml
+
+    (tmp_path / "unfurl.yaml").write_text(
+        pyyaml.safe_dump(
+            {
+                "apiVersion": "unfurl/v1.0.0",
+                "kind": "Project",
+                "environments": {"defaults": environment if upstream else {}},
+            }
+        )
+    )
+    if has_file:
+        (tmp_path / "cloudmap.yaml").write_text("apiVersion: unfurl/v1.0.0\nkind: CloudMap\n")
+    local_env = LocalEnv(str(tmp_path), homePath="", can_be_empty=True)
+    monkeypatch.setitem(app.config, "UNFURL_LOCAL_ENV", local_env)
+    with app.app_context():
+        params = gui._cloudmap_params(home_project, SimpleNamespace(working_dir=str(tmp_path)))
+    assert params == dict(auth_project=expected[0], branch=None, file_path=expected[1])
+    page = gui.dashboard_template.render(
+        home_project=home_project, working_dir_project="", cloudmap=params
+    )
+    (line,) = [line for line in page.splitlines() if "gon.cloudmap =" in line]
+    assert json.loads(line.split("=", 1)[1]) == params

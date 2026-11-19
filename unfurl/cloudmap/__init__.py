@@ -14,6 +14,7 @@ For example, given this configuration snippet:
 environments:
   defaults:
     cloudmaps:
+      # enabled: false  # the local ui reads no cloud map
       repositories:
         cloudmap:
           url: file:../cloudmap

@@ -255,6 +255,39 @@ def notfound_page(public_files_dir: str) -> Response:
     return response
 
 
+def _cloudmap_params(
+    home_project: Optional[str], localrepo: Optional[Repo]
+) -> Union[Literal[False], Dict[str, Optional[str]]]:
+    """The ``auth_project``, ``branch`` and ``file_path`` the front end reads
+    the cloud map with, null for one it leaves out, or False when
+    ``cloudmaps.enabled`` is false: all null unless an upstream cloud map
+    server is configured and the dashboard ``home_project`` is on the cloud
+    server, then the dashboard's, with its ``cloudmap.yaml`` if it has one."""
+    from .cache import CLOUDMAP_PATH
+    from .cloudmap import _proxied_default
+
+    local_env = app.config.get("UNFURL_LOCAL_ENV")
+    if (
+        local_env is not None
+        and local_env.get_context().get("cloudmaps", {}).get("enabled") is False
+    ):
+        return False
+    if (
+        not home_project
+        or home_project.startswith("local:")
+        or not _proxied_default(through_rust=False)
+    ):
+        return dict(auth_project=None, branch=None, file_path=None)
+    has_file = localrepo is not None and os.path.isfile(
+        os.path.join(localrepo.working_dir, CLOUDMAP_PATH)
+    )
+    return dict(
+        auth_project=home_project,
+        branch=None,
+        file_path=CLOUDMAP_PATH if has_file else None,
+    )
+
+
 def _is_dashboard(localenv: LocalEnv) -> bool:
     return bool(
         localenv.manifestPath and localenv.overrides.get("format") != "blueprint"
@@ -328,6 +361,7 @@ def serve_project_page(
         namespace=os.path.dirname(project_path),
         home_project=home_project,
         working_dir_project=home_project if localrepo_is_dashboard else project_path,
+        cloudmap=_cloudmap_params(home_project, localrepo),
     )
 
 
@@ -756,6 +790,7 @@ def create_routes(localenv: LocalEnv):
             body=_inner_html("body", html),
             home_project=home_project,
             working_dir_project=home_project or "",
+            cloudmap=_cloudmap_params(home_project, localrepo),
             user="",
             origin="",
         )
