@@ -1284,3 +1284,14 @@ def cloudmap_graph_console(
     """Print a rich.Tree showing how cloudmap records reference each other."""
     visitor = RichTreeVisitor(console)
     walk_cloudmap_graph(view, visitor, start_url)
+
+
+def cloudmap_graph_console_from(
+    view: "CloudMapView",
+    roots: Iterable[Tuple[str, str]],
+    console: Optional["Console"] = None,
+) -> None:
+    """Print a rich.Tree for the record at each ``(section, key)`` in
+    ``roots``, showing what it references, as :func:`cloudmap_graph_console`
+    does for one url."""
+    walk_cloudmap_graph_from(view, RichTreeVisitor(console), roots)

@@ -1207,8 +1207,10 @@ class CloudMap:
         skip_analysis: bool = False,
         commit: bool = False,
         logger=logger,
+        path: str = "",
     ) -> Optional["CloudMap"]:
-        """The cloudmap served by the upstream server configured for ``name``.
+        """The cloudmap served by the upstream server configured for ``name``,
+        its file at ``path`` if given.
 
         Its records are accessed through a :py:class:`~unfurl.cloudmap.proxy.CloudMapProxy`
         standing in for a local :py:class:`~unfurl.cloudmap.db.CloudMapDB`:
@@ -1216,7 +1218,8 @@ class CloudMap:
 
         Returns None when no server is configured for ``name``.
         """
-        proxy = cls.server_proxy(local_env, name, logger=logger)
+        params = [("cloudmap_path", path)] if path else []
+        proxy = cls.server_proxy(local_env, name, params, logger=logger)
         if proxy is None:
             return None
         return CloudMap(
@@ -1241,8 +1244,10 @@ class CloudMap:
         commit: bool,
         logger=logger,
         use_server: bool = False,
+        path: str = "",
     ) -> "CloudMap":
-        """Open the cloudmap named ``name``.
+        """Open the cloudmap named ``name``, its file at ``path`` instead of
+        the configured one if given.
 
         ``use_server`` opts in to an upstream cloudmap server when one is
         configured for ``name``: records are POSTed there and nothing is
@@ -1252,11 +1257,19 @@ class CloudMap:
         """
         if use_server:
             cloudmap = cls._get_server(
-                local_env, name, clone_root, host_branch, skip_analysis, commit, logger
+                local_env,
+                name,
+                clone_root,
+                host_branch,
+                skip_analysis,
+                commit,
+                logger,
+                path,
             )
             if cloudmap is not None:
                 return cloudmap
-        url, path, revision, repository = cls.get_config(local_env, name)
+        url, configured_path, revision, repository = cls.get_config(local_env, name)
+        path = path or configured_path
         if not url:
             # create or use cloudmap file in the project repo
             repo, path = cls._local_cloudmap_path(local_env, path)

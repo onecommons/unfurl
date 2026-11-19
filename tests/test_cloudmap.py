@@ -2524,6 +2524,156 @@ environments:
           url: file:../cloudmap
 """
 
+SEARCH_PROJECT = """
+apiVersion: unfurl/v1.0.0
+kind: Project
+environments:
+  defaults:
+    cloudmaps:
+      repositories:
+        cloudmap:
+          url: {url}
+          backend: python
+"""
+
+_ODOO_ENSEMBLE = "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+_ODOO_TEMPLATE = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template"
+_PIPELINES = [
+    f"git://unfurl.cloud/{project}.git#:.gitlab-ci.yml"
+    for project in (
+        "feb20a/dashboard",
+        "onecommons/blueprints/odoo",
+        "onecommons/std",
+        "onecommons/unfurl-types",
+    )
+]
+
+
+def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
+    """``unfurl search`` on the project in ``tmp_path``, whose cloudmap is a
+    copy of ``expected_cloudmap.yaml``: its exit code and unstyled output."""
+    project = tmp_path / "project"
+    if not project.exists():
+        fixture = Path(__file__).parent / "fixtures" / "expected_cloudmap.yaml"
+        (tmp_path / "cloudmap.yaml").write_text(fixture.read_text())
+        project.mkdir()
+        (project / "unfurl.yaml").write_text(
+            SEARCH_PROJECT.format(url=tmp_path / "cloudmap.yaml")
+        )
+    result = CliRunner().invoke(
+        cli, ["--home", "", "search", "--project", str(project), *args]
+    )
+    # rich-click styles its errors when GITHUB_ACTIONS is set
+    return result.exit_code, click.unstyle(result.output)
+
+
+@pytest.mark.parametrize(
+    "args, keys",
+    [
+        (
+            ["--kind", "artifacts", "--type", "cloudmap.artifacts.GitLabPipeline"],
+            [("artifacts", key) for key in _PIPELINES],
+        ),
+        (
+            ["--kind", "artifacts", "--filter", "/metadata/title=Odoo"],
+            [("artifacts", _ODOO_ENSEMBLE), ("artifacts", _ODOO_TEMPLATE)],
+        ),
+        (
+            ["--exists", "/metadata/topics"],
+            [("repositories", "git://unfurl.cloud/onecommons/std.git")],
+        ),
+        (
+            ["--kind", "artifacts", "--text", "odoo"],
+            [
+                ("artifacts", _ODOO_ENSEMBLE),
+                ("artifacts", _ODOO_TEMPLATE),
+                ("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"),
+            ],
+        ),
+        (
+            ["--type", "Odoo@unfurl.cloud/onecommons/blueprints/odoo"],
+            [("services", "https://example.com/oodo")],
+        ),
+        (["--text", "no such text"], []),
+    ],
+)
+def test_search_on_the_command_line(
+    tmp_path: Path, args: List[str], keys: List[Tuple[str, str]]
+) -> None:
+    code, output = _search(tmp_path, *args, "--output", "json")
+    assert code == 0, output
+    doc = json.loads(output)
+    assert (doc["apiVersion"], doc["kind"]) == (API_VERSION, "CloudMap")
+    found = [
+        (section, key)
+        for section, records in doc.items()
+        if isinstance(records, dict)
+        for key in records
+    ]
+    assert found == keys
+
+
+def test_search_prints_yaml_text_and_at_most_its_limit(tmp_path: Path) -> None:
+    pipelines = ["--kind", "artifacts", "--type", "cloudmap.artifacts.GitLabPipeline"]
+    code, output = _search(tmp_path, *pipelines, "--output", "json")
+    as_json = json.loads(output)
+    code, output = _search(tmp_path, *pipelines, "--output", "yaml")
+    assert code == 0, output
+    assert YAML(typ="safe").load(output) == as_json
+
+    code, output = _search(tmp_path, *pipelines)
+    assert code == 0, output
+    for key in _PIPELINES:
+        assert key in output
+    code, output = _search(tmp_path, "--text", "no such text")
+    assert code == 0 and "No records match." in output
+
+    code, output = _search(tmp_path, *pipelines, "--limit", "2", "--output", "json")
+    assert code == 0, output
+    limited = json.loads(output)["artifacts"]
+    assert len(limited) == 2 and set(limited) <= set(_PIPELINES)
+
+
+def test_search_reads_the_file_path_names(tmp_path: Path) -> None:
+    other = tmp_path / "other.yaml"
+    other.write_text(
+        json.dumps(
+            {
+                **CloudMapDB.make_empty_cloudmap(),
+                "repositories": {"git://example.com/only/in-other.git": {"path": "x"}},
+            }
+        )
+    )
+    code, output = _search(tmp_path, "--path", str(other), "--output", "json")
+    assert code == 0, output
+    assert list(json.loads(output)["repositories"]) == ["git://example.com/only/in-other.git"]
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--filter", '/metadata/title={"a": 1}'], "filter value can't be an object"),
+        (["--text", "ab"], "needs 3 letters or digits in a row"),
+        (["--kind", "nonsense"], "'nonsense' is not one of"),
+    ],
+)
+def test_search_refuses_what_the_endpoint_would(
+    tmp_path: Path, args: List[str], message: str
+) -> None:
+    code, output = _search(tmp_path, *args)
+    assert code == 2 and message in output, output
+
+
+def test_search_prints_a_tree_for_each_record_found(tmp_path: Path) -> None:
+    """Not for the instantiation at an artifact's url too."""
+    code, output = _search(
+        tmp_path, "--kind", "artifacts", "--filter", "/metadata/title=Odoo"
+    )
+    assert code == 0, output
+    roots = [line for line in output.splitlines() if line[:1].isalpha()]
+    assert [root.split()[0] for root in roots] == ["Artifact", "Artifact"]
+    assert _ODOO_ENSEMBLE in roots[0] or _ODOO_ENSEMBLE[:60] in roots[0]
+
 
 def test_uri_template_record_keys(memory_store: MemoryStore):
     """URI templates are usable as record keys, including as version keys."""

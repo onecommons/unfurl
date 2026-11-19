@@ -36,6 +36,7 @@ from typing import (
     cast,
 )
 from abc import abstractmethod
+from itertools import islice
 from typing_extensions import Literal
 from urllib.parse import urljoin, urlparse, unquote
 
@@ -448,10 +449,11 @@ class CloudMapStore(CloudMapWriter):
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
+        limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
         """The records of section ``kind``, or of every section, that ``GET
         /cloudmap``'s parameters of the same names select, including changes
-        not saved yet.
+        not saved yet; no more than ``limit`` of them, if given.
 
         Raises:
             ValueError: For an argument the endpoint answers with a 400 or 422.
@@ -995,6 +997,7 @@ class CloudMapDB(CloudMapStore):
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
+        limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
         sections = [section for _, section in RECORD_SECTIONS]
         if kind:
@@ -1002,7 +1005,7 @@ class CloudMapDB(CloudMapStore):
                 raise ValueError(f"{kind!r} isn't a cloudmap section")
             sections = [kind]
         matcher = _record_matcher(self.types, type, filter, exists, text)
-        return (
+        found = (
             record
             for section in sections
             for record in list(getattr(self, section).values())
@@ -1010,3 +1013,4 @@ class CloudMapDB(CloudMapStore):
             if not getattr(record, "_parent", None)
             and (matcher is None or matcher(record.asdict()))
         )
+        return found if limit is None else islice(found, limit)

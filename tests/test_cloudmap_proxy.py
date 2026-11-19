@@ -182,11 +182,13 @@ def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
     proxy.delete_record(deleted)
     proxy.add_record(staged("pkg:generic/new", "new grafana"))
 
-    found = proxy.search(
-        kind="artifacts",
-        filter=["/metadata/title"],
-        exists=["/metadata/title"],
-        text="GRAFANA",
+    found = list(
+        proxy.search(
+            kind="artifacts",
+            filter=["/metadata/title"],
+            exists=["/metadata/title"],
+            text="GRAFANA",
+        )
     )
 
     assert session.get.call_count == 1
@@ -1477,6 +1479,94 @@ def test_the_cloudmap_command_graphs_a_configured_server(tmp_path, monkeypatch) 
     )
     assert result.exit_code == 0, result.output
     assert on_the_server in result.output
+
+
+def test_search_asks_for_no_more_than_its_limit() -> None:
+    """Each page asks for what the limit still allows, and once it's reached
+    no more is asked for, nor are the records staged here returned."""
+    first = _paged(
+        {
+            "artifacts": {
+                "pkg:oci/a": _artifact_payload("pkg:oci/a"),
+                "pkg:oci/b": _artifact_payload("pkg:oci/b"),
+            }
+        },
+        "after-b",
+    )
+    second = _paged({"artifacts": {"pkg:oci/c": _artifact_payload("pkg:oci/c")}}, "after-c")
+    proxy, session = _make_proxy(get_returns=[_make_response(first), _make_response(second)])
+    proxy.add_record(Artifact(url="pkg:oci/staged", metadata=ArtifactMetadata(title="s")))
+
+    found = [a.url for a in proxy.search(kind="artifacts", limit=3)]
+
+    assert found == ["pkg:oci/a", "pkg:oci/b", "pkg:oci/c"]
+    limits = [dict(c.kwargs["params"])["limit"] for c in session.get.call_args_list]
+    assert limits == ["3", "1"]
+
+
+def test_search_asks_for_a_page_when_it_s_reached() -> None:
+    proxy, session = _make_proxy(get_returns=[_make_response(_paged({}))])
+    found = proxy.search(kind="artifacts")
+    assert session.get.call_count == 0
+    assert list(found) == []
+    assert session.get.call_count == 1
+
+
+def test_the_search_command_searches_a_configured_server(tmp_path, monkeypatch) -> None:
+    """``unfurl search`` sends its options to a configured server, and
+    ``--path`` as the file it reads."""
+    import json
+    from click.testing import CliRunner
+    from unfurl.__main__ import cli
+    from unfurl.cloudmap import CloudMap
+
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\n"
+        "environments:\n  defaults:\n    cloudmaps:\n      servers:\n"
+        "        cloudmap:\n          url: https://api.example.com/\n"
+    )
+    on_the_server = "pkg:generic/only-on-the-server"
+    record = {
+        "type": {"cloudmap.artifacts.Example": None},
+        "metadata": {"title": "Only on the server", "topics": ["x"]},
+    }
+    sent: List[Dict[str, List[str]]] = []
+
+    def get(self: CloudMapProxy, params: List[Tuple[str, str]]) -> Any:
+        query: Dict[str, List[str]] = {}
+        for name, value in params:
+            query.setdefault(name, []).append(value)
+        sent.append(query)
+        section = query["kind"][0]
+        return {"result": {section: {on_the_server: record} if section == "artifacts" else {}}}
+
+    def clone(*args: Any, **kw: Any) -> Any:
+        raise AssertionError("cloned the cloudmap")
+
+    monkeypatch.setattr(CloudMapProxy, "_get", get)
+    monkeypatch.setattr(CloudMap, "_checkout_cloudmap", clone)
+    options = [
+        "--kind", "artifacts",
+        "--type", "cloudmap.artifacts.Example",
+        "--filter", "/metadata/topics=x",
+        "--exists", "/metadata/title",
+        "--text", "only on",
+        "--path", "maps/main.yaml",
+        "--output", "json",
+    ]
+    result = CliRunner().invoke(
+        cli,
+        ["--home", "", "search", "--project", str(tmp_path), *options],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert list(json.loads(result.output)["artifacts"]) == [on_the_server]
+    (searched,) = [query for query in sent if query["kind"] == ["artifacts"]]
+    assert searched["type"] == ["cloudmap.artifacts.Example"]
+    assert searched["filter"] == ["/metadata/topics=x"]
+    assert searched["exists"] == ["/metadata/title"]
+    assert searched["text"] == ["only on"]
+    assert all(query["cloudmap_path"] == ["maps/main.yaml"] for query in sent)
 
 
 def test_the_url_s_own_record_written_again_keeps_its_applied() -> None:

@@ -2189,6 +2189,7 @@ def serve(
 
 
 utility_cli.add_command(cloudmap_cli.cloudmap)
+utility_cli.add_command(cloudmap_cli.search)
 
 
 cli = click.RichCommandCollection(

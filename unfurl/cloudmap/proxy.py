@@ -18,6 +18,7 @@ import base64
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -932,9 +933,12 @@ class CloudMapProxy(CloudMapStore):
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
+        limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
-        """:py:meth:`CloudMapStore.search`: the records the server selects and
-        those staged here, each matched against the arguments here."""
+        """:py:meth:`CloudMapStore.search`: the records the server selects,
+        then those staged here, each matched against the arguments here. The
+        server's pages are fetched as the iterator reaches them, each asking
+        for no more records than ``limit`` still allows."""
         if kind and kind not in _SECTIONS:
             raise ValueError(f"{kind!r} isn't a cloudmap section")
         # checks the arguments before any request
@@ -948,40 +952,71 @@ class CloudMapProxy(CloudMapStore):
         params += [("exists", path) for path in exists]
         if text:
             params.append(("text", text))
-        keys = self._fetch_selected(params)
-        keys += [
-            (section, key)
-            for section, staged in self._pending_writes.items()
-            for key in staged
-        ]
-        sections = (kind,) if kind else _SECTIONS
-        found: Dict[Tuple[str, str], CloudMapRecord] = {}
-        for section, key in keys:
-            if section not in sections or (section, key) in found:
-                continue
-            record = self._cache.get_record(section, key)
-            # None for a delete staged here; the matcher also catches what a
-            # server that predates a parameter returned by ignoring it
-            if record is not None and (matcher is None or matcher(record.asdict())):
-                found[(section, key)] = record
-        return iter(found.values())
+        return self._search(params, (kind,) if kind else _SECTIONS, matcher, limit)
 
-    def _fetch_selected(self, params: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
-        """Page through ``GET /cloudmap`` with ``params``, merging the records
-        into the cache except those staged here; the ``(section, key)`` of
-        each record merged."""
-        keys: List[Tuple[str, str]] = []
+    def _search(
+        self,
+        params: List[Tuple[str, str]],
+        sections: Sequence[str],
+        matcher: Optional[Callable[[Any], bool]],
+        limit: Optional[int],
+    ) -> Iterator[CloudMapRecord]:
+        """:py:meth:`search`'s records, once its arguments are checked."""
+        found: Set[Tuple[str, str]] = set()
+
+        def page_size() -> Optional[int]:
+            if limit is None:
+                return self._page_size or None
+            left = limit - len(found)
+            return min(self._page_size, left) if self._page_size else left
+
+        def selected(keys: List[Tuple[str, str]]) -> Iterator[CloudMapRecord]:
+            for section, key in keys:
+                if section not in sections or (section, key) in found:
+                    continue
+                record = self._cache.get_record(section, key)
+                # None for a delete staged here; the matcher also catches what a
+                # server that predates a parameter returned by ignoring it
+                if record is not None and (matcher is None or matcher(record.asdict())):
+                    found.add((section, key))
+                    yield record
+
+        if limit is not None and limit <= 0:
+            return
+        for page in self._selected_pages(params, page_size):
+            for record in selected(page):
+                yield record
+                if len(found) == limit:
+                    return
+        staged = [(s, key) for s, keys in self._pending_writes.items() for key in keys]
+        for record in selected(staged):
+            yield record
+            if len(found) == limit:
+                return
+
+    def _selected_pages(
+        self,
+        params: List[Tuple[str, str]],
+        page_size: Callable[[], Optional[int]],
+    ) -> Iterator[List[Tuple[str, str]]]:
+        """Page through ``GET /cloudmap`` with ``params``, each request asking
+        for ``page_size()`` records, merging the records into the cache except
+        those staged here; the ``(section, key)`` of each page's records."""
         token: Optional[str] = None
         while True:
             body = self._get(
-                self._query_params(limit=self._page_size or None, page_token=token)
-                + params
+                self._query_params(limit=page_size(), page_token=token) + params
             )
             page, next_token = self._cache.ingest_response(body)
-            keys += page
+            yield page
             if not next_token or next_token == token:
-                return keys
+                return
             token = next_token
+
+    def _fetch_selected(self, params: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """:py:meth:`_selected_pages` in full pages, all of them, as one list."""
+        pages = self._selected_pages(params, lambda: self._page_size or None)
+        return [pair for page in pages for pair in page]
 
     def _drop_staged(self, body: Any) -> None:
         """Leave the records with a write or delete staged here out of

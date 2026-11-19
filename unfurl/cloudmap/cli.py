@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Adam Souzis
 # SPDX-License-Identifier: MIT
-"""The ``unfurl cloudmap`` command."""
+"""The ``unfurl cloudmap`` and ``unfurl search`` commands."""
 
 import json
 import os
@@ -10,8 +10,11 @@ import rich_click as click
 from typing_extensions import Literal
 
 from ..localenv import LocalEnv
+from ..tosca_plugins.cloudmap_defs import RECORD_SECTIONS, section_of
 from ..util import UnfurlValidationError
 from . import CloudMap
+
+_SECTIONS = [section for _, section in RECORD_SECTIONS]
 
 
 def _cloudmap_gc(
@@ -343,3 +346,136 @@ def cloudmap(
     # elif clone_root:
     #     cloud_map = CloudMap.from_name(localEnv, cloudmap, "local")
     #     cloud_map.from_provider(namespace, download)
+
+
+@click.command(short_help="Search a cloud map's records.")
+@click.pass_context
+@click.argument("cloudmap", default="cloudmap")
+@click.option(
+    "--project",
+    type=click.Path(exists=True),
+    help='Unfurl project to use. (Default: ".")',
+)
+@click.option(
+    "--path",
+    default="",
+    metavar="FILE",
+    help="The cloud map's file, in its repository or on its server, instead of "
+    "the configured one.",
+)
+@click.option(
+    "--kind",
+    type=click.Choice(_SECTIONS),
+    help="Only records in this section.",
+)
+@click.option(
+    "--type",
+    "type_name",
+    default="",
+    metavar="NAME",
+    help="Only records of this type, or of a type that extends it.",
+)
+@click.option(
+    "--filter",
+    "filters",
+    multiple=True,
+    metavar="EXPR",
+    help="Only records whose value at a JSON Pointer path matches: PATH=VALUE "
+    "(equals the value, or is an array containing it), PATH^=PREFIX (a string "
+    "starting with it), or PATH alone (the path exists). Repeatable.",
+)
+@click.option(
+    "--exists",
+    multiple=True,
+    metavar="PATH",
+    help="Only records where this JSON Pointer path exists, read whole, so a key "
+    'in it may contain "=". Repeatable.',
+)
+@click.option(
+    "--text",
+    default="",
+    metavar="TEXT",
+    help="Only records with a string value containing TEXT, ignoring case.",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    help="Print at most this many records.",
+)
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json", "yaml"]),
+    default="text",
+    help="text: each record found and what it references, as `unfurl cloudmap "
+    "--graph` prints it; json or yaml: the records found, as a cloud map "
+    "document. (Default: text)",
+)
+def search(
+    ctx,
+    cloudmap: str,
+    project: Optional[str],
+    path: str,
+    kind: Optional[str],
+    type_name: str,
+    filters: Tuple[str, ...],
+    exists: Tuple[str, ...],
+    text: str,
+    limit: Optional[int],
+    output: str,
+    **options,
+):
+    """Print the records in a cloud map that match every option given.
+
+    [CLOUDMAP] is either a named cloudmap, a git url, or a local path; one
+    configured with a server is searched there. (Default: "cloudmap")
+    """
+    from .db import CloudMapDB
+    from .proxy import CloudMapProxyError
+
+    options.update(ctx.obj)
+    local_env = LocalEnv(
+        project,
+        options.get("home"),
+        can_be_empty=True,
+        readonly=True,
+        create_if_missing=True,
+    )
+    cloud_map = CloudMap.from_name(
+        local_env, cloudmap, None, "", True, False, use_server=True, path=path
+    )
+    ctx.call_on_close(cloud_map.close)
+    store = cloud_map.directory.store
+    try:
+        found = store.search(kind or "", type_name, filters, exists, text, limit)
+        records = list(found)
+    except ValueError as e:
+        raise click.UsageError(str(e))
+    except CloudMapProxyError as e:
+        raise click.ClickException(str(e))
+    order = {section: i for i, section in enumerate(_SECTIONS)}
+    records.sort(key=lambda record: (order[section_of(record)], record.key))
+    if output == "text":
+        if not records:
+            click.echo("No records match.")
+            return
+        from ..reporting import cloudmap_graph_console_from
+
+        roots = [(section_of(record), record.key) for record in records]
+        cloudmap_graph_console_from(store, roots)
+        return
+    doc = {
+        key: value
+        for key, value in CloudMapDB.make_empty_cloudmap().items()
+        if key in ("apiVersion", "kind")
+    }
+    for record in records:
+        doc.setdefault(section_of(record), {})[record.key] = record.asdict()
+    if output == "json":
+        click.echo(json.dumps(doc, indent=2))
+    else:
+        from io import StringIO
+        from ..yamlloader import yaml
+
+        stream = StringIO()
+        yaml.dump(doc, stream)
+        click.echo(stream.getvalue(), nl=False)
