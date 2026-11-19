@@ -185,7 +185,9 @@ class GitSyncCloudMapDB(CloudMapDB):
 
         for section in SECTIONS:
             old = self.db.get(section) or {}
-            saved[section] = new = self._records_to_save(section)
+            # records loading skipped, kept as they were read
+            kept = {k: old[k] for k in self._skipped.get(section, ()) if k in old}
+            saved[section] = new = {**kept, **self._records_to_save(section)}
             for key, value in new.items():
                 if old.get(key) != value:
                     # a copy: `value` becomes the baseline the next save compares

@@ -7,7 +7,7 @@ import difflib
 import io
 from pprint import pformat
 import re
-from typing import Callable, Dict, Iterator, List, Protocol, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Protocol, Set, Tuple
 import traceback
 import click
 from click.testing import CliRunner
@@ -355,14 +355,16 @@ def _schema_properties(node: dict, defs: dict) -> list:
     return names
 
 
-def test_old_list_form_sources_say_how_to_convert():
-    # what a server still holding them sends a proxy, which loads unvalidated
+def test_old_list_form_sources_say_how_to_convert(caplog):
+    # what a server still holding them sends a proxy, which loads unvalidated:
+    # the record is skipped, and the log says how to convert it
     doc = CloudMapDB.make_empty_cloudmap()
     doc["artifacts"] = {
         "pkg:generic/x": {"metadata": {"discovery": {"sources": ["https://e.com/api"]}}}
     }
-    with pytest.raises(ValueError, match="make each URL a key"):
-        CloudMapDB("", contents=doc, validate=False)
+    db = CloudMapDB("", contents=doc, validate=False)
+    assert db.get_record("artifacts", "pkg:generic/x") is None
+    assert "make each URL a key" in caplog.text
 
 
 def test_record_discovery_source():
@@ -2428,14 +2430,15 @@ def test_collect_returns_only_what_it_removed(caplog: pytest.LogCaptureFixture) 
         "",
         contents={
             **CloudMapDB.make_empty_cloudmap(),
-            # stored under a key other than the record's own
+            # stored under a key other than the one its class gives it
             "artifacts": {"docker.io/library/nginx": dependent},
+            # a type is its key's, whatever its name says
             "types": {"K": {"name": "N", "kind": "component", **dependent}},
         },
         validate=False,
     )
-    assert collect(db) == []
-    assert "couldn't remove CloudType N" in caplog.text
+    assert [record.name for record in collect(db)] == ["K"]
+    assert "couldn't remove Artifact" in caplog.text
 
 
 def test_gc_on_the_command_line(tmp_path: Path) -> None:
@@ -6117,3 +6120,80 @@ repositories:
     record = saved["repositories"][repo_url]
     assert "git" not in record and "notable" not in record
     assert set(record["contains"]) == {"Dockerfile", "ensemble-template.yaml"}
+
+
+# a type naming another key for itself, and records their classes refuse
+UNLOADABLE_DOCUMENT: Dict[str, Any] = {
+    "apiVersion": "unfurl/v1.0.0",
+    "kind": "CloudMap",
+    "types": {
+        "Z@unfurl.cloud/user1/x": {
+            "name": "Compute@unfurl.cloud/onecommons/std",
+            "kind": "component",
+            "source": "https://example.com/submitters",
+        },
+        "Compute@unfurl.cloud/onecommons/std": {
+            "kind": "component",
+            "source": "https://example.com/real",
+        },
+    },
+    "artifacts": {
+        "https://unfurl.cloud/user1/x": {},
+        "git://unfurl.cloud/user1/x.git": {},
+    },
+    "repositories": {
+        "git://unfurl.cloud/user1/bad.git": {"project_url": "a b"},
+        "git://unfurl.cloud/user1/good.git": {},
+        "git://unfurl.cloud/user1/renamed.git": {"git": "git://github.com/victim/x.git"},
+    },
+}
+
+
+def test_a_record_is_its_keys_and_one_python_cant_build_is_skipped(caplog) -> None:
+    """A record is keyed by its key whatever its ``name`` says, and one its
+    class refuses is skipped, logged, rather than failing the load."""
+    import copy
+
+    caplog.set_level(logging.WARNING)
+    db = CloudMapDB("", contents=copy.deepcopy(UNLOADABLE_DOCUMENT), validate=False)
+    real = db.get_record("types", "Compute@unfurl.cloud/onecommons/std")
+    assert real is not None and real.source == "https://example.com/real"
+    submitted = db.get_record("types", "Z@unfurl.cloud/user1/x")
+    assert submitted is not None and submitted.name == "Z@unfurl.cloud/user1/x"
+    assert db.get_record("artifacts", "git://unfurl.cloud/user1/x.git") is not None
+    assert db.get_record("artifacts", "https://unfurl.cloud/user1/x") is None
+    assert db.get_record("repositories", "git://unfurl.cloud/user1/good.git") is not None
+    assert db.get_record("repositories", "git://unfurl.cloud/user1/bad.git") is None
+    assert db.get_record("repositories", "git://unfurl.cloud/user1/renamed.git")
+    assert db.get_record("repositories", "git://github.com/victim/x.git") is None
+    skipped = [r.getMessage() for r in caplog.records if "skipping" in r.getMessage()]
+    assert len(skipped) == 2, skipped
+
+
+def test_a_record_python_cant_build_is_saved_as_it_was(
+    tmp_path: Path, open_store: OpenStore
+) -> None:
+    """A record skipped on load is written back unchanged by a save, so a
+    save doesn't delete what it couldn't read, even a section's only one."""
+    from ruamel.yaml import YAML
+
+    unbuildable = "https://unfurl.cloud/user1/x"
+    good = "git://unfurl.cloud/user1/good.git"
+    path = tmp_path / "cloudmap.yaml"
+    document = {
+        **CloudMapDB.make_empty_cloudmap(),
+        "artifacts": {unbuildable: {"metadata": {"title": "unbuildable"}}},
+        "repositories": {good: {"path": "user1/good"}},
+    }
+    # block style, as in test_metadata_extensions_round_trip
+    yaml = YAML(typ="safe")
+    yaml.default_flow_style = False
+    yaml.dump(document, path)
+    db = open_store(str(path))
+    assert db.get_record("artifacts", unbuildable) is None
+    db.get_record("repositories", good).path = "user1/edited"
+    assert db.save()
+    saved = YAML(typ="safe").load(path.read_text())
+    assert saved["artifacts"] == {unbuildable: {"metadata": {"title": "unbuildable"}}}
+    assert saved["repositories"][good]["path"] == "user1/edited"
+    assert not open_store(str(path)).save()

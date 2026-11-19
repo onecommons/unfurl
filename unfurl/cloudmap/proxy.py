@@ -33,7 +33,13 @@ from urllib.parse import parse_qsl, urlparse, urlunparse
 import requests
 
 from . import CloudMapDB
-from .db import CloudMapStore, _record_matcher, extends_children, subtype_closure
+from .db import (
+    CloudMapStore,
+    _record_matcher,
+    extends_children,
+    record_of,
+    subtype_closure,
+)
 from ..logs import getLogger, UnfurlLogger
 from ..tosca_plugins.cloudmap_defs import (
     section_of,
@@ -302,30 +308,18 @@ class CloudMapCache(CloudMapDB):
         commit = clean.pop(_OCC_COMMIT_KEY, None)
         rid = clean.pop(_OCC_ID_KEY, None)
 
-        record: Any
-        if section == "repositories":
-            # Backwards compatibility: migrate the deprecated `notable` key to
-            # `contains`, same as CloudMapDB._load() does for local YAML.
-            old_notable = clean.pop("notable", None)
-            record = Repository(url=clean.pop("git", key), **clean)
-            if isinstance(old_notable, dict):
-                from .analyzers import migrate_old_notable_format
-
-                migrate_old_notable_format(self, record, old_notable)
-        elif section == "artifacts":
-            record = Artifact(url=clean.pop("url", key), **clean)
-        elif section == "services":
-            record = Service(url=clean.pop("url", key), **clean)
-        elif section == "components":
-            record = Component(url=clean.pop("url", key), **clean)
-        elif section == "instantiations":
-            record = Instantiation(url=clean.pop("url", key), **clean)
-        elif section == "types":
-            record = CloudType(name=clean.pop("name", key), **clean)
-        else:
-            # Server may add new sections before the client knows
-            # about them — silently ignore.
+        # Backwards compatibility: migrate the deprecated `notable` key to
+        # `contains`, same as CloudMapDB._load() does for local YAML.
+        old_notable = clean.pop("notable", None) if section == "repositories" else None
+        record = record_of(section, key, clean)
+        if record is None:
+            # a section this client doesn't know yet, or a record it
+            # can't build
             return False
+        if isinstance(old_notable, dict) and isinstance(record, Repository):
+            from .analyzers import migrate_old_notable_format
+
+            migrate_old_notable_format(self, record, old_notable)
         self.add_record(record)
 
         _set_occ_tokens(

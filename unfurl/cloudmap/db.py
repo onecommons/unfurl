@@ -71,6 +71,42 @@ if TYPE_CHECKING:
 
 logger = getLogger("unfurl")
 
+_Resource = Union[Type[Artifact], Type[Service], Type[Component], Type[Instantiation]]
+_RESOURCES: Dict[str, _Resource] = {
+    "artifacts": Artifact,
+    "services": Service,
+    "components": Component,
+    "instantiations": Instantiation,
+}
+
+
+def record_of(
+    section: str, key: str, payload: Dict[str, Any]
+) -> Optional[CloudMapRecord]:
+    """The record of ``section`` at ``key``, from ``payload``, identified by
+    ``key`` whatever its own ``name`` or ``url`` says, or a repository's
+    deprecated ``git``, which only a legacy key without a scheme takes; none,
+    logged, where its class refuses its values, and for a section it doesn't
+    know."""
+    field = {"repositories": "git", "types": "name"}.get(section, "url")
+    named = payload.pop(field, key)
+    if field == "git" and "://" not in key:
+        key = named
+    elif named != key:
+        logger.warning(
+            "cloudmap: %s %s names itself %r, which is ignored", section, key, named
+        )
+    try:
+        if section == "types":
+            return CloudType(name=key, **payload)
+        if section == "repositories":
+            return Repository(url=key, **payload)
+        if section in _RESOURCES:
+            return _RESOURCES[section](url=key, **payload)
+    except (TypeError, ValueError) as e:
+        logger.warning("cloudmap: skipping %s %s: %s", section, key, e)
+    return None
+
 
 _basepath = os.path.abspath(os.path.dirname(__file__))
 
@@ -697,18 +733,18 @@ class CloudMapDB(CloudMapStore):
         which is kept unchanged as :py:attr:`db`."""
         # records mustn't share containers with `db`: `save` compares against it
         source = copy_dict(db)
+        self._skipped: Dict[str, Set[str]] = {}
         self.metadata = cast(Dict[str, Any], source.get("metadata") or {})
 
         # Load types first (may be augmented during notable migration)
         types = cast(Dict, source.get("types") or {})
-        self.types: CloudTypeDict = {
-            name: (
-                t
-                if isinstance(t, CloudType)
-                else CloudType(name=t.pop("name", name), **t)
+        self.types: CloudTypeDict = {}
+        for name, t in types.items():
+            cloud_type = (
+                t if isinstance(t, CloudType) else self._record_of("types", name, t)
             )
-            for name, t in types.items()
-        }
+            if isinstance(cloud_type, CloudType):
+                self.types[name] = cloud_type
 
         # Load artifacts (may be augmented during notable migration)
         artifacts = cast(Dict, source.get("artifacts") or {})
@@ -720,7 +756,9 @@ class CloudMapDB(CloudMapStore):
         for url, r in repositories.items():
             # Backwards compatibility: migrate the deprecated `notable` key to `contains`
             old_notable = r.pop("notable", None)
-            repo = Repository(url=r.pop("git", url), **r)
+            repo = self._record_of("repositories", url, r)
+            if not isinstance(repo, Repository):
+                continue
             if isinstance(old_notable, dict):
                 from .analyzers import migrate_old_notable_format
 
@@ -748,10 +786,12 @@ class CloudMapDB(CloudMapStore):
         resources: Dict[str, Any],
         cls: Union[Type[Artifact], Type[Service], Type[Component], Type[Instantiation]],
     ) -> Dict[str, Any]:
-        resource_dict = {
-            url: (a if isinstance(a, cls) else cls(url=a.pop("url", url), **a))
-            for url, a in resources.items()
-        }
+        section = CLOUDMAP_RECORD_TYPES[cls.__name__.lower()]
+        resource_dict = {}
+        for url, a in resources.items():
+            resource = a if isinstance(a, cls) else self._record_of(section, url, a)
+            if isinstance(resource, cls):
+                resource_dict[url] = resource
         # add versions to top level for easy lookup by url#version
         versions = {}
         for url, resource in resource_dict.items():
@@ -789,6 +829,16 @@ class CloudMapDB(CloudMapStore):
         # maintain order of repositories so git merge is effective
         # we want to support mirrors
         changed = False
+        # records loading skipped, written back as they were read
+        kept = {
+            section: {
+                key: (self.db.get(section) or {})[key]
+                for key in keys
+                if key in (self.db.get(section) or {})
+            }
+            for section, keys in self._skipped.items()
+        }
+        before = copy_dict(self.db) if kept else None
         old_metadata = self.db.pop("metadata", None)
         if self.metadata:
             new_metadata = copy_dict(dict(sorted(self.metadata.items())))
@@ -874,8 +924,23 @@ class CloudMapDB(CloudMapStore):
         elif old_types:
             changed = True
 
+        if before is not None:
+            for section, payloads in kept.items():
+                held = self.db.get(section) or {}
+                self.db[section] = dict(sorted({**payloads, **held}.items()))
+            changed = self.db != before
         self.config.save()
         return changed
+
+    def _record_of(
+        self, section: str, key: str, payload: Dict[str, Any]
+    ) -> Optional[CloudMapRecord]:
+        """:py:func:`record_of`, noting a record it skips, which
+        :py:meth:`save` writes back as it was read."""
+        record = record_of(section, key, payload)
+        if record is None:
+            self._skipped.setdefault(section, set()).add(key)
+        return record
 
     def _subtype_names(self, type: str) -> Set[str]:
         """``type`` plus every type in this document that extends it.

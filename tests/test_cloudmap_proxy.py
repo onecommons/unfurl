@@ -1405,3 +1405,24 @@ def test_analysis_against_a_server_stages_records() -> None:
     assert proxy.get_record("artifacts", "pkg:npm/express@4.18.2") is record
     staged = proxy._pending_writes["artifacts"]["pkg:npm/express@4.18.2"]
     assert staged["metadata"]["title"] == "express", staged
+
+
+def test_the_cache_keys_a_record_by_its_key_and_skips_one_it_cant_build() -> None:
+    """A record the server returns is cached under its key whatever its
+    ``name`` says, and one its class refuses is skipped, not the read."""
+    import copy
+
+    from tests.test_cloudmap import UNLOADABLE_DOCUMENT
+
+    proxy, _ = _make_proxy(get_returns=[])
+    hydrated = proxy._cache.ingest_document(copy.deepcopy(UNLOADABLE_DOCUMENT))
+    real = proxy._cache.get_record("types", "Compute@unfurl.cloud/onecommons/std")
+    assert real is not None and real.source == "https://example.com/real"
+    submitted = proxy._cache.get_record("types", "Z@unfurl.cloud/user1/x")
+    assert submitted is not None and submitted.name == "Z@unfurl.cloud/user1/x"
+    assert ("artifacts", "https://unfurl.cloud/user1/x") not in hydrated
+    assert ("repositories", "git://unfurl.cloud/user1/bad.git") not in hydrated
+    assert ("repositories", "git://unfurl.cloud/user1/good.git") in hydrated
+    renamed = ("repositories", "git://unfurl.cloud/user1/renamed.git")
+    assert renamed in hydrated
+    assert proxy._cache.get_record("repositories", "git://github.com/victim/x.git") is None
