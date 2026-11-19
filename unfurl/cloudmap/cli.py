@@ -370,10 +370,11 @@ def cloudmap(
 )
 @click.option(
     "--type",
-    "type_name",
-    default="",
+    "types",
+    multiple=True,
     metavar="NAME",
-    help="Only records of this type, or of a type that extends it.",
+    help="Only records of this type, or of a type that extends it. Repeatable: "
+    "a record of any one of the types will match.",
 )
 @click.option(
     "--filter",
@@ -382,14 +383,13 @@ def cloudmap(
     metavar="EXPR",
     help="Only records whose value at a JSON Pointer path matches: PATH=VALUE "
     "(equals the value, or is an array containing it), PATH^=PREFIX (a string "
-    "starting with it), or PATH alone (the path exists). Repeatable.",
+    "starting with it). Repeatable.",
 )
 @click.option(
     "--exists",
     multiple=True,
     metavar="PATH",
-    help="Only records where this JSON Pointer path exists, read whole, so a key "
-    'in it may contain "=". Repeatable.',
+    help="Only records where this JSON Pointer path exists, read whole. Repeatable.",
 )
 @click.option(
     "--text",
@@ -416,7 +416,7 @@ def search(
     project: Optional[str],
     path: str,
     kind: Optional[str],
-    type_name: str,
+    types: Tuple[str, ...],
     filters: Tuple[str, ...],
     exists: Tuple[str, ...],
     text: str,
@@ -446,7 +446,7 @@ def search(
     ctx.call_on_close(cloud_map.close)
     store = cloud_map.directory.store
     try:
-        found = store.search(kind or "", type_name, filters, exists, text, limit)
+        found = store.search(kind or "", types, filters, exists, text, limit)
         records = list(found)
     except ValueError as e:
         raise click.UsageError(str(e))

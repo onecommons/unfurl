@@ -929,7 +929,7 @@ class CloudMapProxy(CloudMapStore):
     def search(
         self,
         kind: str = "",
-        type: str = "",
+        types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
@@ -942,12 +942,14 @@ class CloudMapProxy(CloudMapStore):
         if kind and kind not in _SECTIONS:
             raise ValueError(f"{kind!r} isn't a cloudmap section")
         # checks the arguments before any request
-        matcher = _record_matcher({}, None, filter, exists, text)
-        if type:
+        matcher = _record_matcher({}, (), filter, exists, text)
+        types = [name for name in types if name]
+        if types:
             # the subtypes come from every `extends` edge
             self._ensure_section("types")
-            matcher = _record_matcher(self._cache.types, type, filter, exists, text)
-        params = [(name, value) for name, value in (("kind", kind), ("type", type)) if value]
+            matcher = _record_matcher(self._cache.types, types, filter, exists, text)
+        params = [("kind", kind)] if kind else []
+        params += [("type", name) for name in types]
         params += [("filter", expr) for expr in filter]
         params += [("exists", path) for path in exists]
         if text:

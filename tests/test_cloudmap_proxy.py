@@ -208,7 +208,7 @@ def test_search_refuses_a_text_without_asking() -> None:
     with pytest.raises(ValueError, match="letters or digits"):
         proxy.search(text="ab")
     with pytest.raises(ValueError, match="letters or digits"):
-        proxy.search(type="unfurl.artifacts.OCIImage", text="ab")
+        proxy.search(types=["unfurl.artifacts.OCIImage"], text="ab")
     assert session.get.call_count == 0
 
 
@@ -1548,6 +1548,7 @@ def test_the_search_command_searches_a_configured_server(tmp_path, monkeypatch) 
     options = [
         "--kind", "artifacts",
         "--type", "cloudmap.artifacts.Example",
+        "--type", "cloudmap.artifacts.Other",
         "--filter", "/metadata/topics=x",
         "--exists", "/metadata/title",
         "--text", "only on",
@@ -1562,7 +1563,7 @@ def test_the_search_command_searches_a_configured_server(tmp_path, monkeypatch) 
     assert result.exit_code == 0, result.output
     assert list(json.loads(result.output)["artifacts"]) == [on_the_server]
     (searched,) = [query for query in sent if query["kind"] == ["artifacts"]]
-    assert searched["type"] == ["cloudmap.artifacts.Example"]
+    assert searched["type"] == ["cloudmap.artifacts.Example", "cloudmap.artifacts.Other"]
     assert searched["filter"] == ["/metadata/topics=x"]
     assert searched["exists"] == ["/metadata/title"]
     assert searched["text"] == ["only on"]

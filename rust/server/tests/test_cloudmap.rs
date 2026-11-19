@@ -1368,6 +1368,36 @@ async fn type_filter_matches_subtypes_via_extends() {
 }
 
 #[tokio::test]
+async fn type_filter_repeats_as_any_of() {
+    // unlike a repeated `filter`, a record of any one of the types is
+    // selected, a subtype's included
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let state = make_state(cm);
+    let types = format!(
+        "type=cloudmap.artifacts.ci.GitLabPipeline&type={}",
+        urlencoding::encode("SoftwareService@unfurl.cloud/onecommons/std:generic_types")
+    );
+    let (status, body) = get_json(router(state.clone()), &format!("/cloudmap?{types}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let primary = body["result"].as_object().expect("primary object");
+    assert_eq!(
+        primary["artifacts"].as_object().expect("artifacts").len(),
+        4
+    );
+    assert!(primary["services"]
+        .get("https://example.com/oodo")
+        .is_some());
+
+    let (status, body) = get_json(
+        router(state),
+        &format!("/cloudmap/facets?group_by=type&{types}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 5, "{body}");
+}
+
+#[tokio::test]
 async fn type_filter_without_matches_returns_empty_doc() {
     // `tosca.relationships.ConnectsTo` has subtypes in /types
     // (AWSAccount, GoogleCloudProject) but no record *declares* any of

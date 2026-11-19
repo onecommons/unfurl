@@ -2594,6 +2594,18 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
             ["--type", "Odoo@unfurl.cloud/onecommons/blueprints/odoo"],
             [("services", "https://example.com/oodo")],
         ),
+        (
+            [
+                "--kind",
+                "artifacts",
+                "--type",
+                "cloudmap.artifacts.oci.Image",
+                "--type",
+                "cloudmap.artifacts.GitLabPipeline",
+            ],
+            [("artifacts", key) for key in _PIPELINES]
+            + [("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest")],
+        ),
         (["--text", "no such text"], []),
     ],
 )

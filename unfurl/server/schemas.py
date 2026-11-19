@@ -251,12 +251,14 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "omitted every section is considered."
         ),
     )
-    type: Optional[str] = Field(
+    type: Optional[List[str]] = Field(
         default=None,
         description=(
             "Fully-qualified type name; select only records whose "
             "``type`` declares this type or a type that (transitively) "
-            "``extends`` it, per the ``types`` section of the CloudMap."
+            "``extends`` it, per the ``types`` section of the CloudMap. "
+            "Repeatable: unlike ``filter``, a record declaring any one of "
+            "the types, or a subtype of one, is selected."
         ),
     )
     filter: Optional[List[str]] = Field(
@@ -314,7 +316,7 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
         ),
     )
 
-    @field_validator("filter", "exists", mode="before")
+    @field_validator("type", "filter", "exists", mode="before")
     @classmethod
     def _coerce_single_filter(cls, value: object) -> object:
         # APIFlask's pydantic adapter binds query params via

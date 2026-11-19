@@ -1473,9 +1473,9 @@ pub struct GetCloudmapFacetsRequestQuery {
     pub cloudmap_path: Option<String>,
     /// Top-level CloudMap section to select records from; if omitted every section is considered.
     pub kind: Option<String>,
-    /// Fully-qualified type name; select only records whose ``type`` declares this type or a type that (transitively) ``extends`` it, per the ``types`` section of the CloudMap.
+    /// Fully-qualified type name; select only records whose ``type`` declares this type or a type that (transitively) ``extends`` it, per the ``types`` section of the CloudMap. Repeatable: unlike ``filter``, a record declaring any one of the types, or a subtype of one, is selected.
     #[serde(rename = "type")]
-    pub r#type: Option<String>,
+    pub r#type: Option<Vec<String>>,
     /// Filter on the contents of each record: a JSON Pointer path (RFC 6901) with an optional operator and value. Repeatable: (they AND together),
     ///
     /// ```text
@@ -1543,9 +1543,9 @@ pub struct GetCloudmapRequestQuery {
     pub cloudmap_path: Option<String>,
     /// Top-level CloudMap section to select records from; if omitted every section is considered.
     pub kind: Option<String>,
-    /// Fully-qualified type name; select only records whose ``type`` declares this type or a type that (transitively) ``extends`` it, per the ``types`` section of the CloudMap.
+    /// Fully-qualified type name; select only records whose ``type`` declares this type or a type that (transitively) ``extends`` it, per the ``types`` section of the CloudMap. Repeatable: unlike ``filter``, a record declaring any one of the types, or a subtype of one, is selected.
     #[serde(rename = "type")]
-    pub r#type: Option<String>,
+    pub r#type: Option<Vec<String>>,
     /// Filter on the contents of each record: a JSON Pointer path (RFC 6901) with an optional operator and value. Repeatable: (they AND together),
     ///
     /// ```text

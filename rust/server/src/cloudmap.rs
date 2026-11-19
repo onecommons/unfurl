@@ -1466,7 +1466,9 @@ struct Selection {
     worktrees: Option<WorktreeFilter>,
     file_path: Option<String>,
     path: Option<&'static str>,
-    type_name: Option<String>,
+    /// Every `type`: a record declaring any one of them, or a subtype of
+    /// one, is selected.
+    type_names: Vec<String>,
     json_filters: Vec<JsonQuery>,
     /// See [`RecordQuery::text`].
     text: Option<String>,
@@ -1476,7 +1478,7 @@ impl Selection {
     fn resolve(
         worktrees: Option<WorktreeFilter>,
         kind: Option<&str>,
-        type_param: Option<&str>,
+        types: &[String],
         filters: &[String],
         exists: &[String],
         text: Option<&str>,
@@ -1518,7 +1520,7 @@ impl Selection {
             worktrees,
             file_path: file_path.map(str::to_string),
             path,
-            type_name: type_param.filter(|t| !t.is_empty()).map(str::to_string),
+            type_names: types.iter().filter(|t| !t.is_empty()).cloned().collect(),
             json_filters,
             text: text.filter(|t| !t.is_empty()).map(str::to_string),
         })
@@ -1533,7 +1535,7 @@ impl Selection {
         query.worktrees = self.worktrees;
         query.file_path = self.file_path;
         query.path = self.path.map(str::to_string);
-        query.type_names = self.type_name.map(|t| vec![t]);
+        query.type_names = (!self.type_names.is_empty()).then_some(self.type_names);
         query.text = self.text;
         query
     }
@@ -1978,7 +1980,7 @@ async fn build_response(
     let selection = Selection::resolve(
         plan.worktrees.clone(),
         kind,
-        params.r#type.as_deref(),
+        params.r#type.as_deref().unwrap_or_default(),
         params.filter.as_deref().unwrap_or_default(),
         params.exists.as_deref().unwrap_or_default(),
         params.text.as_deref(),
@@ -2015,7 +2017,7 @@ async fn build_response(
         })
         .unwrap_or_default();
 
-    let type_filtered = selection.type_name.is_some();
+    let type_filtered = !selection.type_names.is_empty();
     let content_filtered = !selection.json_filters.is_empty();
 
     // `select` reduces every returned record to the requested properties.
@@ -2293,7 +2295,7 @@ async fn build_facets_response(
     let selection = Selection::resolve(
         plan.worktrees.clone(),
         params.kind.as_deref(),
-        params.r#type.as_deref(),
+        params.r#type.as_deref().unwrap_or_default(),
         params.filter.as_deref().unwrap_or_default(),
         params.exists.as_deref().unwrap_or_default(),
         params.text.as_deref(),

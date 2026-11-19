@@ -338,7 +338,7 @@ def _has_text(value: Any, text: str) -> bool:
 
 def _record_matcher(
     types: Mapping[str, Union[CloudType, Mapping[str, object]]],
-    type_name: Optional[str],
+    type_names: Sequence[str],
     filter_exprs: Sequence[str],
     exists_paths: Sequence[str] = (),
     text: Optional[str] = None,
@@ -349,6 +349,8 @@ def _record_matcher(
     :py:meth:`CloudMapStore.search` so the ``type`` and ``filter`` semantics
     (and any future extension of them) can't drift between them. ``types``
     is the ``types`` section the ``type`` parameter's subtypes come from.
+    ``type_names`` repeats too, but a record declaring any one of them, or
+    a subtype of one, matches, as the rust fast-path's ``type_names`` does.
     ``filter`` repeats: every expression must match, each independently
     (two filters may be satisfied by different elements of the same array)
     -- mirroring the ANDed SQL clauses the rust fast-path emits. Each of
@@ -362,20 +364,22 @@ def _record_matcher(
             be searched for (the endpoints return either as a 400).
     """
     search = _search_text(text) if text else None
-    type_names: Optional[Set[str]] = None
-    if type_name:
-        type_names = subtype_closure(extends_children(types), type_name)
+    declared: Optional[Set[str]] = None
+    names = [name for name in type_names if name]
+    if names:
+        children = extends_children(types)
+        declared = set().union(*(subtype_closure(children, name) for name in names))
     json_filters: List[Tuple[List[str], Any, str]] = [
         _parse_json_filter(expr) for expr in filter_exprs if expr.strip()
     ]
     json_filters += [
         (_pointer_tokens(path), None, "exists") for path in exists_paths if path.strip()
     ]
-    if type_names is None and not json_filters and search is None:
+    if declared is None and not json_filters and search is None:
         return None
 
     def _matches(record: Any) -> bool:
-        if type_names is not None and not _declares_type(record, type_names):
+        if declared is not None and not _declares_type(record, declared):
             return False
         if search is not None and not _has_text(record, search):
             return False
@@ -445,15 +449,16 @@ class CloudMapStore(CloudMapWriter):
     def search(
         self,
         kind: str = "",
-        type: str = "",
+        types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
         """The records of section ``kind``, or of every section, that ``GET
-        /cloudmap``'s parameters of the same names select, including changes
-        not saved yet; no more than ``limit`` of them, if given.
+        /cloudmap``'s parameters of the same names select, ``types`` being
+        its repeated ``type``, including changes not saved yet; no more than
+        ``limit`` of them, if given.
 
         Raises:
             ValueError: For an argument the endpoint answers with a 400 or 422.
@@ -993,7 +998,7 @@ class CloudMapDB(CloudMapStore):
     def search(
         self,
         kind: str = "",
-        type: str = "",
+        types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
         text: str = "",
@@ -1004,7 +1009,7 @@ class CloudMapDB(CloudMapStore):
             if kind not in sections:
                 raise ValueError(f"{kind!r} isn't a cloudmap section")
             sections = [kind]
-        matcher = _record_matcher(self.types, type, filter, exists, text)
+        matcher = _record_matcher(self.types, types, filter, exists, text)
         found = (
             record
             for section in sections

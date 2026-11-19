@@ -140,9 +140,16 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
         assert _found(db, kind="repositories", exists=["/metadata/topics"]) == {STD}
         assert _found(db, kind="artifacts", exists=["/metadata/topics"]) == set()
         # a subtype's record
-        assert _found(db, type="SoftwareService@unfurl.cloud/onecommons/std:generic_types") == {
+        assert _found(db, types=["SoftwareService@unfurl.cloud/onecommons/std:generic_types"]) == {
             ("services", "https://example.com/oodo")
         }
+        # any one of the types
+        assert _found(
+            db, types=["SoftwareService@unfurl.cloud/onecommons/std:generic_types", "cloudmap.artifacts.GitLabPipeline"]
+        ) == {("services", "https://example.com/oodo")} | _found(
+            db, types=["cloudmap.artifacts.GitLabPipeline"]
+        )
+        assert len(_found(db, types=["cloudmap.artifacts.GitLabPipeline"])) == 4
         for bad in ({"text": "ab"}, {"kind": "nosuch"}, {"filter": ["/metadata//title=x"]}):
             with pytest.raises(ValueError):
                 db.search(**bad)

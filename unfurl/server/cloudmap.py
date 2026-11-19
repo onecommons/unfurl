@@ -491,13 +491,15 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     # `type` and `filter` narrow on each record's contents; the predicate
     # construction is shared with /cloudmap/facets (`_record_matcher`), so
     # their semantics can't drift between the two endpoints. `filter`
-    # repeats (every occurrence must match), read via getlist -- the
-    # pydantic adapter binds only the first value of a repeated key.
+    # repeats (every occurrence must match), and so does `type` (any one
+    # will do), read via getlist -- the pydantic adapter binds only the
+    # first value of a repeated key.
     filter_params = request.args.getlist("filter")
+    type_names = request.args.getlist("type")
     try:
         matcher = _record_matcher(
             doc.get("types") or {},
-            query.type,
+            type_names,
             filter_params,
             request.args.getlist("exists"),
             query.text,
@@ -541,7 +543,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 "NOT_FOUND", f"key {key!r} not found in {kind!r}"
             )
         elif not _matches(section[key]):
-            hint = " with matching type" if query.type else ""
+            hint = " with matching type" if any(type_names) else ""
             if filter_params:
                 hint += " matching the filter"
             return create_error_response(
@@ -772,10 +774,10 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         return create_error_response("INTERNAL_ERROR", str(err))
 
     try:
-        # `filter` repeats like `facet` does; getlist for the same reason.
+        # `type` and `filter` repeat like `facet` does; getlist for the same reason.
         matcher = _record_matcher(
             doc.get("types") or {},
-            query.type,
+            request.args.getlist("type"),
             request.args.getlist("filter"),
             request.args.getlist("exists"),
             query.text,
