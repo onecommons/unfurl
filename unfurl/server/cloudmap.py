@@ -232,6 +232,24 @@ def _current_cloudmap_local_path(project_id: str) -> Optional[str]:
     )
 
 
+def _parse_rels(raw: str) -> Optional[Set[str]]:
+    """The relationships ``rels`` names, comma-separated like ``select``;
+    None for none, which walks them all.
+
+    Raises:
+        ValueError: For a name the walker gives no edges under.
+    """
+    from ..reporting import EDGE_LABELS
+
+    names = {name.strip() for name in raw.split(",") if name.strip()}
+    unknown = sorted(names - EDGE_LABELS)
+    if unknown:
+        raise ValueError(
+            f"rels: no relationship {unknown[0]!r}; one of {', '.join(sorted(EDGE_LABELS))}"
+        )
+    return names or None
+
+
 def _forward_default(path: str) -> Optional[Response]:
     """Send a request naming no project on to the upstream server the local
     environment configures for the server's own cloudmap, if it configures
@@ -459,6 +477,12 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
         except ValueError as page_err:
             return create_error_response("BAD_REQUEST", str(page_err))
     need_db = follow > 0
+    rels: Optional[Set[str]] = None
+    if need_db and query.rels is not None:
+        try:
+            rels = _parse_rels(query.rels)
+        except ValueError as rels_error:
+            return create_error_response("BAD_REQUEST", str(rels_error))
     # NB: rust server doesn't filter by CLOUDMAP_PATH when cloudmap_path is not specified
     err, doc, db = load_cloudmap_local(
         project_id,
@@ -562,13 +586,14 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
         primary, next_token = _page_document(primary, after, limit)
 
     followed: Dict[str, Any] = {}
+    truncated = False
     if db is not None:
         from ..reporting import CollectVisitor, walk_cloudmap_graph_from
 
         if key:
             root = (kind or "", key)
             visitor = CollectVisitor({root}, follow, exclude=exclude_ids)
-            walk_cloudmap_graph_from(db, visitor, [root])
+            walk_cloudmap_graph_from(db, visitor, [root], rels)
         else:
             # Every record being returned is a root, so the walk yields their
             # neighbourhood -- e.g. `kind=artifacts&type=X&follow=10` gives
@@ -581,8 +606,9 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 for record_key in primary[section_name]
             ]
             visitor = CollectVisitor(set(roots), follow, exclude=exclude_ids)
-            walk_cloudmap_graph_from(db, visitor, roots)
+            walk_cloudmap_graph_from(db, visitor, roots, rels)
         followed = visitor.result
+        truncated = visitor.truncated
 
     # `select` reduces every returned record to the requested properties.
     if query.select:
@@ -597,6 +623,8 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     body: Dict[str, Any] = {"result": primary}
     if need_db:
         body["followed"] = followed
+    if truncated:
+        body["followed_truncated"] = True
     if next_token is not None:
         body["next_page_token"] = next_token
     return body

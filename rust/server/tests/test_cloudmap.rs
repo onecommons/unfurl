@@ -8,6 +8,7 @@
 //! by referencing the same fixture file (relative path) and calling
 //! `unfurl_git_sync::git::init_with_files` directly.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -151,6 +152,8 @@ impl TestDir {
 }
 
 const FIXTURE: &str = "../git-sync/tests/fixtures/expected_cloudmap.yaml";
+/// The python tests' cloudmap, which current analysis writes.
+const PYTHON_FIXTURE: &str = "../../tests/fixtures/expected_cloudmap.yaml";
 
 fn default_config() -> Config {
     Config {
@@ -218,9 +221,14 @@ fn make_strict_state(cm: CloudMapState) -> AppState {
 /// Stand up a fresh git repo seeded with the cloudmap fixture, an
 /// in-memory SQLite database, and a configured `SyncedRepo`.
 async fn open_cloudmap_state() -> (CloudMapState, TestDir) {
+    open_cloudmap_state_from(FIXTURE).await
+}
+
+/// [`open_cloudmap_state`] seeded with the cloudmap at `fixture`.
+async fn open_cloudmap_state_from(fixture: &str) -> (CloudMapState, TestDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let fixture =
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE)).expect("fixture exists");
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture)).expect("fixture exists");
     unfurl_git_sync::git::init_with_files(
         tmp.path(),
         &[("cloudmap.yaml".to_string(), fixture)],
@@ -1395,6 +1403,105 @@ async fn type_filter_repeats_as_any_of() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 5, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// `rels`: the relationships a follow walk takes
+// ---------------------------------------------------------------------------
+
+const BLUEPRINTS: &str = "/cloudmap?kind=artifacts&type=cloudmap.artifacts.tosca.ServiceTemplate";
+const ODOO_TEMPLATE: &str =
+    "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template";
+
+/// Each section of a cloudmap document, with its keys.
+fn sections(doc: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    doc.as_object()
+        .expect("a document")
+        .iter()
+        .map(|(section, records)| {
+            let keys = records.as_object().expect("records").keys().cloned();
+            (section.clone(), keys.collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rels_follows_the_relationships_named_one_hop_out() {
+    let (cm, _tmp) = open_cloudmap_state_from(PYTHON_FIXTURE).await;
+    let state = make_state(cm);
+    let uri = format!(
+        "{BLUEPRINTS}&follow=100&rels=instantiates,repository\
+         &select=/instantiates,/dependencies,/metadata/title,/name,/extends,/protocols"
+    );
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let template = BTreeMap::from([(
+        "artifacts".to_string(),
+        BTreeSet::from([ODOO_TEMPLATE.to_string()]),
+    )]);
+    assert_eq!(sections(&body["result"]), template);
+    let followed = BTreeMap::from([
+        (
+            "repositories".to_string(),
+            BTreeSet::from(["git://unfurl.cloud/onecommons/blueprints/odoo.git".to_string()]),
+        ),
+        (
+            "types".to_string(),
+            BTreeSet::from(["Odoo@unfurl.cloud/onecommons/blueprints/odoo".to_string()]),
+        ),
+    ]);
+    assert_eq!(sections(&body["followed"]), followed);
+    assert!(body.get("followed_truncated").is_none(), "{body}");
+
+    // one hop: odoo.git's own `contains` isn't walked
+    let uri = format!("{BLUEPRINTS}&follow=100&rels=repository,contains");
+    let (_, body) = get_json(router(state), &uri).await;
+    let repository = BTreeMap::from([(
+        "repositories".to_string(),
+        BTreeSet::from(["git://unfurl.cloud/onecommons/blueprints/odoo.git".to_string()]),
+    )]);
+    assert_eq!(sections(&body["followed"]), repository);
+}
+
+#[tokio::test]
+async fn followed_truncated_says_the_limit_left_records_out() {
+    let (cm, _tmp) = open_cloudmap_state_from(PYTHON_FIXTURE).await;
+    let state = make_state(cm);
+    let uri = format!("{BLUEPRINTS}&follow=1&rels=instantiates,repository");
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found: usize = sections(&body["followed"])
+        .values()
+        .map(BTreeSet::len)
+        .sum();
+    assert_eq!(found, 1);
+    assert_eq!(body["followed_truncated"], true);
+
+    // without `rels` too
+    let repository = format!(
+        "/cloudmap?kind=repositories&key={}",
+        urlencoding::encode("git://unfurl.cloud/onecommons/blueprints/odoo.git")
+    );
+    let (_, body) = get_json(router(state.clone()), &format!("{repository}&follow=2")).await;
+    assert_eq!(body["followed_truncated"], true, "{body}");
+    let (_, body) = get_json(router(state), &format!("{repository}&follow=1000")).await;
+    assert!(body.get("followed_truncated").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn rels_names_only_relationships_the_walk_has() {
+    let (cm, _tmp) = open_cloudmap_state_from(PYTHON_FIXTURE).await;
+    let state = make_state(cm);
+    let (status, body) = get_json(
+        router(state.clone()),
+        &format!("{BLUEPRINTS}&follow=10&rels=instantiates,nosuch"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("nosuch"), "{body}");
+    // without a walk there's nothing for it to restrict
+    let (status, body) = get_json(router(state), &format!("{BLUEPRINTS}&rels=nosuch")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]

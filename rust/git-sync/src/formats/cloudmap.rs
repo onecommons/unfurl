@@ -27,7 +27,7 @@ use std::sync::LazyLock;
 
 use url::Url;
 
-use crate::format::{DataFormat, SectionKind, Validation, ValidationError};
+use crate::format::{DataFormat, Edge, EdgeKind, SectionKind, Validation, ValidationError};
 use crate::formats::cloudmap_types as ct;
 use crate::{Order, Record};
 
@@ -394,92 +394,86 @@ impl DataFormat for CloudMapFormat {
     }
 
     fn follow(&self, record: &Record) -> Vec<String> {
+        let keys: BTreeSet<String> = self
+            .follow_edges(record)
+            .into_iter()
+            .filter(|edge| !matches!(edge.kind, EdgeKind::Type { .. }))
+            .map(|edge| edge.key)
+            .collect();
+        keys.into_iter().collect()
+    }
+
+    fn follow_edges(&self, record: &Record) -> Vec<Edge> {
         // Equivalent to CloudMapGraphWalker._walk_edges in `unfurl/reporting.py`.
         // Records are deserialized into the typed structs in
         // `cloudmap_types` so field names are checked against the JSON
-        // Schema at compile time. Only URL-shaped edges are emitted
-        // (`_is_url`, `unfurl/reporting.py`).
+        // Schema at compile time.
         let Some(prefix) = Self::record_section(record) else {
             return Vec::new();
         };
-
-        let mut urls: Vec<String> = Vec::new();
+        let mut edges = Edges::default();
         let json = &record.json;
         let parent_key = record.key.as_str();
 
         match prefix {
             "repositories" => {
                 if let Ok(repo) = serde_json::from_value::<ct::Repository>(json.clone()) {
-                    push_opt(&mut urls, repo.fork_of);
-                    push_opt(&mut urls, repo.mirror_of);
-                    push_opt(&mut urls, repo.moved_to);
-                    push_opt(&mut urls, repo.service);
+                    edges.url("fork_of", repo.fork_of);
+                    edges.url("mirror_of", repo.mirror_of);
+                    edges.url("moved_to", repo.moved_to);
+                    edges.url("service", repo.service);
                     // `Repository.contains` keys are repo-relative file
                     // paths (with optional `#fragment`); the artifact URL
                     // they refer to is derived from the repository key.
                     if let Some(contains) = repo.contains {
                         for key in contains.0.keys() {
-                            urls.push(derive_artifact_url(parent_key, key));
+                            edges.url("contains", Some(derive_artifact_url(parent_key, key)));
                         }
                     }
                 }
             }
             "artifacts" => {
                 if let Ok(art) = serde_json::from_value::<ct::Artifact>(json.clone()) {
-                    extend_url_keys(&mut urls, art.contains.as_ref());
-                    extend_url_keys(&mut urls, art.references.as_ref());
-                    extend_url_keys(&mut urls, art.dependencies.as_ref());
-                    extend_url_keys(&mut urls, art.instantiated_by.as_ref());
-                    extend_url_keys(&mut urls, art.instantiates.as_ref());
+                    edges.typed("contains", art.contains.as_ref());
+                    edges.typed("references", art.references.as_ref());
+                    edges.typed("dependencies", art.dependencies.as_ref());
+                    edges.typed("instantiated_by", art.instantiated_by.as_ref());
+                    edges.typed("instantiates", art.instantiates.as_ref());
                 }
-                push_opt(&mut urls, artifact_repository(parent_key));
+                edges.url("repository", artifact_repository(parent_key));
             }
             "components" => {
                 if let Ok(comp) = serde_json::from_value::<ct::Component>(json.clone()) {
-                    extend_url_keys(&mut urls, comp.contains.as_ref());
-                    extend_url_keys(&mut urls, comp.references.as_ref());
-                    extend_url_keys(&mut urls, comp.dependencies.as_ref());
-                    extend_url_keys(&mut urls, comp.instantiates.as_ref());
-                    extend_url_keys(&mut urls, comp.instantiated_by.as_ref());
+                    edges.typed("contains", comp.contains.as_ref());
+                    edges.typed("references", comp.references.as_ref());
+                    edges.typed("dependencies", comp.dependencies.as_ref());
+                    edges.typed("instantiates", comp.instantiates.as_ref());
+                    edges.typed("instantiated_by", comp.instantiated_by.as_ref());
                 }
             }
             "instantiations" => {
                 if let Ok(inst) = serde_json::from_value::<ct::Instantiation>(json.clone()) {
-                    push_opt(&mut urls, inst.source);
-                    extend_url_keys(&mut urls, inst.instantiated.as_ref());
-                    extend_url_keys(&mut urls, inst.inputs.as_ref());
+                    edges.url("source", inst.source);
+                    edges.typed("instantiated", inst.instantiated.as_ref());
+                    edges.typed("inputs", inst.inputs.as_ref());
                 }
             }
             "services" => {
                 if let Ok(svc) = serde_json::from_value::<ct::Service>(json.clone()) {
-                    extend_url_keys(&mut urls, svc.connections.as_ref());
-                    extend_url_keys(&mut urls, svc.instantiated_by.as_ref());
+                    edges.typed("connections", svc.connections.as_ref());
+                    edges.typed("instantiated_by", svc.instantiated_by.as_ref());
                 }
             }
             "types" => {
                 if let Ok(ty) = serde_json::from_value::<ct::Type>(json.clone()) {
-                    push_opt(&mut urls, ty.source);
-                    push_opt(&mut urls, ty.model);
+                    edges.url("source", ty.source);
+                    edges.url("model", ty.model);
                     // `extends` is type-name labelled, not URL-shaped — skip.
                 }
             }
             _ => {}
         }
-
-        // Filter URL-shaped values, plus — matching
-        // CloudMapGraphWalker — strip the `#fragment` from `git:` URLs
-        // and emit the bare repository URL alongside the original.
-        let mut out: BTreeSet<String> = BTreeSet::new();
-        for url in urls {
-            if !is_url(&url) {
-                continue;
-            }
-            if let Some(stripped) = strip_git_fragment(&url) {
-                out.insert(stripped);
-            }
-            out.insert(url);
-        }
-        out.into_iter().collect()
+        edges.0
     }
 
     fn get_order(&self, path: &str) -> Order {
@@ -582,30 +576,83 @@ pub fn is_label(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn push_opt(out: &mut Vec<String>, value: Option<impl Into<String>>) {
-    if let Some(v) = value.map(Into::into) {
-        if !v.is_empty() {
-            out.push(v);
-        }
-    }
-}
+/// The relationships [`CloudMapFormat::follow_edges`] gives edges under,
+/// which a walk's [`crate::FollowSpec::edges`] may name.
+pub const EDGE_LABELS: &[&str] = &[
+    "connections",
+    "contains",
+    "dependencies",
+    "fork_of",
+    "inputs",
+    "instantiated",
+    "instantiated_by",
+    "instantiates",
+    "mirror_of",
+    "model",
+    "moved_to",
+    "references",
+    "repository",
+    "service",
+    "source",
+];
 
-/// Collect the URL-shaped targets from a [`ct::TypedUrLs`] map.
-///
-/// Mirrors `_walk_typed_urls` in `unfurl/reporting.py`.
-fn extend_url_keys(out: &mut Vec<String>, typed: Option<&ct::TypedUrLs>) {
-    if let Some(t) = typed {
-        for (key, value) in t.0.iter() {
+/// The edges [`CloudMapFormat::follow_edges`] collects.
+#[derive(Default)]
+struct Edges(Vec<Edge>);
+
+impl Edges {
+    /// `url` under `label`, and the bare repository of a `git:` one.
+    fn url(&mut self, label: &'static str, url: Option<impl Into<String>>) {
+        let Some(url) = url.map(Into::into).filter(|url| is_url(url)) else {
+            return;
+        };
+        // matching CloudMapGraphWalker, which finds a `git:` url's
+        // repository through the url itself
+        if let Some(bare) = strip_git_fragment(&url) {
+            self.0.push(Edge {
+                label,
+                key: bare,
+                kind: EdgeKind::Implied,
+            });
+        }
+        self.0.push(Edge {
+            label,
+            key: url,
+            kind: EdgeKind::Key,
+        });
+    }
+
+    /// The urls of a [`ct::TypedUrLs`] map under `label`, and the types
+    /// it names under a label without one, as `_walk_typed_urls` in
+    /// `unfurl/reporting.py` does.
+    fn typed(&mut self, label: &'static str, typed: Option<&ct::TypedUrLs>) {
+        let Some(typed) = typed else {
+            return;
+        };
+        for (key, value) in typed.0.iter() {
             let key = key.to_string();
             if is_url(&key) {
-                out.push(key);
-            } else if let ct::TypedUrLsValue::Variant2(map) = value {
-                for nested_key in map.keys() {
-                    let nested_key = nested_key.to_string();
-                    if is_url(&nested_key) {
-                        out.push(nested_key);
+                self.url(label, Some(key));
+                continue;
+            }
+            match value {
+                // a label's type reference: its keys are type names
+                ct::TypedUrLsValue::Variant1(types) => {
+                    for name in types.keys() {
+                        self.0.push(Edge {
+                            label,
+                            key: name.to_string(),
+                            kind: EdgeKind::Type { section: "/types" },
+                        });
                     }
                 }
+                // a label's nested map: its keys are urls
+                ct::TypedUrLsValue::Variant2(urls) => {
+                    for url in urls.keys() {
+                        self.url(label, Some(url.to_string()));
+                    }
+                }
+                ct::TypedUrLsValue::Variant0 => {}
             }
         }
     }
@@ -1903,6 +1950,48 @@ mod tests {
         assert!(CloudMapFormat
             .follow(&artifact("pkg:npm/example"))
             .is_empty());
+    }
+
+    #[test]
+    fn follow_edges_name_their_relationships_and_types() {
+        let record = Record {
+            id: 1,
+            worktree_id: 1,
+            file_path: "cloudmap.yaml".into(),
+            path: "/artifacts".into(),
+            key: "git://example.com/org/app.git#:ensemble-template.yaml".into(),
+            commit_id: None,
+            json: json!({
+                "instantiates": {"the_app": {"App@example.com/org/app": null}},
+                "references": {"pkg:oci/app": null},
+            }),
+            deleted: false,
+            version: 1,
+            conflict: None,
+        };
+        let edges = CloudMapFormat.follow_edges(&record);
+        let edge = |label, key: &str, kind| Edge {
+            label,
+            key: key.to_string(),
+            kind,
+        };
+        let section = "/types";
+        for expected in [
+            edge(
+                "instantiates",
+                "App@example.com/org/app",
+                EdgeKind::Type { section },
+            ),
+            edge("references", "pkg:oci/app", EdgeKind::Key),
+            edge("repository", "git://example.com/org/app.git", EdgeKind::Key),
+        ] {
+            assert!(edges.contains(&expected), "{expected:?} in {edges:?}");
+        }
+        // a walk naming no relationships takes no types
+        assert_eq!(
+            CloudMapFormat.follow(&record),
+            ["git://example.com/org/app.git", "pkg:oci/app"]
+        );
     }
 
     #[test]

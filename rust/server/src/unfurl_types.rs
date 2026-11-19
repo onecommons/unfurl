@@ -269,8 +269,10 @@ pub struct CloudMapResult {
     pub commit: Option<String>,
     /// Records the response holds more than one version of. Copies -- records sharing a key in two files, or in two branches or repositories a read covers -- come on every read, grouped by the ``origin``, ``branch`` and ``file`` they're in: every copy, the one ``result`` shows included, which is just the first in sort order and carries ``unfurl.server.origin``, ``unfurl.server.branch`` and ``unfurl.server.file`` (a write drops them). The working tree's side of records the database disagrees with, grouped by the ``commit`` that carries them, comes only when the request asked for ``conflicts``; then an empty array means there are none. Grouped rather than merged into ``result`` because a record can be contested from more than one commit, and because the two versions of a record share a key and would otherwise collide. Only records still contested appear: once a write has settled one the decision is made, and it drops out.
     pub conflicts: Option<Vec<CloudMapResultConflict>>,
-    /// Records discovered by walking the graph from ``key``. Present only when the request asked to ``follow`` from a ``key``.
+    /// Records discovered by walking the graph from the records under ``result``. Present only when the request asked to ``follow``.
     pub followed: Option<CloudMapDocument>,
+    /// True when ``follow``'s limit left out records the walk would otherwise have returned; absent otherwise.
+    pub followed_truncated: Option<bool>,
     /// Cursor to pass as ``page_token`` for the next page. Present only on a ``limit`` request that has one -- its absence ends the walk.
     pub next_page_token: Option<String>,
     pub result: CloudMapDocument,
@@ -1568,6 +1570,8 @@ pub struct GetCloudmapRequestQuery {
     /// If > 0, walk the CloudMap graph outward from every record the query selected and return what it reaches under ``followed``. Records already in the result are never repeated under ``followed``, and the value caps how many are returned. Follow doesn't know about paging; a record reachable from two pages appears on both unless ``exclude`` rules it out.
     #[default(Some(0i64))]
     pub follow: Option<i64>,
+    /// With ``follow``, the relationships the walk takes, comma-separated like ``select``, one hop out from the records the query selected: ``connections``, ``contains``, ``dependencies``, ``fork_of``, ``inputs``, ``instantiated``, ``instantiated_by``, ``instantiates``, ``mirror_of``, ``model``, ``moved_to``, ``references``, ``repository`` (an artifact's own repository), ``service`` or ``source``. A type named under one of them without a url is looked up in ``types``. Any other name is a 400. Without it, ``follow`` takes every relationship as far as its limit allows.
+    pub rels: Option<String>,
     /// Also return the working tree's side of any record the query selected that the database and the file disagree about, under ``conflicts``. Off by default, so an ordinary read sees one version of each record -- the database's, which is what a write acts on. Turn it on to see what a write carrying ``unfurl.server.resolve: true`` would discard. Copies of a record held in two files or branches are under ``conflicts`` whatever this says. Requires the rust git-sync backend.
     #[default(Some(false))]
     pub conflicts: Option<bool>,

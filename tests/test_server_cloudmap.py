@@ -169,6 +169,43 @@ def test_server_cloudmap(server_env):
             assert list(primary) == ["services"]
             assert list(primary["services"]) == ["https://example.com/oodo"]
 
+            # `rels`: the GUI's blueprint request takes only the
+            # relationships it names, one hop out from the blueprints
+            blueprints = {
+                "kind": "artifacts",
+                "type": "cloudmap.artifacts.tosca.ServiceTemplate",
+                "follow": 100,
+                "rels": "instantiates,repository",
+                "select": "/instantiates,/dependencies,/metadata/title,"
+                "/metadata/description,/metadata/thumbnail_url,/name,/extends,/protocols",
+            }
+            res = requests.get(cloudmap_url, params=blueprints)
+            assert res.status_code == 200, res.text
+            body = res.json()
+            template = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template"
+            assert {s: list(r) for s, r in body["result"].items()} == {
+                "artifacts": [template]
+            }
+            assert {s: sorted(r) for s, r in body["followed"].items()} == {
+                "repositories": ["git://unfurl.cloud/onecommons/blueprints/odoo.git"],
+                "types": ["Odoo@unfurl.cloud/onecommons/blueprints/odoo"],
+            }
+            assert "followed_truncated" not in body
+            # one hop: odoo.git's own `contains` isn't walked
+            res = requests.get(
+                cloudmap_url, params={**blueprints, "rels": "repository,contains"}
+            )
+            assert {s: sorted(r) for s, r in res.json()["followed"].items()} == {
+                "repositories": ["git://unfurl.cloud/onecommons/blueprints/odoo.git"]
+            }, res.text
+            res = requests.get(cloudmap_url, params={**blueprints, "follow": 1})
+            assert res.json().get("followed_truncated") is True, res.text
+            assert sum(map(len, res.json()["followed"].values())) == 1
+            res = requests.get(
+                cloudmap_url, params={**blueprints, "rels": "instantiates,nosuch"}
+            )
+            assert res.status_code == 400, res.text
+
             # No record declares the type (or a subtype) → empty doc,
             # not an error.
             res = requests.get(

@@ -19,12 +19,12 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
-    FacetPath, FacetRows, FacetSpec, FormatRegistry, JsonQuery, Layers, Record, RecordQuery,
-    ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
+    FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry, JsonQuery, Layers,
+    Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
 };
 
 use crate::clone::{relative, Cloner, RequestAccess};
@@ -32,6 +32,7 @@ use crate::gitlock::{self, GitLock, GitLocks};
 use crate::proxy;
 use axum::extract::FromRequest;
 use std::time::Duration;
+use unfurl_git_sync::formats::cloudmap::EDGE_LABELS;
 use unfurl_git_sync::git::Trust;
 use unfurl_git_sync::Db;
 
@@ -1691,6 +1692,47 @@ fn sorted(mut records: Vec<Record>) -> Vec<Record> {
 
 /// [`partition_copies`], with the copies grouped by the worktree and file
 /// they're in.
+/// `followed` under `body`'s `followed`, with `followed_truncated` when the
+/// walk's limit cut it short, and its copies added to `copies`.
+async fn insert_followed(
+    synced: &SyncedRepo,
+    body: &mut Map<String, Value>,
+    followed: Followed,
+    select: Option<&[SelectPath]>,
+    rank: &[i64],
+    copies: &mut Vec<Value>,
+) -> Result<(), LocalError> {
+    let (records, more) = split_copies(synced, sorted(followed.records), select, rank).await?;
+    copies.extend(more);
+    body.insert("followed".to_string(), records_to_document(records, select));
+    if followed.truncated {
+        body.insert("followed_truncated".to_string(), Value::Bool(true));
+    }
+    Ok(())
+}
+
+/// The relationships a `rels` parameter names, comma-separated like
+/// `select`; `None` for none, which walks them all.
+fn parse_rels(rels: Option<&str>) -> Result<Option<BTreeSet<String>>, LocalError> {
+    let names: BTreeSet<String> = rels
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(unknown) = names
+        .iter()
+        .find(|name| !EDGE_LABELS.contains(&name.as_str()))
+    {
+        return Err(LocalError::BadRequest(format!(
+            "rels: no relationship {unknown:?}; one of {}",
+            EDGE_LABELS.join(", ")
+        )));
+    }
+    Ok((!names.is_empty()).then_some(names))
+}
+
 async fn split_copies(
     synced: &SyncedRepo,
     records: Vec<Record>,
@@ -1929,29 +1971,19 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// `q`'s records and their neighbours `follow` deep, which a read over
-    /// an overlay follows without it (D9).
+    /// `q`'s records and their neighbours as `follow` bounds the walk,
+    /// which a read over an overlay follows without it (D9).
     async fn find_follow(
         &self,
         q: &RecordQuery,
-        follow: u32,
-        exclude: Vec<i64>,
-    ) -> unfurl_git_sync::Result<(Vec<Record>, Vec<Record>)> {
-        let Some(layers) = &self.layers else {
-            return self.synced.find_records_follow(q, follow, exclude).await;
-        };
-        let initial = layers.find_records(q).await?;
-        let followed = match follow {
-            0 => Vec::new(),
+        follow: &FollowSpec,
+    ) -> unfurl_git_sync::Result<(Vec<Record>, Followed)> {
+        let initial = self.find(q).await?;
+        let followed = match follow.limit {
+            0 => Followed::default(),
             _ => {
                 self.synced
-                    .follow_records(
-                        &initial,
-                        follow,
-                        exclude,
-                        q.since_version,
-                        q.worktrees.as_ref(),
-                    )
+                    .follow_records_with(&initial, follow, q.since_version, q.worktrees.as_ref())
                     .await?
             }
         };
@@ -2016,6 +2048,15 @@ async fn build_response(
                 .collect()
         })
         .unwrap_or_default();
+    let follow_spec = FollowSpec {
+        limit: follow,
+        exclude: exclude_ids,
+        // without a walk, there's nothing for `rels` to restrict
+        edges: match follow {
+            0 => None,
+            _ => parse_rels(params.rels.as_deref())?,
+        },
+    };
 
     let type_filtered = !selection.type_names.is_empty();
     let content_filtered = !selection.json_filters.is_empty();
@@ -2062,15 +2103,8 @@ async fn build_response(
         // can make a page longer than `limit`; `next_page_token` rather
         // than page length is what says whether more remain.
         query.whole_groups = true;
-        let body = paged_response(
-            plan,
-            &query,
-            follow,
-            exclude_ids,
-            select_paths.as_deref(),
-            limit,
-        )
-        .await?;
+        let body =
+            paged_response(plan, &query, &follow_spec, select_paths.as_deref(), limit).await?;
         return attach_conflicts(
             synced,
             &query,
@@ -2084,7 +2118,7 @@ async fn build_response(
     query.key = key.map(str::to_string);
     query.alias = alias;
     let (initial, followed_records) = plan
-        .find_follow(&query, follow, exclude_ids)
+        .find_follow(&query, &follow_spec)
         .await
         .map_err(|e| read_error("find_records_follow", e))?;
 
@@ -2109,13 +2143,15 @@ async fn build_response(
     // Omitted unless the request asked to walk, so a client can tell
     // "you didn't ask" from "there is none".
     if follow > 0 {
-        let followed = sorted(followed_records);
-        let (followed, more) = split_copies(synced, followed, select, &plan.rank).await?;
-        copies.extend(more);
-        body.insert(
-            "followed".to_string(),
-            records_to_document(followed, select),
-        );
+        insert_followed(
+            synced,
+            &mut body,
+            followed_records,
+            select,
+            &plan.rank,
+            &mut copies,
+        )
+        .await?;
     }
     let mut body = Value::Object(body);
     add_groups(&mut body, copies, false);
@@ -2160,8 +2196,7 @@ fn page_boundary(rows: &[Record], limit: usize) -> usize {
 async fn paged_response(
     plan: &Plan<'_>,
     query: &RecordQuery,
-    follow: u32,
-    exclude_ids: Vec<i64>,
+    follow: &FollowSpec,
     select: Option<&[SelectPath]>,
     limit: i64,
 ) -> Result<Value, LocalError> {
@@ -2209,19 +2244,12 @@ async fn paged_response(
         None
     };
 
-    let followed = if follow > 0 {
-        synced
-            .follow_records(
-                &rows,
-                follow,
-                exclude_ids,
-                query.since_version,
-                query.worktrees.as_ref(),
-            )
+    let followed = match follow.limit {
+        0 => Followed::default(),
+        _ => synced
+            .follow_records_with(&rows, follow, query.since_version, query.worktrees.as_ref())
             .await
-            .map_err(|e| read_error("follow_records", e))?
-    } else {
-        Vec::new()
+            .map_err(|e| read_error("follow_records", e))?,
     };
 
     let (rows, mut copies) = split_copies(synced, rows, select, &plan.rank).await?;
@@ -2230,13 +2258,8 @@ async fn paged_response(
     // Each page carries its own neighbourhood, capped at `follow` -- the same
     // per-response bound `limit` puts on the page itself. A record reachable
     // from two pages is reported on both unless the caller excludes it.
-    if follow > 0 {
-        let (followed, more) = split_copies(synced, sorted(followed), select, &plan.rank).await?;
-        copies.extend(more);
-        body.insert(
-            "followed".to_string(),
-            records_to_document(followed, select),
-        );
+    if follow.limit > 0 {
+        insert_followed(synced, &mut body, followed, select, &plan.rank, &mut copies).await?;
     }
     // Absent on the last page — that is what ends a client's walk.
     if let Some(token) = next {

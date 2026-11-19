@@ -95,7 +95,8 @@ pub use dir::SyncedDir;
 pub use error::{Error, Result};
 #[doc(inline)]
 pub use format::{
-    DataFormat, FormatRegistry, Order, SectionKind, Validation, ValidationAt, ValidationError,
+    DataFormat, Edge, EdgeKind, FormatRegistry, Order, SectionKind, Validation, ValidationAt,
+    ValidationError,
 };
 #[doc(inline)]
 pub use formats::cloudmap::CloudMapFormat;
@@ -105,10 +106,11 @@ pub use layers::Layers;
 pub use model::{
     canonical_facet_key, canonical_json_text, Applied, BatchOp, BatchOutcome, BranchRebased,
     CommitOptions, CommitRollup, Committed, ConflictState, Cursor, Exported, FacetColumnRow,
-    FacetPath, FacetRows, FacetSpec, Failed, File, FileFailure, Forked, HeldRecord, JsonQuery,
-    MergedUpstream, OpenOptions, QueryOp, Rebased, Record, RecordConflict, RecordConflictKind,
-    RecordQuery, Resolution, RollupTxn, ScanOptions, SyncOutcome, Txn, TxnMeta, TxnRecord,
-    ValidationFailure, WorkingDir, Worktree, WorktreeFilter, WriteFileOutcome, WriteOutcome,
+    FacetPath, FacetRows, FacetSpec, Failed, File, FileFailure, FollowSpec, Followed, Forked,
+    HeldRecord, JsonQuery, MergedUpstream, OpenOptions, QueryOp, Rebased, Record, RecordConflict,
+    RecordConflictKind, RecordQuery, Resolution, RollupTxn, ScanOptions, SyncOutcome, Txn, TxnMeta,
+    TxnRecord, ValidationFailure, WorkingDir, Worktree, WorktreeFilter, WriteFileOutcome,
+    WriteOutcome,
 };
 #[doc(inline)]
 pub use rollup::parse_commit_rollup;

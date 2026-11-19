@@ -350,6 +350,21 @@ class CloudMapDocQuery(CloudMapSelectionQuery):
             "both unless ``exclude`` rules it out."
         ),
     )
+    rels: Optional[str] = Field(
+        default=None,
+        description=(
+            "With ``follow``, the relationships the walk takes, "
+            "comma-separated like ``select``, one hop out from the records "
+            "the query selected: ``connections``, ``contains``, "
+            "``dependencies``, ``fork_of``, ``inputs``, ``instantiated``, "
+            "``instantiated_by``, ``instantiates``, ``mirror_of``, "
+            "``model``, ``moved_to``, ``references``, ``repository`` (an "
+            "artifact's own repository), ``service`` or ``source``. A type "
+            "named under one of them without a url is looked up in "
+            "``types``. Any other name is a 400. Without it, ``follow`` "
+            "takes every relationship as far as its limit allows."
+        ),
+    )
     conflicts: bool = Field(
         default=False,
         description=(
@@ -1275,8 +1290,16 @@ def hoist_cloudmap_definitions(spec: Dict[str, Any]) -> Dict[str, Any]:
                     "allOf": [{"$ref": "#/components/schemas/CloudMapDocument"}],
                     "description": (
                         "Records discovered by walking the graph from "
-                        "``key``. Present only when the request asked to "
-                        "``follow`` from a ``key``."
+                        "the records under ``result``. Present only when "
+                        "the request asked to ``follow``."
+                    ),
+                },
+                "followed_truncated": {
+                    "type": "boolean",
+                    "description": (
+                        "True when ``follow``'s limit left out records the "
+                        "walk would otherwise have returned; absent "
+                        "otherwise."
                     ),
                 },
                 "conflicts": _conflicts_schema(

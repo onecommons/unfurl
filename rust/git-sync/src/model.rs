@@ -258,6 +258,28 @@ pub struct RecordQuery {
     pub(crate) layered: Option<Layered>,
 }
 
+/// What [`crate::SyncedDir::follow_records_with`] walks.
+#[derive(Debug, Clone, Default)]
+pub struct FollowSpec {
+    /// The most records it returns.
+    pub limit: u32,
+    /// Ids of records the caller holds, which it doesn't return.
+    pub exclude: Vec<i64>,
+    /// The relationships ([`crate::Edge::label`]) it takes, one hop out
+    /// from the starting records; `None` for every edge
+    /// [`crate::DataFormat::follow`] gives, as far as `limit` allows.
+    pub edges: Option<std::collections::BTreeSet<String>>,
+}
+
+/// What [`crate::SyncedDir::follow_records_with`] found.
+#[derive(Debug, Default)]
+pub struct Followed {
+    pub records: Vec<Record>,
+    /// Whether `limit` stopped the walk before it found everything it
+    /// would have.
+    pub truncated: bool,
+}
+
 /// The two worktrees of a layered read ([`RecordQuery::layered`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layered {

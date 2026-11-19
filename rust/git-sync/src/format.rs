@@ -11,6 +11,30 @@ use std::collections::BTreeMap;
 
 use crate::Record;
 
+/// An outgoing edge of a record, as [`DataFormat::follow_edges`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    /// The relationship it's under, e.g. `references`, which
+    /// [`crate::FollowSpec::edges`] names.
+    pub label: &'static str,
+    pub key: String,
+    pub kind: EdgeKind,
+}
+
+/// How a walk treats an [`Edge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeKind {
+    /// A key the record holds, matched in every section.
+    Key,
+    /// A type the record names without a url, matched in `section` alone;
+    /// only a walk naming its relationship takes it.
+    Type { section: &'static str },
+    /// A key [`DataFormat::follow`] adds for one the record holds -- the
+    /// bare repository of a `git:` url -- which only a walk naming no
+    /// relationships takes.
+    Implied,
+}
+
 /// One validation complaint from [`DataFormat::validate_document`].
 ///
 /// `Send + Sync` because it leaves via [`crate::SyncOutcome`], which is
@@ -239,6 +263,19 @@ pub trait DataFormat: Send + Sync {
     /// URL-shaped (or otherwise resolvable) references; label-only
     /// references should be skipped.
     fn follow(&self, record: &Record) -> Vec<String>;
+
+    /// [`Self::follow`]'s keys with the relationship each is under, and
+    /// the types the record names without a url.
+    fn follow_edges(&self, record: &Record) -> Vec<Edge> {
+        self.follow(record)
+            .into_iter()
+            .map(|key| Edge {
+                label: "",
+                key,
+                kind: EdgeKind::Key,
+            })
+            .collect()
+    }
 
     /// Per-section key-ordering policy applied at write time.
     ///

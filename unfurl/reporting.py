@@ -3,6 +3,7 @@
 import itertools
 import json
 from typing import (
+    AbstractSet,
     Any,
     Dict,
     Iterable,
@@ -566,16 +567,45 @@ def _merge_typerefs(
     return type_refs
 
 
+EDGE_LABELS = frozenset(
+    {
+        "connections",
+        "contains",
+        "dependencies",
+        "fork_of",
+        "inputs",
+        "instantiated",
+        "instantiated_by",
+        "instantiates",
+        "mirror_of",
+        "model",
+        "moved_to",
+        "references",
+        "repository",
+        "service",
+        "source",
+    }
+)
+"""The relationships a walk's ``rels`` may name, as the rust format's
+``EDGE_LABELS`` lists them."""
+
+
 class CloudMapGraphWalker:
-    """Walk a CloudMap graph calling visitor methods for each record and edge."""
+    """Walk a CloudMap graph calling visitor methods for each record and edge.
+
+    With ``rels``, only the relationships it names are walked, one hop out
+    from the records the walk starts from.
+    """
 
     def __init__(
         self,
         view: "CloudMapView",
         visitor: CloudMapGraphVisitor,
+        rels: Optional[AbstractSet[str]] = None,
     ) -> None:
         self.view = view
         self.visitor = visitor
+        self.rels = rels
 
     @staticmethod
     def _record_key(record: Any) -> str:
@@ -694,7 +724,7 @@ class CloudMapGraphWalker:
     def _walk_typed_urls(
         self, label: str, typed_urls: Dict[Tuple[str, str], Any], visited: set
     ) -> None:
-        if not typed_urls:
+        if not typed_urls or not self._takes(label):
             return
         self.visitor.visit_relationship(label)
         # keys are (entry_label, url) tuples; only the url is followed, the
@@ -758,7 +788,7 @@ class CloudMapGraphWalker:
 
         elif kind == "Instantiation":
             assert isinstance(record, Instantiation)
-            if record.source:
+            if record.source and self._takes("source"):
                 self.visitor.visit_relationship("source")
                 self._walk_child(record.source, visited)
                 self.visitor.leave_relationship("source")
@@ -806,12 +836,15 @@ class CloudMapGraphWalker:
                 edges.append(("model", [record.model]))
 
         for label, urls in edges:
-            if not urls:
+            if not urls or not self._takes(label):
                 continue
             self.visitor.visit_relationship(label)
             for url in urls:
                 self._walk_child(url, visited)
             self.visitor.leave_relationship(label)
+
+    def _takes(self, label: str) -> bool:
+        return self.rels is None or label in self.rels
 
     def _walk_child(
         self,
@@ -857,7 +890,8 @@ class CloudMapGraphWalker:
                 walk_only=_walk_only,
             ):
                 return
-            self._walk_edges(child_record, child_kind, visited)
+            if self.rels is None:
+                self._walk_edges(child_record, child_kind, visited)
             self.visitor.leave_record(child_kind, url, child_record)
 
 
@@ -874,13 +908,14 @@ def walk_cloudmap_graph_from(
     view: "CloudMapView",
     visitor: CloudMapGraphVisitor,
     roots: Iterable[Tuple[str, str]],
+    rels: Optional[AbstractSet[str]] = None,
 ) -> None:
     """Walk the CloudMap graph outward from several records at once, each a
-    ``(section, key)``.
+    ``(section, key)``, along ``rels`` alone if given.
 
     See :meth:`CloudMapGraphWalker.walk_from`.
     """
-    CloudMapGraphWalker(view, visitor).walk_from(list(roots))
+    CloudMapGraphWalker(view, visitor, rels).walk_from(list(roots))
 
 
 class RichTreeVisitor(CloudMapGraphVisitor):
@@ -1242,6 +1277,8 @@ class CollectVisitor(CloudMapGraphVisitor):
         self.exclude = exclude or set()
         self.result: Dict[str, Dict[str, Any]] = {}
         self._seen: set = set()
+        # whether the limit left out a record the walk would have collected
+        self.truncated = False
 
     def visit_record(
         self,
@@ -1253,8 +1290,6 @@ class CollectVisitor(CloudMapGraphVisitor):
         type_refs: Optional[TypeRefs] = None,
         walk_only: bool = False,
     ) -> bool:
-        if len(self._seen) >= self.limit:
-            return True
         section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
         pair = (section_name, url)
         if seen or pair in self.roots or ("", url) in self.roots:
@@ -1269,6 +1304,9 @@ class CollectVisitor(CloudMapGraphVisitor):
             return False
         if pair in self._seen:
             return False
+        if len(self._seen) >= self.limit:
+            self.truncated = True
+            return True
         self._seen.add(pair)
         self.result.setdefault(section_name, {})[url] = record.asdict()
         return False

@@ -629,7 +629,11 @@
                 "$ref": "#/components/schemas/CloudMapDocument"
               }
             ],
-            "description": "Records discovered by walking the graph from ``key``. Present only when the request asked to ``follow`` from a ``key``."
+            "description": "Records discovered by walking the graph from the records under ``result``. Present only when the request asked to ``follow``."
+          },
+          "followed_truncated": {
+            "description": "True when ``follow``'s limit left out records the walk would otherwise have returned; absent otherwise.",
+            "type": "boolean"
           },
           "next_page_token": {
             "description": "Cursor to pass as ``page_token`` for the next page. Present only on a ``limit`` request that has one -- its absence ends the walk.",
@@ -4034,6 +4038,24 @@
               "description": "If > 0, walk the CloudMap graph outward from every record the query selected and return what it reaches under ``followed``. Records already in the result are never repeated under ``followed``, and the value caps how many are returned. Follow doesn't know about paging; a record reachable from two pages appears on both unless ``exclude`` rules it out.",
               "title": "Follow",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "rels",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "With ``follow``, the relationships the walk takes, comma-separated like ``select``, one hop out from the records the query selected: ``connections``, ``contains``, ``dependencies``, ``fork_of``, ``inputs``, ``instantiated``, ``instantiated_by``, ``instantiates``, ``mirror_of``, ``model``, ``moved_to``, ``references``, ``repository`` (an artifact's own repository), ``service`` or ``source``. A type named under one of them without a url is looked up in ``types``. Any other name is a 400. Without it, ``follow`` takes every relationship as far as its limit allows.",
+              "title": "Rels"
             }
           },
           {

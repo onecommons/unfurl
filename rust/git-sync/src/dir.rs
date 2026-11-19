@@ -19,11 +19,11 @@ use crate::crud::{
 use crate::db::{self, on_pool, Db, DbConfig};
 use crate::document::{extract_ext, new_root, stage_write, Syntax};
 use crate::error::{Error, Result};
-use crate::format::{FormatRegistry, GENERIC_LITERATE_FORMAT};
+use crate::format::{Edge, EdgeKind, FormatRegistry, GENERIC_LITERATE_FORMAT};
 use crate::git;
 use crate::model::{
-    BatchOp, BatchOutcome, OpenOptions, Record, RecordQuery, Resolution, ScanOptions, SyncOutcome,
-    Txn, TxnMeta, WriteFileOutcome, WriteOutcome,
+    BatchOp, BatchOutcome, FollowSpec, Followed, OpenOptions, Record, RecordQuery, Resolution,
+    ScanOptions, SyncOutcome, Txn, TxnMeta, WriteFileOutcome, WriteOutcome,
 };
 use crate::rollup::resolves_version_from_message;
 use crate::scan::{DiskFile, HeadFile, ParsedDoc, ScannedFile};
@@ -420,6 +420,83 @@ async fn record_default_branch(
         db.set_default_branch(origin, Some(branch)).await?;
     }
     Ok(())
+}
+
+/// Soft cap on the keys of one follow round's batched `key IN (...)`
+/// query. Each binds `2 * keys` parameters (the alias OR-clause re-binds
+/// the same set), so 100 keys → 200 bindings — newer SQLite has a 32766
+/// cap (we require ≥ 3.45 for JSONB anyway).
+const MAX_BATCH_KEYS: usize = 100;
+/// Hard cap on a follow walk's `exclude.len() + |visited_ids|`: each id
+/// binds one parameter.
+const MAX_EXCLUDE_IDS: usize = 10000;
+
+/// A follow walk's state: what it has visited, the records it has yet to
+/// walk from, and what it has found.
+struct FollowWalk<'a> {
+    spec: &'a FollowSpec,
+    /// `(path, key)` dedupes the records found; ids become the SQL
+    /// `id NOT IN (...)` predicate, so the database skips what the walk
+    /// has seen or the caller excluded.
+    visited: BTreeSet<(String, String)>,
+    visited_ids: BTreeSet<i64>,
+    queue: std::collections::VecDeque<Record>,
+    followed: Followed,
+}
+
+/// The keys one round of a follow walk looks up.
+#[derive(Default)]
+struct FollowBatch {
+    keys: BTreeSet<String>,
+    /// Type names, each with the section that holds it.
+    types: BTreeSet<(String, &'static str)>,
+}
+
+impl<'a> FollowWalk<'a> {
+    fn new(initial: &[Record], spec: &'a FollowSpec) -> Self {
+        let mut visited_ids: BTreeSet<i64> = spec.exclude.iter().copied().collect();
+        visited_ids.extend(initial.iter().map(|r| r.id));
+        Self {
+            spec,
+            visited: initial
+                .iter()
+                .map(|r| (r.path.clone(), r.key.clone()))
+                .collect(),
+            visited_ids,
+            queue: initial.iter().cloned().collect(),
+            followed: Followed::default(),
+        }
+    }
+
+    /// Whether the walk takes `edge`: one naming no relationships takes
+    /// every key and no types, one naming some takes theirs alone.
+    fn takes(&self, edge: &Edge) -> bool {
+        match &self.spec.edges {
+            None => !matches!(edge.kind, EdgeKind::Type { .. }),
+            Some(labels) => edge.kind != EdgeKind::Implied && labels.contains(edge.label),
+        }
+    }
+
+    /// Adds the records of `hits` it hasn't visited; false once the limit
+    /// stops it.
+    fn take(&mut self, hits: Vec<Record>) -> bool {
+        for r in hits {
+            if !self.visited.insert((r.path.clone(), r.key.clone())) {
+                continue;
+            }
+            if self.followed.records.len() >= self.spec.limit as usize {
+                self.followed.truncated = true;
+                return false;
+            }
+            self.visited_ids.insert(r.id);
+            // one naming its relationships goes one hop out
+            if self.spec.edges.is_none() {
+                self.queue.push_back(r.clone());
+            }
+            self.followed.records.push(r);
+        }
+        true
+    }
 }
 
 impl SyncedDir {
@@ -1504,10 +1581,8 @@ impl SyncedDir {
     }
 
     /// The follow walk of [`Self::find_records_follow`], over records the
-    /// caller already holds.
-    ///
-    /// Returns at most `follow` newly discovered records, alias-resolved,
-    /// never re-emitting anything in `initial` or named by `exclude`.
+    /// caller already holds: [`Self::follow_records_with`] taking every
+    /// edge.
     pub async fn follow_records(
         &self,
         initial: &[Record],
@@ -1516,122 +1591,148 @@ impl SyncedDir {
         since_version: Option<i64>,
         worktrees: Option<&crate::model::WorktreeFilter>,
     ) -> Result<Vec<Record>> {
-        // Soft cap on the size of a single batched `key IN (...)`
-        // query. Each follow batch binds `2 * keys` parameters (the
-        // alias OR-clause re-binds the same set), so 100 keys → 200
-        // bindings — newer SQLite has a 32766 cap (we require ≥ 3.45 for JSONB anyway).
-        const MAX_BATCH_KEYS: usize = 100;
-        // Hard cap on `exclude.len() + |visited_ids|`. Each id binds one parameter
-        const MAX_EXCLUDE_IDS: usize = 10000;
+        let spec = FollowSpec {
+            limit: follow,
+            exclude,
+            edges: None,
+        };
+        let followed = self
+            .follow_records_with(initial, &spec, since_version, worktrees)
+            .await?;
+        Ok(followed.records)
+    }
 
-        if exclude.len() > MAX_EXCLUDE_IDS {
+    /// The follow walk over records the caller already holds, as `spec`
+    /// bounds it.
+    ///
+    /// Returns at most `spec.limit` newly discovered records,
+    /// alias-resolved, never re-emitting anything in `initial` or named by
+    /// `spec.exclude`, and whether the limit stopped the walk short.
+    pub async fn follow_records_with(
+        &self,
+        initial: &[Record],
+        spec: &FollowSpec,
+        since_version: Option<i64>,
+        worktrees: Option<&crate::model::WorktreeFilter>,
+    ) -> Result<Followed> {
+        if spec.exclude.len() > MAX_EXCLUDE_IDS {
             return Err(Error::Other(format!(
                 "follow_records: exclude list too large \
                  ({} > {MAX_EXCLUDE_IDS}); shrink the caller's cache \
                  or split the walk",
-                exclude.len()
+                spec.exclude.len()
             )));
         }
-        if follow == 0 || initial.is_empty() {
-            return Ok(Vec::new());
+        if spec.limit == 0 || initial.is_empty() {
+            return Ok(Followed::default());
         }
-
-        // Memoize file_path → format-name so we don't query `file` once
-        // per visited record.
-        let mut format_cache: std::collections::HashMap<(i64, String), Option<String>> =
+        let mut walk = FollowWalk::new(initial, spec);
+        // file_path → format name, so `file` isn't queried once per record
+        let mut formats: std::collections::HashMap<(i64, String), Option<String>> =
             std::collections::HashMap::new();
-
-        // (path, key) tracking dedupes the followed Vec; id tracking
-        // becomes the SQL `id NOT IN (...)` predicate so the database
-        // skips records the walker has already emitted (or that the
-        // caller pre-excluded).
-        let mut visited: BTreeSet<(String, String)> = initial
-            .iter()
-            .map(|r| (r.path.clone(), r.key.clone()))
-            .collect();
-        let mut visited_ids: BTreeSet<i64> = exclude.into_iter().collect();
-        for r in initial {
-            visited_ids.insert(r.id);
-        }
-        let mut queue: std::collections::VecDeque<Record> = initial.iter().cloned().collect();
-        let mut followed: Vec<Record> = Vec::new();
-        let mut batch_keys: Vec<String> = Vec::new();
-
-        // Outer loop: accumulate follow keys from the queue into
-        // `batch_keys` and flush in one query whenever the buffer
-        // crosses MAX_BATCH_KEYS (or the queue runs dry). Compared
-        // to the original per-key query, this collapses many records'
-        // `key = ?` lookups into a single `key IN (...)` query; the
-        // `id NOT IN (...)` predicate keeps already-visited records
-        // out of every result set.
         loop {
-            while let Some(rec) = queue.pop_front() {
-                // the record's own worktree: the walk may span several
-                let file = (rec.worktree_id, rec.file_path.clone());
-                let format_name = match format_cache.get(&file) {
-                    Some(v) => v.clone(),
-                    None => {
-                        let f = db::file::get(self.db(), rec.worktree_id, &rec.file_path).await?;
-                        let name = f.map(|f| f.format);
-                        format_cache.insert(file, name.clone());
-                        name
-                    }
-                };
-                let Some(name) = format_name else {
-                    continue;
-                };
-                let Some(fmt) = self.formats().by_name(&name) else {
-                    continue;
-                };
-                for key in fmt.follow(&rec) {
-                    batch_keys.push(key);
-                }
-                if batch_keys.len() >= MAX_BATCH_KEYS {
-                    break;
-                }
-            }
-            if batch_keys.is_empty() {
+            let batch = self.follow_batch(&mut walk, &mut formats).await?;
+            if batch.keys.is_empty() && batch.types.is_empty() {
                 break;
             }
-
-            // visited_ids grows as the walk discovers records, so
-            // re-check the cap against the live set before each
-            // flush. Unlike the entry-time check (which is the
-            // caller's mistake), exceeding here is just the walk
-            // outgrowing the SQL parameter budget — stop following
-            // and return what we've collected so far.
-            if visited_ids.len() > MAX_EXCLUDE_IDS * 2 {
+            // visited_ids grows as the walk discovers records: past the SQL
+            // parameter budget it stops, with what it has
+            if walk.visited_ids.len() > MAX_EXCLUDE_IDS * 2 {
+                walk.followed.truncated = true;
                 break;
             }
-
-            let key_refs: Vec<&str> = batch_keys.iter().map(|s| s.as_str()).collect();
-            let exclude_ids: Vec<i64> = visited_ids.iter().copied().collect();
-            let hits = db::record::find_many(
-                self.db(),
-                self.worktree_id(),
-                worktrees,
-                &key_refs,
-                true,
-                &exclude_ids,
-                since_version,
-            )
-            .await?;
-            batch_keys.clear();
-
-            for r in hits {
-                let pair = (r.path.clone(), r.key.clone());
-                if !visited.insert(pair) {
-                    continue;
-                }
-                visited_ids.insert(r.id);
-                queue.push_back(r.clone());
-                followed.push(r);
-                if (followed.len() as u32) >= follow {
-                    return Ok(followed);
-                }
+            let hits = self
+                .follow_hits(&walk, &batch, since_version, worktrees)
+                .await?;
+            if !walk.take(hits) {
+                break;
             }
         }
-        Ok(followed)
+        Ok(walk.followed)
+    }
+
+    /// The keys the next records in `walk`'s queue lead to, up to
+    /// [`MAX_BATCH_KEYS`] of them.
+    async fn follow_batch(
+        &self,
+        walk: &mut FollowWalk<'_>,
+        formats: &mut std::collections::HashMap<(i64, String), Option<String>>,
+    ) -> Result<FollowBatch> {
+        let mut batch = FollowBatch::default();
+        while let Some(rec) = walk.queue.pop_front() {
+            // the record's own worktree: the walk may span several
+            let file = (rec.worktree_id, rec.file_path.clone());
+            let name = match formats.get(&file) {
+                Some(name) => name.clone(),
+                None => {
+                    let found = db::file::get(self.db(), rec.worktree_id, &rec.file_path).await?;
+                    let name = found.map(|f| f.format);
+                    formats.insert(file, name.clone());
+                    name
+                }
+            };
+            let Some(fmt) = name.and_then(|name| self.formats().by_name(&name)) else {
+                continue;
+            };
+            for edge in fmt.follow_edges(&rec) {
+                if !walk.takes(&edge) {
+                    continue;
+                }
+                match edge.kind {
+                    EdgeKind::Type { section } => {
+                        batch.types.insert((edge.key, section));
+                    }
+                    EdgeKind::Key | EdgeKind::Implied => {
+                        batch.keys.insert(edge.key);
+                    }
+                }
+            }
+            if batch.keys.len() + batch.types.len() >= MAX_BATCH_KEYS {
+                break;
+            }
+        }
+        Ok(batch)
+    }
+
+    /// The records `batch` names that `walk` hasn't visited: its keys in
+    /// any section, alias-resolved, and its types in their own section.
+    async fn follow_hits(
+        &self,
+        walk: &FollowWalk<'_>,
+        batch: &FollowBatch,
+        since_version: Option<i64>,
+        worktrees: Option<&crate::model::WorktreeFilter>,
+    ) -> Result<Vec<Record>> {
+        let exclude: Vec<i64> = walk.visited_ids.iter().copied().collect();
+        let keys: Vec<&str> = batch.keys.iter().map(String::as_str).collect();
+        let mut hits = db::record::find_many(
+            self.db(),
+            self.worktree_id(),
+            worktrees,
+            &keys,
+            true,
+            &exclude,
+            since_version,
+        )
+        .await?;
+        let names: Vec<&str> = batch.types.iter().map(|(name, _)| name.as_str()).collect();
+        let types = db::record::find_many(
+            self.db(),
+            self.worktree_id(),
+            worktrees,
+            &names,
+            false,
+            &exclude,
+            since_version,
+        )
+        .await?;
+        hits.extend(types.into_iter().filter(|r| {
+            batch
+                .types
+                .iter()
+                .any(|(name, section)| r.key == *name && r.path == *section)
+        }));
+        Ok(hits)
     }
 
     /// Returns the record at `(file_path, path, key)` within this
