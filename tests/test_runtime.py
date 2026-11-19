@@ -694,6 +694,60 @@ spec:
         assert "cache invalidated: imported manifest changed" in caplog.text
 
 
+def test_an_external_ensemble_in_a_repository():
+    """An external ``manifest`` naming a ``repository`` is read from it, its
+    ``file`` a path within that repository."""
+    foreign = (
+        """
+apiVersion: %s
+kind: Ensemble
+spec:
+  instances:
+    foreign:
+      attributes:
+        prop1: from-the-repository
+"""
+        % API_VERSION
+    )
+    importer = """
+apiVersion: %s
+kind: Ensemble
+environment:
+  external:
+    test:
+      manifest:
+        file: foreignmanifest.yaml
+        repository: other
+      instance: foreign
+spec:
+  service_template:
+    repositories:
+      other:
+        url: file:%s
+    topology_template:
+      node_templates:
+        importer:
+          type: tosca.nodes.Root
+          properties:
+            mapped1:
+              eval:
+                external: test
+              select: prop1
+  instances:
+    importer:
+      template: importer
+"""
+    with CliRunner().isolated_filesystem():
+        os.mkdir("other")
+        with open("other/foreignmanifest.yaml", "w") as f:
+            f.write(foreign)
+        with open("ensemble.yaml", "w") as f:
+            f.write(importer % (API_VERSION, os.path.abspath("other")))
+        manifest = LocalEnv("ensemble.yaml").get_manifest()
+        importer_resource = manifest.get_root_resource().find_resource("importer")
+        assert importer_resource.attributes["mapped1"] == "from-the-repository"
+
+
 @pytest.mark.parametrize("include_paths, exclude_paths, target_path, expected", [
     (["/path/to/include"], [], "/path/to/include/subdir", True),
     (["/path/to"], ["/path/to/exclude"], "/path/to/exclude/subdir", False),

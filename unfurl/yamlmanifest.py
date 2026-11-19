@@ -781,7 +781,7 @@ class YamlManifest(ReadOnlyManifest):
             baseDir = getattr(location, "base_dir", self.get_base_dir())
             artifact_tpl = dict(file=location["file"])
             if "repository" in location:
-                artifact_tpl = location["repository"]
+                artifact_tpl["repository"] = location["repository"]
             artifact = ArtifactSpec(
                 artifact_tpl,
                 path=baseDir,
