@@ -1902,6 +1902,61 @@ def _dependency_exports(
     return exports, seen, proxied
 
 
+CONNECTED_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+environment:
+  external:
+    other:
+      manifest:
+        file: ensemble/ensemble.yaml
+        repository: other
+spec:
+  service_template:
+    repositories:
+      other:
+        url: http://127.0.0.1:%s/feb20a/dashboard.git
+    topology_template:
+      node_templates:
+        app:
+          type: tosca.nodes.Root
+          directives: [select]
+          imported: other:the_app
+"""
+
+
+def test_the_server_doesnt_fetch_an_ensemble_it_cant_import(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """The server's resolver gives no local path for a file in another
+    repository, so exporting a deployment that imports from an ensemble
+    there asks neither that repository nor the package proxy for its tags."""
+    requested = []
+
+    def record(handler):
+        requested.append(handler.path)
+        handler.send_response(404)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    serve, _ = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
+    with _http_server(record) as port:
+        monkeypatch.setenv("GOPROXY", f"http://127.0.0.1:{port}/proxy/")
+        auth_git_server.commit(
+            "a", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+        )
+        (auth_git_server.root / "work" / "a" / "ensemble").mkdir()
+        auth_git_server.commit("a", {"ensemble/ensemble.yaml": CONNECTED_ENSEMBLE % port})
+        res = serve.app.test_client().get(
+            "/export",
+            query_string={"auth_project": "a", "format": "deployment", "branch": "main"},
+            headers=_git_credentials_header(),
+        )
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert "app" in res.json["ResourceTemplate"]
+    assert requested == []
+
+
 def test_a_repository_credential_reaches_git_through_its_credential_helper(
     auth_git_server, tmp_path, monkeypatch, caplog
 ):

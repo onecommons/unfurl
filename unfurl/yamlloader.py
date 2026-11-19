@@ -1182,6 +1182,11 @@ class ImportResolver(toscaparser.imports.ImportResolver):
             lock_dict,
         )
 
+    def resolves_files_in(self, repository_name: str) -> bool:
+        """Whether resolve_to_local_path() gives a local path for a file in
+        the repository named ``repository_name``."""
+        return True
+
     def resolve_to_local_path(
         self, base_dir, file_name, repository_name, repositories=None
     ) -> Tuple[Optional[str], Optional[str]]:

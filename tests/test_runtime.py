@@ -34,7 +34,7 @@ from unfurl.util import (
 from unfurl.yamlloader import YamlConfig
 from unfurl.yamlmanifest import YamlManifest
 from unfurl import logs
-from unfurl.testing import run_job_cmd
+from unfurl.testing import run_cmd, run_job_cmd
 
 class SimpleConfigurator(Configurator):
     def run(self, task):
@@ -840,6 +840,50 @@ spec:
         assert manifest.tosca.topology.node_templates["app"]
         assert manifest.imports["gone"].external_instance is None
         assert 'Can not import external ensemble "gone"' in caplog.text
+
+
+def test_an_external_ensemble_in_an_undeclared_repository_isnt_loaded(caplog):
+    """An external ensemble naming a repository the deployment doesn't
+    declare is left unresolved, not read from whatever ensemble the
+    current directory leads to."""
+    default_ensemble = """
+apiVersion: %s
+kind: Ensemble
+spec:
+  instances:
+    the_app:
+      attributes:
+        prop1: the-wrong-ensemble
+"""
+    deployment = """
+apiVersion: %s
+kind: Ensemble
+environment:
+  external:
+    gone:
+      manifest:
+        file: other.yaml
+        repository: nosuch
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        app:
+          type: tosca.nodes.Root
+          directives: [select]
+          imported: gone:the_app
+"""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        run_cmd(runner, ["--home", "", "init", "--mono", "--var", "VAULT_PASSWORD", "", "."])
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(default_ensemble % API_VERSION)
+        os.makedirs("deployments/app")
+        with open("deployments/app/ensemble.yaml", "w") as f:
+            f.write(deployment % API_VERSION)
+        manifest = LocalEnv("deployments/app/ensemble.yaml", homePath="").get_manifest()
+        assert manifest.imports["gone"].external_instance is None
+        assert "can't find 'other.yaml' in repository 'nosuch'" in caplog.text
 
 
 @pytest.mark.parametrize("include_paths, exclude_paths, target_path, expected", [

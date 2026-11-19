@@ -780,15 +780,32 @@ class YamlManifest(ReadOnlyManifest):
             # ensemble is in the same project
             baseDir = getattr(location, "base_dir", self.get_base_dir())
             artifact_tpl = dict(file=location["file"])
+            resolver = self.get_import_resolver(expand=True)
             if "repository" in location:
-                artifact_tpl["repository"] = location["repository"]
+                repository = location["repository"]
+                if not resolver.resolves_files_in(repository):
+                    # checked first: resolving the file would look up the repository's tags
+                    raise UnfurlError(
+                        f"Can not import external ensemble '{name}': files in repository '{repository}' aren't available here"
+                    )
+                artifact_tpl["repository"] = repository
             artifact = ArtifactSpec(
                 artifact_tpl,
                 path=baseDir,
                 topology=(self.tosca and self.tosca.topology)
                 or ToscaSpec(get_default_topology()).topology,
             )
-            path = artifact.get_path(self.get_import_resolver(expand=True))
+            path = artifact.get_path(resolver)
+            if not path:
+                # LocalEnv would fall back to the current directory's ensemble
+                where = (
+                    f" in repository '{location['repository']}'"
+                    if "repository" in location
+                    else ""
+                )
+                raise UnfurlError(
+                    f"Can not import external ensemble '{name}': can't find '{location['file']}'{where}"
+                )
             localEnv = LocalEnv(
                 path,
                 parent=self.localEnv,

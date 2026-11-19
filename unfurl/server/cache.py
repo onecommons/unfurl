@@ -25,6 +25,7 @@ from ..logs import getLogger
 from ..graphql import ImportDef, ResourceType, ResourceTypesByName
 
 from toscaparser.elements.entity_type import Namespace
+import toscaparser.imports
 
 from flask import current_app, has_app_context, request
 import requests
@@ -548,6 +549,13 @@ class ServerCacheResolver(SimpleCacheResolver):
                 return None
             # XXX should we create a tosca_repository link to this path?
             return working_dir
+
+    def resolves_files_in(self, repository_name: str) -> bool:
+        # not one that _really_resolve_to_local_path() answers with a url
+        repo_view = self.manifest.repositories.get(repository_name)
+        return not repo_view or not toscaparser.imports.is_url(
+            toscaparser.imports.normalize_path(repo_view.url)
+        )
 
     def _really_resolve_to_local_path(
         self,
