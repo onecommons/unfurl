@@ -3283,12 +3283,16 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
     # BFS — it follows type references and the original (un-normalised)
     # artifact URLs — so the reachable set is larger and slightly
     # different from rust/server/tests/test_cloudmap.rs.
+    # the first 10 of 11: an artifact's own repository is an edge, so the
+    # unfurl-types package leads to its repository and what that contains
     expected = sorted([
         "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
-        "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml",
         "git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.",
+        "git://unfurl.cloud/onecommons/unfurl-types.git",
+        "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
+        "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
         "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest",
         "unfurl.relationships.ConnectsTo.AWSAccount",
         "unfurl.relationships.ConnectsTo.GoogleCloudProject",
@@ -3297,7 +3301,7 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
     # a type reference is followed to the type, never to a repository its
     # name parses as ("Odoo@unfurl.cloud/..." as a git url)
     assert "Odoo@unfurl.cloud/onecommons/blueprints/odoo" in followed["types"]
-    assert "repositories" not in followed
+    assert "Odoo@unfurl.cloud/onecommons/blueprints/odoo" not in followed["repositories"]
 
     ensemble = followed["artifacts"][
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template"
@@ -3761,11 +3765,29 @@ CloudMap
 │   │   └── contains
 │   │       ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:.gitlab-ci.yml
 │   │       │   │        (cloudmap.artifacts.GitLabPipeline)
+│   │       │   └── repository
+│   │       │       └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
 │   │       ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml
 │   │       │   │        (cloudmap.artifacts.unfurl.Ensemble)
-│   │       │   └── references
-│   │       │       ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
-│   │       │       │   │        (cloudmap.artifacts.unfurl.Package v1.1.1)
+│   │       │   ├── references
+│   │       │   │   └── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
+│   │       │   │       │        (cloudmap.artifacts.unfurl.Package v1.1.1)
+│   │       │   │       └── repository
+│   │       │   │           └── Repository git://unfurl.cloud/onecommons/std.git
+│   │       │   │               └── contains
+│   │       │   │                   ├── Artifact git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile
+│   │       │   │                   │   │        (cloudmap.artifacts.Containerfile)
+│   │       │   │                   │   └── repository
+│   │       │   │                   │       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
+│   │       │   │                   ├── Artifact git://unfurl.cloud/onecommons/std.git#:.gitlab-ci.yml
+│   │       │   │                   │   │        (cloudmap.artifacts.GitLabPipeline)
+│   │       │   │                   │   └── repository
+│   │       │   │                   │       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
+│   │       │   │                   └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+│   │       │   │                       │        (cloudmap.artifacts.tosca.TypeLibrary)
+│   │       │   │                       └── repository
+│   │       │   │                           └── Repository git://unfurl.cloud/onecommons/std.git [seen]
+│   │       │   └── repository
 │   │       │       └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
 │   │       ├── Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
 │   │       │   │             (cloudmap.artifacts.unfurl.Ensemble)
@@ -3775,16 +3797,19 @@ CloudMap
 │   │       │   │       ├── references
 │   │       │   │       │   ├── Artifact git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.
 │   │       │   │       │   │   │        (cloudmap.artifacts.unfurl.Package v0.7.7)
-│   │       │   │       │   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │       │   │       │   │   │        (cloudmap.artifacts.oci.Image)
-│   │       │   │       │   └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
-│   │       │   │       │       └── contains
-│   │       │   │       │           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
-│   │       │   │       │           │   │        (cloudmap.artifacts.GitLabPipeline)
-│   │       │   │       │           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
-│   │       │   │       │           │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
-│   │       │   │       │           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
-│   │       │   │       │               │        (cloudmap.artifacts.unfurl.Project)
+│   │       │   │       │   │   └── repository
+│   │       │   │       │   │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git
+│   │       │   │       │   │           └── contains
+│   │       │   │       │   │               ├── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml
+│   │       │   │       │   │               │   │        (cloudmap.artifacts.GitLabPipeline)
+│   │       │   │       │   │               │   └── repository
+│   │       │   │       │   │               │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│   │       │   │       │   │               └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+│   │       │   │       │   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
+│   │       │   │       │   │                   └── repository
+│   │       │   │       │   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│   │       │   │       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   │       │   │       │       │        (cloudmap.artifacts.oci.Image)
 │   │       │   │       ├── dependencies
 │   │       │   │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │   │       │   │       │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
@@ -3793,10 +3818,23 @@ CloudMap
 │   │       │   │       │   └── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
 │   │       │   │       │       └── extends
 │   │       │   │       │           └── unfurl.relationships.ConnectsTo.CloudAccount
-│   │       │   │       └── instantiates
-│   │       │   │           └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-│   │       │   │               └── extends
-│   │       │   │                   └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│   │       │   │       ├── instantiates
+│   │       │   │       │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+│   │       │   │       │       └── extends
+│   │       │   │       │           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│   │       │   │       └── repository
+│   │       │   │           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
+│   │       │   │               └── contains
+│   │       │   │                   ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
+│   │       │   │                   │   │        (cloudmap.artifacts.GitLabPipeline)
+│   │       │   │                   │   └── repository
+│   │       │   │                   │       └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
+│   │       │   │                   ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+│   │       │   │                   │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
+│   │       │   │                   └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
+│   │       │   │                       │        (cloudmap.artifacts.unfurl.Project)
+│   │       │   │                       └── repository
+│   │       │   │                           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
 │   │       │   ├── instantiated
 │   │       │   │   └── Service https://example.com/oodo
 │   │       │   │       │       (Odoo@unfurl.cloud/onecommons/blueprints/odoo)
@@ -3808,15 +3846,16 @@ CloudMap
 │   │       │   │               ├── references
 │   │       │   │               │   ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
 │   │       │   │               │   │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
-│   │       │   │               │   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │       │   │               │   │   │        (cloudmap.artifacts.oci.Image) [seen]
-│   │       │   │               │   └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
+│   │       │   │               │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   │       │   │               │       │        (cloudmap.artifacts.oci.Image) [seen]
 │   │       │   │               ├── dependencies
 │   │       │   │               │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │   │       │   │               │   ├── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
 │   │       │   │               │   └── odoo-aws-1: unfurl.relationships.ConnectsTo.AWSAccount
-│   │       │   │               └── instantiates
-│   │       │   │                   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+│   │       │   │               ├── instantiates
+│   │       │   │               │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+│   │       │   │               └── repository
+│   │       │   │                   └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
 │   │       │   └── inputs
 │   │       │       ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
 │   │       │       │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
@@ -3825,20 +3864,8 @@ CloudMap
 │   │       └── Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
 │   │           │        Odoo (cloudmap.artifacts.unfurl.Ensemble) [seen]
 │   ├── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
-│   ├── Repository git://unfurl.cloud/onecommons/std.git
-│   │   └── contains
-│   │       ├── Artifact git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile
-│   │       │   │        (cloudmap.artifacts.Containerfile)
-│   │       ├── Artifact git://unfurl.cloud/onecommons/std.git#:.gitlab-ci.yml
-│   │       │   │        (cloudmap.artifacts.GitLabPipeline)
-│   │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
-│   │           │        (cloudmap.artifacts.tosca.TypeLibrary)
-│   └── Repository git://unfurl.cloud/onecommons/unfurl-types.git
-│       └── contains
-│           ├── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml
-│           │   │        (cloudmap.artifacts.GitLabPipeline)
-│           └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
-│               │        (cloudmap.artifacts.tosca.TypeLibrary)
+│   ├── Repository git://unfurl.cloud/onecommons/std.git [seen]
+│   └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
 ├── Artifacts
 │   ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:.gitlab-ci.yml
 │   │   │        (cloudmap.artifacts.GitLabPipeline) [seen]
@@ -3880,16 +3907,19 @@ Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.ya
 ├── references
 │   ├── Artifact git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.
 │   │   │        (cloudmap.artifacts.unfurl.Package v0.7.7)
-│   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │   │        (cloudmap.artifacts.oci.Image)
-│   └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
-│       └── contains
-│           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
-│           │   │        (cloudmap.artifacts.GitLabPipeline)
-│           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
-│           │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
-│           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
-│               │        (cloudmap.artifacts.unfurl.Project)
+│   │   └── repository
+│   │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git
+│   │           └── contains
+│   │               ├── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml
+│   │               │   │        (cloudmap.artifacts.GitLabPipeline)
+│   │               │   └── repository
+│   │               │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│   │               └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+│   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
+│   │                   └── repository
+│   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│       │        (cloudmap.artifacts.oci.Image)
 ├── dependencies
 │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
@@ -3898,10 +3928,23 @@ Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.ya
 │   └── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
 │       └── extends
 │           └── unfurl.relationships.ConnectsTo.CloudAccount
-└── instantiates
-    └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-        └── extends
-            └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+├── instantiates
+│   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+│       └── extends
+│           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+└── repository
+    └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
+        └── contains
+            ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
+            │   │        (cloudmap.artifacts.GitLabPipeline)
+            │   └── repository
+            │       └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
+            ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+            │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
+            └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
+                │        (cloudmap.artifacts.unfurl.Project)
+                └── repository
+                    └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
 """
 
 # URL that exists as both an Artifact and an Instantiation -- instantiation tree first
@@ -3914,16 +3957,19 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 │       ├── references
 │       │   ├── Artifact git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.
 │       │   │   │        (cloudmap.artifacts.unfurl.Package v0.7.7)
-│       │   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│       │   │   │        (cloudmap.artifacts.oci.Image)
-│       │   └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
-│       │       └── contains
-│       │           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
-│       │           │   │        (cloudmap.artifacts.GitLabPipeline)
-│       │           ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
-│       │           │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
-│       │           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
-│       │               │        (cloudmap.artifacts.unfurl.Project)
+│       │   │   └── repository
+│       │   │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git
+│       │   │           └── contains
+│       │   │               ├── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml
+│       │   │               │   │        (cloudmap.artifacts.GitLabPipeline)
+│       │   │               │   └── repository
+│       │   │               │       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│       │   │               └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+│       │   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
+│       │   │                   └── repository
+│       │   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
+│       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│       │       │        (cloudmap.artifacts.oci.Image)
 │       ├── dependencies
 │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │       │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
@@ -3932,10 +3978,23 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 │       │   └── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
 │       │       └── extends
 │       │           └── unfurl.relationships.ConnectsTo.CloudAccount
-│       └── instantiates
-│           └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-│               └── extends
-│                   └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│       ├── instantiates
+│       │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+│       │       └── extends
+│       │           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│       └── repository
+│           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
+│               └── contains
+│                   ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml
+│                   │   │        (cloudmap.artifacts.GitLabPipeline)
+│                   │   └── repository
+│                   │       └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
+│                   ├── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+│                   │   │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1, tosca.artifacts.File) [seen]
+│                   └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml
+│                       │        (cloudmap.artifacts.unfurl.Project)
+│                       └── repository
+│                           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
 ├── instantiated
 │   └── Service https://example.com/oodo
 │       │       (Odoo@unfurl.cloud/onecommons/blueprints/odoo)
@@ -3947,6 +4006,21 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 └── inputs
     ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
     │   │        (cloudmap.artifacts.unfurl.Package v1.1.1)
+    │   └── repository
+    │       └── Repository git://unfurl.cloud/onecommons/std.git
+    │           └── contains
+    │               ├── Artifact git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile
+    │               │   │        (cloudmap.artifacts.Containerfile)
+    │               │   └── repository
+    │               │       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
+    │               ├── Artifact git://unfurl.cloud/onecommons/std.git#:.gitlab-ci.yml
+    │               │   │        (cloudmap.artifacts.GitLabPipeline)
+    │               │   └── repository
+    │               │       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
+    │               └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
+    │                   └── repository
+    │                       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
     └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
         │        (cloudmap.artifacts.oci.Image) [seen]
 Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
@@ -3954,28 +4028,32 @@ Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/bl
 ├── references
 │   ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
 │   │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
-│   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │   │        (cloudmap.artifacts.oci.Image) [seen]
-│   └── Repository git://unfurl.cloud/feb20a/dashboard.git
-│       └── contains
-│           ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:.gitlab-ci.yml
-│           │   │        (cloudmap.artifacts.GitLabPipeline)
-│           ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml
-│           │   │        (cloudmap.artifacts.unfurl.Ensemble)
-│           │   └── references
-│           │       ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
-│           │       │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
-│           │       └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
-│           ├── Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
-│           │   │             (cloudmap.artifacts.unfurl.Ensemble) [seen]
-│           └── Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
-│               │        Odoo (cloudmap.artifacts.unfurl.Ensemble) [seen]
+│   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│       │        (cloudmap.artifacts.oci.Image) [seen]
 ├── dependencies
 │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │   ├── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
 │   └── odoo-aws-1: unfurl.relationships.ConnectsTo.AWSAccount
-└── instantiates
-    └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+├── instantiates
+│   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
+└── repository
+    └── Repository git://unfurl.cloud/feb20a/dashboard.git
+        └── contains
+            ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:.gitlab-ci.yml
+            │   │        (cloudmap.artifacts.GitLabPipeline)
+            │   └── repository
+            │       └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
+            ├── Artifact git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml
+            │   │        (cloudmap.artifacts.unfurl.Ensemble)
+            │   ├── references
+            │   │   └── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
+            │   │       │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
+            │   └── repository
+            │       └── Repository git://unfurl.cloud/feb20a/dashboard.git [seen]
+            ├── Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
+            │   │             (cloudmap.artifacts.unfurl.Ensemble) [seen]
+            └── Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
+                │        Odoo (cloudmap.artifacts.unfurl.Ensemble) [seen]
 """
 # fmt: on
 

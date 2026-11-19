@@ -432,6 +432,7 @@ impl DataFormat for CloudMapFormat {
                     extend_url_keys(&mut urls, art.instantiated_by.as_ref());
                     extend_url_keys(&mut urls, art.instantiates.as_ref());
                 }
+                push_opt(&mut urls, artifact_repository(parent_key));
             }
             "components" => {
                 if let Ok(comp) = serde_json::from_value::<ct::Component>(json.clone()) {
@@ -517,6 +518,20 @@ impl DataFormat for CloudMapFormat {
 /// `git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.`). Normalising
 /// the stripped form to always end in `.git` lets follow-edges resolve
 /// to the canonical repository record.
+/// The repository a `git://` artifact's key names: port of
+/// `Artifact.get_repository_url` in `unfurl/tosca_plugins/cloudmap_defs.py`.
+fn artifact_repository(key: &str) -> Option<String> {
+    if !key.starts_with("git://") {
+        return None;
+    }
+    let head = fragment_start(key).map_or(key, |end| &key[..end]);
+    if head.ends_with(".git") || trailing_template(head).is_some() {
+        Some(head.to_string())
+    } else {
+        Some(format!("{head}.git"))
+    }
+}
+
 fn strip_git_fragment(url: &str) -> Option<String> {
     if !url.starts_with("git:") {
         return None;
@@ -1865,6 +1880,29 @@ mod tests {
             .get(&("artifacts".to_string(), Some("pkg:npm/example".to_string())))
             .expect("rejected");
         assert!(err.to_string().contains("versions.v1"), "{err}");
+    }
+
+    #[test]
+    fn an_artifact_follows_its_own_repository() {
+        let artifact = |key: &str| Record {
+            id: 1,
+            worktree_id: 1,
+            file_path: "cloudmap.yaml".into(),
+            path: "/artifacts".into(),
+            key: key.into(),
+            commit_id: None,
+            json: json!({}),
+            deleted: false,
+            version: 1,
+            conflict: None,
+        };
+        assert_eq!(
+            CloudMapFormat.follow(&artifact("git://example.com/org/repo#:dir/file.yaml")),
+            ["git://example.com/org/repo.git"]
+        );
+        assert!(CloudMapFormat
+            .follow(&artifact("pkg:npm/example"))
+            .is_empty());
     }
 
     #[test]

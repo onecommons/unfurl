@@ -743,14 +743,7 @@ class CloudMapGraphWalker:
             if record.contains:
                 self._walk_typed_urls("contains", record.contains, visited)
             if record.references:
-                # if this artifact is part of a repository, reference the repository URL
-                repo_url = record.get_repository_url()
-                if repo_url and ("", repo_url) not in record.references:
-                    referenced = record.references.copy()
-                    referenced[("", repo_url)] = None
-                else:
-                    referenced = record.references
-                self._walk_typed_urls("references", referenced, visited)
+                self._walk_typed_urls("references", record.references, visited)
             if record.dependencies:
                 self._walk_typed_urls("dependencies", record.dependencies, visited)
             if record.instantiates:
@@ -759,6 +752,9 @@ class CloudMapGraphWalker:
                 self._walk_typed_urls(
                     "instantiated_by", record.instantiated_by, visited
                 )
+            repo_url = record.get_repository_url()
+            if repo_url:
+                edges.append(("repository", [repo_url]))
 
         elif kind == "Instantiation":
             assert isinstance(record, Instantiation)

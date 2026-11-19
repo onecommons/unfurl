@@ -40,10 +40,6 @@
                   "type": "cloudmap.artifacts.oci.Image"
                 }
               ]
-            },
-            {
-              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
-              "kind": "Repository"
             }
           ],
           "dependencies": [
@@ -65,12 +61,50 @@
               "type": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
               "label": "the_app"
             }
+          ],
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
+              "kind": "Repository"
+            }
           ]
         }
       },
       "git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.": {
         "kind": "Artifact",
-        "url": "git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:."
+        "url": "git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git",
+              "kind": "Repository"
+            }
+          ]
+        }
+      },
+      "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml": {
+        "kind": "Artifact",
+        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git",
+              "kind": "Repository"
+            }
+          ]
+        }
+      },
+      "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml": {
+        "kind": "Artifact",
+        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git",
+              "kind": "Repository"
+            }
+          ]
+        }
       },
       "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest": {
         "kind": "Artifact",
@@ -78,14 +112,56 @@
       },
       "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml": {
         "kind": "Artifact",
-        "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml"
+        "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
+              "kind": "Repository"
+            }
+          ]
+        }
       },
       "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml": {
         "kind": "Artifact",
-        "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml"
+        "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
+              "kind": "Repository"
+            }
+          ]
+        }
       }
     },
     "Repositories": {
+      "git://unfurl.cloud/onecommons/unfurl-types.git": {
+        "kind": "Repository",
+        "url": "git://unfurl.cloud/onecommons/unfurl-types.git",
+        "rels": {
+          "contains": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.GitLabPipeline"
+                }
+              ]
+            },
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
+          ]
+        }
+      },
       "git://unfurl.cloud/onecommons/blueprints/odoo.git": {
         "kind": "Repository",
         "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
