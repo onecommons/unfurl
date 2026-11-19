@@ -187,6 +187,30 @@ def test_find_canonical():
         assert expected == find_canonical(specs, canonical, namespace_id)
 
 
+@pytest.mark.parametrize(
+    "file, qualifier",
+    [
+        ("ensemble-template.yaml", ""),
+        ("ensemble-template.yaml#spec/service_template", ""),
+        ("aws.yaml", ":aws"),
+        ("aws.yaml#spec/service_template", ":aws"),
+    ],
+)
+def test_a_namespace_is_its_file_without_the_fragment(file, qualifier):
+    """A fragment picks a part of a file, but its types are the file's,
+    named as the cloudmap names them."""
+    from unfurl.graphql import get_namespace_id
+
+    info = dict(
+        path="",
+        repository="odoo",
+        root="https://unfurl.cloud/onecommons/blueprints/odoo.git",
+        file=file,
+        namespace_uri=None,
+    )
+    assert get_namespace_id("", info) == "unfurl.cloud/onecommons/blueprints/odoo" + qualifier
+
+
 def test_package_id_from_url():
     test_cases = [
         ("github.com/labstack/echo/v4", "https://github.com/labstack/echo.git#v4"),

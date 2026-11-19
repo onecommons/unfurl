@@ -186,7 +186,7 @@ from .runtime import EntityInstance, TopologyInstance
 from .logs import sensitive, is_sensitive, getLogger
 from .spec import NodeSpec, TopologySpec, is_function
 from .lock import Lock
-from .util import UnfurlError, unique_name
+from .util import UnfurlError, split_url_fragment, unique_name
 from .support import NodeState, Status
 
 if TYPE_CHECKING:
@@ -407,7 +407,8 @@ def get_namespace_id(root_url: str, info: SourceInfo) -> str:
     namespace_id = info.get("namespace_uri")
     if namespace_id:
         return namespace_id
-    url, path = _get_url_from_namespace(info)
+    url, file = _get_url_from_namespace(info)
+    path = split_url_fragment(file)[0]
     # use root_url if no repository
     package_id = get_package_url(url or root_url)
     if path and path not in [
