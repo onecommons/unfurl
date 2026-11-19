@@ -1812,7 +1812,8 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path, rust_u
         status_code = 200
         headers = {"Content-Type": "application/json"}
 
-    def forward(self, method, path, params, body=None, headers=None):
+    def forward(self, method, path, params, body=None, headers=None, own_query=True):
+        assert own_query
         sent.append(
             (
                 self,
@@ -1855,6 +1856,104 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path, rust_u
     # so pushes are analyzed into it too
     with server.app.app_context():
         assert server_cloudmap._proxied_default()
+
+
+@pytest.mark.parametrize("mode", ["gui", "local", "hosted"])
+def test_a_project_read_naming_no_branch_is_forwarded_upstream(
+    monkeypatch, tmp_path, mode
+):
+    """In the gui or local developer mode, a read naming a project and no
+    branch goes to the upstream cloudmap server with the request's own
+    parameters, not the upstream's configured ones, so the upstream combines
+    the default cloudmaps with that project's. A read naming a branch, or on
+    any other server, is answered from the project's checkout."""
+    import requests
+    import yaml as pyyaml
+    from unfurl.localenv import LocalEnv
+    from unfurl.server import cache
+
+    upstream = {
+        "url": "https://upstream.example/?auth_project=org/cloudmap&branch=main",
+        "username": "user",
+        "password": "token",
+    }
+    (tmp_path / "unfurl.yaml").write_text(
+        pyyaml.safe_dump(
+            {
+                "apiVersion": "unfurl/v1.0.0",
+                "kind": "Project",
+                "environments": {
+                    "defaults": {"cloudmaps": {"servers": {"cloudmap": upstream}}}
+                },
+            }
+        )
+    )
+    monkeypatch.setenv("UNFURL_SERVE_PATH", str(tmp_path))
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", None)
+    local_env = LocalEnv(str(tmp_path), homePath="", can_be_empty=True)
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_ENV", local_env)
+    monkeypatch.setitem(server.app.config, "UNFURL_CURRENT_CLOUDMAP", None)
+    monkeypatch.setitem(
+        server.app.config, "UNFURL_GUI_MODE", local_env if mode == "gui" else None
+    )
+    # the gui's local env always comes with the url
+    monkeypatch.setitem(
+        server.app.config,
+        "UNFURL_CURRENT_GIT_URL",
+        None if mode == "hosted" else "https://unfurl.cloud/user/dashboard.git",
+    )
+    sent = []
+
+    class Answer:
+        content = b'{"forwarded": true}'
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+
+    def request(self, method, url, params=None, **kw):
+        sent.append((method, url, params))
+        return Answer()
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    loaded = []
+
+    def load_cloudmap_local(project_id, branch, *args, **kw):
+        loaded.append((project_id, branch))
+        return None, {"apiVersion": "unfurl/v1.0.0", "kind": "CloudMap"}, None
+
+    monkeypatch.setattr(cache, "load_cloudmap_local", load_cloudmap_local)
+    client = server.app.test_client()
+    forwarding = mode != "hosted"
+    res = client.get(
+        "/cloudmap?auth_project=user/dashboard&cloudmap_path=cloudmap.yaml&branch="
+    )
+    assert res.status_code == 200, res.json
+    assert (res.json == {"forwarded": True}) == forwarding
+    res = client.get("/cloudmap/facets?auth_project=user/dashboard&group_by=type")
+    assert res.status_code == 200, res.json
+    for named in ("main", "HEAD"):
+        res = client.get(f"/cloudmap?auth_project=user/dashboard&branch={named}")
+        assert res.status_code == 200, res.json
+    if forwarding:
+        assert sent == [
+            (
+                "GET",
+                "https://upstream.example/cloudmap",
+                [
+                    ("auth_project", "user/dashboard"),
+                    ("cloudmap_path", "cloudmap.yaml"),
+                    ("branch", ""),
+                ],
+            ),
+            (
+                "GET",
+                "https://upstream.example/cloudmap/facets",
+                [("auth_project", "user/dashboard"), ("group_by", "type")],
+            ),
+        ]
+        assert [branch for _, branch in loaded] == ["main", "main"]
+    else:
+        assert sent == []
+        assert len(loaded) == 4
 
 
 def test_analyze_submits_only_when_asked(monkeypatch):

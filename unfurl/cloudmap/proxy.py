@@ -550,16 +550,19 @@ class CloudMapProxy(CloudMapStore):
         params: List[Tuple[str, str]],
         body: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
+        own_query: bool = True,
     ) -> requests.Response:
         """Send a request to ``path`` under the server's ``/cloudmap`` endpoint
-        (``""`` for the endpoint itself) with ``params`` -- except those this
-        proxy's own query parameters set -- ``headers`` and this proxy's
-        credentials, and return the server's response as is."""
-        own = {key for key, _ in self._base_query}
+        (``""`` for the endpoint itself) with ``params`` -- except, if
+        ``own_query``, those this proxy's own query parameters set, which go
+        instead -- ``headers`` and this proxy's credentials, and return the
+        server's response as is."""
+        base = self._base_query if own_query else []
+        own = {key for key, _ in base}
         return self._session.request(
             method,
             self._endpoint + path,
-            params=list(self._base_query) + [p for p in params if p[0] not in own],
+            params=list(base) + [p for p in params if p[0] not in own],
             json=body,
             headers={**(headers or {}), **self._headers()},
             timeout=self._timeout,

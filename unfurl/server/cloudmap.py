@@ -69,6 +69,7 @@ from .serve import (
     get_project_url,
     git_lock,
     guess_branch,
+    local_mode,
     serving_local_path,
     _beneath,
     _get_project_repo_dir,
@@ -254,16 +255,42 @@ def _forward_default(path: str) -> Optional[Response]:
     """Send a request naming no project on to the upstream server the local
     environment configures for the server's own cloudmap, if it configures
     one, without ``auth_project``, and answer with that server's response."""
+    params = [(k, v) for k, v in request.args.items(multi=True) if k != "auth_project"]
+    return _forward_upstream(path, params, own_query=True)
+
+
+def _forward_project_read(path: str, branch: Optional[str]) -> Optional[Response]:
+    """In local developer mode, the gui's included, send a read naming a
+    project and no ``branch`` on to that upstream server as it is, if one is
+    configured, and answer with that server's response."""
+    if not local_mode():
+        return None
+    # what the rust server combines with the default cloudmaps: a blank
+    # branch, not HEAD
+    if not get_project_id(request) or (branch or "").strip():
+        return None
+    return _forward_upstream(
+        path, list(request.args.items(multi=True)), own_query=False
+    )
+
+
+def _forward_upstream(
+    path: str, params: List[Tuple[str, str]], own_query: bool
+) -> Optional[Response]:
+    """Send the request to ``path`` on the upstream server with ``params``,
+    and the upstream's configured query if ``own_query``, and answer with
+    that server's response; None if no upstream server is configured."""
     from .cache import get_upstream_cloudmap_proxy
 
     proxy = get_upstream_cloudmap_proxy()
     if proxy is None:
         return None
-    params = [(k, v) for k, v in request.args.items(multi=True) if k != "auth_project"]
     body = _get_body(request) if request.method == "POST" else None
     # lets a rust server refuse a request it forwarded here
     via = ", ".join(filter(None, [request.headers.get("Via"), "1.1 unfurl"]))
-    r = proxy.forward(request.method, path, params, body, {"Via": via})
+    r = proxy.forward(
+        request.method, path, params, body, {"Via": via}, own_query=own_query
+    )
     return Response(
         r.content,
         status=r.status_code,
@@ -458,10 +485,11 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     # a rust server in front answers a request naming no project itself,
     # unless it has no default cloudmap to read: one never goes back to it
     project_id = _cloudmap_project_id(request, through_rust=False)
-    if not project_id:
-        forwarded = _forward_default("")
-        if forwarded is not None:
-            return forwarded
+    forwarded = (
+        _forward_project_read("", query.branch) if project_id else _forward_default("")
+    )
+    if forwarded is not None:
+        return forwarded
     branch = _cloudmap_branch(project_id, query.branch)
     kind = query.kind
     key = query.key
@@ -761,10 +789,13 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
 
     # as in get_cloudmap
     project_id = _cloudmap_project_id(request, through_rust=False)
-    if not project_id:
-        forwarded = _forward_default("/facets")
-        if forwarded is not None:
-            return forwarded
+    forwarded = (
+        _forward_project_read("/facets", query.branch)
+        if project_id
+        else _forward_default("/facets")
+    )
+    if forwarded is not None:
+        return forwarded
     branch = _cloudmap_branch(project_id, query.branch)
     try:
         group_tokens = _pointer_tokens(query.group_by)
