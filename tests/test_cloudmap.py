@@ -6024,6 +6024,57 @@ def test_extension_pattern_matches_the_schema() -> None:
         assert patterns == [EXTENSION_PROPERTY_PATTERN.pattern], name
 
 
+def test_every_url_python_checks_the_schema_checks() -> None:
+    """Each URL ``validate_url`` checks in a record is one the schema refuses
+    whitespace in, so git-sync saves no record python can't load."""
+    import unfurl.tosca_plugins.cloudmap_defs as defs_module
+    from unfurl.util import load_cloudmap_schema
+
+    definitions = load_cloudmap_schema()["definitions"]
+
+    def refuses_whitespace(pattern: str) -> bool:
+        return re.fullmatch(pattern, "x") is not None and not any(
+            re.fullmatch(pattern, f"a{c}b") for c in " \t\n"
+        )
+
+    assert refuses_whitespace(definitions["urlString"]["pattern"])
+    # where each check's value is: a field, or the keys of a map
+    fields = {
+        "{shared}": ("sharedMetadata", "properties"),
+        "Repository": ("repository", "properties"),
+        "RepositoryMetadata": ("repository", "properties", "metadata", "allOf", 1, "properties"),
+        "CloudType": ("type", "properties"),
+        "Instantiation": ("instantiation", "properties"),
+        "ScheduledRelease": ("release_schedule", "items", "properties"),
+        "ServicePolicies": ("service", "properties", "policies", "properties"),
+    }
+    keys = {
+        "Repository.upstream_refs": ("repository", "properties", "upstream_refs"),
+        "Discovery.applied": ("discovery", "properties", "applied"),
+        "Discovery.sources": ("typedURLs",),
+    }
+    # a record's key, which the schema doesn't see, or no record's field
+    unchecked = {"Service.url", "Component.url", "Namespace.url", "Namespace.thumbnail_url"}
+    source = Path(defs_module.__file__).read_text()
+    checked = set(
+        re.findall(r'validate_url\(\s*[^,]+,\s*f?"([^"]+)"', source)
+    ) - {"ArtifactMetadata.{field_name}"}  # analysis, from labels
+    assert len(checked) > 20
+    for name in sorted(checked - unchecked):
+        owner, field = name.replace("{self.__class__.__name__}", "{shared}").split(".")
+        if name in keys:
+            node = definitions
+            for step in keys[name]:
+                node = node[step]
+            assert refuses_whitespace(node["propertyNames"]["pattern"]), name
+            continue
+        assert owner in fields, f"{name}: no schema location for {owner}"
+        node = definitions
+        for step in fields[owner]:
+            node = node[step]
+        assert node[field].get("$ref") == "#/definitions/urlString", name
+
+
 def test_record_equality_compares_extensions() -> None:
     def artifact(**extensions: object) -> Artifact:
         return Artifact(url="pkg:npm/example", **extensions)

@@ -25,6 +25,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "propertyNames": {
+            "description": "URL",
+            "pattern": "^[^\\s]*$"
           }
         },
         "dependent": {
@@ -70,23 +74,23 @@
           ]
         },
         "fork_of": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL to the entity this is a fork of."
         },
         "documentation_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL to get documentation."
         },
         "homepage_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL to find more information."
         },
         "thumbnail_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "Icon or thumbnail URL."
         },
         "discussion_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "Link to issue, PR/MR, or discussion about this definition."
         },
         "spdx_licenses": {
@@ -99,7 +103,7 @@
           "format": "date-time"
         },
         "source_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "Informal pointer to source code. Use when deployment information is not available."
         },
         "source_ref": {
@@ -269,7 +273,7 @@
         "type": "object",
         "properties": {
           "url": {
-            "type": "string",
+            "$ref": "#/definitions/urlString",
             "description": "The updated resource URL for this upcoming release."
           },
           "version": {
@@ -515,11 +519,11 @@
           "description": "Service policies and legal information.",
           "properties": {
             "terms_of_service": {
-              "type": "string",
+              "$ref": "#/definitions/urlString",
               "description": "URL to the terms of service."
             },
             "privacy_policy": {
-              "type": "string",
+              "$ref": "#/definitions/urlString",
               "description": "URL to the privacy policy."
             }
           }
@@ -566,7 +570,7 @@
           "description": "If instantiation URL references a repository, source control revision of that repository."
         },
         "source": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "Repository or artifact URL."
         },
         "source_ref": {
@@ -768,7 +772,7 @@
           "description": "Internal identifier from the repository host (e.g., GitHub repository ID)."
         },
         "project_url": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL to the repository's project page on the host (e.g., <https://github.com/user/repo>)."
         },
         "metadata": {
@@ -782,11 +786,11 @@
               "type": "object",
               "properties": {
                 "license_url": {
-                  "type": "string",
+                  "$ref": "#/definitions/urlString",
                   "description": "URL to the license file or license information."
                 },
                 "issues_url": {
-                  "type": "string",
+                  "$ref": "#/definitions/urlString",
                   "description": "URL to the issue tracker for the repository."
                 },
                 "ci_variables": {
@@ -820,11 +824,11 @@
           ]
         },
         "mirror_of": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL of the repository that this repository is a mirror of."
         },
         "fork_of": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL of the repository that this repository was forked from."
         },
         "private": {
@@ -842,7 +846,7 @@
           ]
         },
         "moved_to": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL of the repository this repository was moved to, if its status is moved."
         },
         "default_branch": {
@@ -887,6 +891,10 @@
                 }
               }
             }
+          },
+          "propertyNames": {
+            "description": "URL",
+            "pattern": "^[^\\s]*$"
           }
         },
         "contains": {
@@ -934,7 +942,7 @@
           ]
         },
         "source": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "Artifact containing type definition. Include if it cannot be derived from the type name."
         },
         "extends": {
@@ -956,7 +964,7 @@
           ]
         },
         "model": {
-          "type": "string",
+          "$ref": "#/definitions/urlString",
           "description": "URL of artifact or service to use a model for instances of this type."
         },
         "metadata": {
@@ -973,6 +981,11 @@
         "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$": {}
       },
       "additionalProperties": false
+    },
+    "urlString": {
+      "type": "string",
+      "description": "A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.",
+      "pattern": "^[^\\s]*$"
     }
   },
   "type": "object",

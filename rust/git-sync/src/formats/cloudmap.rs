@@ -567,8 +567,8 @@ pub fn is_label(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn push_opt(out: &mut Vec<String>, value: Option<String>) {
-    if let Some(v) = value {
+fn push_opt(out: &mut Vec<String>, value: Option<impl Into<String>>) {
+    if let Some(v) = value.map(Into::into) {
         if !v.is_empty() {
             out.push(v);
         }
@@ -1724,6 +1724,65 @@ mod tests {
             let errors = format!("{:?}", v.errors);
             assert!(errors.contains(name), "{what} accepted {name:?}: {errors}");
         }
+    }
+
+    /// A URL python's `validate_url` would refuse, with whitespace in it,
+    /// is refused, in a field or as a key of a map keyed by URL.
+    #[test]
+    fn a_url_with_whitespace_is_refused() {
+        let repo = "git://example.com/x.git";
+        let cases = [
+            (
+                "repositories",
+                repo,
+                json!({ "project_url": "https://example.com/a b" }),
+                "project_url",
+            ),
+            (
+                "repositories",
+                repo,
+                json!({ "metadata": { "homepage_url": "a b" } }),
+                "homepage_url",
+            ),
+            (
+                "repositories",
+                repo,
+                json!({ "upstream_refs": { "git://example.com/a b.git": {} } }),
+                "upstream_refs",
+            ),
+            (
+                "instantiations",
+                "https://example.com/i",
+                json!({ "source": "x y" }),
+                "source",
+            ),
+            (
+                "types",
+                "T@example.com/x",
+                json!({ "kind": "component", "model": "x y" }),
+                "model",
+            ),
+            (
+                "services",
+                "https://example.com/s",
+                json!({ "policies": { "privacy_policy": "x y" } }),
+                "privacy_policy",
+            ),
+        ];
+        for (section, key, record, name) in cases {
+            let mut clean = record.clone();
+            let text = clean.to_string().replace(' ', "");
+            clean = serde_json::from_str(&text).expect("json");
+            assert_judged(&validate_one(section, key, clean), true, name, section);
+            assert_judged(&validate_one(section, key, record), false, name, section);
+        }
+        let tab = json!({ "project_url": "https://example.com/a\tb" });
+        assert_judged(
+            &validate_one("repositories", repo, tab),
+            false,
+            "project_url",
+            "a tab",
+        );
     }
 
     #[test]

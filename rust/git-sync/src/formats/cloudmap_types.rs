@@ -249,16 +249,16 @@ pub struct ArtifactMetadata {
     pub discovery: ::std::option::Option<Discovery>,
     #[doc = "Link to issue, PR/MR, or discussion about this definition."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub discussion_url: ::std::option::Option<::std::string::String>,
+    pub discussion_url: ::std::option::Option<UrlString>,
     #[doc = "URL to get documentation."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub documentation_url: ::std::option::Option<::std::string::String>,
+    pub documentation_url: ::std::option::Option<UrlString>,
     #[doc = "URL to the entity this is a fork of."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub fork_of: ::std::option::Option<::std::string::String>,
+    pub fork_of: ::std::option::Option<UrlString>,
     #[doc = "URL to find more information."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub homepage_url: ::std::option::Option<::std::string::String>,
+    pub homepage_url: ::std::option::Option<UrlString>,
     #[doc = "List of platforms this artifact supports."]
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub platforms: ::std::vec::Vec<ArtifactMetadataPlatformsItem>,
@@ -270,13 +270,13 @@ pub struct ArtifactMetadata {
     pub source_revision: ::std::option::Option<::std::string::String>,
     #[doc = "Informal pointer to source code. Use when deployment information is not available."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub source_url: ::std::option::Option<::std::string::String>,
+    pub source_url: ::std::option::Option<UrlString>,
     #[doc = "License(s) as an SPDX License Expression."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub spdx_licenses: ::std::option::Option<::std::string::String>,
     #[doc = "Icon or thumbnail URL."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub thumbnail_url: ::std::option::Option<::std::string::String>,
+    pub thumbnail_url: ::std::option::Option<UrlString>,
     #[doc = "Human-readable title."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
@@ -1298,6 +1298,10 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "        \"items\": {"]
 #[doc = "          \"type\": \"string\""]
 #[doc = "        }"]
+#[doc = "      },"]
+#[doc = "      \"propertyNames\": {"]
+#[doc = "        \"description\": \"URL\","]
+#[doc = "        \"pattern\": \"^[^\\\\s]*$\""]
 #[doc = "      }"]
 #[doc = "    },"]
 #[doc = "    \"dependent\": {"]
@@ -1326,7 +1330,7 @@ pub struct Discovery {
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
     )]
     pub applied:
-        ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
+        ::std::collections::HashMap<DiscoveryAppliedKey, ::std::vec::Vec<::std::string::String>>,
     #[doc = "Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependent: ::std::option::Option<bool>,
@@ -1345,6 +1349,77 @@ impl ::std::default::Default for Discovery {
             last_checked: Default::default(),
             sources: Default::default(),
         }
+    }
+}
+#[doc = "URL"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"URL\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[^\\\\s]*$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct DiscoveryAppliedKey(::std::string::String);
+impl ::std::ops::Deref for DiscoveryAppliedKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<DiscoveryAppliedKey> for ::std::string::String {
+    fn from(value: DiscoveryAppliedKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for DiscoveryAppliedKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[^\\s]*$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[^\\s]*$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for DiscoveryAppliedKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DiscoveryAppliedKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DiscoveryAppliedKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DiscoveryAppliedKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "**(Deprecated)** Inline artifact"]
@@ -1662,7 +1737,7 @@ impl ::std::convert::From<f64> for InlineArtifactValueVersion {
 #[doc = "    },"]
 #[doc = "    \"source\": {"]
 #[doc = "      \"description\": \"Repository or artifact URL.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"source_ref\": {"]
 #[doc = "      \"description\": \"If source URL references a repository, the branch or tag name.\","]
@@ -1716,7 +1791,7 @@ pub struct Instantiation {
     pub revision: ::std::option::Option<::std::string::String>,
     #[doc = "Repository or artifact URL."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub source: ::std::option::Option<::std::string::String>,
+    pub source: ::std::option::Option<UrlString>,
     #[doc = "If source URL references a repository, the branch or tag name."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub source_ref: ::std::option::Option<::std::string::String>,
@@ -2073,7 +2148,7 @@ impl ::std::default::Default for Relationships {
 #[doc = "      },"]
 #[doc = "      \"url\": {"]
 #[doc = "        \"description\": \"The updated resource URL for this upcoming release.\","]
-#[doc = "        \"type\": \"string\""]
+#[doc = "        \"$ref\": \"#/definitions/urlString\""]
 #[doc = "      },"]
 #[doc = "      \"version\": {"]
 #[doc = "        \"description\": \"Version of the upcoming release.\","]
@@ -2131,7 +2206,7 @@ impl ::std::convert::From<::std::vec::Vec<ReleaseScheduleItem>> for ReleaseSched
 #[doc = "    },"]
 #[doc = "    \"url\": {"]
 #[doc = "      \"description\": \"The updated resource URL for this upcoming release.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"version\": {"]
 #[doc = "      \"description\": \"Version of the upcoming release.\","]
@@ -2158,7 +2233,7 @@ pub struct ReleaseScheduleItem {
     pub status: ::std::option::Option<LifecycleStatus>,
     #[doc = "The updated resource URL for this upcoming release."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub url: ::std::option::Option<::std::string::String>,
+    pub url: ::std::option::Option<UrlString>,
     #[doc = "Version of the upcoming release."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<ReleaseScheduleItemVersion>,
@@ -2236,7 +2311,7 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "    },"]
 #[doc = "    \"fork_of\": {"]
 #[doc = "      \"description\": \"URL of the repository that this repository was forked from.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"git\": {"]
 #[doc = "      \"description\": \"Deprecated: replaced by the record's key (url). URL of the repository, used instead of the key when the cloudmap is loaded.\","]
@@ -2266,7 +2341,7 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "            },"]
 #[doc = "            \"issues_url\": {"]
 #[doc = "              \"description\": \"URL to the issue tracker for the repository.\","]
-#[doc = "              \"type\": \"string\""]
+#[doc = "              \"$ref\": \"#/definitions/urlString\""]
 #[doc = "            },"]
 #[doc = "            \"lastupdate_digest\": {"]
 #[doc = "              \"description\": \"Digest hash of the metadata at the time of the last update.\","]
@@ -2278,7 +2353,7 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "            },"]
 #[doc = "            \"license_url\": {"]
 #[doc = "              \"description\": \"URL to the license file or license information.\","]
-#[doc = "              \"type\": \"string\""]
+#[doc = "              \"$ref\": \"#/definitions/urlString\""]
 #[doc = "            },"]
 #[doc = "            \"project_status\": {"]
 #[doc = "              \"description\": \"Project status as defined by https://www.repostatus.org\","]
@@ -2301,11 +2376,11 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "    },"]
 #[doc = "    \"mirror_of\": {"]
 #[doc = "      \"description\": \"URL of the repository that this repository is a mirror of.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"moved_to\": {"]
 #[doc = "      \"description\": \"URL of the repository this repository was moved to, if its status is moved.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"name\": {"]
 #[doc = "      \"description\": \"Repository name.\","]
@@ -2329,7 +2404,7 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "    },"]
 #[doc = "    \"project_url\": {"]
 #[doc = "      \"description\": \"URL to the repository's project page on the host (e.g., <https://github.com/user/repo>).\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"protocols\": {"]
 #[doc = "      \"description\": \"List of protocols available to clone the repository (e.g., https, ssh).\","]
@@ -2382,6 +2457,10 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "          }"]
 #[doc = "        },"]
 #[doc = "        \"additionalProperties\": false"]
+#[doc = "      },"]
+#[doc = "      \"propertyNames\": {"]
+#[doc = "        \"description\": \"URL\","]
+#[doc = "        \"pattern\": \"^[^\\\\s]*$\""]
 #[doc = "      }"]
 #[doc = "    }"]
 #[doc = "  },"]
@@ -2406,7 +2485,7 @@ pub struct Repository {
     pub default_branch: ::std::option::Option<::std::string::String>,
     #[doc = "URL of the repository that this repository was forked from."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub fork_of: ::std::option::Option<::std::string::String>,
+    pub fork_of: ::std::option::Option<UrlString>,
     #[doc = "Deprecated: replaced by the record's key (url). URL of the repository, used instead of the key when the cloudmap is loaded."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub git: ::std::option::Option<::std::string::String>,
@@ -2420,10 +2499,10 @@ pub struct Repository {
     pub metadata: ::std::option::Option<RepositoryMetadata>,
     #[doc = "URL of the repository that this repository is a mirror of."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub mirror_of: ::std::option::Option<::std::string::String>,
+    pub mirror_of: ::std::option::Option<UrlString>,
     #[doc = "URL of the repository this repository was moved to, if its status is moved."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub moved_to: ::std::option::Option<::std::string::String>,
+    pub moved_to: ::std::option::Option<UrlString>,
     #[doc = "Repository name."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
@@ -2444,7 +2523,7 @@ pub struct Repository {
     pub private: ::std::option::Option<bool>,
     #[doc = "URL to the repository's project page on the host (e.g., <https://github.com/user/repo>)."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub project_url: ::std::option::Option<::std::string::String>,
+    pub project_url: ::std::option::Option<UrlString>,
     #[doc = "List of protocols available to clone the repository (e.g., https, ssh)."]
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub protocols: ::std::vec::Vec<::std::string::String>,
@@ -2466,7 +2545,7 @@ pub struct Repository {
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
     )]
     pub upstream_refs:
-        ::std::collections::HashMap<::std::string::String, RepositoryUpstreamRefsValue>,
+        ::std::collections::HashMap<RepositoryUpstreamRefsKey, RepositoryUpstreamRefsValue>,
 }
 impl ::std::default::Default for Repository {
     fn default() -> Self {
@@ -2514,7 +2593,7 @@ impl ::std::default::Default for Repository {
 #[doc = "        },"]
 #[doc = "        \"issues_url\": {"]
 #[doc = "          \"description\": \"URL to the issue tracker for the repository.\","]
-#[doc = "          \"type\": \"string\""]
+#[doc = "          \"$ref\": \"#/definitions/urlString\""]
 #[doc = "        },"]
 #[doc = "        \"lastupdate_digest\": {"]
 #[doc = "          \"description\": \"Digest hash of the metadata at the time of the last update.\","]
@@ -2526,7 +2605,7 @@ impl ::std::default::Default for Repository {
 #[doc = "        },"]
 #[doc = "        \"license_url\": {"]
 #[doc = "          \"description\": \"URL to the license file or license information.\","]
-#[doc = "          \"type\": \"string\""]
+#[doc = "          \"$ref\": \"#/definitions/urlString\""]
 #[doc = "        },"]
 #[doc = "        \"project_status\": {"]
 #[doc = "          \"description\": \"Project status as defined by https://www.repostatus.org\","]
@@ -2565,19 +2644,19 @@ pub struct RepositoryMetadata {
     pub discovery: ::std::option::Option<Discovery>,
     #[doc = "Link to issue, PR/MR, or discussion about this definition."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub discussion_url: ::std::option::Option<::std::string::String>,
+    pub discussion_url: ::std::option::Option<UrlString>,
     #[doc = "URL to get documentation."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub documentation_url: ::std::option::Option<::std::string::String>,
+    pub documentation_url: ::std::option::Option<UrlString>,
     #[doc = "URL to the entity this is a fork of."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub fork_of: ::std::option::Option<::std::string::String>,
+    pub fork_of: ::std::option::Option<UrlString>,
     #[doc = "URL to find more information."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub homepage_url: ::std::option::Option<::std::string::String>,
+    pub homepage_url: ::std::option::Option<UrlString>,
     #[doc = "URL to the issue tracker for the repository."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub issues_url: ::std::option::Option<::std::string::String>,
+    pub issues_url: ::std::option::Option<UrlString>,
     #[doc = "Digest hash of the metadata at the time of the last update."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub lastupdate_digest: ::std::option::Option<::std::string::String>,
@@ -2586,7 +2665,7 @@ pub struct RepositoryMetadata {
     pub lastupdate_time: ::std::option::Option<::std::string::String>,
     #[doc = "URL to the license file or license information."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub license_url: ::std::option::Option<::std::string::String>,
+    pub license_url: ::std::option::Option<UrlString>,
     #[doc = "Project status as defined by https://www.repostatus.org"]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub project_status: ::std::option::Option<RepositoryMetadataProjectStatus>,
@@ -2598,13 +2677,13 @@ pub struct RepositoryMetadata {
     pub source_revision: ::std::option::Option<::std::string::String>,
     #[doc = "Informal pointer to source code. Use when deployment information is not available."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub source_url: ::std::option::Option<::std::string::String>,
+    pub source_url: ::std::option::Option<UrlString>,
     #[doc = "License(s) as an SPDX License Expression."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub spdx_licenses: ::std::option::Option<::std::string::String>,
     #[doc = "Icon or thumbnail URL."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub thumbnail_url: ::std::option::Option<::std::string::String>,
+    pub thumbnail_url: ::std::option::Option<UrlString>,
     #[doc = "Human-readable title."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
@@ -2869,6 +2948,77 @@ impl ::std::convert::TryFrom<::std::string::String> for RepositoryStatus {
         value.parse()
     }
 }
+#[doc = "URL"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"URL\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[^\\\\s]*$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RepositoryUpstreamRefsKey(::std::string::String);
+impl ::std::ops::Deref for RepositoryUpstreamRefsKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<RepositoryUpstreamRefsKey> for ::std::string::String {
+    fn from(value: RepositoryUpstreamRefsKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for RepositoryUpstreamRefsKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[^\\s]*$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[^\\s]*$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for RepositoryUpstreamRefsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for RepositoryUpstreamRefsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RepositoryUpstreamRefsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RepositoryUpstreamRefsKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`RepositoryUpstreamRefsValue`"]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
@@ -2960,11 +3110,11 @@ impl ::std::default::Default for RepositoryUpstreamRefsValue {
 #[doc = "      \"properties\": {"]
 #[doc = "        \"privacy_policy\": {"]
 #[doc = "          \"description\": \"URL to the privacy policy.\","]
-#[doc = "          \"type\": \"string\""]
+#[doc = "          \"$ref\": \"#/definitions/urlString\""]
 #[doc = "        },"]
 #[doc = "        \"terms_of_service\": {"]
 #[doc = "          \"description\": \"URL to the terms of service.\","]
-#[doc = "          \"type\": \"string\""]
+#[doc = "          \"$ref\": \"#/definitions/urlString\""]
 #[doc = "        }"]
 #[doc = "      }"]
 #[doc = "    },"]
@@ -3139,11 +3289,11 @@ impl ::std::convert::TryFrom<::std::string::String> for ServiceAccess {
 #[doc = "  \"properties\": {"]
 #[doc = "    \"privacy_policy\": {"]
 #[doc = "      \"description\": \"URL to the privacy policy.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"terms_of_service\": {"]
 #[doc = "      \"description\": \"URL to the terms of service.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    }"]
 #[doc = "  }"]
 #[doc = "}"]
@@ -3153,10 +3303,10 @@ impl ::std::convert::TryFrom<::std::string::String> for ServiceAccess {
 pub struct ServicePolicies {
     #[doc = "URL to the privacy policy."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub privacy_policy: ::std::option::Option<::std::string::String>,
+    pub privacy_policy: ::std::option::Option<UrlString>,
     #[doc = "URL to the terms of service."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub terms_of_service: ::std::option::Option<::std::string::String>,
+    pub terms_of_service: ::std::option::Option<UrlString>,
 }
 impl ::std::default::Default for ServicePolicies {
     fn default() -> Self {
@@ -3269,19 +3419,19 @@ impl<'de> ::serde::Deserialize<'de> for ServiceVersionsKey {
 #[doc = "    },"]
 #[doc = "    \"discussion_url\": {"]
 #[doc = "      \"description\": \"Link to issue, PR/MR, or discussion about this definition.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"documentation_url\": {"]
 #[doc = "      \"description\": \"URL to get documentation.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"fork_of\": {"]
 #[doc = "      \"description\": \"URL to the entity this is a fork of.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"homepage_url\": {"]
 #[doc = "      \"description\": \"URL to find more information.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"source_ref\": {"]
 #[doc = "      \"description\": \"Informal pointer to source ref (branch or tag name).\","]
@@ -3293,7 +3443,7 @@ impl<'de> ::serde::Deserialize<'de> for ServiceVersionsKey {
 #[doc = "    },"]
 #[doc = "    \"source_url\": {"]
 #[doc = "      \"description\": \"Informal pointer to source code. Use when deployment information is not available.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"spdx_licenses\": {"]
 #[doc = "      \"description\": \"License(s) as an SPDX License Expression.\","]
@@ -3301,7 +3451,7 @@ impl<'de> ::serde::Deserialize<'de> for ServiceVersionsKey {
 #[doc = "    },"]
 #[doc = "    \"thumbnail_url\": {"]
 #[doc = "      \"description\": \"Icon or thumbnail URL.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"title\": {"]
 #[doc = "      \"description\": \"Human-readable title.\","]
@@ -3348,16 +3498,16 @@ pub struct SharedMetadata {
     pub discovery: ::std::option::Option<Discovery>,
     #[doc = "Link to issue, PR/MR, or discussion about this definition."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub discussion_url: ::std::option::Option<::std::string::String>,
+    pub discussion_url: ::std::option::Option<UrlString>,
     #[doc = "URL to get documentation."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub documentation_url: ::std::option::Option<::std::string::String>,
+    pub documentation_url: ::std::option::Option<UrlString>,
     #[doc = "URL to the entity this is a fork of."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub fork_of: ::std::option::Option<::std::string::String>,
+    pub fork_of: ::std::option::Option<UrlString>,
     #[doc = "URL to find more information."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub homepage_url: ::std::option::Option<::std::string::String>,
+    pub homepage_url: ::std::option::Option<UrlString>,
     #[doc = "Informal pointer to source ref (branch or tag name)."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub source_ref: ::std::option::Option<::std::string::String>,
@@ -3366,13 +3516,13 @@ pub struct SharedMetadata {
     pub source_revision: ::std::option::Option<::std::string::String>,
     #[doc = "Informal pointer to source code. Use when deployment information is not available."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub source_url: ::std::option::Option<::std::string::String>,
+    pub source_url: ::std::option::Option<UrlString>,
     #[doc = "License(s) as an SPDX License Expression."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub spdx_licenses: ::std::option::Option<::std::string::String>,
     #[doc = "Icon or thumbnail URL."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub thumbnail_url: ::std::option::Option<::std::string::String>,
+    pub thumbnail_url: ::std::option::Option<UrlString>,
     #[doc = "Human-readable title."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
@@ -3480,7 +3630,7 @@ impl ::std::convert::From<f64> for SharedMetadataVersion {
 #[doc = "    },"]
 #[doc = "    \"model\": {"]
 #[doc = "      \"description\": \"URL of artifact or service to use a model for instances of this type.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"name\": {"]
 #[doc = "      \"description\": \"Fully-qualified name of the type. Repeats the key this type is stored under.\","]
@@ -3492,7 +3642,7 @@ impl ::std::convert::From<f64> for SharedMetadataVersion {
 #[doc = "    },"]
 #[doc = "    \"source\": {"]
 #[doc = "      \"description\": \"Artifact containing type definition. Include if it cannot be derived from the type name.\","]
-#[doc = "      \"type\": \"string\""]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
 #[doc = "    },"]
 #[doc = "    \"status\": {"]
 #[doc = "      \"description\": \"Maturity level of the type definition.\","]
@@ -3523,7 +3673,7 @@ pub struct Type {
     pub metadata: ::std::option::Option<Metadata>,
     #[doc = "URL of artifact or service to use a model for instances of this type."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub model: ::std::option::Option<::std::string::String>,
+    pub model: ::std::option::Option<UrlString>,
     #[doc = "Fully-qualified name of the type. Repeats the key this type is stored under."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
@@ -3532,7 +3682,7 @@ pub struct Type {
     pub properties: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     #[doc = "Artifact containing type definition. Include if it cannot be derived from the type name."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub source: ::std::option::Option<::std::string::String>,
+    pub source: ::std::option::Option<UrlString>,
     #[doc = "Maturity level of the type definition."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub status: ::std::option::Option<TypeStatus>,
@@ -4576,5 +4726,76 @@ impl ::std::convert::TryFrom<::std::string::String> for UpstreamRefStatus {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+#[doc = "A URL, or a relative one such as a path: no whitespace, as python's validate_url checks."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^[^\\\\s]*$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct UrlString(::std::string::String);
+impl ::std::ops::Deref for UrlString {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<UrlString> for ::std::string::String {
+    fn from(value: UrlString) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for UrlString {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[^\\s]*$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[^\\s]*$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for UrlString {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for UrlString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for UrlString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for UrlString {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
