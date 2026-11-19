@@ -1438,6 +1438,47 @@ def test_configured_server_replaces_the_local_cloudmap(tmp_path) -> None:
     assert isinstance(syncing.directory.store, CloudMapDB)
 
 
+def test_the_cloudmap_command_graphs_a_configured_server(tmp_path, monkeypatch) -> None:
+    """``unfurl cloudmap --graph`` draws the cloudmap a configured server
+    holds, without cloning one."""
+    from click.testing import CliRunner
+    from unfurl.__main__ import cli
+    from unfurl.cloudmap import CloudMap
+
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\n"
+        "environments:\n  defaults:\n    cloudmaps:\n      servers:\n"
+        "        cloudmap:\n          url: https://api.example.com/\n"
+    )
+    on_the_server = "git://example.com/org/only-on-the-server.git"
+    doc: Dict[str, Dict[str, Any]] = {
+        "repositories": {on_the_server: {"path": "org/only-on-the-server"}}
+    }
+
+    def get(self: CloudMapProxy, params: List[Tuple[str, str]]) -> Any:
+        query = dict(params)
+        section = query.get("kind") or ""
+        records = doc.get(section, {})
+        if "key" in query:
+            records = {k: v for k, v in records.items() if k == query["key"]}
+            if not records:
+                return None
+        return {"result": {section: records} if section else doc}
+
+    def clone(*args: Any, **kw: Any) -> Any:
+        raise AssertionError("cloned the cloudmap")
+
+    monkeypatch.setattr(CloudMapProxy, "_get", get)
+    monkeypatch.setattr(CloudMap, "_checkout_cloudmap", clone)
+    result = CliRunner().invoke(
+        cli,
+        ["--home", "", "cloudmap", "--project", str(tmp_path), "--graph", "--graph-format", "json"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert on_the_server in result.output
+
+
 def test_the_url_s_own_record_written_again_keeps_its_applied() -> None:
     """Through the proxy too, the second write of the record ``analyze_url``
     returns leaves its ``applied`` as it was."""

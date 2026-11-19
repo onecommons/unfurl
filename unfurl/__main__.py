@@ -2416,7 +2416,9 @@ def cloudmap(
         _cloudmap_gc(local_env, cloudmap, clone_root, commit, dryrun)
         return
     if graph is not None:
-        cloud_map = CloudMap.from_name(local_env, cloudmap, clone_root, "", True, False)
+        cloud_map = CloudMap.from_name(
+            local_env, cloudmap, clone_root, "", True, False, use_server=True
+        )
         ctx.call_on_close(cloud_map.close)
         from .reporting import cloudmap_graph_json, cloudmap_graph_console
 
