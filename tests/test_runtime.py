@@ -805,6 +805,43 @@ spec:
         assert imported.external_instance.attributes["prop1"] == "from-the-repository"
 
 
+@pytest.mark.parametrize("imported", ["imported: gone:the_app", ""])
+def test_an_external_ensemble_that_cant_be_loaded_leaves_its_import_unresolved(
+    imported, caplog
+):
+    """A deployment loads when an ensemble it imports from can't be, its
+    select template matching nothing."""
+    ensemble = """
+apiVersion: %s
+kind: Ensemble
+environment:
+  external:
+    gone:
+      manifest:
+        file: missing.yaml
+        repository: other
+spec:
+  service_template:
+    repositories:
+      other:
+        url: file:%s
+    topology_template:
+      node_templates:
+        app:
+          type: tosca.nodes.Root
+          directives: [select]
+          %s
+"""
+    with CliRunner().isolated_filesystem():
+        os.mkdir("other")
+        with open("ensemble.yaml", "w") as f:
+            f.write(ensemble % (API_VERSION, os.path.abspath("other"), imported))
+        manifest = LocalEnv("ensemble.yaml").get_manifest()
+        assert manifest.tosca.topology.node_templates["app"]
+        assert manifest.imports["gone"].external_instance is None
+        assert 'Can not import external ensemble "gone"' in caplog.text
+
+
 @pytest.mark.parametrize("include_paths, exclude_paths, target_path, expected", [
     (["/path/to/include"], [], "/path/to/include/subdir", True),
     (["/path/to"], ["/path/to/exclude"], "/path/to/exclude/subdir", False),

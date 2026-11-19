@@ -86,6 +86,7 @@ from tosca.loader import install
 if TYPE_CHECKING:
     from .localenv import LocalEnv
     from ansible.parsing.yaml.loader import AnsibleLoader
+    from .yamlmanifest import YamlManifest
 
 logger = getLogger("unfurl")
 
@@ -1194,7 +1195,11 @@ class Manifest(AttributeManager):
         assert self.imports is not None
         logger.debug(f"searching for {imported} / {template.name}")
         if imported:
-            _import = self.imports.find_import(imported)
+            try:
+                _import = self.imports.find_import(imported)
+            except UnfurlError as err:
+                _warn_unloaded(imported.partition(":")[0], template, err)
+                return None
             if not _import:
                 return None
             return cast(NodeInstance, _import.external_instance)
@@ -1204,8 +1209,12 @@ class Manifest(AttributeManager):
             external = record.external_instance
             if not external:
                 assert record.spec
-                # assume this is a YamlManifest
-                self.load_external_ensemble(name, record.spec)  # type: ignore
+                try:
+                    # assume this is a YamlManifest
+                    cast("YamlManifest", self).load_external_ensemble(name, record.spec)
+                except UnfurlError as err:
+                    _warn_unloaded(name, template, err)
+                    continue
                 external = self.imports[name].external_instance
             assert external
             if match(name, external.template, template):
@@ -1225,6 +1234,15 @@ class Manifest(AttributeManager):
                     template.entity_tpl["imported"] = import_name
                     return cast(NodeInstance, external_descendant)
         return None
+
+
+def _warn_unloaded(name: str, template: NodeTemplate, err: UnfurlError) -> None:
+    logger.warning(
+        'Can not import external ensemble "%s" for "%s", leaving it unresolved: %s',
+        name,
+        template.name,
+        err,
+    )
 
 
 def is_external_template_compatible(

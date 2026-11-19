@@ -619,7 +619,8 @@ def test_create_ensemble(server_env):
 @pytest.mark.parametrize("server_env", server_env)
 def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
     """A template given an ``_importinfo`` adds the ensemble it imports
-    from to the deployment, under a name no deployment of the project has."""
+    from to the deployment, under a name no deployment of the project has,
+    and the deployment still exports when that ensemble can't be fetched."""
     runner = CliRunner()
     with runner.isolated_filesystem():
         p = None
@@ -639,7 +640,8 @@ def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
                 # the project's deployment is at ensemble/ensemble.yaml
                 "imported": "ensemble:the_app",
                 "_importinfo": {
-                    "url": "git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml"
+                    # nothing listens there
+                    "url": "git://127.0.0.1:9/feb20a/dashboard.git#:ensemble/ensemble.yaml"
                 },
             }
 
@@ -658,9 +660,15 @@ def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
             res = _post_write(
                 url, {"patch": [connected], "latest_commit": last_commit}, server_env
             )
-            _assert_commit(res, last_commit, server_env)
+            new_commit, _ = _assert_commit(res, last_commit, server_env)
             if server_env == "queue-rust":
-                _wait_for_new_commit("remote.git", last_commit)
+                new_commit = _wait_for_new_commit("remote.git", last_commit)
+
+            res = requests.get(
+                f"http://{HOST}:{port}/export?format=deployment&auth_project=remote"
+                f"&branch=main&deployment_path=ensemble&latest_commit={new_commit}"
+            )
+            assert res.status_code == 200, res.text
 
             os.chdir("remote")
             os.system("git pull ../remote.git")
@@ -676,7 +684,7 @@ def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
             }
             service_template = ensemble["spec"]["service_template"]
             assert service_template["repositories"]["dashboard"] == {
-                "url": "https://unfurl.cloud/feb20a/dashboard.git"
+                "url": "https://127.0.0.1:9/feb20a/dashboard.git"
             }
             app = service_template["topology_template"]["node_templates"]["app"]
             assert app["imported"] == "ensemble1:the_app"
