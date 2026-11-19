@@ -1109,12 +1109,10 @@ impl CloudMapState {
     pub fn submission_target(
         &self,
         project: Option<&str>,
-        branch: Option<&str>,
         dev_mode: bool,
     ) -> Result<Option<CloudMapState>, String> {
-        let named = named_branch(branch).is_some();
         let project = project.map(str::trim).filter(|p| !p.is_empty());
-        let Some(project) = project.filter(|_| !dev_mode && !named) else {
+        let Some(project) = project.filter(|_| !dev_mode) else {
             return Ok(None);
         };
         if self.default_cloudmaps.is_empty() || self.is_default_project(project) {
@@ -2812,8 +2810,16 @@ pub async fn post_cloudmap_local(
 
     let mut ordinary_submission = false;
     if params.submit.unwrap_or(false) {
+        if named_branch(branch.as_deref()).is_some() {
+            let message = SUBMIT_WITH_A_BRANCH;
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code": "BAD_REQUEST", "message": message})),
+            )
+                .into_response();
+        }
         let project = params.auth_project.as_deref();
-        match cm.submission_target(project, branch.as_deref(), state.config.dev_mode()) {
+        match cm.submission_target(project, state.config.dev_mode()) {
             Ok(Some(target)) => {
                 let req = Request::from_parts(parts, axum::body::Body::from(bytes));
                 return submit(&state, &target, project.unwrap_or_default(), req, &access).await;
@@ -3128,6 +3134,10 @@ async fn post_submission(
 /// The file a submission writes, under its project's directories, where
 /// the request names none.
 const SUBMITTED_FILE: &str = "cloudmap.yaml";
+
+/// Why `submit=true` with a body naming a branch is refused.
+const SUBMIT_WITH_A_BRANCH: &str = "submit=true can't name a branch: a submission is \
+    written where a read naming no branch reads";
 
 /// The directory every overlay's prefix is under.
 pub(crate) const OVERLAY_ROOT: &str = "submitted_by/";

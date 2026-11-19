@@ -3299,37 +3299,37 @@ async fn a_submission_checks_its_own_tokens_and_drops_anothers() {
 }
 
 /// `submit=true` with a body naming a branch, `main` or `HEAD` included,
-/// which a project's read reads alone, is an ordinary write to the
-/// project's cloudmap.
+/// is refused: a submission is written where a read naming no branch
+/// reads; a blank branch names none.
 #[tokio::test]
-async fn a_submission_naming_a_branch_is_an_ordinary_write() {
+async fn a_submission_naming_a_branch_is_refused() {
     let (_world, cm) = submit_world().await;
     let uri = "/cloudmap?auth_project=org/proj&submit=true";
     for branch in ["main", "HEAD"] {
         let body = serde_json::json!({
             "branch": branch,
-            "cloudmap_path": "cloudmap.yaml",
             "repositories": { OUTSIDE: { "name": branch } },
         });
         let (status, response) = request(CLOUD, &cm, "POST", uri, Some(body)).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{branch}: {response}");
-        let own = ("cloudmap.yaml".to_string(), branch.to_string());
         assert_eq!(
-            key_rows(&served(&cm, "org/proj").await, OUTSIDE).await,
-            [own]
+            status,
+            axum::http::StatusCode::BAD_REQUEST,
+            "{branch}: {response}"
         );
     }
-    let branch = unfurl_server::cloudmap::overlay_branch("org/proj");
-    let default = served(&cm, "org/default").await;
-    let overlays = default
-        .synced()
-        .worktrees(&unfurl_git_sync::WorktreeFilter {
-            branch: Some(branch),
-            ..Default::default()
-        })
-        .await
-        .expect("worktrees");
-    assert!(overlays.is_empty(), "{overlays:?}");
+    assert_eq!(key_rows(&served(&cm, "org/proj").await, OUTSIDE).await, []);
+    assert_eq!(overlays(&cm).await, Vec::<String>::new());
+    let body = serde_json::json!({
+        "branch": " ",
+        "repositories": { OUTSIDE: { "name": "blank" } },
+    });
+    let (status, response) = request(CLOUD, &cm, "POST", uri, Some(body)).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{response}");
+    let file = "submitted_by/org/proj/cloudmap.yaml".to_string();
+    assert_eq!(
+        overlay_rows(&cm, "org/proj", OUTSIDE).await,
+        [(file, "blank".to_string())]
+    );
 }
 
 /// A submission writes only its own project's files: not another

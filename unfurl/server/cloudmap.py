@@ -955,13 +955,15 @@ def post_cloudmap(
         forwarded = _forward_default("")
         if forwarded is not None:
             return forwarded
+    raw = _get_body(request)
+    if query.submit and _requested_branch(raw.get("branch")):
+        return create_error_response("BAD_REQUEST", SUBMIT_WITH_A_BRANCH)
     if query.submit:
         # a read here is the project's alone, so its submission is too
         logger.info(
             "submit=true for %s: written to its cloudmap, as this server reads it alone",
             project_id,
         )
-    raw = _get_body(request)
     cloudmap_path = (
         raw.get("cloudmap_path")
         or _current_cloudmap_local_path(project_id)
@@ -1458,17 +1460,19 @@ def post_cloudmap_analyze(
             )
     body = body.model_copy(update={"branch": _requested_branch(body.branch)})
     if query.submit and body.branch:
-        logger.info(
-            "submit=true for %s on %s: written to its cloudmap, as it names a branch",
-            project_id,
-            body.branch,
-        )
+        return create_error_response("BAD_REQUEST", SUBMIT_WITH_A_BRANCH)
     return update_cloudmap(
         project_id,
         body,
         lambda cloud_map: _analyze_urls(cloud_map, body),
-        submit=query.submit and body.branch is None,
+        submit=query.submit,
     )
+
+
+SUBMIT_WITH_A_BRANCH = (
+    "submit=true can't name a branch: a submission is written where a read "
+    "naming no branch reads"
+)
 
 
 def _requested_branch(branch: Optional[str]) -> Optional[str]:

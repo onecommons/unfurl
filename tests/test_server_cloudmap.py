@@ -883,6 +883,14 @@ def test_server_cloudmap(server_env):
             assert res.status_code == 200, res.text
             assert res.json()["result"]["repositories"][alt_key]["name"] == "renamed-in-alt"
 
+            # a submission is written where a read naming no branch reads
+            res = requests.post(
+                cloudmap_url,
+                params={"submit": "true"},
+                json={"branch": "main", "repositories": {alt_key: {"name": "x"}}},
+            )
+            assert res.status_code == 400, res.text
+
             # a record's id, which a client sends back with its tokens, isn't
             # saved with it
             id_key = "git://example.com/sent-with-an-id.git"
@@ -1748,10 +1756,10 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path):
 
 
 def test_analyze_submits_only_when_asked(monkeypatch):
-    """``POST /cloudmap/analyze?submit=true`` naming no branch reads through
-    the proxy with no branch, and no file the request didn't name, and
-    submits; otherwise analysis reads the project's cloudmap alone, on the
-    branch named, else its default one, ``HEAD``, as before."""
+    """``POST /cloudmap/analyze?submit=true`` reads through the proxy with no
+    branch, and no file the request didn't name, and submits, and naming a
+    branch is refused; without it, analysis reads the project's cloudmap
+    alone, on the branch named, else its default one, ``HEAD``, as before."""
     from unfurl.server import cache
 
     class Stop(Exception):
@@ -1769,21 +1777,26 @@ def test_analyze_submits_only_when_asked(monkeypatch):
     client = server.app.test_client()
     url = "git://example.com/org/x.git"
     own = ("org/proj", "cloudmap.yaml")
-    # a blank branch names none; HEAD names the default one
+    # a blank branch names none; HEAD names the default one; submit=true
+    # names none
     cases = [
         ("?submit=true", None, ("org/proj", None, None, True)),
         ("?submit=true", " ", ("org/proj", None, None, True)),
-        ("?submit=true", "dev", (*own, "dev", False)),
-        ("?submit=true", "HEAD", (*own, "HEAD", False)),
+        ("?submit=true", "dev", 400),
+        ("?submit=true", "HEAD", 400),
         ("", None, (*own, "HEAD", False)),
         ("", "dev", (*own, "dev", False)),
     ]
     for params, branch, expected in cases:
+        uri = f"/cloudmap/analyze{params}{'&' if params else '?'}auth_project=org/proj"
+        body = {"add": [url], "branch": branch}
+        if expected == 400:
+            res = client.post(uri, json=body)
+            assert res.status_code == 400, (branch, res.get_data(as_text=True))
+            assert not asked, branch
+            continue
         with pytest.raises(Stop):
-            client.post(
-                f"/cloudmap/analyze{params}{'&' if params else '?'}auth_project=org/proj",
-                json={"add": [url], "branch": branch},
-            )
+            client.post(uri, json=body)
         assert asked.pop() == expected, (params, branch)
 
 

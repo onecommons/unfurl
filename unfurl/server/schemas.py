@@ -134,8 +134,8 @@ class PostCloudmapQuery(ProjectAuthQuery):
             "namespace on the cloud server go to the submissions cloudmap's "
             "main, in place or in ``accepted_from/<project>/``, and the rest "
             "to the project's overlay branch, under "
-            "``submitted_by/<project>/``; a body ``branch`` names none. "
-            "Elsewhere it's an ordinary write to the project's cloudmap, "
+            "``submitted_by/<project>/``. A body naming a ``branch`` is "
+            "refused. Elsewhere it's an ordinary write to the project's cloudmap, "
             "logged, to ``cloudmap.yaml`` where it names no file and the "
             "project has no cloudmap file."
         ),
@@ -150,9 +150,9 @@ class CloudMapAnalyzeQuery(ProjectAuthQuery):
         description=(
             "Analyze against what a read of the project naming no branch reads, "
             "and save the records it makes as ``POST /cloudmap?submit=true`` "
-            "does. Without it, or with a body ``branch``, the project's own "
-            "cloudmap is read and written, on its default branch where the "
-            "body names none."
+            "does; a body naming a ``branch`` is refused. Without it, the "
+            "project's own cloudmap is read and written, on the body's "
+            "``branch``, else its default one."
         ),
     )
 
