@@ -163,13 +163,14 @@ impl SyncedRepo {
     /// when the branch's ref names a commit that isn't the branch's or
     /// before it.
     pub async fn commit_branch(&self, branch: &str, message: &str) -> Result<Option<CommitId>> {
+        // the repository is opened for each step between awaits: one held
+        // across an await makes this future not `Send`
         let w = self.branch_worktree(branch).await?;
-        let repo = self.repo()?;
-        refuse_checked_out(&repo, branch)?;
+        refuse_checked_out(&self.repo()?, branch)?;
         let Some(base) = db::worktree::get(self.db(), w).await?.commit_id else {
             return Err(Error::Other(format!("{branch}: no commit to commit onto")));
         };
-        catch_up_ref(&repo, branch, base)?;
+        catch_up_ref(&self.repo()?, branch, base)?;
         let (watermark, edits) = self.pending_edits(w).await?;
         if edits.is_empty() {
             return Ok(None);
@@ -177,21 +178,21 @@ impl SyncedRepo {
         let sib = self.sibling_unscoped(w);
         let files: std::collections::BTreeSet<String> =
             edits.iter().map(|e| e.file_path.clone()).collect();
-        let changed = sib.render_at(&repo, base, edits.into_iter().map(|e| e.into_record(w)))?;
+        let records = edits.into_iter().map(|e| e.into_record(w));
+        let changed = sib.render_at(&self.repo()?, base, records)?;
         let (rollup, named) = sib.rollup_for(&files, watermark).await?;
         let commit = match changed.is_empty() {
             true => base,
             false => {
                 let message = crate::rollup::build_commit_message(message, &rollup);
-                git::commit_files_onto(&repo, base, &changed, &message)?
+                git::commit_files_onto(&self.repo()?, base, &changed, &message)?
             }
         };
-        sib.fold_into(&repo, commit, &files, watermark, &named)
-            .await?;
+        sib.fold_into(commit, &files, watermark, &named).await?;
         if commit == base {
             return Ok(None);
         }
-        point_ref(&repo, branch, base, commit)?;
+        point_ref(&self.repo()?, branch, base, commit)?;
         Ok(Some(commit))
     }
 
@@ -212,7 +213,6 @@ impl SyncedRepo {
     /// `named` by its rollup.
     async fn fold_into(
         &self,
-        repo: &gix::Repository,
         commit: CommitId,
         files: &std::collections::BTreeSet<String>,
         watermark: i64,
@@ -224,7 +224,7 @@ impl SyncedRepo {
                 .into_iter()
                 .map(|f| (f.path.clone(), f))
                 .collect();
-        let head_side = self.head_files(repo, Some(commit), &known, false)?;
+        let head_side = self.head_files(&self.repo()?, Some(commit), &known, false)?;
         let carried = crate::scan::Carried {
             commit,
             files,

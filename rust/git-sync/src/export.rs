@@ -600,6 +600,7 @@ mod tests {
         fn probe(s: &SyncedRepo) {
             is_send(s.export_conflicts("branch"));
             is_send(s.commit_repository("message", Default::default()));
+            is_send(s.commit_branch("branch", "message"));
         }
         let _ = probe as fn(&SyncedRepo);
     }
