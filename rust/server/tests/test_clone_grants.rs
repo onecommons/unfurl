@@ -1000,3 +1000,109 @@ async fn a_waiting_push_takes_the_latest_requests_credentials() {
     }
     assert!(pushed, "pushed with the request's credentials");
 }
+
+/// A submission's credentials are its project's, and push no commit of the
+/// shared cloudmap: one it commits waits for the server's own grant.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submissions_credentials_push_nothing() {
+    use axum::routing::post;
+    use clap::Parser;
+    use tower::util::ServiceExt;
+    let world = World::new().await;
+    let entry = unfurl_server::clone::DefaultCloudmap::parse("org/proj#main").expect("parse");
+    let checkouts = prepare(
+        &world.db,
+        &world.root(),
+        &world.server.base,
+        None,
+        None,
+        unfurl_git_sync::git::Trust::Reduced,
+        std::slice::from_ref(&entry),
+    )
+    .await;
+    let bare = world.tmp.path().join("served/org/proj.git");
+    git(&bare, &["config", "http.receivepack", "true"]);
+    world.server.make_private("org/proj.git");
+    let cm = unfurl_server::clone::serve(
+        checkouts,
+        &world.db,
+        Some(ScanOptions::default()),
+        |_| true,
+        |_, _| String::new(),
+        None,
+        unfurl_git_sync::git::Trust::Reduced,
+    )
+    .await
+    .expect("serve")
+    .expect("served")
+    .with_submissions(Some(&entry));
+    let settings = unfurl_server::fresh::Settings {
+        timeout: 0,
+        cache_key_prefix: "test:".into(),
+        cloud_server: world.server.base.clone(),
+        clone_root: Some(world.root()),
+        grants: None,
+        locks: None,
+        trust: unfurl_git_sync::git::Trust::Reduced,
+        push_interval: 0,
+        commit_interval: 3600,
+        record_ttl: 0,
+    };
+    let cm = cm.with_freshener(unfurl_server::fresh::Freshener::new(None, settings, |_| {
+        true
+    }));
+    let config = unfurl_server::config::Config::parse_from([
+        "unfurl-server",
+        "--cloud-server",
+        &world.server.base,
+    ]);
+    let state = unfurl_server::AppState {
+        config: std::sync::Arc::new(config),
+        client: reqwest::Client::new(),
+        redis: None,
+        cloudmap: Some(cm),
+        grants: None,
+    };
+    let app = axum::Router::new()
+        .route(
+            "/cloudmap",
+            post(unfurl_server::cloudmap::post_cloudmap_local),
+        )
+        .with_state(state);
+    let upstream = || git(&bare, &["rev-parse", "main"]);
+    let before = upstream();
+    let (_, rest) = world.server.base.split_once("://").expect("url");
+    let authority = rest.split('/').next().expect("authority");
+    let key = format!("git://{authority}/org/x.git");
+    let body = serde_json::json!({ "commit": true, "repositories": { key: { "name": "x" } } });
+    let secret = base64::engine::general_purpose::STANDARD.encode(format!("{USER}:{TOKEN}"));
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/cloudmap?auth_project=org/other&submit=true")
+        .header("content-type", "application/json")
+        .header("x-git-credentials", secret)
+        .header("x-unfurl-username", "alice")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.oneshot(req).await.expect("handler");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(response["commit"].is_string(), "{response}");
+    for _ in 0..60 {
+        assert_eq!(
+            upstream(),
+            before,
+            "pushed with the submitter's credentials"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

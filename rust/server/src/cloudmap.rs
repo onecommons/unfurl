@@ -613,12 +613,8 @@ impl CloudMapState {
         // Checked before the project so that a request naming a branch but no
         // project (which would otherwise be `Missing`, i.e. served) is routed
         // on the branch it asked for rather than answered from the wrong ref.
-        // `HEAD` names no particular branch — `crate::routes`'s cache keys read
-        // it as "the default branch" — so it is served like an absent one.
-        if let Some(b) = branch
-            .map(str::trim)
-            .filter(|b| !b.is_empty() && *b != "HEAD")
-        {
+        // `HEAD` names the default branch, so it is served like an absent one.
+        if let Some(b) = ref_of(named_branch(branch)) {
             if !branch_matches(&worktree.branch, b) {
                 return Ok(ProjectCheck::OtherBranch);
             }
@@ -646,9 +642,7 @@ impl CloudMapState {
         let Some(project) = project_id.map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(ProjectCheck::Missing);
         };
-        let branch = branch
-            .map(str::trim)
-            .filter(|b| !b.is_empty() && *b != "HEAD");
+        let branch = ref_of(named_branch(branch));
         let found = match self.find(project, branch) {
             Found::Checkout(handle) => {
                 self.freshen(&handle, access, latest_commit).await;
@@ -953,18 +947,16 @@ impl CloudMapState {
         access: &RequestAccess,
     ) -> Result<ReadTarget, unfurl_git_sync::Error> {
         let project = read.project.map(str::trim).filter(|p| !p.is_empty());
-        let branch = read
-            .branch
-            .map(str::trim)
-            .filter(|b| !b.is_empty() && *b != "HEAD");
+        let named = named_branch(read.branch);
         if read.dev_mode {
             return Ok(ReadTarget::Read(None));
         }
-        if let (Some(p), None) = (project, branch) {
+        if let (Some(p), None) = (project, named) {
             if !self.default_cloudmaps.is_empty() && !self.is_default_project(p) {
                 return self.combined(p, read, cloud_server, access).await;
             }
         }
+        let branch = ref_of(named);
         let latest_commit = read.latest_commit;
         self.freshen_read(project, branch, access, latest_commit)
             .await;
@@ -1089,12 +1081,44 @@ impl CloudMapState {
             branch: Some(branch.clone()),
             ids: None,
         };
+        let prefix = format!("{branch}/");
         let found = self.inner.worktrees(&of_branch).await?;
-        Ok(found.first().map(|w| Overlay {
+        // one without its prefix, such as a creation that stopped half
+        // way leaves, is none
+        let owning = found
+            .into_iter()
+            .find(|w| w.owned_prefix.as_deref() == Some(prefix.as_str()));
+        Ok(owning.map(|w| Overlay {
             base,
             upper: w.id,
             branch,
         }))
+    }
+
+    /// The submissions cloudmap's checkout, where `project`'s `submit=true`
+    /// write is a submission: where its reads naming no branch combine
+    /// (docs/overlay-branches.md §3.1). `Ok(None)` where they don't, and the
+    /// write is an ordinary one; `Err` where they do but the submissions
+    /// cloudmap isn't served.
+    pub fn submission_target(
+        &self,
+        project: Option<&str>,
+        branch: Option<&str>,
+        dev_mode: bool,
+    ) -> Result<Option<CloudMapState>, String> {
+        let named = named_branch(branch).is_some();
+        let project = project.map(str::trim).filter(|p| !p.is_empty());
+        let Some(project) = project.filter(|_| !dev_mode && !named) else {
+            return Ok(None);
+        };
+        if self.default_cloudmaps.is_empty() || self.is_default_project(project) {
+            return Ok(None);
+        }
+        let handle = self
+            .submissions
+            .and_then(|id| self.default_handle(id))
+            .ok_or("the default cloudmaps here take no submissions: the first isn't served")?;
+        Ok(Some(self.on(handle)))
     }
 
     /// The handle of the default cloudmap checkout `worktree_id`.
@@ -2647,6 +2671,18 @@ fn annotate_record(
 // POST /cloudmap — write handler.
 // ---------------------------------------------------------------------------
 
+/// The branch a request names, `HEAD`, the default one, included; none
+/// where it's blank.
+pub(crate) fn named_branch(branch: Option<&str>) -> Option<&str> {
+    branch.map(str::trim).filter(|b| !b.is_empty())
+}
+
+/// The branch a request naming `named` is answered on: none, the
+/// checkout's default one, for `HEAD`.
+fn ref_of(named: Option<&str>) -> Option<&str> {
+    named.filter(|b| *b != "HEAD")
+}
+
 /// Where `result`'s record of a key held more than once came from:
 /// `origin`, `branch` and `file`. Dropped from a write.
 const SOURCE_KEYS: [&str; 3] = [
@@ -2768,6 +2804,31 @@ pub async fn post_cloudmap_local(
     // what a checkout brought up for it is cloned with
     let access = request_access(&parts.headers, parts.uri.query(), raw.as_ref());
 
+    let mut ordinary_submission = false;
+    if params.submit.unwrap_or(false) {
+        let project = params.auth_project.as_deref();
+        match cm.submission_target(project, branch.as_deref(), state.config.dev_mode()) {
+            Ok(Some(target)) => {
+                let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+                return submit(&state, &target, project.unwrap_or_default(), req, &access).await;
+            }
+            Ok(None) => {
+                tracing::info!(
+                    project = ?project,
+                    "submit=true: written to the project's cloudmap, as its reads aren't combined"
+                );
+                ordinary_submission = true;
+            }
+            Err(message) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"code": "BAD_REQUEST", "message": message})),
+                )
+                    .into_response()
+            }
+        }
+    }
+
     // Writes must name the project they target, the same as the python handler
     // (`get_project_id_or_abort`) -- this handler serves one repository and
     // would otherwise apply an unattributed write to it. A write naming
@@ -2849,10 +2910,43 @@ pub async fn post_cloudmap_local(
             Ok(ValidatedJson(body)) => body,
             Err(rejection) => return rejection,
         };
+    if ordinary_submission {
+        if let Err(err) = default_submitted_file(&cm, &body).await {
+            return err.into_response();
+        }
+    }
     match post_cloudmap_apply(&cm, body, author, &access).await {
         Ok(response) => response.into_response(),
         Err(err) => err.into_response(),
     }
+}
+
+/// `cm`'s checkout given `cloudmap.yaml` as its default file, for a
+/// `submit=true` write its project's reads don't combine for, naming no
+/// file: where it has none to put a new record in, as one with no cloudmap
+/// file yet, or a submission's, which a fresh scan picks as the first by
+/// name. A record a file holds is still written there.
+async fn default_submitted_file(
+    cm: &CloudMapState,
+    body: &unfurl_types::PostCloudmapRequest,
+) -> Result<(), ApiError> {
+    if body
+        .cloudmap_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+    {
+        return Ok(());
+    }
+    let failed = |e: unfurl_git_sync::Error| WriteError::Internal(format!("default file: {e}"));
+    let worktree = cm.synced().get_worktree().await.map_err(failed)?;
+    let submitted = |f: &str| f.starts_with(ACCEPTED_ROOT) || f.starts_with(OVERLAY_ROOT);
+    if worktree.default_file_path.as_deref().is_none_or(submitted) {
+        cm.synced()
+            .set_default_file_path(Some(SUBMITTED_FILE))
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// The local write itself, split out so [`post_cloudmap_local`] can own the
@@ -2923,6 +3017,398 @@ async fn post_cloudmap_apply(
         (_, head) => head,
     };
 
+    let options = WriteOptions {
+        atomic,
+        commit: body.commit,
+        commit_msg,
+        author,
+    };
+    write_and_respond(cm, Writes::Body(Box::new(body)), options, access, head).await
+}
+
+/// `req`, a `POST /cloudmap?submit=true` of `project` that's a submission
+/// (docs/overlay-branches.md §3), written to the submissions cloudmap
+/// `target`.
+async fn submit(
+    state: &AppState,
+    target: &CloudMapState,
+    project: &str,
+    req: Request<axum::body::Body>,
+    access: &RequestAccess,
+) -> Response {
+    let author = request_author(&req);
+    let body =
+        match ValidatedJson::<unfurl_types::PostCloudmapRequest>::from_request(req, state).await {
+            Ok(ValidatedJson(body)) => body,
+            Err(rejection) => return rejection,
+        };
+    let cloud_server = state.config.cloud_server.as_str();
+    // the submitter's credentials are its own project's, not the shared
+    // cloudmap's to push with (docs/overlay-branches.md D7)
+    let access = RequestAccess {
+        credentials: None,
+        ..access.clone()
+    };
+    match post_submission(target, project, body, author, &access, cloud_server).await {
+        Ok(response) => response.into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// Who a write is attributed to, from the header python's `_get_author`
+/// documents, stored verbatim.
+fn request_author<B>(req: &Request<B>) -> Option<String> {
+    req.headers()
+        .get("x-unfurl-user")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// `project`'s records in `body` written to the submissions cloudmap
+/// `target`: those in its namespace to main, the rest to its overlay
+/// branch, in one batch.
+async fn post_submission(
+    target: &CloudMapState,
+    project: &str,
+    body: unfurl_types::PostCloudmapRequest,
+    author: Option<String>,
+    access: &RequestAccess,
+    cloud_server: &str,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(unknown) = body.additional_properties.keys().next() {
+        return Err(WriteError::BadRequest(format!("unknown section {unknown:?}")).into());
+    }
+    let project = project.trim_matches('/');
+    let file = body
+        .cloudmap_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(SUBMITTED_FILE)
+        .to_string();
+    if !relative(project) || !relative(&file) {
+        let message = "a submission's project and cloudmap_path are relative paths \
+                       with no empty, . or .. segment";
+        return Err(WriteError::BadRequest(message.into()).into());
+    }
+    // its overlay's prefix would hold every other project's under it
+    if crate::submit::namespace(project).is_none() {
+        let message = format!("a submission's project needs a namespace: {project:?}");
+        return Err(WriteError::BadRequest(message).into());
+    }
+    let options = WriteOptions {
+        atomic: body.atomic.unwrap_or(true),
+        commit: body.commit,
+        commit_msg: body
+            .commit_msg
+            .clone()
+            .unwrap_or_else(|| DEFAULT_COMMIT_MESSAGE.to_string()),
+        author,
+    };
+    let head = target
+        .head_commit()
+        .await
+        .map_err(|e| WriteError::Internal(format!("head_commit: {e}")))?;
+    let split = Split {
+        main: target.synced(),
+        project,
+        file: &file,
+        server: crate::submit::cloud_server(cloud_server),
+    };
+    let ops = split.ops(body_records(body)?).await?;
+    write_and_respond(target, Writes::Ops(ops), options, access, head).await
+}
+
+/// The file a submission writes, under its project's directories, where
+/// the request names none.
+const SUBMITTED_FILE: &str = "cloudmap.yaml";
+
+/// The directory every overlay's prefix is under.
+const OVERLAY_ROOT: &str = "submitted_by/";
+
+/// Where a submission's accepted records go that main doesn't hold.
+const ACCEPTED_ROOT: &str = "accepted_from/";
+
+/// A submitted record, its value's object, and whether it's accepted.
+struct Submitted {
+    record: BodyRecord,
+    map: Map<String, Value>,
+    accepted: bool,
+}
+
+/// A submission's split of its records (docs/overlay-branches.md §3.2,
+/// §3.3).
+struct Split<'a> {
+    /// The submissions cloudmap's main.
+    main: &'a SyncedRepo,
+    project: &'a str,
+    /// The file it writes under `accepted_from/<project>/` and its overlay's
+    /// prefix.
+    file: &'a str,
+    /// Where the cloud server's projects are; with none, no key is in a
+    /// namespace.
+    server: Option<crate::submit::CloudServer<'a>>,
+}
+
+impl Split<'_> {
+    /// Whether `record`, whose value is `map`, is in the project's
+    /// namespace on the cloud server: its key and every alias it's found
+    /// by.
+    fn accepted(&self, record: &BodyRecord, map: &Map<String, Value>) -> bool {
+        let (Some(server), Some(namespace)) =
+            (&self.server, crate::submit::namespace(self.project))
+        else {
+            return false;
+        };
+        let inside =
+            |key: &str| crate::submit::in_namespace(record.section, key, server, namespace);
+        let json = Value::Object(map.clone());
+        inside(&record.key)
+            && crate::submit::aliases(record.path, &record.key, &json)
+                .iter()
+                .all(|alias| inside(alias))
+    }
+
+    /// `records` as batch operations on main, the overlay made for those
+    /// that go to it. Refused as a whole where one isn't an object, uses
+    /// `unfurl.server.if_exists` or `merge`, or deletes a record that
+    /// neither main holds in the project's namespace nor its overlay holds.
+    async fn ops(&self, records: Vec<BodyRecord>) -> Result<Ops, WriteError> {
+        let records = records
+            .into_iter()
+            .map(|r| self.submitted(r))
+            .collect::<Result<Vec<_>, _>>()?;
+        let overlay = match records.iter().any(|r| !r.accepted) {
+            true => Some(self.overlay().await?),
+            false => None,
+        };
+        let mut ops = Ops {
+            ops: Vec::new(),
+            sections: Vec::new(),
+        };
+        let mut refused = Vec::new();
+        for Submitted {
+            record,
+            mut map,
+            accepted,
+        } in records
+        {
+            let deleting = matches!(map.get("unfurl.server.deleted"), Some(Value::Bool(true)));
+            let BodyRecord {
+                section, path, key, ..
+            } = record;
+            let (rows, file) = match (accepted, overlay) {
+                (false, Some(overlay)) => {
+                    let rows = self.rows(path, &key, Some(overlay)).await?;
+                    let file = self.overlay_file(&rows, deleting);
+                    (rows, file)
+                }
+                _ => {
+                    let rows = self.rows(path, &key, None).await?;
+                    let file = self.main_file(&rows, deleting);
+                    (rows, file)
+                }
+            };
+            let Some(file) = file else {
+                refused.push(format!("{section}/{key}"));
+                continue;
+            };
+            drop_foreign_tokens(&mut map, rows.iter().find(|r| r.file_path == file));
+            ops.ops.push(build_batch_op(
+                section,
+                path,
+                key,
+                Value::Object(map),
+                Some(&file),
+            )?);
+            ops.sections.push(section);
+        }
+        if !refused.is_empty() {
+            return Err(WriteError::BadRequest(format!(
+                "can't submit the deletion of {}: a submission deletes only a record of \
+                 the project's namespace or one it submitted",
+                refused.join(", ")
+            )));
+        }
+        Ok(ops)
+    }
+
+    /// `record`, an object with no `unfurl.server.if_exists` or `merge`,
+    /// and whether it's accepted.
+    fn submitted(&self, mut record: BodyRecord) -> Result<Submitted, WriteError> {
+        let Value::Object(map) = std::mem::take(&mut record.value) else {
+            return Err(WriteError::BadRequest(format!(
+                "section {:?} key {:?}: value must be a JSON object",
+                record.section, record.key
+            )));
+        };
+        if map.contains_key("unfurl.server.if_exists") || map.contains_key("unfurl.server.merge") {
+            return Err(WriteError::BadRequest(format!(
+                "{}: unfurl.server.if_exists and unfurl.server.merge can't be submitted",
+                record.key
+            )));
+        }
+        let accepted = self.accepted(&record, &map);
+        Ok(Submitted {
+            record,
+            map,
+            accepted,
+        })
+    }
+
+    /// The file a record in the namespace goes to: where main holds it
+    /// outside an overlay's files, else under `accepted_from/<project>/`;
+    /// none to delete one main doesn't hold.
+    fn main_file(&self, rows: &[Record], deleting: bool) -> Option<String> {
+        let held = rows.iter().find(|r| !r.file_path.starts_with(OVERLAY_ROOT));
+        match (held, deleting) {
+            (Some(r), _) => Some(r.file_path.clone()),
+            (None, true) => None,
+            (None, false) => Some(format!("{ACCEPTED_ROOT}{}/{}", self.project, self.file)),
+        }
+    }
+
+    /// The file any other record goes to, under the overlay's prefix: its
+    /// copy's, `rows` being the overlay's own, where it has one; none to
+    /// delete one it doesn't.
+    fn overlay_file(&self, rows: &[Record], deleting: bool) -> Option<String> {
+        match (rows.first(), deleting) {
+            (Some(r), _) => Some(r.file_path.clone()),
+            (None, true) => None,
+            (None, false) => Some(format!("{}/{}", overlay_branch(self.project), self.file)),
+        }
+    }
+
+    /// `key`'s live rows in main's view, or with `overlay`, in its view
+    /// under its prefix.
+    async fn rows(
+        &self,
+        path: &str,
+        key: &str,
+        overlay: Option<i64>,
+    ) -> Result<Vec<Record>, WriteError> {
+        let mut query = RecordQuery::default().path(path).key(key);
+        if let Some(overlay) = overlay {
+            query = query.worktrees(WorktreeFilter {
+                ids: Some(vec![overlay]),
+                ..Default::default()
+            });
+        }
+        let rows = self
+            .main
+            .find_records(&query)
+            .await
+            .map_err(|e| WriteError::Internal(format!("find_records: {e}")))?;
+        let prefix = format!("{}/", overlay_branch(self.project));
+        Ok(rows
+            .into_iter()
+            .filter(|r| !r.deleted && (overlay.is_none() || r.file_path.starts_with(&prefix)))
+            .collect())
+    }
+
+    /// The worktree of the project's overlay branch, owning its prefix:
+    /// forked from main and given it where there's none, or the fork has
+    /// no prefix yet, as a creation that stopped half way leaves; a second
+    /// request making it too finds it made. Refused where the branch owns
+    /// another prefix.
+    async fn overlay(&self) -> Result<i64, WriteError> {
+        let branch = overlay_branch(self.project);
+        let prefix = format!("{branch}/");
+        let failed =
+            |e: unfurl_git_sync::Error| WriteError::Internal(format!("overlay {branch}: {e}"));
+        let found = self.on_branch(&branch).await?;
+        if let Some(w) = found
+            .iter()
+            .find(|w| w.owned_prefix.as_ref() == Some(&prefix))
+        {
+            return Ok(w.id);
+        }
+        if let Some(other) = found.iter().find_map(|w| w.owned_prefix.as_deref()) {
+            return Err(WriteError::Internal(format!(
+                "overlay {branch} owns {other}, not {prefix}"
+            )));
+        }
+        if found.is_empty() {
+            let commit = self
+                .main
+                .get_worktree()
+                .await
+                .map_err(failed)?
+                .commit_id
+                .ok_or_else(|| {
+                    WriteError::Internal("the submissions cloudmap has no commit".into())
+                })?;
+            match self.main.fork_branch(&branch, commit).await {
+                Ok(_) | Err(unfurl_git_sync::Error::BranchExists { .. }) => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        self.main
+            .set_owned_prefix(&branch, Some(&prefix))
+            .await
+            .map_err(failed)?;
+        self.on_branch(&branch)
+            .await?
+            .into_iter()
+            .find(|w| w.owned_prefix.as_ref() == Some(&prefix))
+            .map(|w| w.id)
+            .ok_or_else(|| WriteError::Internal(format!("overlay {branch} wasn't made")))
+    }
+
+    /// The worktrees of main's origin on `branch`.
+    async fn on_branch(&self, branch: &str) -> Result<Vec<unfurl_git_sync::Worktree>, WriteError> {
+        let failed = |e: unfurl_git_sync::Error| WriteError::Internal(format!("worktrees: {e}"));
+        let origin = self.main.get_worktree().await.map_err(failed)?.origin;
+        let filter = WorktreeFilter {
+            origin: Some(origin),
+            branch: Some(branch.to_string()),
+            ids: None,
+        };
+        self.main.worktrees(&filter).await.map_err(failed)
+    }
+}
+
+/// Drop `map`'s version and commit tokens where its `unfurl.server.id`
+/// doesn't name `target`, the row in the file it's written to: the client
+/// read it elsewhere, from another file or repository, whose versions mean
+/// nothing there (docs/overlay-branches.md §3.5).
+fn drop_foreign_tokens(map: &mut Map<String, Value>, target: Option<&Record>) {
+    let Some(id) = map.get("unfurl.server.id").and_then(Value::as_i64) else {
+        return;
+    };
+    if target.is_some_and(|r| r.id == id) {
+        return;
+    }
+    map.remove("unfurl.server.version");
+    map.remove("unfurl.server.commit");
+}
+
+/// How a `POST /cloudmap`'s writes are applied, committed and attributed.
+struct WriteOptions {
+    atomic: bool,
+    /// Its `commit`: `true` commits in the request, `false` stages only,
+    /// and none commits in the background.
+    commit: Option<bool>,
+    commit_msg: String,
+    author: Option<String>,
+}
+
+/// Apply `writes` to `cm`'s checkout and commit them as `options` asks;
+/// the response: where the repository is now, `head` if this didn't
+/// commit, the records applied, and their conflicting copies.
+async fn write_and_respond(
+    cm: &CloudMapState,
+    writes: Writes,
+    options: WriteOptions,
+    access: &RequestAccess,
+    head: Option<String>,
+) -> Result<Json<Value>, ApiError> {
+    let WriteOptions {
+        atomic,
+        commit,
+        commit_msg,
+        author,
+    } = options;
     // Attribute the batch in git-sync's `txn` table. One git commit
     // carries every batch staged since the last one, so without this the
     // author and per-request message of all but the committing request
@@ -2933,12 +3419,12 @@ async fn post_cloudmap_apply(
         message: Some(commit_msg.clone()),
     };
 
-    let commit = match body.commit {
+    let commit = match commit {
         Some(true) => Commit::Now(&commit_msg),
         Some(false) => Commit::Never,
         None => Commit::Later,
     };
-    let (result, committed) = apply_and_commit(cm, body, atomic, meta, commit, access).await?;
+    let (result, committed) = apply_and_commit(cm, writes, atomic, meta, commit, access).await?;
     // `commit` reports where the repository is now, matching the python
     // handlers: the commit just made, or the unchanged HEAD when this request
     // only staged records (the client's OCC token for staged writes is
@@ -3127,12 +3613,12 @@ struct WriteOutcome {
 /// [`apply_writes`], scheduling a commit of what it wrote when `later`.
 async fn stage(
     cm: &CloudMapState,
-    body: unfurl_types::PostCloudmapRequest,
+    writes: Writes,
     atomic: bool,
     meta: TxnMeta,
     later: bool,
 ) -> Result<WriteOutcome, WriteError> {
-    let applied = apply_writes(cm, body, atomic, meta).await;
+    let applied = apply_writes(cm, writes, atomic, meta).await;
     // a non-atomic write some of whose records failed wrote the rest
     let landed = match &applied {
         Ok(outcome) => !outcome.applied.is_empty(),
@@ -3160,7 +3646,7 @@ enum Commit<'a> {
 /// applied if another holds it, or one scheduled for later.
 async fn apply_and_commit(
     cm: &CloudMapState,
-    body: unfurl_types::PostCloudmapRequest,
+    writes: Writes,
     atomic: bool,
     meta: TxnMeta,
     commit: Commit<'_>,
@@ -3168,8 +3654,8 @@ async fn apply_and_commit(
 ) -> Result<(WriteOutcome, Option<String>), WriteError> {
     let message = match commit {
         Commit::Now(message) => message,
-        Commit::Later => return Ok((stage(cm, body, atomic, meta, true).await?, None)),
-        Commit::Never => return Ok((stage(cm, body, atomic, meta, false).await?, None)),
+        Commit::Later => return Ok((stage(cm, writes, atomic, meta, true).await?, None)),
+        Commit::Never => return Ok((stage(cm, writes, atomic, meta, false).await?, None)),
     };
     // before the git lock, in the order a pull or push takes them
     let held = cm
@@ -3180,7 +3666,7 @@ async fn apply_and_commit(
         .lock_git(cm.commit_wait)
         .await
         .map_err(WriteError::Busy)?;
-    let applied = apply_writes(cm, body, atomic, meta).await;
+    let applied = apply_writes(cm, writes, atomic, meta).await;
     // A body carrying no records is legitimate here — it means "commit whatever
     // is already staged". `commit_repository` is itself a no-op returning None
     // when nothing is dirty, so there's no separate emptiness check to make.
@@ -3220,15 +3706,39 @@ async fn apply_and_commit(
 /// per-record applied/failed lists.
 async fn apply_writes(
     cm: &CloudMapState,
-    body: unfurl_types::PostCloudmapRequest,
+    writes: Writes,
     atomic: bool,
     meta: TxnMeta,
 ) -> Result<WriteOutcome, WriteError> {
     let synced = cm.inner.as_ref();
+    let ops = match writes {
+        Writes::Body(body) => body_ops(synced, *body).await?,
+        Writes::Ops(ops) => ops,
+    };
+    apply_ops(synced, ops, atomic, meta).await
+}
 
+/// What a `POST /cloudmap` writes: its body's records, or the batch
+/// operations a submission makes of them.
+enum Writes {
+    Body(Box<unfurl_types::PostCloudmapRequest>),
+    Ops(Ops),
+}
+
+/// Batch operations, each with its record's section.
+struct Ops {
+    ops: Vec<BatchOp>,
+    sections: Vec<&'static str>,
+}
+
+/// `body`'s records as batch operations, each to the file `cloudmap_path`
+/// names, or git-sync resolves.
+async fn body_ops(
+    synced: &SyncedRepo,
+    body: unfurl_types::PostCloudmapRequest,
+) -> Result<Ops, WriteError> {
     // A request naming a `cloudmap_path` writes to that file; without one, git-sync
-    // resolves the file per record (see `build_batch_op`). Read it before the
-    // `collect!` macro below moves the section fields out of `body`.
+    // resolves the file per record (see `build_batch_op`).
     let file_path = body
         .cloudmap_path
         .as_deref()
@@ -3236,50 +3746,78 @@ async fn apply_writes(
         .filter(|p| !p.is_empty())
         .map(str::to_string);
     let file_path = file_path.as_deref();
+    let mut ops = Ops {
+        ops: Vec::new(),
+        sections: Vec::new(),
+    };
+    for BodyRecord {
+        section,
+        path,
+        key,
+        value,
+    } in body_records(body)?
+    {
+        let Some(value) = resolve_conditional_write(synced, path, &key, value, file_path).await?
+        else {
+            continue;
+        };
+        ops.ops
+            .push(build_batch_op(section, path, key, value, file_path)?);
+        ops.sections.push(section);
+    }
+    Ok(ops)
+}
 
-    // Build (BatchOp, section_name) pairs in a fixed section order so
-    // the batch is deterministic across requests.
-    let mut ops: Vec<BatchOp> = Vec::new();
-    // Parallel vector mapping each op's index → its section name. The
-    // batch outcome reports `path` (JSON-pointer) and `key`; we look
-    // up the section here for the response, since "/repositories" →
-    // "repositories" is well-defined but spelled twice in the body
-    // would be confusing if derived in two places.
-    let mut sections: Vec<&'static str> = Vec::new();
+/// A record of a `POST /cloudmap` body.
+struct BodyRecord {
+    section: &'static str,
+    /// Its section's JSON pointer, e.g. `/repositories`.
+    path: &'static str,
+    key: String,
+    value: Value,
+}
 
-    // a helper function generic over each section type would be have to look something like:
-    // fn collect<T: Serialize>(field: Option<HashMap<String, T>>, section: &'static str, path: &'static str, file_path: Option<&str>, ops: &mut Vec<BatchOp>, sections: &mut Vec<&'static str>) -> Result<(), WriteError>
-    // so a local macro is simpler and avoids the type gymnastics.
+/// `body`'s records, section by section in a fixed order, so a batch is
+/// the same across requests.
+fn body_records(body: unfurl_types::PostCloudmapRequest) -> Result<Vec<BodyRecord>, WriteError> {
+    let mut records = Vec::new();
+    // a generic function over the sections' record types would need their
+    // `Serialize` bound spelled per section; a macro is simpler
     macro_rules! collect {
         ($field:expr, $section:literal, $path:literal) => {
-            if let Some(records) = $field {
-                for (key, record) in records {
-                    let value = serde_json::to_value(&record).map_err(|e| {
-                        WriteError::Internal(format!(
-                            "section {:?} key {:?}: serialize record: {e}",
-                            $section, key
-                        ))
-                    })?;
-                    let Some(value) =
-                        resolve_conditional_write(synced, $path, &key, value, file_path).await?
-                    else {
-                        continue;
-                    };
-                    let op = build_batch_op($section, $path, key, value, file_path)?;
-                    ops.push(op);
-                    sections.push($section);
-                }
+            for (key, record) in $field.into_iter().flatten() {
+                let value = serde_json::to_value(&record).map_err(|e| {
+                    WriteError::Internal(format!(
+                        "section {:?} key {:?}: serialize record: {e}",
+                        $section, key
+                    ))
+                })?;
+                records.push(BodyRecord {
+                    section: $section,
+                    path: $path,
+                    key,
+                    value,
+                });
             }
         };
     }
-
     collect!(body.repositories, "repositories", "/repositories");
     collect!(body.artifacts, "artifacts", "/artifacts");
     collect!(body.components, "components", "/components");
     collect!(body.services, "services", "/services");
     collect!(body.instantiations, "instantiations", "/instantiations");
     collect!(body.types, "types", "/types");
+    Ok(records)
+}
 
+/// Apply `ops` to `synced` in one batch: the records applied, each with
+/// the branch it landed in where not `synced`'s, or a conflict.
+async fn apply_ops(
+    synced: &SyncedRepo,
+    Ops { ops, sections }: Ops,
+    atomic: bool,
+    meta: TxnMeta,
+) -> Result<WriteOutcome, WriteError> {
     if ops.is_empty() {
         return Ok(WriteOutcome {
             last_version: None,
@@ -3297,6 +3835,7 @@ async fn apply_writes(
             other => WriteError::Internal(format!("apply_batch: {other}")),
         })?;
 
+    let branches = landed_branches(synced, &outcome).await?;
     let applied: Vec<unfurl_types::PatchResponseAppliedRecord> = outcome
         .applied
         .iter()
@@ -3306,6 +3845,7 @@ async fn apply_writes(
                 section: section.to_string(),
                 key: a.key.clone(),
                 version: a.outcome.version,
+                branch: branches.get(&a.outcome.worktree_id).cloned(),
             }
         })
         .collect();
@@ -3357,6 +3897,34 @@ async fn apply_writes(
         last_version: outcome.last_version,
         applied,
     })
+}
+
+/// The branch of each worktree other than `synced`'s that a write of
+/// `outcome` landed in: an overlay owning its file.
+async fn landed_branches(
+    synced: &SyncedRepo,
+    outcome: &unfurl_git_sync::BatchOutcome,
+) -> Result<HashMap<i64, String>, WriteError> {
+    let mut ids: Vec<i64> = outcome
+        .applied
+        .iter()
+        .map(|a| a.outcome.worktree_id)
+        .filter(|id| *id != synced.worktree_id())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let filter = WorktreeFilter {
+        ids: Some(ids),
+        ..Default::default()
+    };
+    let found = synced
+        .worktrees(&filter)
+        .await
+        .map_err(|e| WriteError::Internal(format!("worktrees: {e}")))?;
+    Ok(found.into_iter().map(|w| (w.id, w.branch)).collect())
 }
 
 /// Applies the `unfurl.server.{if_exists,merge}` markers, which need the

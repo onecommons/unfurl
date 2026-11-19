@@ -2,6 +2,8 @@
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
+static REGEX_CLOUDMAP_INSTANTIATION_SOURCE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new("^[^\\s]*$").expect("invalid regex"));
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 #[serde(untagged)]
 pub enum ArrayKind {
@@ -354,7 +356,9 @@ pub struct CloudmapArtifact {
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapComponent {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
@@ -365,6 +369,7 @@ pub struct CloudmapComponent {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub instantiates: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
+    #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub references: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
@@ -399,7 +404,9 @@ pub struct CloudmapInlineArtifact {
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapInstantiation {
     /// Cryptographic digest of the document referenced by the instantiation URL.
     pub digest: Option<String>,
@@ -408,10 +415,12 @@ pub struct CloudmapInstantiation {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub instantiated: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
+    #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
     /// If instantiation URL references a repository, source control revision of that repository.
     pub revision: Option<String>,
-    /// Repository or artifact URL.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source: Option<String>,
     /// If source URL references a repository, the branch or tag name.
     pub source_ref: Option<String>,
@@ -498,7 +507,9 @@ impl core::str::FromStr for CloudmapLifecycleStatus {
 }
 /// Metadata of components, services, instantiations, types and the CloudMap itself.
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapMetadata {
     /// Date and time on which the resource was created, conforming to RFC 3339.
     pub created: Option<chrono::DateTime<chrono::Utc>>,
@@ -506,23 +517,29 @@ pub struct CloudmapMetadata {
     pub description: Option<String>,
     /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
-    /// Link to issue, PR/MR, or discussion about this definition.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub discussion_url: Option<String>,
-    /// URL to get documentation.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub documentation_url: Option<String>,
-    /// URL to the entity this is a fork of.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
-    /// URL to find more information.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub homepage_url: Option<String>,
     /// Informal pointer to source ref (branch or tag name).
     pub source_ref: Option<String>,
     /// Informal pointer to source code revision. Use when deployment information is not available.
     pub source_revision: Option<String>,
-    /// Informal pointer to source code. Use when deployment information is not available.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source_url: Option<String>,
     /// License(s) as an SPDX License Expression.
     pub spdx_licenses: Option<String>,
-    /// Icon or thumbnail URL.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub thumbnail_url: Option<String>,
     /// Human-readable title.
     pub title: Option<String>,
@@ -554,12 +571,15 @@ pub struct CloudmapRelationships {
 /// Scheduled Release for an artifact or service.
 pub type CloudmapReleaseSchedule = Vec<CloudmapReleaseScheduleCloudmapReleaseSchedule>;
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapReleaseScheduleCloudmapReleaseSchedule {
     /// The date and time the release will happen (RFC 3339 format).
     pub effective_date: Option<chrono::DateTime<chrono::Utc>>,
     pub status: Option<CloudmapLifecycleStatus>,
-    /// The updated resource URL for this upcoming release.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub url: Option<String>,
     /// Version of the upcoming release.
     pub version: Option<CloudmapReleaseScheduleCloudmapReleaseScheduleVersion>,
@@ -573,7 +593,9 @@ pub enum CloudmapReleaseScheduleCloudmapReleaseScheduleVersion {
     Number(f64),
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapRepository {
     /// Map of branch names to their commit SHA hashes.
     pub branches: Option<std::collections::HashMap<String, String>>,
@@ -581,7 +603,8 @@ pub struct CloudmapRepository {
     pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
     /// Default branch name (e.g., main, master).
     pub default_branch: Option<String>,
-    /// URL of the repository that this repository was forked from.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
     /// Deprecated: replaced by the record's key (url). URL of the repository, used instead of the key when the cloudmap is loaded.
     #[deprecated]
@@ -592,9 +615,11 @@ pub struct CloudmapRepository {
     pub internal_id: Option<String>,
     /// Metadata about the repository that isn't stored in the git repository itself but might be provided by the host (e.g., metadata found on the repository's GitHub or GitLab project page).
     pub metadata: Option<serde_json::Value>,
-    /// URL of the repository that this repository is a mirror of.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub mirror_of: Option<String>,
-    /// URL of the repository this repository was moved to, if its status is moved.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub moved_to: Option<String>,
     /// Repository name.
     pub name: Option<String>,
@@ -605,7 +630,8 @@ pub struct CloudmapRepository {
     pub path: Option<String>,
     /// True if the repository is not publicly accessible.
     pub private: Option<bool>,
-    /// URL to the repository's project page on the host (e.g., <https://github.com/user/repo>).
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub project_url: Option<String>,
     /// List of protocols available to clone the repository (e.g., https, ssh).
     pub protocols: Option<Vec<String>>,
@@ -660,7 +686,9 @@ impl core::str::FromStr for CloudmapRepositoryStatus {
     }
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapService {
     /// Access to the service (who can resolve the URL).
     pub access: Option<CloudmapServiceAccess>,
@@ -671,8 +699,10 @@ pub struct CloudmapService {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub instantiated_by: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
+    #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
     /// Service policies and legal information.
+    #[validate(nested)]
     pub policies: Option<CloudmapServicePolicies>,
     /// Scheduled Release for an artifact or service.
     pub release_schedule: Option<Vec<serde_json::Value>>,
@@ -722,16 +752,22 @@ impl core::str::FromStr for CloudmapServiceAccess {
 }
 /// Service policies and legal information.
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapServicePolicies {
-    /// URL to the privacy policy.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub privacy_policy: Option<String>,
-    /// URL to the terms of service.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub terms_of_service: Option<String>,
 }
 /// Metadata fields shared by every kind of record. Artifact and repository metadata add their own.
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapSharedMetadata {
     /// Date and time on which the resource was created, conforming to RFC 3339.
     pub created: Option<chrono::DateTime<chrono::Utc>>,
@@ -739,23 +775,29 @@ pub struct CloudmapSharedMetadata {
     pub description: Option<String>,
     /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
-    /// Link to issue, PR/MR, or discussion about this definition.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub discussion_url: Option<String>,
-    /// URL to get documentation.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub documentation_url: Option<String>,
-    /// URL to the entity this is a fork of.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
-    /// URL to find more information.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub homepage_url: Option<String>,
     /// Informal pointer to source ref (branch or tag name).
     pub source_ref: Option<String>,
     /// Informal pointer to source code revision. Use when deployment information is not available.
     pub source_revision: Option<String>,
-    /// Informal pointer to source code. Use when deployment information is not available.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source_url: Option<String>,
     /// License(s) as an SPDX License Expression.
     pub spdx_licenses: Option<String>,
-    /// Icon or thumbnail URL.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub thumbnail_url: Option<String>,
     /// Human-readable title.
     pub title: Option<String>,
@@ -778,21 +820,26 @@ pub enum CloudmapSharedMetadataVersion {
     Number(f64),
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 pub struct CloudmapType {
     /// List of fully-qualified type names that this type extends.
     pub extends: Option<Vec<String>>,
     /// The kind of the type. One of: component, artifact, capability, or facet.
     pub kind: CloudmapTypeKind,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
+    #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
-    /// URL of artifact or service to use a model for instances of this type.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub model: Option<String>,
     /// Fully-qualified name of the type. Repeats the key this type is stored under.
     pub name: Option<String>,
     /// JSON Schema describing the properties of instances of this type.
     pub properties: Option<serde_json::Value>,
-    /// Artifact containing type definition. Include if it cannot be derived from the type name.
+    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source: Option<String>,
     /// Maturity level of the type definition.
     pub status: Option<CloudmapTypeStatus>,
@@ -973,6 +1020,8 @@ impl core::str::FromStr for CloudmapUpstreamRefStatus {
         }
     }
 }
+/// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+pub type CloudmapUrlString = String;
 /// The 409 body of ``POST /cloudmap``.
 ///
 /// A repository that moved past ``latest_commit`` answers with ``code`` and
@@ -1917,8 +1966,11 @@ pub struct PatchResponse {
 /// One record successfully applied during a CloudMap batch write.
 ///
 /// Returned in :attr:`PatchResponse.applied`.
+#[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct PatchResponseAppliedRecord {
+    /// The branch whose draft the write landed in, where not the one written to: an overlay branch owning the record's file.
+    pub branch: Option<String>,
     /// Record key within the section.
     pub key: String,
     /// CloudMap section, e.g. ``artifacts``.
@@ -2047,6 +2099,9 @@ impl PostCloudmapAnalyzeRequest {}
 pub struct PostCloudmapAnalyzeRequestQuery {
     /// Project ID for authorization and cache key scoping
     pub auth_project: Option<String>,
+    /// Analyze against what a read of the project naming no branch reads, and save the records it makes as ``POST /cloudmap?submit=true`` does. Without it, or with a body ``branch``, the project's own cloudmap is read and written, on its default branch where the body names none.
+    #[default(Some(false))]
+    pub submit: Option<bool>,
 }
 /// Response types for PostCloudmapAnalyzeResponse
 #[derive(Debug, Clone)]
@@ -2138,6 +2193,9 @@ impl PostCloudmapRequestParams {}
 pub struct PostCloudmapRequestParamsQuery {
     /// Project ID for authorization and cache key scoping
     pub auth_project: Option<String>,
+    /// Write the records where a read of the project naming no branch reads them. Where that read combines the default cloudmaps and the project's overlay branch, records whose keys, and the keys their ``versions`` alias, are locations in the project's namespace on the cloud server go to the submissions cloudmap's main, in place or in ``accepted_from/<project>/``, and the rest to the project's overlay branch, under ``submitted_by/<project>/``; a body ``branch`` names none. Elsewhere it's an ordinary write to the project's cloudmap, logged, to ``cloudmap.yaml`` where it names no file and the project has no cloudmap file.
+    #[default(Some(false))]
+    pub submit: Option<bool>,
 }
 /// Response types for PostCloudmapResponse
 #[derive(Debug, Clone)]

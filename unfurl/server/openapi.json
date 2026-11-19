@@ -2278,6 +2278,19 @@
       "PatchResponse.AppliedRecord": {
         "description": "One record successfully applied during a CloudMap batch write.\n\nReturned in :attr:`PatchResponse.applied`.",
         "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The branch whose draft the write landed in, where not the one written to: an overlay branch owning the record's file.",
+            "title": "Branch"
+          },
           "key": {
             "description": "Record key within the section.",
             "title": "Key",
@@ -2845,6 +2858,10 @@
               "type": "array"
             },
             "description": "For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.",
+            "propertyNames": {
+              "description": "URL",
+              "pattern": "^[^\\s]*$"
+            },
             "type": "object"
           },
           "dependent": {
@@ -2964,8 +2981,8 @@
             "type": "string"
           },
           "source": {
-            "description": "Repository or artifact URL.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "Repository or artifact URL."
           },
           "source_ref": {
             "description": "If source URL references a repository, the branch or tag name.",
@@ -3072,8 +3089,8 @@
               "type": "string"
             },
             "url": {
-              "description": "The updated resource URL for this upcoming release.",
-              "type": "string"
+              "$ref": "#/components/schemas/cloudmap_urlString",
+              "description": "The updated resource URL for this upcoming release."
             },
             "version": {
               "anyOf": [
@@ -3113,8 +3130,8 @@
             "type": "string"
           },
           "fork_of": {
-            "description": "URL of the repository that this repository was forked from.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL of the repository that this repository was forked from."
           },
           "git": {
             "deprecated": true,
@@ -3142,8 +3159,8 @@
                     "type": "object"
                   },
                   "issues_url": {
-                    "description": "URL to the issue tracker for the repository.",
-                    "type": "string"
+                    "$ref": "#/components/schemas/cloudmap_urlString",
+                    "description": "URL to the issue tracker for the repository."
                   },
                   "lastupdate_digest": {
                     "description": "Digest hash of the metadata at the time of the last update.",
@@ -3154,8 +3171,8 @@
                     "type": "string"
                   },
                   "license_url": {
-                    "description": "URL to the license file or license information.",
-                    "type": "string"
+                    "$ref": "#/components/schemas/cloudmap_urlString",
+                    "description": "URL to the license file or license information."
                   },
                   "project_status": {
                     "description": "Project status as defined by https://www.repostatus.org",
@@ -3178,12 +3195,12 @@
             "description": "Metadata about the repository that isn't stored in the git repository itself but might be provided by the host (e.g., metadata found on the repository's GitHub or GitLab project page)."
           },
           "mirror_of": {
-            "description": "URL of the repository that this repository is a mirror of.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL of the repository that this repository is a mirror of."
           },
           "moved_to": {
-            "description": "URL of the repository this repository was moved to, if its status is moved.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL of the repository this repository was moved to, if its status is moved."
           },
           "name": {
             "description": "Repository name.",
@@ -3206,8 +3223,8 @@
             "type": "boolean"
           },
           "project_url": {
-            "description": "URL to the repository's project page on the host (e.g., <https://github.com/user/repo>).",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL to the repository's project page on the host (e.g., <https://github.com/user/repo>)."
           },
           "protocols": {
             "description": "List of protocols available to clone the repository (e.g., https, ssh).",
@@ -3260,6 +3277,10 @@
               "type": "object"
             },
             "description": "Map of upstream repository URLs (usually fork_of or mirror_of) to how this repository's branches and tags compare with that repository's. Refs at the same commit as the upstream's are left out, so an empty entry means every ref matched; an upstream with no entry wasn't compared.",
+            "propertyNames": {
+              "description": "URL",
+              "pattern": "^[^\\s]*$"
+            },
             "type": "object"
           }
         },
@@ -3298,12 +3319,12 @@
             "description": "Service policies and legal information.",
             "properties": {
               "privacy_policy": {
-                "description": "URL to the privacy policy.",
-                "type": "string"
+                "$ref": "#/components/schemas/cloudmap_urlString",
+                "description": "URL to the privacy policy."
               },
               "terms_of_service": {
-                "description": "URL to the terms of service.",
-                "type": "string"
+                "$ref": "#/components/schemas/cloudmap_urlString",
+                "description": "URL to the terms of service."
               }
             },
             "type": "object"
@@ -3360,20 +3381,20 @@
             "description": "How this metadata was discovered."
           },
           "discussion_url": {
-            "description": "Link to issue, PR/MR, or discussion about this definition.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "Link to issue, PR/MR, or discussion about this definition."
           },
           "documentation_url": {
-            "description": "URL to get documentation.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL to get documentation."
           },
           "fork_of": {
-            "description": "URL to the entity this is a fork of.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL to the entity this is a fork of."
           },
           "homepage_url": {
-            "description": "URL to find more information.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL to find more information."
           },
           "source_ref": {
             "description": "Informal pointer to source ref (branch or tag name).",
@@ -3384,16 +3405,16 @@
             "type": "string"
           },
           "source_url": {
-            "description": "Informal pointer to source code. Use when deployment information is not available.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "Informal pointer to source code. Use when deployment information is not available."
           },
           "spdx_licenses": {
             "description": "License(s) as an SPDX License Expression.",
             "type": "string"
           },
           "thumbnail_url": {
-            "description": "Icon or thumbnail URL.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "Icon or thumbnail URL."
           },
           "title": {
             "description": "Human-readable title.",
@@ -3452,8 +3473,8 @@
             "type": "object"
           },
           "model": {
-            "description": "URL of artifact or service to use a model for instances of this type.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "URL of artifact or service to use a model for instances of this type."
           },
           "name": {
             "description": "Fully-qualified name of the type. Repeats the key this type is stored under.",
@@ -3464,8 +3485,8 @@
             "type": "object"
           },
           "source": {
-            "description": "Artifact containing type definition. Include if it cannot be derived from the type name.",
-            "type": "string"
+            "$ref": "#/components/schemas/cloudmap_urlString",
+            "description": "Artifact containing type definition. Include if it cannot be derived from the type name."
           },
           "status": {
             "description": "Maturity level of the type definition.",
@@ -3638,6 +3659,11 @@
           "status"
         ],
         "type": "object"
+      },
+      "cloudmap_urlString": {
+        "description": "A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.",
+        "pattern": "^[^\\s]*$",
+        "type": "string"
       }
     }
   },
@@ -4157,6 +4183,17 @@
               "description": "Project ID for authorization and cache key scoping",
               "title": "Auth Project"
             }
+          },
+          {
+            "in": "query",
+            "name": "submit",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Write the records where a read of the project naming no branch reads them. Where that read combines the default cloudmaps and the project's overlay branch, records whose keys, and the keys their ``versions`` alias, are locations in the project's namespace on the cloud server go to the submissions cloudmap's main, in place or in ``accepted_from/<project>/``, and the rest to the project's overlay branch, under ``submitted_by/<project>/``; a body ``branch`` names none. Elsewhere it's an ordinary write to the project's cloudmap, logged, to ``cloudmap.yaml`` where it names no file and the project has no cloudmap file.",
+              "title": "Submit",
+              "type": "boolean"
+            }
           }
         ],
         "requestBody": {
@@ -4226,6 +4263,17 @@
               "default": null,
               "description": "Project ID for authorization and cache key scoping",
               "title": "Auth Project"
+            }
+          },
+          {
+            "in": "query",
+            "name": "submit",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Analyze against what a read of the project naming no branch reads, and save the records it makes as ``POST /cloudmap?submit=true`` does. Without it, or with a body ``branch``, the project's own cloudmap is read and written, on its default branch where the body names none.",
+              "title": "Submit",
+              "type": "boolean"
             }
           }
         ],

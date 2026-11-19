@@ -44,6 +44,7 @@ from ..yamlloader import yaml
 
 from .schemas import (
     POST_CLOUDMAP_RESPONSES,
+    CloudMapAnalyzeQuery,
     CloudMapAnalyzeRequest,
     CloudMapAnalyzeResponse,
     CloudMapDocQuery,
@@ -54,7 +55,7 @@ from .schemas import (
     FacetsResult,
     PatchResponse,
     PostCloudmapRequest,
-    ProjectAuthQuery,
+    PostCloudmapQuery,
 )
 
 # Like endpoints.py, imported by serve.py once everything these names
@@ -103,11 +104,12 @@ def _cloudmap_project_id(request) -> str:
 
 
 def _cloudmap_branch(project_id: str, branch: Optional[str]) -> str:
-    """``branch``, or if the request named none, the one :func:`guess_branch`
-    picks for ``project_id``, asking its remote with the request's
-    credentials if it must."""
-    from .cache import CLOUDMAP_BRANCH
+    """``branch``, or if the request named none, or ``HEAD``, the default one,
+    the one :func:`guess_branch` picks for ``project_id``, asking its remote
+    with the request's credentials if it must."""
+    from .cache import CLOUDMAP_BRANCH, branch_ref
 
+    branch = branch_ref(branch)
     if branch:
         return branch
     if project_id == CLOUDMAP_PROJECT:
@@ -932,14 +934,14 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     tags=["Export"],
     responses=POST_CLOUDMAP_RESPONSES,
 )
-@app.input(ProjectAuthQuery, location="query", arg_name="query")
+@app.input(PostCloudmapQuery, location="query", arg_name="query")
 @app.input(PostCloudmapRequest, location="json", arg_name="body")
 @app.output(
     PatchResponse,
     description="commit and list of applied changes (mirrors the rust handler's per-record response)",
 )
 def post_cloudmap(
-    query: ProjectAuthQuery, body: PostCloudmapRequest
+    query: PostCloudmapQuery, body: PostCloudmapRequest
 ) -> ResponseReturnValue:
     """
     Unlike the Rust server, the atomic flag is ignored, posts are always atomic.
@@ -953,6 +955,12 @@ def post_cloudmap(
         forwarded = _forward_default("")
         if forwarded is not None:
             return forwarded
+    if query.submit:
+        # a read here is the project's alone, so its submission is too
+        logger.info(
+            "submit=true for %s: written to its cloudmap, as this server reads it alone",
+            project_id,
+        )
     raw = _get_body(request)
     cloudmap_path = (
         raw.get("cloudmap_path")
@@ -1161,6 +1169,7 @@ def _write_cloudmap_sections(
                 # Strip OCC keys so they don't leak into the persisted YAML.
                 payload.pop("unfurl.server.commit", None)
                 payload.pop("unfurl.server.version", None)
+                payload.pop("unfurl.server.id", None)
                 # where a read's record of a key held twice came from
                 for source in ("origin", "branch", "file"):
                     payload.pop(f"unfurl.server.{source}", None)
@@ -1430,11 +1439,11 @@ def _analyze_urls(
     ),
     tags=["Export"],
 )
-@app.input(ProjectAuthQuery, location="query", arg_name="query")
+@app.input(CloudMapAnalyzeQuery, location="query", arg_name="query")
 @app.input(CloudMapAnalyzeRequest, location="json", arg_name="body")
 @app.output(CloudMapAnalyzeResponse, description="the records added and the resulting commit")
 def post_cloudmap_analyze(
-    query: ProjectAuthQuery, body: CloudMapAnalyzeRequest
+    query: CloudMapAnalyzeQuery, body: CloudMapAnalyzeRequest
 ) -> ResponseReturnValue:
     """Do what ``POST /cloudmap/analyze`` does to the cloudmap in ``project_id``."""
     project_id = get_project_id_or_abort(request) or default_cloudmap_project()
@@ -1447,28 +1456,39 @@ def post_cloudmap_analyze(
             return create_error_response(
                 "BAD_REQUEST", f"{url}: local file urls can't be analyzed"
             )
-    # the project's cloudmap alone, which its saves go to: through the rust
-    # server, a read naming no branch also takes in the default cloudmaps
-    # and its overlay, which a save would write into the project's
+    body = body.model_copy(update={"branch": _requested_branch(body.branch)})
+    if query.submit and body.branch:
+        logger.info(
+            "submit=true for %s on %s: written to its cloudmap, as it names a branch",
+            project_id,
+            body.branch,
+        )
     return update_cloudmap(
         project_id,
         body,
         lambda cloud_map: _analyze_urls(cloud_map, body),
-        name_branch=True,
+        submit=query.submit and body.branch is None,
     )
+
+
+def _requested_branch(branch: Optional[str]) -> Optional[str]:
+    """The branch a request names, ``HEAD``, the default one, included; none
+    where it's blank, as the rust server reads it."""
+    return (branch or "").strip() or None
 
 
 def update_cloudmap(
     project_id: str,
     body: CloudMapAnalyzeRequest,
     update: Callable[["CloudMap"], Tuple[List[Dict[str, str]], List[str], str]],
-    name_branch: bool = False,
+    submit: bool = False,
 ) -> ResponseReturnValue:
     """Open the cloudmap in ``project_id`` and save what ``update`` does to it,
     as ``POST /cloudmap/analyze`` does. ``update`` returns the records added,
-    the urls skipped and a commit message. With ``name_branch``, a proxied
-    cloudmap is read and saved on ``body.branch``, or the project's default
-    branch."""
+    the urls skipped and a commit message. A proxied cloudmap is read on
+    ``body.branch``, or the project's default one; with ``submit``, it's
+    read with no branch, and no file but ``body.cloudmap_path``, and saved
+    as a submission."""
     from .cache import CLOUDMAP_PATH, get_cloudmap_proxy, load_cloudmap_db
     from ..cloudmap import CloudMap
     from ..cloudmap.proxy import CloudMapProxyConflict, CloudMapProxyError
@@ -1476,12 +1496,18 @@ def update_cloudmap(
     cloudmap_path = (
         body.cloudmap_path or _current_cloudmap_local_path(project_id) or CLOUDMAP_PATH
     )
-    named = _cloudmap_branch(project_id, body.branch) if name_branch else None
-    proxy = get_cloudmap_proxy(project_id, cloudmap_path, body.latest_commit, named)
-    # a proxied cloudmap is read and saved without one
-    branch = (
-        "" if proxy is not None else (named or _cloudmap_branch(project_id, body.branch))
+    proxy = get_cloudmap_proxy(
+        project_id,
+        # another file would add the project's own cloudmap to a read naming
+        # no branch, and clone it
+        body.cloudmap_path if submit else cloudmap_path,
+        body.latest_commit,
+        # HEAD, the default branch, so that the read is the project's alone
+        body.branch if submit else body.branch or "HEAD",
+        submit=submit,
     )
+    # a proxied cloudmap is read and saved without one
+    branch = "" if proxy is not None else _cloudmap_branch(project_id, body.branch)
     db: Optional[CloudMapDB] = None
     before: Dict[str, Dict[str, Any]] = {}
     store: CloudMapStore
@@ -1606,7 +1632,7 @@ def get_cloudmap_graph(query: CloudMapQuery) -> ResponseReturnValue:
     # NB: rust server doesn't filter by CLOUDMAP_PATH when cloudmap_path is not specified
     err, db = get_cloudmap_view(
         project_id,
-        query.branch,
+        _requested_branch(query.branch),
         file_name=query.cloudmap_path or _current_cloudmap_local_path(project_id),
     )
     if db is None:

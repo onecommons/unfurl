@@ -16,6 +16,7 @@ pub mod push;
 pub mod queue;
 pub mod routes;
 pub mod stash;
+pub mod submit;
 pub mod unfurl_types;
 
 use axum::http::{header, HeaderValue};

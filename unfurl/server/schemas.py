@@ -121,6 +121,42 @@ class ProjectQuery(ProjectAuthQuery):
     branch: Optional[str] = Field(default=None, description="Git branch name")
 
 
+class PostCloudmapQuery(ProjectAuthQuery):
+    """Query parameters for ``POST /cloudmap``."""
+
+    submit: bool = Field(
+        default=False,
+        description=(
+            "Write the records where a read of the project naming no branch "
+            "reads them. Where that read combines the default cloudmaps and "
+            "the project's overlay branch, records whose keys, and the keys "
+            "their ``versions`` alias, are locations in the project's "
+            "namespace on the cloud server go to the submissions cloudmap's "
+            "main, in place or in ``accepted_from/<project>/``, and the rest "
+            "to the project's overlay branch, under "
+            "``submitted_by/<project>/``; a body ``branch`` names none. "
+            "Elsewhere it's an ordinary write to the project's cloudmap, "
+            "logged, to ``cloudmap.yaml`` where it names no file and the "
+            "project has no cloudmap file."
+        ),
+    )
+
+
+class CloudMapAnalyzeQuery(ProjectAuthQuery):
+    """Query parameters for ``POST /cloudmap/analyze``."""
+
+    submit: bool = Field(
+        default=False,
+        description=(
+            "Analyze against what a read of the project naming no branch reads, "
+            "and save the records it makes as ``POST /cloudmap?submit=true`` "
+            "does. Without it, or with a body ``branch``, the project's own "
+            "cloudmap is read and written, on its default branch where the "
+            "body names none."
+        ),
+    )
+
+
 class ExportBaseQuery(ProjectQuery):
     """Shared query parameters for /export and /types."""
 
@@ -1566,6 +1602,13 @@ class AppliedRecord(BaseModel):
     key: str = Field(description="Record key within the section.")
     version: int = Field(
         description="``unfurl.server.version`` stamped on the row by this write."
+    )
+    branch: Optional[str] = Field(
+        default=None,
+        description=(
+            "The branch whose draft the write landed in, where not the one "
+            "written to: an overlay branch owning the record's file."
+        ),
     )
 
 

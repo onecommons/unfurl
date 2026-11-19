@@ -883,6 +883,23 @@ def test_server_cloudmap(server_env):
             assert res.status_code == 200, res.text
             assert res.json()["result"]["repositories"][alt_key]["name"] == "renamed-in-alt"
 
+            # a record's id, which a client sends back with its tokens, isn't
+            # saved with it
+            id_key = "git://example.com/sent-with-an-id.git"
+            res = requests.post(
+                cloudmap_url,
+                json={
+                    "repositories": {
+                        id_key: {"name": "with-id", "unfurl.server.id": 987654}
+                    }
+                },
+            )
+            assert res.status_code == 200, res.text
+            res = requests.get(cloudmap_url, params={"kind": "repositories", "key": id_key})
+            assert res.status_code == 200, res.text
+            sent_back = res.json()["result"]["repositories"][id_key]
+            assert sent_back.get("unfurl.server.id") != 987654, sent_back
+
             # /graph honors it too
             res = requests.get(
                 f"http://{HOST}:{port}/graph", params={"cloudmap_path": alt_path}
@@ -1728,3 +1745,67 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path):
     # so pushes are analyzed into it too
     with server.app.app_context():
         assert server_cloudmap._proxied_default()
+
+
+def test_analyze_submits_only_when_asked(monkeypatch):
+    """``POST /cloudmap/analyze?submit=true`` naming no branch reads through
+    the proxy with no branch, and no file the request didn't name, and
+    submits; otherwise analysis reads the project's cloudmap alone, on the
+    branch named, else its default one, ``HEAD``, as before."""
+    from unfurl.server import cache
+
+    class Stop(Exception):
+        pass
+
+    asked = []
+
+    def get_cloudmap_proxy(project_id, file_name=None, latest_commit=None, branch=None, submit=False):
+        asked.append((project_id, file_name, branch, submit))
+        raise Stop()
+
+    monkeypatch.setattr(cache, "get_cloudmap_proxy", get_cloudmap_proxy)
+    monkeypatch.setitem(server.app.config, "UNFURL_CURRENT_CLOUDMAP", None)
+    monkeypatch.setitem(server.app.config, "PROPAGATE_EXCEPTIONS", True)
+    client = server.app.test_client()
+    url = "git://example.com/org/x.git"
+    own = ("org/proj", "cloudmap.yaml")
+    # a blank branch names none; HEAD names the default one
+    cases = [
+        ("?submit=true", None, ("org/proj", None, None, True)),
+        ("?submit=true", " ", ("org/proj", None, None, True)),
+        ("?submit=true", "dev", (*own, "dev", False)),
+        ("?submit=true", "HEAD", (*own, "HEAD", False)),
+        ("", None, (*own, "HEAD", False)),
+        ("", "dev", (*own, "dev", False)),
+    ]
+    for params, branch, expected in cases:
+        with pytest.raises(Stop):
+            client.post(
+                f"/cloudmap/analyze{params}{'&' if params else '?'}auth_project=org/proj",
+                json={"add": [url], "branch": branch},
+            )
+        assert asked.pop() == expected, (params, branch)
+
+
+def test_head_names_the_default_branch(monkeypatch):
+    """A request's branch ``HEAD``, like none or a blank one, reads the
+    project's default branch where python picks one, as for a request the
+    rust server forwards for a project it doesn't hold."""
+    from unfurl.server import cache
+
+    monkeypatch.setattr(server_cloudmap, "guess_branch", lambda project_id, args: "trunk")
+    with server.app.test_request_context():
+        for branch in (None, " ", "HEAD"):
+            assert server_cloudmap._cloudmap_branch("org/proj", branch) == "trunk", branch
+        assert server_cloudmap._cloudmap_branch("org/proj", "dev") == "dev"
+    loaded = []
+
+    def load_cloudmap_db(project_id, branch, *args):
+        loaded.append(branch)
+        return None, None
+
+    monkeypatch.setattr(cache, "get_cloudmap_proxy", lambda *args, **kw: None)
+    monkeypatch.setattr(cache, "load_cloudmap_db", load_cloudmap_db)
+    for branch in (None, "HEAD", "dev"):
+        cache.get_cloudmap_view("org/proj", branch)
+    assert loaded == [cache.CLOUDMAP_BRANCH, cache.CLOUDMAP_BRANCH, "dev"]

@@ -916,6 +916,30 @@ def test_save_writes_the_file_and_branch_it_reads() -> None:
     assert (body["cloudmap_path"], body["branch"]) == ("maps/x.yaml", "dev")
 
 
+def test_a_submitting_proxy_submits_with_the_rows_id() -> None:
+    """A proxy made with ``submit`` posts its writes with ``submit=true``,
+    and a write carrying a record's tokens carries its id too, so a
+    submission can tell which repository's they are."""
+    url = "pkg:oci/example/image@1.0"
+    payload = dict(_artifact_payload(url, version=5), **{"unfurl.server.id": 42})
+    session = MagicMock()
+    session.get.side_effect = [_make_response(_response({"artifacts": {url: payload}}))]
+    session.post.side_effect = [_make_response({"commit": "abc123", "queueid": 6})]
+    proxy = CloudMapProxy(
+        "https://api.example.com/services/unfurl-server?auth_project=acme/prod",
+        session=session,
+        submit=True,
+    )
+    fetched = proxy.get_artifact(url)
+    assert fetched is not None
+    fetched.metadata = ArtifactMetadata(title="renamed")
+    proxy.add_record(fetched)
+    proxy.save()
+    assert ("submit", "true") in session.post.call_args.kwargs["params"]
+    record = session.post.call_args.kwargs["json"]["artifacts"][url]
+    assert (record["unfurl.server.id"], record["unfurl.server.version"]) == (42, 5)
+
+
 def test_save_marks_a_record_the_server_lacked_as_new() -> None:
     """A record whose key a lookup found missing, or that a loaded section
     lacks, goes with version 0, so the server refuses one another writer
