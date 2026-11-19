@@ -32,6 +32,15 @@
                   "type": "cloudmap.artifacts.unfurl.Ensemble"
                 }
               ]
+            },
+            {
+              "url": "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Ensemble"
+                }
+              ]
             }
           ]
         }
@@ -39,73 +48,6 @@
       "git://unfurl.cloud/onecommons/blueprints/odoo.git": {
         "kind": "Repository",
         "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git",
-        "rels": {
-          "contains": [
-            {
-              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml",
-              "kind": "Artifact",
-              "type_refs": [
-                {
-                  "type": "cloudmap.artifacts.GitLabPipeline"
-                }
-              ]
-            },
-            {
-              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
-              "kind": "Artifact",
-              "type_refs": [
-                {
-                  "type": "cloudmap.artifacts.tosca.ServiceTemplate",
-                  "constraints": {
-                    "version": 0.1
-                  }
-                },
-                {
-                  "type": "tosca.artifacts.File"
-                }
-              ]
-            },
-            {
-              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml",
-              "kind": "Artifact",
-              "type_refs": [
-                {
-                  "type": "cloudmap.artifacts.unfurl.Project"
-                }
-              ]
-            }
-          ]
-        }
-      },
-      "PostgresDB@unfurl.cloud/onecommons/unfurl-types": {
-        "kind": "Repository",
-        "url": "PostgresDB@unfurl.cloud/onecommons/unfurl-types",
-        "rels": {
-          "contains": [
-            {
-              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
-              "kind": "Artifact",
-              "type_refs": [
-                {
-                  "type": "cloudmap.artifacts.GitLabPipeline"
-                }
-              ]
-            },
-            {
-              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
-              "kind": "Artifact",
-              "type_refs": [
-                {
-                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
-                }
-              ]
-            }
-          ]
-        }
-      },
-      "Odoo@unfurl.cloud/onecommons/blueprints/odoo": {
-        "kind": "Repository",
-        "url": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
         "rels": {
           "contains": [
             {
@@ -308,13 +250,58 @@
         "kind": "Artifact",
         "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:unfurl.yaml"
       },
-      "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml": {
+      "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml": {
         "kind": "Artifact",
-        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml"
-      },
-      "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml": {
-        "kind": "Artifact",
-        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml"
+        "url": "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml",
+        "rels": {
+          "references": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#v1.1.1:.",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package",
+                  "constraints": {
+                    "version": "1.1.1"
+                  }
+                }
+              ]
+            },
+            {
+              "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.oci.Image"
+                }
+              ]
+            },
+            {
+              "url": "git://unfurl.cloud/feb20a/dashboard.git",
+              "kind": "Repository"
+            }
+          ],
+          "dependencies": [
+            {
+              "type": "unfurl.relationships.ConnectsTo.AWSAccount",
+              "label": "aws"
+            },
+            {
+              "type": "unfurl.relationships.ConnectsTo.GoogleCloudProject",
+              "label": "gcp"
+            },
+            {
+              "type": "unfurl.relationships.ConnectsTo.AWSAccount",
+              "label": "odoo-aws-1"
+            }
+          ],
+          "instantiates": [
+            {
+              "type": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
+              "label": "the_app"
+            }
+          ]
+        }
       },
       "git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile": {
         "kind": "Artifact",
@@ -328,9 +315,13 @@
         "kind": "Artifact",
         "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml"
       },
-      "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml": {
+      "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml": {
         "kind": "Artifact",
-        "url": "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml"
+      },
+      "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml": {
+        "kind": "Artifact",
+        "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml"
       }
     },
     "Instantiations": {
@@ -410,7 +401,12 @@
       },
       "Odoo@unfurl.cloud/onecommons/blueprints/odoo": {
         "kind": "Type",
-        "url": "Odoo@unfurl.cloud/onecommons/blueprints/odoo"
+        "url": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
       }
     },
     "Services": {
@@ -425,6 +421,18 @@
               "type_refs": [
                 {
                   "type": "cloudmap.artifacts.unfurl.Ensemble"
+                }
+              ]
+            },
+            {
+              "url": "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Ensemble",
+                  "constraints": {
+                    "version": 0.1
+                  }
                 }
               ]
             }

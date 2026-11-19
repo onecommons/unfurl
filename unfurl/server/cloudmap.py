@@ -561,22 +561,19 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
 
     followed: Dict[str, Any] = {}
     if db is not None:
-        from ..reporting import (
-            CollectVisitor,
-            walk_cloudmap_graph,
-            walk_cloudmap_graph_from,
-        )
+        from ..reporting import CollectVisitor, walk_cloudmap_graph_from
 
         if key:
-            visitor = CollectVisitor({key}, follow, exclude=exclude_ids)
-            walk_cloudmap_graph(db, visitor, key)
+            root = (kind or "", key)
+            visitor = CollectVisitor({root}, follow, exclude=exclude_ids)
+            walk_cloudmap_graph_from(db, visitor, [root])
         else:
             # Every record being returned is a root, so the walk yields their
             # neighbourhood -- e.g. `kind=artifacts&type=X&follow=10` gives
             # those artifacts plus the repositories they came from. On a paged
             # request the roots are that page
             roots = [
-                record_key
+                (section_name, record_key)
                 for section_name in _CLOUDMAP_SECTIONS
                 if isinstance(primary.get(section_name), dict)
                 for record_key in primary[section_name]

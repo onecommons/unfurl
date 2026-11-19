@@ -1638,6 +1638,50 @@ def test_cli_server_without_a_configured_cloudmap_uses_its_own(monkeypatch, tmp_
     assert "git://example.com/org/own.git" in res.json["result"]["repositories"]
 
 
+def test_follow_starts_from_the_records_selected(monkeypatch):
+    """``follow`` walks from the records the query selected: the dashboard
+    ensemble is both an artifact and an instantiation, and with one selected
+    the other is a record the walk reaches, not a second starting point."""
+    from pathlib import Path
+    from ruamel.yaml import YAML
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.server import cache
+
+    fixture = Path(__file__).parent / "fixtures" / "expected_cloudmap.yaml"
+    doc = YAML(typ="safe").load(fixture.read_text())
+    db = CloudMapDB(str(fixture))
+    monkeypatch.setattr(
+        cache,
+        "load_cloudmap_local",
+        lambda project_id, *args, create_db=True, **kw: (None, doc, db if create_db else None),
+    )
+    url = "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+    client = server.app.test_client()
+
+    def follow(**query):
+        res = client.get(
+            "/cloudmap",
+            query_string={"auth_project": server_cloudmap.CLOUDMAP_PROJECT, "follow": 100, **query},
+        )
+        assert res.status_code == 200, res.get_data(as_text=True)
+        return res.json["result"], res.json["followed"]
+
+    result, followed = follow(kind="artifacts", key=url)
+    assert list(result["artifacts"]) == [url]
+    assert url not in followed.get("artifacts", {})
+    assert url in followed["instantiations"]
+    assert "https://example.com/oodo" in followed["services"]
+
+    result, followed = follow(kind="instantiations", key=url)
+    assert url not in followed.get("instantiations", {})
+    assert url in followed["artifacts"]
+
+    # without a key, the records the filter selects are the roots
+    result, followed = follow(kind="artifacts", filter="/metadata/title=Odoo")
+    assert url in result["artifacts"]
+    assert url in followed["instantiations"]
+
+
 def test_a_request_naming_no_project_isnt_forwarded_to_the_rust_server(monkeypatch):
     """A rust server in front answers a read naming no project itself unless
     it has no default cloudmap, so python reads its own default rather than

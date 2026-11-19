@@ -591,10 +591,10 @@ class CloudMapGraphWalker:
         traversal rather than a walk from every record.
         """
         if start_url:
-            self.walk_from([start_url])
+            self.walk_from([("", start_url)])
         else:
             self.visitor.start_graph("CloudMap")
-            visited: set = set()
+            visited: Set[Tuple[str, str]] = set()
             sections: List[Tuple[str, str, Iterable[Any]]] = [
                 ("Repositories", "Repository", self.view.find_repositories()),
                 ("Artifacts", "Artifact", self.view.find_artifacts()),
@@ -610,7 +610,7 @@ class CloudMapGraphWalker:
                         started_section = True
                         self.visitor.start_section(section_name)
                     key = self._record_key(record)
-                    if key in visited:
+                    if (kind, key) in visited:
                         if self.visitor.visit_record(
                             kind,
                             key,
@@ -620,7 +620,7 @@ class CloudMapGraphWalker:
                         ):
                             break
                         continue
-                    visited.add(key)
+                    visited.add((kind, key))
                     if self.visitor.visit_record(
                         kind, key, record, type_refs=_merge_typerefs(record)
                     ):
@@ -629,8 +629,10 @@ class CloudMapGraphWalker:
                     self.visitor.leave_record(kind, key, record)
             self.visitor.end_graph(empty=not visited)
 
-    def walk_from(self, start_urls: Sequence[str]) -> None:
-        """Walk outward from every url in ``start_urls``, sharing one visit set.
+    def walk_from(self, roots: Sequence[Tuple[str, str]]) -> None:
+        """Walk outward from the record of each ``(section, key)`` in
+        ``roots``, or from every record at the key where the section is "",
+        sharing one visit set.
 
         The multi-root form of :meth:`walk`, for a caller that has already
         selected a set of records and wants their neighbourhood — where
@@ -641,9 +643,19 @@ class CloudMapGraphWalker:
         the caller already holds those records. A root that resolves to
         nothing is reported through :meth:`CloudMapGraphVisitor.not_found`.
         """
-        visited: set = set(start_urls)
-        for url in start_urls:
-            found = self._find_all_records(url)
+        starts = [
+            (
+                url,
+                [
+                    (kind, record)
+                    for kind, record in self._find_all_records(url)
+                    if not section or _CLOUDMAP_KIND_TO_SECTION.get(kind) == section
+                ],
+            )
+            for section, url in roots
+        ]
+        visited = {(kind, url) for url, found in starts for kind, _ in found}
+        for url, found in starts:
             if not found:
                 self.visitor.not_found(url)
                 continue
@@ -812,39 +824,45 @@ class CloudMapGraphWalker:
         type_refs: Optional[TypeRefs] = None,
         _walk_only: bool = False,
     ) -> None:
-        """Walk a child record.
+        """Walk the records at ``url``, every section's.
 
         When *_walk_only* is True the record's edges are walked (to populate
         sections) but no ref is added to the current relationship list — a
         ``visit_type_ref`` call should have already been made.
         """
-        found = self._find_all_records(url, type_refs)
+        if _walk_only:
+            # ``url`` names a type, which get_repository() would take for a
+            # git url ("Name@host/path")
+            cloud_type = self.view.get_type(url)
+            found: List[Tuple[str, Any]] = [("Type", cloud_type)] if cloud_type else []
+        else:
+            found = self._find_all_records(url, type_refs)
         if not found:
             if not _walk_only:
                 self.visitor.visit_ref(url, missing=True, type_refs=type_refs)
             return
-        child_kind, child_record = found[0]
-        if url in visited:
-            if not _walk_only:
-                self.visitor.visit_record(
-                    child_kind,
-                    url,
-                    child_record,
-                    seen=True,
-                    type_refs=_merge_typerefs(child_record, type_refs),
-                )
-            return
-        visited.add(url)
-        if self.visitor.visit_record(
-            child_kind,
-            url,
-            child_record,
-            type_refs=_merge_typerefs(child_record),
-            walk_only=_walk_only,
-        ):
-            return
-        self._walk_edges(child_record, child_kind, visited)
-        self.visitor.leave_record(child_kind, url, child_record)
+        for child_kind, child_record in found:
+            if (child_kind, url) in visited:
+                if not _walk_only:
+                    self.visitor.visit_record(
+                        child_kind,
+                        url,
+                        child_record,
+                        seen=True,
+                        type_refs=_merge_typerefs(child_record, type_refs),
+                    )
+                continue
+            visited.add((child_kind, url))
+            if self.visitor.visit_record(
+                child_kind,
+                url,
+                child_record,
+                type_refs=_merge_typerefs(child_record),
+                walk_only=_walk_only,
+            ):
+                return
+            self._walk_edges(child_record, child_kind, visited)
+            self.visitor.leave_record(child_kind, url, child_record)
 
 
 def walk_cloudmap_graph(
@@ -859,13 +877,14 @@ def walk_cloudmap_graph(
 def walk_cloudmap_graph_from(
     view: "CloudMapView",
     visitor: CloudMapGraphVisitor,
-    start_urls: Iterable[str],
+    roots: Iterable[Tuple[str, str]],
 ) -> None:
-    """Walk the CloudMap graph outward from several records at once.
+    """Walk the CloudMap graph outward from several records at once, each a
+    ``(section, key)``.
 
     See :meth:`CloudMapGraphWalker.walk_from`.
     """
-    CloudMapGraphWalker(view, visitor).walk_from(list(start_urls))
+    CloudMapGraphWalker(view, visitor).walk_from(list(roots))
 
 
 class RichTreeVisitor(CloudMapGraphVisitor):
@@ -1202,8 +1221,10 @@ class CollectVisitor(CloudMapGraphVisitor):
     ``types``) and stored as ``record.asdict()`` payloads keyed by URL.
 
     Args:
-        roots: URLs the walk started from; never re-emitted, because the
-            caller already has them in the primary half of its response.
+        roots: The ``(section, key)`` of each record the walk started from,
+            a section of "" for every record at the key; never re-emitted,
+            because the caller already has them in the primary half of its
+            response.
         limit: Maximum number of records to collect. Once reached,
             subsequent ``visit_record`` calls become no-ops.
         exclude: Optional set of record primary-key ids
@@ -1216,7 +1237,7 @@ class CollectVisitor(CloudMapGraphVisitor):
 
     def __init__(
         self,
-        roots: Set[str],
+        roots: Set[Tuple[str, str]],
         limit: int,
         exclude: Optional[Set[int]] = None,
     ) -> None:
@@ -1238,7 +1259,9 @@ class CollectVisitor(CloudMapGraphVisitor):
     ) -> bool:
         if len(self._seen) >= self.limit:
             return True
-        if seen or url in self.roots:
+        section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
+        pair = (section_name, url)
+        if seen or pair in self.roots or ("", url) in self.roots:
             return False
         # Skip records the caller already holds. The id attr is only
         # set on records hydrated by `CloudMapCache._hydrate_one`
@@ -1248,8 +1271,6 @@ class CollectVisitor(CloudMapGraphVisitor):
         rid = getattr(record, "_unfurl_server_id", None)
         if isinstance(rid, int) and rid in self.exclude:
             return False
-        section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
-        pair = (section_name, url)
         if pair in self._seen:
             return False
         self._seen.add(pair)
