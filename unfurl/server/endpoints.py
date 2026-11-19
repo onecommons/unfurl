@@ -11,7 +11,18 @@ import os
 import re
 from urllib.parse import urlparse
 from base64 import b64decode
-from typing import Any, ContextManager, Dict, List, Optional, Tuple, Union, cast
+from typing import (
+    Any,
+    Collection,
+    ContextManager,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 
 from flask import Response, current_app, g, jsonify, make_response, request
 from flask.typing import ResponseReturnValue
@@ -24,7 +35,7 @@ from ..graphql import (
     ImportDef,
     get_local_type,
 )
-from ..localenv import LocalEnv
+from ..localenv import LocalEnv, Project
 from ..logs import getLogger
 from ..manifest import relabel_dict
 from ..projectpaths import Folders
@@ -34,6 +45,7 @@ from ..repo import (
     add_user_to_url,
     normalize_git_url_hard,
     sanitize_url,
+    split_git_url,
 )
 from ..util import assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
@@ -1275,6 +1287,142 @@ def _rejected_cloud_vars_url(url: str) -> str:
     return reason
 
 
+_IMPORT_NAME = re.compile(r"[\w.-]+\Z")
+
+
+class ExternalEnsemble(NamedTuple):
+    """The ensemble a template's ``_importinfo`` names."""
+
+    url: str
+    "The url of the repository to clone."
+    file: str
+    "The manifest's path in the repository."
+
+
+def _external_ensemble(tpl_patch: dict) -> Union[ExternalEnsemble, str]:
+    """The ensemble a template patch's ``_importinfo`` names, or why it's
+    refused.
+
+    ``_importinfo`` is ``{"url": <cloudmap key>}``, the key
+    ``git://<host>/<path>.git#:<file>`` an Instantiation's, and the
+    template's ``imported`` names the import it's for.
+    """
+    info = tpl_patch.get("_importinfo")
+    imported = tpl_patch.get("imported")
+    if not isinstance(info, dict):
+        return "_importinfo must be an object"
+    if not isinstance(imported, str) or not _IMPORT_NAME.match(
+        imported.partition(":")[0]
+    ):
+        return "imported must name the import"
+    url = info.get("url")
+    if not isinstance(url, str) or "{" in url:
+        return "url must be a cloudmap key"
+    repo_url, file, revision = split_git_url(url)
+    parts = urlparse(repo_url)
+    if parts.scheme != "git" or not parts.hostname or "@" in parts.netloc:
+        return "url must be a git:// url with a host"
+    if revision:
+        return "url can't name a branch"
+    segments = parts.path.strip("/").split("/") + file.split("/")
+    if not file or file.startswith("/") or "" in segments or os.pardir in segments:
+        return "url's file must be a path inside the repository"
+    return ExternalEnsemble(f"https://{parts.netloc}{parts.path}", file)
+
+
+def _imported_templates(patch: list) -> List[dict]:
+    """The patches of the templates an ensemble ``patch`` gives an
+    ``_importinfo``."""
+    found: List[dict] = []
+    for patch_inner in patch:
+        if not isinstance(patch_inner, dict) or patch_inner.get("__deleted"):
+            continue
+        typename = patch_inner.get("__typename")
+        if typename == "ResourceTemplate" and "_importinfo" in patch_inner:
+            found.append(patch_inner)
+        elif typename == "DeploymentTemplate":
+            for tpl_patch in (patch_inner.get("ResourceTemplate") or {}).values():
+                if isinstance(tpl_patch, dict) and "_importinfo" in tpl_patch:
+                    found.append(tpl_patch)
+    return found
+
+
+def _add_externals(patch: list, manifest: YamlManifest) -> None:
+    """Add to ``manifest`` an ``external`` entry, and its repository, for
+    each template ``patch`` imports with an ``_importinfo``.
+
+    An entry goes under the template's import name, unless that names
+    another ensemble or a deployment of the project: then under a new name,
+    which the template's ``imported`` in ``patch`` is rewritten to.
+    """
+    imported_templates = _imported_templates(patch)
+    if not imported_templates:
+        return
+    project = manifest.localEnv and manifest.localEnv.project
+    externals = dict(manifest.context.get("external") or {})
+    config = manifest.manifest.config
+    assert config
+    template = config["spec"]["service_template"]
+    for tpl_patch in imported_templates:
+        ensemble = _external_ensemble(tpl_patch)
+        assert isinstance(ensemble, ExternalEnsemble), ensemble  # checked on receipt
+        repository = _repository_named(ensemble.url, template, manifest.repositories)
+        location = dict(file=ensemble.file, repository=repository)
+        imported_name, sep, node = tpl_patch["imported"].partition(":")
+        name, taken = imported_name, set()
+        while True:
+            existing = externals.get(name)
+            if existing is None:
+                if not project or not _names_a_deployment(project, name):
+                    # no "instance", so it's loaded only for what imports it
+                    entry = dict(manifest=location)
+                    if not config.get("environment"):
+                        config["environment"] = {}
+                    if not config["environment"].get("external"):
+                        config["environment"]["external"] = {}
+                    config["environment"]["external"][name] = externals[name] = entry
+                    break
+            elif isinstance(existing, dict) and existing.get("manifest") == location:
+                break
+            taken.add(name)
+            name = unique_name(imported_name, taken)
+        if name != imported_name:
+            tpl_patch["imported"] = f"{name}{sep}{node}"
+
+
+def _names_a_deployment(project: Project, name: str) -> bool:
+    """Whether ``name`` is the alias of one of ``project``'s ensembles or
+    the last segment of its deployment path."""
+    return bool(project.find_ensemble_by_name(name)) or any(
+        os.path.basename(os.path.dirname(tpl.get("file") or "")) == name
+        for tpl in project.localConfig.ensembles
+    )
+
+
+# the repositories every ensemble has
+_BUILTIN_REPOSITORIES = ("self", "spec", "project", "unfurl")
+
+
+def _repository_named(
+    url: str, template: dict, ensemble_repositories: Collection[str]
+) -> str:
+    """The name of the repository at ``url`` in the service ``template``:
+    one it declares with the same url, else a new one, named unlike any
+    of ``ensemble_repositories``."""
+    repositories = template.get("repositories") or {}
+    norm_url = normalize_git_url_hard(url)
+    for name, tpl in repositories.items():
+        existing = (tpl or {}).get("url") or name
+        if normalize_git_url_hard(existing) == norm_url:
+            return name
+    taken = set(repositories) | set(ensemble_repositories) | set(_BUILTIN_REPOSITORIES)
+    name = unique_name(Repo.get_path_for_git_repo(url, name_only=True), taken)
+    if not template.get("repositories"):
+        template["repositories"] = {}
+    template["repositories"][name] = dict(url=url)
+    return name
+
+
 def _patch_ensemble(
     body: dict,
     create: bool,
@@ -1311,6 +1459,13 @@ def _patch_ensemble(
             return create_error_response(
                 "BAD_REQUEST",
                 f'Cannot create deployment with reserved name: "{invalid}"',
+            )
+    for tpl_patch in _imported_templates(patch):
+        ensemble = _external_ensemble(tpl_patch)
+        if not isinstance(ensemble, ExternalEnsemble):
+            return create_error_response(
+                "BAD_REQUEST",
+                f"invalid _importinfo for {tpl_patch.get('name')}: {ensemble}",
             )
     cloud_vars_url = body.get("cloud_vars_url") or ""
     if cloud_vars_url:
@@ -1452,6 +1607,8 @@ def _patch_ensemble(
     # don't validate in case we are still an incomplete draft
     manifest = local_env.get_manifest(skip_validation=True, safe_mode=True)
     # logger.info("vault secrets %s", manifest.manifest.vault.secrets)
+    # first, so a renamed import reaches the template
+    _add_externals(patch, manifest)
     _apply_ensemble_patch(patch, manifest)
     manifest.manifest.save()
     if was_dirty:

@@ -748,6 +748,63 @@ spec:
         assert importer_resource.attributes["mapped1"] == "from-the-repository"
 
 
+def test_an_external_ensemble_without_an_instance_loads_when_imported():
+    """An external entry naming no ``instance`` is loaded only for a
+    template that imports a node from it."""
+    foreign = (
+        """
+apiVersion: %s
+kind: Ensemble
+spec:
+  instances:
+    foreign:
+      attributes:
+        prop1: from-the-repository
+"""
+        % API_VERSION
+    )
+    importer = """
+apiVersion: %s
+kind: Ensemble
+environment:
+  external:
+    test:
+      manifest:
+        file: foreignmanifest.yaml
+        repository: other
+spec:
+  service_template:
+    repositories:
+      other:
+        url: file:%s
+    topology_template:
+      node_templates:
+%s
+"""
+    app = """
+        app:
+          type: tosca.nodes.Root
+          directives: [select]
+          imported: test:foreign
+"""
+    with CliRunner().isolated_filesystem():
+        os.mkdir("other")
+        with open("other/foreignmanifest.yaml", "w") as f:
+            f.write(foreign)
+        other = os.path.abspath("other")
+        with open("ensemble.yaml", "w") as f:
+            f.write(importer % (API_VERSION, other, "        {}"))
+        manifest = LocalEnv("ensemble.yaml").get_manifest()
+        assert manifest.imports["test"].external_instance is None
+
+        with open("ensemble.yaml", "w") as f:
+            f.write(importer % (API_VERSION, other, app))
+        manifest = LocalEnv("ensemble.yaml").get_manifest()
+        assert manifest.imports["test"].external_instance
+        imported = manifest.imports.find_import("test:foreign")
+        assert imported.external_instance.attributes["prop1"] == "from-the-repository"
+
+
 @pytest.mark.parametrize("include_paths, exclude_paths, target_path, expected", [
     (["/path/to/include"], [], "/path/to/include/subdir", True),
     (["/path/to"], ["/path/to/exclude"], "/path/to/exclude/subdir", False),

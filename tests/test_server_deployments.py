@@ -613,3 +613,75 @@ def test_create_ensemble(server_env):
             _dump_server_logs(p, "create-ensemble")
             if p:
                 _terminate_process(p)
+
+
+@unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+@pytest.mark.parametrize("server_env", server_env)
+def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
+    """A template given an ``_importinfo`` adds the ensemble it imports
+    from to the deployment, under a name no deployment of the project has."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner,
+                deployment.format("initial"),
+                server_env=server_env,
+                name="importinfo",
+            )
+            url = f"http://{HOST}:{port}/update_ensemble?auth_project=remote"
+            connected = {
+                "__typename": "ResourceTemplate",
+                "name": "app",
+                "type": "tosca.nodes.Root",
+                "directives": ["select"],
+                # the project's deployment is at ensemble/ensemble.yaml
+                "imported": "ensemble:the_app",
+                "_importinfo": {
+                    "url": "git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml"
+                },
+            }
+
+            # proxied without a queueid, so python answers
+            refused = {
+                **connected,
+                "_importinfo": {"url": "file:///etc#:passwd"},
+            }
+            res = requests.post(
+                url,
+                json={"patch": [refused], "latest_commit": last_commit, "branch": "main"},
+            )
+            assert res.status_code == 400, res.text
+            assert "_importinfo" in res.json()["message"], res.text
+
+            res = _post_write(
+                url, {"patch": [connected], "latest_commit": last_commit}, server_env
+            )
+            _assert_commit(res, last_commit, server_env)
+            if server_env == "queue-rust":
+                _wait_for_new_commit("remote.git", last_commit)
+
+            os.chdir("remote")
+            os.system("git pull ../remote.git")
+            with open("ensemble/ensemble.yaml") as f:
+                ensemble = yaml.load(f.read())
+            assert ensemble["environment"]["external"] == {
+                "ensemble1": {
+                    "manifest": {
+                        "file": "ensemble/ensemble.yaml",
+                        "repository": "dashboard",
+                    }
+                }
+            }
+            service_template = ensemble["spec"]["service_template"]
+            assert service_template["repositories"]["dashboard"] == {
+                "url": "https://unfurl.cloud/feb20a/dashboard.git"
+            }
+            app = service_template["topology_template"]["node_templates"]["app"]
+            assert app["imported"] == "ensemble1:the_app"
+            assert "_importinfo" not in app
+        finally:
+            _dump_server_logs(p, "importinfo")
+            if p:
+                _terminate_process(p)
