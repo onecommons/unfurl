@@ -797,3 +797,201 @@ fn a_facet_by_the_rule_counts_what_a_file_filter_for_one_worktree_passes() {
     assert_eq!(by_place.0, Some(2), "{by_place:?}");
     assert_eq!(unfurl_git_sync::reading_every_row(count), by_place);
 }
+
+/// Main's delete of a record its view lacks, in a file under a branch's
+/// prefix, reaches the branch's record there, pending or committed, given
+/// its token: a submission's delete of a record it submitted. Without one,
+/// neither an update nor a delete finds it.
+async fn mains_delete_under_a_prefix_reaches_the_owners_record(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    let pending = branch
+        .upsert_record(Some(SUBMITTED), SECTION, KEY, named("pending"), None, false)
+        .await
+        .expect("write");
+    unseen_by_main(sync, &branch, SUBMITTED, "pending").await;
+    let token = Some(unfurl_git_sync::CommitRef::Pending(pending.version));
+    sync.delete_record(Some(SUBMITTED), SECTION, KEY, token, false)
+        .await
+        .expect("main's delete of a pending record");
+    assert_eq!(rows(&over(sync, &branch), KEY).await, []);
+
+    let committed = branch
+        .upsert_record(Some(MORE), SECTION, KEY, named("committed"), None, false)
+        .await
+        .expect("write");
+    commit(&branch, "submit").await;
+    unseen_by_main(sync, &branch, MORE, "committed").await;
+    let token = Some(unfurl_git_sync::CommitRef::Pending(committed.version));
+    sync.delete_record(Some(MORE), SECTION, KEY, token, false)
+        .await
+        .expect("main's delete of a committed record");
+    assert_eq!(rows(&over(sync, &branch), KEY).await, []);
+
+    let missing = sync
+        .delete_record(
+            Some(MORE),
+            SECTION,
+            "git://example.com/none.git",
+            None,
+            false,
+        )
+        .await;
+    assert!(
+        matches!(missing, Err(Error::NotFound { .. })),
+        "{missing:?}"
+    );
+}
+crud_test!(mains_delete_under_a_prefix_reaches_the_owners_record);
+
+/// Main's update and delete without a token of `KEY` in `file`, which
+/// `branch` alone holds, named `name`: neither finds it.
+async fn unseen_by_main(sync: &SyncedRepo, branch: &SyncedRepo, file: &str, name: &str) {
+    let updated = sync
+        .update_record(Some(file), SECTION, KEY, named("main's"), None, false)
+        .await;
+    assert!(
+        matches!(updated, Err(Error::NotFound { .. })),
+        "{updated:?}"
+    );
+    let deleted = sync
+        .delete_record(Some(file), SECTION, KEY, None, false)
+        .await;
+    assert!(
+        matches!(deleted, Err(Error::NotFound { .. })),
+        "{deleted:?}"
+    );
+    let shown: Vec<String> = rows(&over(sync, branch), KEY)
+        .await
+        .into_iter()
+        .map(|(_, _, n)| n)
+        .collect();
+    assert_eq!(shown, [name]);
+}
+
+/// Main's writes naming a file under a branch's prefix, by what holds the
+/// record there and the token each names: a token names the branch's
+/// record where main's view lacks it, pending or committed, and `Absent`
+/// none there; without one,
+/// a write over a pending edit is refused, an update or delete of a record
+/// main never saw finds none, and an upsert of one the branch committed,
+/// or of none, writes.
+async fn mains_writes_under_a_prefix_by_what_holds_the_record(sync: &SyncedRepo, tmp: &TempDir) {
+    use unfurl_git_sync::CommitRef;
+    const MERGED: &str = "submitted/acme/app/merged.yml";
+    const OPS: [&str; 3] = ["upsert", "update", "delete"];
+    const TOKENS: [&str; 6] = ["none", "right", "wrong", "absent", "newer", "commit"];
+    let key =
+        |state: &str, op: &str, token: &str| format!("git://example.com/{state}/{op}/{token}.git");
+    let cells = |state: &'static str| {
+        OPS.iter()
+            .flat_map(move |op| TOKENS.iter().map(move |t| (state, *op, *t)))
+    };
+    let mut right = std::collections::HashMap::new();
+    // main's merged copies, in the commit the branch forks from
+    for (state, op, token) in cells("M").chain(cells("MP")) {
+        let k = key(state, op, token);
+        let out = sync
+            .upsert_record(Some(MERGED), SECTION, &k, named("merged"), None, false)
+            .await
+            .expect("write");
+        right.insert(k, out.version);
+    }
+    let (branch, _path, _dir) = a_branch(sync, tmp).await;
+    for (state, op, token) in cells("C") {
+        let k = key(state, op, token);
+        let out = branch
+            .upsert_record(
+                Some(SUBMITTED),
+                SECTION,
+                &k,
+                named("committed"),
+                None,
+                false,
+            )
+            .await
+            .expect("write");
+        right.insert(k, out.version);
+    }
+    let committed = commit(&branch, "submit").await;
+    for (state, file) in [("P", SUBMITTED), ("MP", MERGED)] {
+        for (state, op, token) in cells(state) {
+            let k = key(state, op, token);
+            let out = branch
+                .upsert_record(Some(file), SECTION, &k, named("pending"), None, false)
+                .await
+                .expect("write");
+            right.insert(k, out.version);
+        }
+    }
+    let expected = |state: &str, op: &str, token: &str| -> &'static str {
+        match (state, token, op) {
+            // the branch's commit names no record main saw
+            (_, "commit", _) => "conflict",
+            // a newer token is a watermark of main's view, which lacks the
+            // branch's record
+            ("M", "newer", _) => "ok",
+            ("N", "newer", "update" | "delete") => "not found",
+            (_, "newer", _) => "conflict",
+            ("N", "absent", "upsert") => "ok",
+            ("N", "absent", _) => "not found",
+            (_, "absent", _) => "conflict",
+            (_, "wrong", "upsert") => "conflict",
+            ("N", "wrong", _) => "not found",
+            (_, "wrong", _) => "conflict",
+            (_, "right", _) => "ok",
+            ("P", "none", "upsert") | ("MP", "none", _) => "conflict",
+            ("P" | "C" | "N", "none", "update" | "delete") => "not found",
+            _ => "ok",
+        }
+    };
+    let mut wrong = Vec::new();
+    for state in ["P", "C", "M", "MP", "N"] {
+        let file = if state.starts_with('M') {
+            MERGED
+        } else {
+            SUBMITTED
+        };
+        for (state, op, token) in cells(state) {
+            if (state == "N" && token == "right") || (state != "C" && token == "commit") {
+                continue;
+            }
+            let k = key(state, op, token);
+            let expect = match token {
+                "none" => None,
+                "right" => Some(CommitRef::Pending(right[&k])),
+                "absent" => Some(CommitRef::Absent),
+                "commit" => Some(CommitRef::Commit(committed.clone())),
+                "newer" => Some(CommitRef::Pending(
+                    right.get(&k).map_or(1_000_000, |v| v + 1),
+                )),
+                // stale: older than what it names
+                _ => Some(CommitRef::Pending(right.get(&k).map_or(1, |v| v - 1))),
+            };
+            let result = match op {
+                "upsert" => {
+                    sync.upsert_record(Some(file), SECTION, &k, named("main's"), expect, false)
+                        .await
+                }
+                "update" => {
+                    sync.update_record(Some(file), SECTION, &k, named("main's"), expect, false)
+                        .await
+                }
+                _ => {
+                    sync.delete_record(Some(file), SECTION, &k, expect, false)
+                        .await
+                }
+            };
+            let got = match &result {
+                Ok(_) => "ok",
+                Err(Error::Conflict { .. }) => "conflict",
+                Err(Error::NotFound { .. }) => "not found",
+                Err(_) => "other",
+            };
+            if got != expected(state, op, token) {
+                wrong.push(format!("{state} {op} {token}: {result:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+crud_test!(mains_writes_under_a_prefix_by_what_holds_the_record);

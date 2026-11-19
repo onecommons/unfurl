@@ -197,7 +197,15 @@ async fn write_in_tx<DB: Store>(
     if let Some(file_path) = request.at.file_path {
         writer.check_scope(file_path)?;
     }
-    let (place, live) = check(tx, writer.worktree_id, &request).await?;
+    let named_owner =
+        request
+            .at
+            .file_path
+            .and_then(|f| match owners.route(writer.worktree_id, f) {
+                Route::Owner { owner, .. } => Some(owner),
+                _ => None,
+            });
+    let (place, live) = check_under(tx, writer.worktree_id, named_owner, &request).await?;
     let route = owners.route(writer.worktree_id, &place.file_path);
     if let Route::Owner { owner, .. } = route {
         return for_owner(writer.for_owner(owner), tx, request, place, live, version).await;
@@ -328,6 +336,39 @@ async fn unchanged_copy<DB: Store>(
             version,
             worktree_id: root,
         }))
+}
+
+/// [`check`] of a write naming a file under the prefix `owner` owns, if
+/// any: where the writer's view lacks the record there, a token names the
+/// owner's, and only as `Pending` its own version: a newer one is a
+/// watermark of a view that never held it, and a commit one only says
+/// what a conflict reported. Without a token the writer never saw it.
+async fn check_under<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    worktree_id: i64,
+    owner: Option<i64>,
+    request: &Request<'_>,
+) -> Result<(Place, Option<RecordRow>)> {
+    let Some(owner) = owner.filter(|_| request.expected.is_some()) else {
+        return check(tx, worktree_id, request).await;
+    };
+    match check(tx, worktree_id, request).await {
+        Err(Error::NotFound { .. }) | Ok((_, None)) => {
+            let (place, live) = check(tx, owner, request).await?;
+            if let (Some(expected), Some(row)) = (request.expected, &live) {
+                if !matches!(expected, CommitRef::Pending(v) if *v == row.version) {
+                    return Err(Error::Conflict {
+                        file_path: place.file_path.clone(),
+                        path: place.path.clone(),
+                        expected: expected.clone(),
+                        actual: None,
+                    });
+                }
+            }
+            Ok((place, live))
+        }
+        checked => checked,
+    }
 }
 
 /// `request` against the view: its place, the live record there, and the
