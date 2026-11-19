@@ -492,7 +492,9 @@ class Manifest(AttributeManager):
     #         postConditions=spec.get("postConditions"),
     #     )
 
-    def _create_requirement(self, key, val, root) -> Optional[RelationshipInstance]:
+    def _create_requirement(
+        self, key, val, root: HasInstancesInstance
+    ) -> Optional[RelationshipInstance]:
         capability_id = val.get("capability")
         if not capability_id:
             nodeId = val.get("node")
@@ -557,13 +559,14 @@ class Manifest(AttributeManager):
         parent: HasInstancesInstance,
     ) -> Optional[NodeInstance]:
         # if parent property is set it overrides the parent argument
-        root: ResourceRef = assert_not_none(parent.root)
+        root: HasInstancesInstance = assert_not_none(parent.root)
         pname = resourceSpec.get("parent")
         if pname:
-            _parent = root.find_instance(pname)  # type: ignore
+            _parent = root.find_instance(pname)
             if _parent is None:
                 self.load_error(f"can not find parent instance {pname} for {rname}")
-            parent = _parent
+            else:
+                parent = _parent
 
         if resourceSpec.get("substitution"):
             # need to create the nested topology before a NodeInstance that has "imported"

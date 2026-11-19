@@ -1470,14 +1470,15 @@ def test_default_cloudmap_resolution(monkeypatch):
     monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_ENV", None)
     monkeypatch.setitem(server.app.config, "UNFURL_CURRENT_CLOUDMAP", None)
 
-    def resolve(query, rust_url=None):
+    def resolve(query, rust_url=None, through_rust=True):
         monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", rust_url)
         with server.app.test_request_context(query_string=query):
-            return server_cloudmap._cloudmap_project_id(flask.request)
+            return server_cloudmap._cloudmap_project_id(flask.request, through_rust)
 
     rust_url = "http://127.0.0.1:8081"
     assert resolve("auth_project=me/proj", rust_url) == "me/proj"
     assert resolve("", rust_url) == ""  # get_cloudmap_proxy sends it there
+    assert resolve("", rust_url, through_rust=False) == server_cloudmap.CLOUDMAP_PROJECT
     assert resolve("") == server_cloudmap.CLOUDMAP_PROJECT
 
     client = server.app.test_client()
@@ -1637,48 +1638,39 @@ def test_cli_server_without_a_configured_cloudmap_uses_its_own(monkeypatch, tmp_
     assert "git://example.com/org/own.git" in res.json["result"]["repositories"]
 
 
-def test_default_rust_worktree_is_forwarded_to(monkeypatch):
-    """Without a project, reads and writes are forwarded to the rust server's
-    worktree with the request's own parameters, and its Via, so it can tell
-    a request it forwarded here."""
+def test_a_request_naming_no_project_isnt_forwarded_to_the_rust_server(monkeypatch):
+    """A rust server in front answers a read naming no project itself unless
+    it has no default cloudmap, so python reads its own default rather than
+    send one back."""
     from unfurl.cloudmap.proxy import CloudMapProxy
+    from unfurl.server import cache
 
     monkeypatch.delenv("UNFURL_SERVE_PATH", raising=False)
     monkeypatch.setitem(
         server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", "http://127.0.0.1:8081"
     )
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_ENV", None)
+    monkeypatch.setitem(server.app.config, "UNFURL_CURRENT_CLOUDMAP", None)
     sent = []
+    monkeypatch.setattr(
+        CloudMapProxy, "forward", lambda self, *args, **kw: sent.append(args)
+    )
+    loaded = []
 
-    class Answer:
-        content = b'{"forwarded": true}'
-        status_code = 200
-        headers = {"Content-Type": "application/json"}
+    def load_cloudmap_local(project_id, *args, **kw):
+        loaded.append(project_id)
+        return None, {"apiVersion": "unfurl/v1.0.0", "kind": "CloudMap"}, None
 
-    def forward(self, method, path, params, body=None, headers=None):
-        sent.append((method, path, params, body, headers))
-        return Answer()
-
-    monkeypatch.setattr(CloudMapProxy, "forward", forward)
+    monkeypatch.setattr(cache, "load_cloudmap_local", load_cloudmap_local)
     client = server.app.test_client()
     res = client.get(
-        "/cloudmap/facets?group_by=type&facet=type",
-        headers={"Via": "1.1 unfurl-server-1"},
+        "/cloudmap/facets?group_by=type", headers={"Via": "1.1 unfurl-server-1"}
     )
-    assert res.json == {"forwarded": True}
-    # a server started by the cli writes without a project too
-    monkeypatch.setenv("UNFURL_SERVE_PATH", ".")
-    res = client.post("/cloudmap", json={"repositories": {}})
-    assert res.json == {"forwarded": True}
-    assert sent == [
-        (
-            "GET",
-            "/facets",
-            [("group_by", "type"), ("facet", "type")],
-            None,
-            {"Via": "1.1 unfurl-server-1, 1.1 unfurl"},
-        ),
-        ("POST", "", [], {"repositories": {}}, {"Via": "1.1 unfurl"}),
-    ]
+    assert res.status_code == 200, res.json
+    res = client.get("/cloudmap?kind=repositories")
+    assert res.status_code == 200, res.json
+    assert not sent
+    assert loaded == [server_cloudmap.CLOUDMAP_PROJECT] * 2
 
 
 def test_refreshing_the_local_env_updates_the_current_cloudmap(monkeypatch):
@@ -1697,10 +1689,12 @@ def test_refreshing_the_local_env_updates_the_current_cloudmap(monkeypatch):
     assert default.local_env is refreshed
 
 
-def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path):
+@pytest.mark.parametrize("rust_url", [None, "http://127.0.0.1:8081"])
+def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path, rust_url):
     """Without a project, a server whose local environment configures an
-    upstream cloudmap server forwards to it, with the credentials configured
-    for it, through a new proxy for each request."""
+    upstream cloudmap server forwards reads and writes to it, behind a rust
+    server or not: with the request's own parameters and its Via, and the
+    credentials configured for it, through a new proxy for each request."""
     import yaml as pyyaml
     from unfurl.cloudmap.proxy import CloudMapProxy
     from unfurl.localenv import LocalEnv
@@ -1722,7 +1716,7 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path):
         )
     )
     monkeypatch.setenv("UNFURL_SERVE_PATH", str(tmp_path))
-    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", None)
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", rust_url)
     monkeypatch.setitem(
         server.app.config,
         "UNFURL_LOCAL_ENV",
@@ -1737,19 +1731,45 @@ def test_default_upstream_cloudmap_is_forwarded_to(monkeypatch, tmp_path):
         headers = {"Content-Type": "application/json"}
 
     def forward(self, method, path, params, body=None, headers=None):
-        sent.append((self, self._endpoint, self._base_query, self._headers()))
+        sent.append(
+            (
+                self,
+                self._endpoint,
+                self._base_query,
+                self._headers(),
+                (method, path, params, body, headers),
+            )
+        )
         return Answer()
 
     monkeypatch.setattr(CloudMapProxy, "forward", forward)
     client = server.app.test_client()
-    for _ in range(2):
-        res = client.get("/cloudmap?kind=repositories")
-        assert res.json == {"forwarded": True}
-    (first, endpoint, query, headers), (second, *_) = sent
+    res = client.get("/cloudmap?kind=repositories&auth_project=")
+    assert res.json == {"forwarded": True}
+    res = client.get(
+        "/cloudmap/facets?group_by=type&facet=type",
+        headers={"Via": "1.1 unfurl-server-1"},
+    )
+    assert res.json == {"forwarded": True}
+    # a server started by the cli writes without a project too
+    res = client.post("/cloudmap", json={"repositories": {}})
+    assert res.json == {"forwarded": True}
+    (first, endpoint, query, headers, _), (second, *_), _ = sent
     assert first is not second
     assert endpoint == "https://upstream.example/cloudmap"
     assert query == [("auth_project", "org/cloudmap")]
     assert "X-Git-Credentials" in headers
+    assert [request for *_, request in sent] == [
+        ("GET", "", [("kind", "repositories")], None, {"Via": "1.1 unfurl"}),
+        (
+            "GET",
+            "/facets",
+            [("group_by", "type"), ("facet", "type")],
+            None,
+            {"Via": "1.1 unfurl-server-1, 1.1 unfurl"},
+        ),
+        ("POST", "", [], {"repositories": {}}, {"Via": "1.1 unfurl"}),
+    ]
     # so pushes are analyzed into it too
     with server.app.app_context():
         assert server_cloudmap._proxied_default()

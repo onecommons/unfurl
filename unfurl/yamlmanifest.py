@@ -628,6 +628,7 @@ class YamlManifest(ReadOnlyManifest):
             repository.yaml = self.yaml
 
     def _set_root_environ(self) -> None:
+        assert not self.safe_mode
         # We need to set the environment as early as possible but not too early
         # Each ensemble maintains its own set of environment variables that is used when evaluating expressions (e.g get_env)
         # but os.environ is only set to this when a task is active.

@@ -5,6 +5,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Any,
@@ -167,11 +168,9 @@ def get_cloudmap_proxy(
         extra.append(("branch", branch))
     syncing_url = cast(str, current_app.config.get("UNFURL_LOCAL_CLOUDMAP_URL"))
     if not syncing_url:
-        local_env = current_app.config.get("UNFURL_LOCAL_ENV")
-        if project_id or local_env is None:
+        if project_id:
             return None
-        # returns None if not configured
-        return CloudMap.server_proxy(local_env, "cloudmap", extra, logger)
+        return get_upstream_cloudmap_proxy(extra)
     if extra:
         parsed = urlparse(syncing_url)
         existing = parse_qsl(parsed.query, keep_blank_values=True)
@@ -193,6 +192,18 @@ def get_cloudmap_proxy(
         sorted(session.headers.keys()),
     )
     return CloudMapProxy(syncing_url, session=session, logger=logger, submit=submit)
+
+
+def get_upstream_cloudmap_proxy(
+    params: Sequence[Tuple[str, str]] = (),
+) -> Optional["CloudMapProxy"]:
+    """A :class:`CloudMapProxy` for the upstream server the app's local
+    environment configures for the server's own cloudmap, sending ``params``
+    with every request, or None if it configures none."""
+    local_env = current_app.config.get("UNFURL_LOCAL_ENV")
+    if local_env is None:
+        return None
+    return CloudMap.server_proxy(local_env, "cloudmap", params, logger)
 
 
 def load_cloudmap_db(

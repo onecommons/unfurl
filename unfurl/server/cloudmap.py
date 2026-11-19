@@ -89,17 +89,17 @@ logger = getLogger("unfurl.server")
 CLOUDMAP_PROJECT = "onecommons/cloudmap"
 
 
-def _cloudmap_project_id(request) -> str:
+def _cloudmap_project_id(request, through_rust: bool = True) -> str:
     """Which project to read the cloudmap from.
 
     Unlike the other endpoints, the cloudmap reads have somewhere to go when a request
     names no project, so they use this instead of `get_project_id_or_abort`: see
-    :func:`default_cloudmap_project`.
+    :func:`default_cloudmap_project`, which ``through_rust`` is passed to.
     """
     project_id = get_project_id(request)
     if project_id:
         return project_id
-    return default_cloudmap_project()
+    return default_cloudmap_project(through_rust)
 
 
 def _cloudmap_branch(project_id: str, branch: Optional[str]) -> str:
@@ -120,18 +120,18 @@ def _cloudmap_branch(project_id: str, branch: Optional[str]) -> str:
     return guess_branch(project_id, args)
 
 
-def default_cloudmap_project() -> str:
+def default_cloudmap_project(through_rust: bool = True) -> str:
     """The cloudmap to use when none is named.
 
-    Behind a rust server with a cloudmap worktree, that worktree, and on a
-    server whose local environment configures a cloudmap, that one -- as
-    ``""`` when either is proxied (see :func:`_proxied_default`), which
-    `get_cloudmap_proxy` sends there, or as the ``local:`` project of the
-    checkout :func:`current_cloudmap` makes. Otherwise a server started on a
-    local path uses that project's own ``cloudmap.yaml`` and any other server
-    falls back to the public cloudmap.
+    Behind a rust server with a cloudmap worktree, if ``through_rust``, that
+    worktree, and on a server whose local environment configures a cloudmap,
+    that one -- as ``""`` when either is proxied (see
+    :func:`_proxied_default`), which `get_cloudmap_proxy` sends there, or as
+    the ``local:`` project of the checkout :func:`current_cloudmap` makes.
+    Otherwise a server started on a local path uses that project's own
+    ``cloudmap.yaml`` and any other server falls back to the public cloudmap.
     """
-    if _proxied_default():
+    if _proxied_default(through_rust):
         return ""
     cloud_map = current_cloudmap()
     if cloud_map is not None and cloud_map.repo:
@@ -139,11 +139,11 @@ def default_cloudmap_project() -> str:
     return "" if serving_local_path() else CLOUDMAP_PROJECT
 
 
-def _proxied_default() -> bool:
-    """Whether the server's own cloudmap is served over http: by the rust
-    server's worktree or the upstream server its local environment
-    configures."""
-    if current_app.config.get("UNFURL_LOCAL_CLOUDMAP_URL"):
+def _proxied_default(through_rust: bool = True) -> bool:
+    """Whether the server's own cloudmap is served over http: by the
+    upstream server its local environment configures, or, if
+    ``through_rust``, by the rust server's worktree."""
+    if through_rust and current_app.config.get("UNFURL_LOCAL_CLOUDMAP_URL"):
         return True
     local_env = current_app.config.get("UNFURL_LOCAL_ENV")
     if local_env is None:
@@ -233,19 +233,17 @@ def _current_cloudmap_local_path(project_id: str) -> Optional[str]:
 
 
 def _forward_default(path: str) -> Optional[Response]:
-    """Send a request naming no project on to the server its cloudmap is
-    proxied to, if it is, and answer with that server's response.
+    """Send a request naming no project on to the upstream server the local
+    environment configures for the server's own cloudmap, if it configures
+    one, without ``auth_project``, and answer with that server's response."""
+    from .cache import get_upstream_cloudmap_proxy
 
-    Only for a request naming no project: the rust server proxies the
-    projects it doesn't have to this one, so forwarding those would loop."""
-    from .cache import get_cloudmap_proxy
-
-    proxy = get_cloudmap_proxy("")
+    proxy = get_upstream_cloudmap_proxy()
     if proxy is None:
         return None
     params = [(k, v) for k, v in request.args.items(multi=True) if k != "auth_project"]
     body = _get_body(request) if request.method == "POST" else None
-    # lets the rust server refuse a request it forwarded here
+    # lets a rust server refuse a request it forwarded here
     via = ", ".join(filter(None, [request.headers.get("Via"), "1.1 unfurl"]))
     r = proxy.forward(request.method, path, params, body, {"Via": via})
     return Response(
@@ -439,7 +437,9 @@ def _project_document(doc: Dict[str, Any], select: List[SelectPath]) -> Dict[str
 def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     from .cache import CLOUDMAP_PATH, load_cloudmap_local
 
-    project_id = _cloudmap_project_id(request)
+    # a rust server in front answers a request naming no project itself,
+    # unless it has no default cloudmap to read: one never goes back to it
+    project_id = _cloudmap_project_id(request, through_rust=False)
     if not project_id:
         forwarded = _forward_default("")
         if forwarded is not None:
@@ -732,7 +732,8 @@ def _canonical_facet_key(value: Any) -> str:
 def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     from .cache import CLOUDMAP_PATH, load_cloudmap_local
 
-    project_id = _cloudmap_project_id(request)
+    # as in get_cloudmap
+    project_id = _cloudmap_project_id(request, through_rust=False)
     if not project_id:
         forwarded = _forward_default("/facets")
         if forwarded is not None:
@@ -949,7 +950,10 @@ def post_cloudmap(
     """
     from .cache import CLOUDMAP_PATH
 
-    project_id = get_project_id_or_abort(request) or default_cloudmap_project()
+    # as in get_cloudmap
+    project_id = get_project_id_or_abort(request) or default_cloudmap_project(
+        through_rust=False
+    )
     if not project_id:
         forwarded = _forward_default("")
         if forwarded is not None:
