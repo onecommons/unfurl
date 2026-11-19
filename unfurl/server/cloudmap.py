@@ -28,7 +28,6 @@ from flask.typing import ResponseReturnValue
 
 from ..cloudmap.db import (
     CloudMapDB,
-    CloudMapStore,
     _pointer_tokens,
     _record_matcher,
     extends_children,
@@ -1493,44 +1492,31 @@ def update_cloudmap(
     ``body.branch``, or the project's default one; with ``submit``, it's
     read with no branch, and no file but ``body.cloudmap_path``, and saved
     as a submission."""
-    from .cache import CLOUDMAP_PATH, get_cloudmap_proxy, load_cloudmap_db
+    from .cache import CLOUDMAP_PATH, get_cloudmap_view
     from ..cloudmap import CloudMap
-    from ..cloudmap.proxy import CloudMapProxyConflict, CloudMapProxyError
+    from ..cloudmap.proxy import CloudMapProxy, CloudMapProxyConflict, CloudMapProxyError
 
     cloudmap_path = (
         body.cloudmap_path or _current_cloudmap_local_path(project_id) or CLOUDMAP_PATH
     )
-    proxy = get_cloudmap_proxy(
+    err, store = get_cloudmap_view(
         project_id,
+        # HEAD, the default branch, so that the read is the project's alone
+        body.branch if submit else body.branch or "HEAD",
         # another file would add the project's own cloudmap to a read naming
         # no branch, and clone it
         body.cloudmap_path if submit else cloudmap_path,
-        body.latest_commit,
-        # HEAD, the default branch, so that the read is the project's alone
-        body.branch if submit else body.branch or "HEAD",
+        latest_commit=body.latest_commit,
         submit=submit,
+        copy_doc=True,
     )
-    # a proxied cloudmap is read and saved without one
-    branch = "" if proxy is not None else _cloudmap_branch(project_id, body.branch)
-    db: Optional[CloudMapDB] = None
+    if store is None:
+        if isinstance(err, Response):
+            return err
+        return create_error_response("INTERNAL_ERROR", str(err))
     before: Dict[str, Dict[str, Any]] = {}
-    store: CloudMapStore
-    if proxy is not None:
-        store = proxy
-    else:
-        err, db = load_cloudmap_db(
-            project_id,
-            branch,
-            cloudmap_path,
-            latest_commit=body.latest_commit,
-            copy_doc=True,
-        )
-        if db is None:
-            if isinstance(err, Response):
-                return err
-            return create_error_response("INTERNAL_ERROR", str(err))
-        store = db
-        before = _cloudmap_sections(db)
+    if isinstance(store, CloudMapDB):
+        before = _cloudmap_sections(store)
 
     local_env = _cloudmap_local_env()
     clone_root = _analysis_clone_root(local_env)
@@ -1550,23 +1536,23 @@ def update_cloudmap(
     added, skipped, commit_msg = update(cloud_map)
     cloud_map.directory.compare_forks()
 
-    if proxy is not None:
+    if isinstance(store, CloudMapProxy):
         new_commit = None
         if added:
             try:
-                new_commit = proxy.save(commit_msg, commit=body.commit)
+                new_commit = store.save(commit_msg, commit=body.commit)
             except CloudMapProxyConflict as e:
                 return create_error_response("CONFLICT", str(e))
             except CloudMapProxyError as e:
                 return create_error_response("INTERNAL_ERROR", str(e))
         return {"commit": new_commit, "added": added, "skipped": skipped}
 
-    db = assert_not_none(db)  # loaded above when there's no proxy
     result = _apply_cloudmap_sections(
         project_id,
-        branch,
+        # where get_cloudmap_view read it
+        _cloudmap_branch(project_id, body.branch),
         cloudmap_path,
-        _changed_sections(before, _cloudmap_sections(db)),
+        _changed_sections(before, _cloudmap_sections(store)),
         body.commit,
         body.latest_commit,
         body.username or "",

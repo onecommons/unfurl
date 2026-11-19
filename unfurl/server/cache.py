@@ -236,22 +236,27 @@ def get_cloudmap_view(
     root_entry: Optional["CacheEntry"] = None,
     latest_commit: Optional[str] = None,
     validate: bool = False,
-) -> Tuple[CacheError, Optional[CloudMapView]]:
+    submit: bool = False,
+    copy_doc: bool = False,
+) -> Tuple[CacheError, Optional[Union["CloudMapProxy", CloudMapDB]]]:
     """The cloudmap at ``file_name``, on ``branch``: through
     :func:`get_cloudmap_proxy` if there is one, which names the branch only
-    if given, otherwise from :func:`load_cloudmap_db`, on
-    :data:`CLOUDMAP_BRANCH` without one or for ``HEAD``."""
-    # called by /get_types and /graph because they have python only logic.
-    proxy = get_cloudmap_proxy(project_id, file_name, latest_commit, branch)
+    if given, otherwise from :func:`load_cloudmap_db`, on the branch
+    ``_cloudmap_branch`` picks, at ``file_name`` or else the current
+    cloudmap's file, if ``project_id`` is its checkout."""
+    from .cloudmap import _cloudmap_branch, _current_cloudmap_local_path
+
+    proxy = get_cloudmap_proxy(project_id, file_name, latest_commit, branch, submit)
     if proxy is not None:
         return None, proxy
     return load_cloudmap_db(
         project_id,
-        branch_ref(branch) or CLOUDMAP_BRANCH,
-        file_name,
+        _cloudmap_branch(project_id, branch),
+        file_name or _current_cloudmap_local_path(project_id),
         root_entry,
         latest_commit,
         validate,
+        copy_doc,
     )
 
 

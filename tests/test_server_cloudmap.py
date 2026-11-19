@@ -1819,6 +1819,34 @@ def test_head_names_the_default_branch(monkeypatch):
 
     monkeypatch.setattr(cache, "get_cloudmap_proxy", lambda *args, **kw: None)
     monkeypatch.setattr(cache, "load_cloudmap_db", load_cloudmap_db)
-    for branch in (None, "HEAD", "dev"):
-        cache.get_cloudmap_view("org/proj", branch)
-    assert loaded == [cache.CLOUDMAP_BRANCH, cache.CLOUDMAP_BRANCH, "dev"]
+    with server.app.test_request_context():
+        for branch in (None, "HEAD", "dev"):
+            cache.get_cloudmap_view("org/proj", branch)
+    assert loaded == ["trunk", "trunk", "dev"]
+
+
+def test_a_view_naming_no_file_reads_the_current_cloudmaps_own(monkeypatch):
+    """Without a proxy, ``/types?cloudmap=`` naming the current cloudmap's
+    checkout reads that cloudmap's file, as ``/graph`` and analysis do, and
+    any other project's ``cloudmap.yaml``."""
+    from unfurl.server import cache
+
+    monkeypatch.setattr(
+        server_cloudmap,
+        "_current_cloudmap_local_path",
+        lambda project_id: "maps/cm.yaml" if project_id == "local:cm" else None,
+    )
+    monkeypatch.setattr(server_cloudmap, "guess_branch", lambda project_id, args: "main")
+    monkeypatch.setattr(cache, "get_cloudmap_proxy", lambda *args, **kw: None)
+    loaded = []
+
+    def load_cloudmap_db(project_id, branch, file_name, *args):
+        loaded.append(file_name)
+        return None, None
+
+    monkeypatch.setattr(cache, "load_cloudmap_db", load_cloudmap_db)
+    with server.app.test_request_context():
+        cache.get_cloudmap_types("local:cm", None)
+        cache.get_cloudmap_types("org/proj", None)
+    # load_cloudmap_db reads cloudmap.yaml for none
+    assert loaded == ["maps/cm.yaml", None]

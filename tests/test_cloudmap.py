@@ -2898,6 +2898,7 @@ types:
 def test_get_cloudmap_types(mocker):
     """Test get_cloudmap_types with mocked load_yaml_from_cache."""
     from unfurl.server.cache import get_cloudmap_types, CLOUDMAP_BRANCH
+    from unfurl.server.cloudmap import CLOUDMAP_PROJECT
     import yaml
 
     # Parse the expected_types_cloudmap YAML string
@@ -2926,12 +2927,12 @@ def test_get_cloudmap_types(mocker):
             # Call the function, as a request handler would
             from unfurl.server.serve import app
 
-            with app.app_context():
-                err, types = get_cloudmap_types("test_project", mock_cache_entry, True)
+            with app.test_request_context():
+                err, types = get_cloudmap_types(CLOUDMAP_PROJECT, mock_cache_entry, True)
 
             # Verify load_yaml_from_cache was called correctly
             mock_load_yaml.assert_called_once_with(
-                "test_project",
+                CLOUDMAP_PROJECT,
                 CLOUDMAP_BRANCH,
                 "cloudmap.yaml",
                 mock_cache_entry,
@@ -2988,6 +2989,7 @@ def test_get_cloudmap_types_through_a_proxy_reads_repositories_alone() -> None:
     import yaml
     from unfurl.cloudmap.proxy import CloudMapProxy
     from unfurl.server.cache import get_cloudmap_types
+    from unfurl.server.cloudmap import CLOUDMAP_PROJECT
     from unfurl.server.serve import app
 
     doc = yaml.safe_load(expected_types_cloudmap)
@@ -3007,13 +3009,13 @@ def test_get_cloudmap_types_through_a_proxy_reads_repositories_alone() -> None:
     session = Mock()
     session.get.side_effect = get
     proxy = CloudMapProxy("https://server.example.com", session=session)
-    with app.app_context():
+    with app.test_request_context():
         with patch("unfurl.server.cache.get_cloudmap_proxy", return_value=proxy):
-            _, types = get_cloudmap_types("test_project", Mock())
+            _, types = get_cloudmap_types(CLOUDMAP_PROJECT, Mock())
         with patch(
             "unfurl.server.cache.load_yaml_from_cache", return_value=(None, doc)
         ):
-            _, expected = get_cloudmap_types("test_project", Mock())
+            _, expected = get_cloudmap_types(CLOUDMAP_PROJECT, Mock())
     assert types and types == expected
     assert follows and set(follows) == {"0"}, follows
 
