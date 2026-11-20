@@ -1268,7 +1268,8 @@ class EnsembleBuilder:
                 self.options["empty"] = True
             if shared_env or self.options.get("empty") or self.mono:
                 # ensemble will be created in the same repo as existingDestProject, add environment too
-                self.add_missing_environment(existingDestProject)
+                # (dest_project: it replaces existingDestProject if local config was just created)
+                self.add_missing_environment(self.dest_project)
 
     def has_existing_ensemble(self, sourceProject: Optional[Project]) -> bool:
         if self.source_project is not sourceProject and not self.shared_repo:
@@ -1308,9 +1309,9 @@ class EnsembleBuilder:
                 skeleton_vars,
                 kw.get("skeleton"),
             )
-            existing_project.add_context(
-                env_name, yaml.load(content)["environments"][env_name]
-            )
+            # a skeleton's environments needn't include env_name
+            environments = yaml.load(content).get("environments") or {}
+            existing_project.add_context(env_name, environments.get(env_name) or {})
             logger.info(
                 f'Added new environment "{env_name}" to project {existing_project.projectRoot}'
             )

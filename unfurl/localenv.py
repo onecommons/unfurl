@@ -603,8 +603,11 @@ class Project:
         expanded = cast(dict, yaml_config.expanded)
         assert yaml_config.config
         dict_cls = getattr(expanded, "mapCtor", expanded.__class__)
-        yaml_config.config.setdefault("environments", dict_cls())[name] = value
-        expanded.setdefault("environments", dict_cls())[name] = value
+        for config in (yaml_config.config, expanded):
+            # an `environments:` with nothing under it is None
+            if config.get("environments") is None:
+                config["environments"] = dict_cls()
+            config["environments"][name] = value
         self._set_contexts()
 
     @staticmethod

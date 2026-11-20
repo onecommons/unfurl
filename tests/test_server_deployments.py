@@ -617,6 +617,55 @@ def test_create_ensemble(server_env):
 
 @unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
 @pytest.mark.parametrize("server_env", server_env)
+@pytest.mark.parametrize("environment", ["defaults", "staging"])
+def test_a_deployment_is_created_in_an_environment_the_clone_lacks(
+    server_env, environment
+):
+    """The server's clone lacks the gitignored local/unfurl.yaml, where a new
+    project keeps ``defaults``, and its unfurl.yaml's ``environments:`` is
+    empty: a deployment is created in ``defaults``, which the local config
+    the server creates supplies, or in an environment it adds."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner,
+                deployment.format("initial"),
+                server_env=server_env,
+                name="create-in-" + environment,
+            )
+            res = _post_write(
+                f"http://{HOST}:{port}/create_ensemble?auth_project=remote",
+                {
+                    "patch": [],
+                    "deployment_path": "deployments/new-app",
+                    "environment": environment,
+                    "latest_commit": last_commit,
+                },
+                server_env,
+            )
+            _assert_commit(res, last_commit, server_env)
+            if server_env == "queue-rust":
+                _wait_for_new_commit("remote.git", last_commit)
+            os.chdir("remote")
+            os.system("git pull ../remote.git")
+            with open("unfurl.yaml") as f:
+                project = yaml.load(f.read())
+            (created,) = [
+                e for e in project["ensembles"] if e["file"].startswith("deployments/")
+            ]
+            assert created["environment"] == environment
+            if environment != "defaults":
+                assert environment in project["environments"]
+        finally:
+            _dump_server_logs(p, "create-in-" + environment)
+            if p:
+                _terminate_process(p)
+
+
+@unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+@pytest.mark.parametrize("server_env", server_env)
 def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
     """A template given an ``_importinfo`` adds the ensemble it imports
     from to the deployment, under a name no deployment of the project has,
