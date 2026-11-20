@@ -577,10 +577,11 @@ def _update_queue_key(
     (in the rust proxy) redirect clients to the new commit.
 
     A batch that commits nothing writes ``latest_commit`` as the new
-    commit. Don't skip that write: the proxy reads the self-reference as
-    "batch finished, HEAD unchanged" (INC_QUEUEID_SCRIPT restarts the
-    queue, readers proceed at ``latest_commit``), whereas leaving the
-    plain integer behind strands both at a queueid no one can advance.
+    commit, as the client named it: ``<sha>-dirty`` too. Don't skip that
+    write: the proxy reads the self-reference as "batch finished, HEAD
+    unchanged" (INC_QUEUEID_SCRIPT restarts the queue, readers proceed at
+    ``latest_commit``), whereas leaving the plain integer behind strands
+    both at a queueid no one can advance.
 
     Writes via the raw redis client rather than ``cache.set`` so the
     value lands as a plain UTF-8 string. Flask-Caching would pickle it,
@@ -595,7 +596,9 @@ def _update_queue_key(
     # their own, and sharing a key would have the second overwrite the
     # first. Must match `Config::queue_entry_key` in the rust proxy.
     queue_key = f"{prefix}queue:{project_id}:{branch}:{latest_commit}"
-    value = f"{new_commit},{queueid}"
+    # the proxy compares the recorded commit to the key's own string
+    unchanged = new_commit == latest_commit.removesuffix("-dirty")
+    value = f"{latest_commit if unchanged else new_commit},{queueid}"
     backend = getattr(cache, "cache", None)
     redis_client = backend and getattr(backend, "_write_client", None)
     if redis_client is None:

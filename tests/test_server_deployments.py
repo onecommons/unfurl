@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import pytest
 import requests
 import unittest.mock
@@ -10,11 +11,13 @@ from unfurl.yamlloader import yaml
 from tests.server_utils import (
     RERUN_ON_SERVER_ERROR,
     HOST,
+    UNFURL_TEST_REDIS_URL,
     _assert_commit,
     _dump_server_logs,
     _get_latest_commit,
     _post_write,
     _terminate_process,
+    _variant_prefix,
     _wait_for_new_commit,
     _wait_for_queue,
     commit_foo,
@@ -660,6 +663,75 @@ def test_a_deployment_is_created_in_an_environment_the_clone_lacks(
                 assert environment in project["environments"]
         finally:
             _dump_server_logs(p, "create-in-" + environment)
+            if p:
+                _terminate_process(p)
+
+
+@unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+def test_a_write_after_a_batch_on_a_dirty_tree_isnt_a_conflict():
+    """A batch against ``<head>-dirty`` commits nothing, because the tree is
+    dirty, and records the queue key's own commit string, so the rust
+    proxy admits the next write against it, queueid 0 included."""
+    if "queue-rust" not in server_env:
+        pytest.skip("needs the rust write queue: UNFURL_TEST_REDIS_URL, rust server")
+    import redis as _redis
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner,
+                deployment.format("initial"),
+                server_env="queue-rust",
+                name="dirty-queue",
+            )
+            base = f"http://{HOST}:{port}"
+            # clones the project for the server
+            res = requests.get(
+                f"{base}/export?format=deployment&auth_project=remote"
+                f"&branch=main&latest_commit={last_commit}"
+            )
+            assert res.status_code == 200, res.text
+            # as a dry-run deploy leaves the dashboard's ensemble
+            clone = os.path.join("server", "public", "remote", "main")
+            with open(os.path.join(clone, "ensemble", "ensemble.yaml"), "a") as f:
+                f.write("\n# left uncommitted\n")
+            dirty = f"{last_commit}-dirty"
+            url = f"{base}/update_ensemble?auth_project=remote"
+
+            def write(title):
+                return _post_write(
+                    url,
+                    {
+                        "patch": [
+                            {
+                                "name": "container_service",
+                                "__typename": "ResourceTemplate",
+                                "title": title,
+                            }
+                        ],
+                        "latest_commit": dirty,
+                    },
+                    "queue-rust",
+                    queueid=0,
+                )
+
+            res = write("first")
+            assert res.status_code == 200, res.text
+            client = _redis.Redis.from_url(UNFURL_TEST_REDIS_URL)
+            key = f"{_variant_prefix('dirty-queue-queue-rust')}queue:remote:main:{dirty}"
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                recorded = (client.get(key) or b"").decode()
+                if "," in recorded:  # the batch's outcome, not a bare counter
+                    break
+                time.sleep(0.25)
+            assert recorded == f"{dirty},1", recorded
+            res = write("second")
+            assert res.status_code == 200, res.text
+        finally:
+            _dump_server_logs(p, "dirty-queue")
             if p:
                 _terminate_process(p)
 
