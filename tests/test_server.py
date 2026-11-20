@@ -234,6 +234,74 @@ def _branches_commit(port: int, project_root: str) -> dict:
     return _branches_entry(port, project_root)["commit"]
 
 
+def test_the_gui_rebuilds_an_export_older_than_the_page():
+    """The local gui never pulls, but it rebuilds a cached export when the
+    page's latest_commit is newer and changed the export's file: here the
+    environments export for one environment, after a deployment created in
+    it is registered in unfurl.yaml."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            init_project(
+                runner,
+                args=["init", "--empty", "--use-environment", "test-env", "ufsv"],
+                env=dict(UNFURL_HOME=""),
+            )
+            project_root = os.path.abspath("ufsv")
+            repo = GitRepo(Repo(project_root))
+            last_commit = repo.revision
+            branch = repo.active_branch
+            p, port = _start_gui_server(project_root, name="older-export")
+            base = f"http://{HOST}:{port}"
+            project = f"local:{project_root}"
+
+            def deployment_paths(commit):
+                res = requests.get(
+                    f"{base}/export",
+                    params=dict(
+                        format="environments",
+                        environment="test-env",
+                        branch=branch,
+                        auth_project=project,
+                        latest_commit=commit,
+                    ),
+                )
+                assert res.status_code == 200, res.text
+                return set(res.json()["DeploymentPath"])
+
+            assert "deployments/new-app" not in deployment_paths(last_commit)
+            res = requests.post(
+                f"{base}/create_ensemble?auth_project={project}",
+                json=dict(
+                    patch=[],
+                    deployment_path="deployments/new-app",
+                    environment="test-env",
+                    latest_commit=last_commit,
+                    branch=branch,
+                ),
+            )
+            assert res.status_code == 200, res.text
+            new_commit = GitRepo(Repo(project_root)).revision
+            assert new_commit != last_commit
+            assert "deployments/new-app" in deployment_paths(new_commit)
+
+            # a commit that leaves unfurl.yaml alone keeps the export cached
+            with open(os.path.join(project_root, "README.md"), "a") as f:
+                f.write("more\n")
+            local = Repo(project_root)
+            local.index.add(["README.md"])
+            local.index.commit("readme")
+            readme_commit = local.head.commit.hexsha
+            assert "deployments/new-app" in deployment_paths(readme_commit)
+            with open(p._py_log_file) as f:
+                log = f.read()
+            assert f"environments+test-env, updated {readme_commit}" in log
+        finally:
+            if p:
+                _terminate_process(p)
+
+
 @pytest.mark.parametrize("create_endpoint", ["create_ensemble", "create_provider"])
 def test_gui_branches_dirty_subrepo(create_endpoint):
     """/branches reports `<sha>-dirty` when a sub-ensemble repo is dirty.

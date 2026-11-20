@@ -1276,10 +1276,11 @@ class CacheEntry:
     def is_commit_older_than(self, older: str, newer: str, commit_date: int) -> bool:
         if older == newer:
             return False
-        # our shallow clones might not have the commit, fetch now if needed
-        pulled, self.repo = self._pull_if_missing_commit(older, commit_date)
-        if not pulled:
-            pulled, self.repo = self._pull_if_missing_commit(newer, commit_date)
+        if self.stale_pull_age != -1:  # -1: never pull
+            # our shallow clones might not have the commit, fetch now if needed
+            pulled, self.repo = self._pull_if_missing_commit(older, commit_date)
+            if not pulled:
+                pulled, self.repo = self._pull_if_missing_commit(newer, commit_date)
         # if "older..newer" is true iter_commits (git rev-list) will list
         # newer commits up to and including "newer", newest first
         # otherwise the list will be empty
@@ -1289,6 +1290,12 @@ class CacheEntry:
         ):
             return True
         return False
+
+    def _serves_stale(self, latest_commit: Optional[str]) -> bool:
+        """Whether a cached value is served whatever commit it was made at:
+        when this entry never pulls, unless the clone is local and
+        ``latest_commit`` can be checked against it."""
+        return self.stale_pull_age == -1 and not (latest_commit and local_mode())
 
     def at_latest(self, older: str, newer: Optional[str], commit_date: int) -> bool:
         if newer:
@@ -1353,7 +1360,7 @@ class CacheEntry:
             self.hit = True
             return value, None
         else:
-            if self.stale_pull_age == -1:
+            if self._serves_stale(latest_commit):
                 # if stale_pull_age is -1, we never want to pull, so just treat as stale cache hit
                 logger.info(
                     "cache hit for %s (stale_pull_age is -1)",
@@ -1548,7 +1555,7 @@ class CacheEntry:
             else:
                 cache_value, stale = self.get_cache(cache, latest_commit)
             if cache_value:  # cache hit
-                if not stale or self.stale_pull_age == -1:
+                if not stale or self._serves_stale(latest_commit):
                     # if stale_pull_age is -1, we never want to pull, so just return the stale value
                     if self._validate(
                         cache_value,
