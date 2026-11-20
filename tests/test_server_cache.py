@@ -1285,6 +1285,19 @@ def test_a_cached_manifest_holds_no_request_credentials(tmp_path):
         assert b"TOKEN-A" not in pickle.dumps(manifest, pickle.HIGHEST_PROTOCOL)
 
 
+def test_a_localenv_pickles_without_the_requests_resolver_factory(tmp_path):
+    """The cache pickles a LocalEnv given a request's resolver factory, a
+    closure holding the request's credentials, without the factory: with
+    Redis, a closure can't be pickled, and the credentials mustn't be."""
+    path = tmp_path / "ensemble.yaml"
+    path.write_text(deployment.format("cached"))
+    with server.app.test_request_context():
+        local_env, _ = _request_env(str(path), "TOKEN-A")
+        pickled = pickle.dumps(local_env, pickle.HIGHEST_PROTOCOL)
+        assert b"TOKEN-A" not in pickled
+        assert pickle.loads(pickled).make_resolver is None
+
+
 def test_a_restored_manifest_resolves_for_the_restoring_request(tmp_path):
     path = tmp_path / "ensemble.yaml"
     path.write_text(deployment.format("cached"))

@@ -1883,6 +1883,8 @@ class LocalEnv:
     def __getstate__(self):
         state = self.__dict__.copy()
         state["loader_cache"] = {}  # don't pickle cache
+        # a request's, holding its credentials: the restoring request sets its own
+        state["make_resolver"] = None
         return state
 
     def _find_repo(
