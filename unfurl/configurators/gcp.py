@@ -9,6 +9,11 @@ class CheckGoogleCloudConnectionConfigurator(Configurator):
         return True
 
     def should_run(self, task):
+        if task.dry_run:
+            task.logger.verbose(
+                "Skipping validation of Google Cloud connection in a dry run"
+            )
+            return Priority.ignore
         try:
             import google.auth
         except ImportError:

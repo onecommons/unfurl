@@ -277,6 +277,28 @@ def test_validate_connection():
 }
 
 
+def test_a_dry_run_skips_the_connection_check():
+    """A dry run doesn't check the Google Cloud credentials, so a placeholder
+    key doesn't abort it as it aborts test_validate_connection's real run."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        result = runner.invoke(
+            cli, ["--home", "./unfurl_home", "init", "--mono", "--skeleton=gcp"]
+        )
+        assert not result.exception, "\n".join(
+            traceback.format_exception(*result.exc_info)
+        )
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(gcpTestManifest)
+        job, rendered, proceed = start_job(_opts={"startTime": 1, "dryrun": True})
+        job.run(rendered)
+        summary = job.json_summary()
+        assert summary["job"]["status"] != "error", summary
+        assert not [
+            task for task in summary["tasks"] if task["target"] == "primary_provider"
+        ], summary
+
+
 def test_upgrade_connection():
     """
     test that we can connect to AWS account
