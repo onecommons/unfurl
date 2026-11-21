@@ -803,3 +803,21 @@ def test_background_echo_progressive(capsys):
     result = list(job.workDone.values())[0].result.result
     assert "line1" in result["stdout"]
     assert "line3" in result["stdout"]
+
+
+@pytest.mark.parametrize(
+    "job", [None, SimpleNamespace(jobOptions=SimpleNamespace(skip_save=True))]
+)
+def test_long_output_is_truncated_when_not_saved(job):
+    """Output too long to log, from a task that saves no log file (no job, or
+    a job that skips saving, as a dry run can), is logged truncated, not
+    whole: a provider schema's stdout is many MB."""
+    from unfurl.configurators.shell import FILELOG_TRUNCATE_LENGTH, _log_output
+
+    task = SimpleNamespace(job=job)
+    long = "x" * (FILELOG_TRUNCATE_LENGTH * 4)
+    logged = _log_output(task, SimpleNamespace(stdout=long), "stdout")
+    assert len(logged) < FILELOG_TRUNCATE_LENGTH, len(logged)
+    assert "not logged" in logged
+    short = "y" * 10
+    assert _log_output(task, SimpleNamespace(stdout=short), "stdout") == short

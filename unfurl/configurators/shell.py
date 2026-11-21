@@ -81,20 +81,18 @@ def _stop_grace_period(task: TaskView) -> float:
 
 def _log_output(task: TaskView, result, attr: str):
     data = getattr(result, attr)
-    if (
-        task.job
-        and not task.job.jobOptions.skip_save
-        and len(data) > FILELOG_TRUNCATE_LENGTH
-    ):
+    if len(data) <= FILELOG_TRUNCATE_LENGTH:
+        return data
+    head = data[: FILELOG_TRUNCATE_LENGTH // 2]
+    if task.job and not task.job.jobOptions.skip_save:
         log_path = task.job.log_path(ext=f"-{task.target.name}-{attr}.log")
         dir = os.path.dirname(log_path)
         if not os.path.exists(dir):
             os.makedirs(dir)
         with open(log_path, "a") as f:
             f.write(data)
-        return f"{attr} {data[: FILELOG_TRUNCATE_LENGTH // 2]}... full output logged to {log_path}"
-    else:
-        return data
+        return f"{attr} {head}... full output logged to {log_path}"
+    return f"{attr} {head}... ({len(data) - len(head)} more characters not logged)"
 
 
 class ShellInputs(TemplateInputs):
