@@ -2,6 +2,7 @@
 # Copyright (c) 2020 Adam Souzis
 import logging
 import os
+import re
 import sys
 from typing import Dict, Optional, Union, TYPE_CHECKING
 
@@ -28,26 +29,51 @@ def __version__(include_prerelease: bool = False) -> str:
         return v.split("+", 1)[0].split(".dev", 1)[0]
 
 
+# setuptools-scm writes PEP 440 versions: a tag v1.3.0-beta.1 becomes "1.3.0b1"
+# and later commits "1.3.0b2.dev5", which semver parsers reject
+_PEP440_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?(?:\.dev(\d+))?")
+
+
+def _semver_parts(ver: str) -> Optional[re.Match]:
+    return _PEP440_RE.match(ver.split("+", 1)[0])
+
+
+def semver_version() -> str:
+    "The installed version as a semver, e.g. 1.3.0b2 as 1.3.0-b2, without any .devNNN."
+    ver = __version__()
+    m = _semver_parts(ver)
+    if not m or not m.group(4):
+        return ver
+    major, minor, patch, pre, pre_n = m.group(1, 2, 3, 4, 5)
+    return f"{major}.{minor}.{patch}-{pre}{pre_n}"
+
+
 def semver_prerelease() -> str:
     ver = __version__(True)
-    parts = ver.split(".")
-    # if ends with .devNNN, bump the patch version to indicate upcoming release and append pre-release version
-    if len(parts) > 3:
-        return f"{parts[0]}.{parts[1]}.{int(parts[2]) + 1}-dev.{parts[3].lstrip('dev')}"
-    else:
-        return ver
+    m = _semver_parts(ver)
+    if not m or not m.group(6):
+        return semver_version()
+    major, minor, patch, pre, pre_n, dev = m.groups()
+    if pre:
+        return f"{major}.{minor}.{patch}-{pre}{pre_n}.dev.{dev}"
+    # bump the patch version to indicate upcoming release and append pre-release version
+    return f"{major}.{minor}.{int(patch) + 1}-dev.{dev}"
 
 
 def version_tuple(v: Union[None, str] = None) -> tuple:
     "Convert a semver version string into a comparable 3 or 4 item tuple."
     if v is None:
         v = __version__(True)
-    elif "-" in v:  # its a semver with a pre-release version
+        m = _semver_parts(v)
+        if m and m.group(4):
+            v = semver_prerelease()
+    if "-" in v:  # its a semver with a pre-release version
         v, sep, prerelease = v.partition("-")
         semver = version_tuple(v)
         prerelease, sep, build_id = prerelease.partition("+")
         # decrement patch version and add prerelease as an int so it compares properly with released version
-        return semver[0:2] + (semver[2] - 1, int(prerelease.lstrip("dev.") or 0))
+        pre_n = re.search(r"\d+", prerelease)
+        return semver[0:2] + (semver[2] - 1, int(pre_n.group(0)) if pre_n else 0)
     elif "+" in v:
         v, sep, build_id = v.partition("+")
     return tuple(int(x.lstrip("dev") or 0) for x in v.split("."))

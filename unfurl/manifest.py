@@ -76,7 +76,7 @@ from .yamlloader import (
     SimpleCacheResolver,
 )
 from .logs import getLogger, get_console_log_level
-from . import DEFAULT_CLOUD_SERVER, __version__
+from . import DEFAULT_CLOUD_SERVER, __version__, semver_version
 import toscaparser.imports
 from toscaparser.repositories import Repository
 from toscaparser.nodetemplate import NodeTemplate
@@ -994,7 +994,7 @@ class Manifest(AttributeManager):
             self.package_specs.append(unfurl_package_spec)
             # add a package with the installed version so that package resolution will detect version incompatibility
             unfurl_package = Package(
-                "github.com/onecommons/unfurl", "file:" + _basepath, __version__()
+                "github.com/onecommons/unfurl", "file:" + _basepath, semver_version()
             )
             repository = RepoView(
                 Repository("unfurl", dict(url=unfurl_package.url)),

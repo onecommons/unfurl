@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import traceback
+from unittest import mock
 from click.testing import CliRunner
 from unfurl.__main__ import cli
 from unfurl.job import JobOptions, Runner
@@ -344,6 +345,35 @@ def test_is_semver():
         assert not is_semver(unreleased) and is_semver(unreleased, True), unreleased
     for invalid in ["0.0.0-rc.1", "1.0-rc.1", "18.0.abc", "next"]:
         assert not is_semver(invalid, True), invalid
+
+
+# setuptools-scm writes a v1.3.0-beta.1 tag as "1.3.0b1", which semver parsers
+# rejected: a pre-release unfurl then never satisfied a std that required v1.3.0
+@pytest.mark.parametrize(
+    "installed, semver, prerelease, satisfies",
+    [
+        ("1.3.0", "1.3.0", "1.3.0", True),
+        ("1.3.1.dev5", "1.3.1", "1.3.2-dev.5", True),
+        ("1.3.0b1", "1.3.0-b1", "1.3.0-b1", True),
+        ("1.3.0b2.dev5", "1.3.0-b2", "1.3.0-b2.dev.5", True),
+        ("1.3.0rc1", "1.3.0-rc1", "1.3.0-rc1", True),
+        ("1.2.1.dev1305", "1.2.1", "1.2.2-dev.1305", False),
+    ],
+)
+def test_installed_version_as_semver(installed, semver, prerelease, satisfies):
+    import unfurl
+
+    with mock.patch.object(unfurl, "_dist_version", return_value=installed):
+        assert unfurl.semver_version() == semver
+        assert unfurl.semver_prerelease() == prerelease
+        assert unfurl.version_tuple()  # parses rather than raising
+        running = Package("github.com/onecommons/unfurl", "file:/unfurl", semver)
+        required = Package(
+            "github.com/onecommons/unfurl",
+            "https://github.com/onecommons/unfurl",
+            "v1.3.0",
+        )
+        assert bool(running.compare_versions(required)) is satisfies
 
 
 def test_remote_tags():
