@@ -40,6 +40,7 @@ from ..graphql import (
 from ..localenv import LocalEnv, Project
 from ..logs import getLogger
 from ..manifest import relabel_dict
+from ..packages import PackageSpec, get_package_from_url
 from ..projectpaths import Folders
 from ..repo import (
     GitRepo,
@@ -356,12 +357,24 @@ def _update_imports(current: List[ImportDef], new: List[ImportDef]) -> List[Impo
     return current
 
 
+def _package_url(url: str, package_specs: List[PackageSpec]) -> str:
+    """``url`` as the package rules resolve it, normalized for comparing."""
+    package = get_package_from_url(url)
+    if package:
+        PackageSpec.update_package(package_specs, package)
+        if not package.url:
+            package.set_url_from_package_id()
+        url = package.url
+    return normalize_git_url_hard(url)
+
+
 def _apply_imports(
     template: dict,
     patch: List[ImportDef],
     repo_url: str,
     root_file_path: str,
     skip_prefixes: List[str],
+    package_specs: List[PackageSpec],
     repositories: Optional[Dict[str, Any]] = None,
 ) -> None:
     # use _sourceinfo to patch imports and repositories
@@ -381,13 +394,14 @@ def _apply_imports(
         _import = dict(file=file)
         if prefix:
             _import["namespace_prefix"] = prefix
-        norm_root = normalize_git_url_hard(root) if root else ""
+        # an export reports urls as the package rules rewrote them
+        norm_root = _package_url(root, package_specs) if root else ""
         if repository:
             if repository != "unfurl" and root:
                 for name, tpl in repositories.items():
                     # sometime the client sends reposities with the package id as its name and no "url" key
                     url = tpl.get("url") or name
-                    if url and normalize_git_url_hard(url) == norm_root:
+                    if url and _package_url(url, package_specs) == norm_root:
                         repository = name
                         break
                 else:
@@ -400,11 +414,11 @@ def _apply_imports(
             if repository:
                 _import["repository"] = repository
         else:
-            if root and norm_root != normalize_git_url_hard(repo_url):
+            if root and norm_root != _package_url(repo_url, package_specs):
                 # sometime the client sends reposities with the package id as its name and no "url" key
                 for name, tpl in repositories.items():
                     url = tpl.get("url") or name
-                    if url and normalize_git_url_hard(url) == norm_root:
+                    if url and _package_url(url, package_specs) == norm_root:
                         repository = name
                         break
                 else:
@@ -1090,6 +1104,7 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                     project.project_repoview.repo.url,
                     "",
                     [],
+                    local_env.get_repositories_and_package_specs()[1],
                     repositories,
                 )
         elif typename == "DeploymentPath":
@@ -1260,6 +1275,7 @@ def _apply_ensemble_patch(patch: list, manifest: YamlManifest):
         # template path relative to the repository root
         manifest.get_tosca_file_path(),
         skip_prefixes,
+        manifest.package_specs,
     )
 
 

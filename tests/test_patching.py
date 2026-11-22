@@ -141,6 +141,62 @@ def test_create_env():
         # print( exported["ResourceType"]["KubernetesIngressController@unfurl.cloud/onecommons/std:k8s"] )
 
 
+# gdk's: unfurl.cloud's packages are served from the local GitLab
+PACKAGE_RULES = (
+    "gitlab.com/onecommons/* unfurl.cloud/onecommons/* "
+    "unfurl.cloud/onecommons/* http://gdk.test:3000/onecommons/*#main"
+)
+REWRITTEN_STD = "http://gdk.test:3000/onecommons/std"
+
+
+def test_an_import_from_a_rewritten_url_reuses_the_repository():
+    """An import whose url the package rules rewrote, as an export reports
+    it, reuses the repository declared with the url before the rewrite
+    instead of adding another for it."""
+    import copy
+
+    patch = copy.deepcopy(create_k8s["patch"])
+    source = patch[0]["instances"]["k8sDefaultIngressController"]["_sourceinfo"]
+    source["url"] = REWRITTEN_STD
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        run_cmd(runner, ["init", "--skeleton", "dashboard"])
+        local_env = LocalEnv(overrides=dict(UNFURL_PACKAGE_RULES=PACKAGE_RULES))
+        _apply_environment_patch(patch, local_env)
+        k8s = local_env.project.localConfig.config.config["environments"]["k8s"]
+        assert k8s["repositories"] == {}
+        assert k8s["imports"][0] == {
+            "file": "k8s.py",
+            "namespace_prefix": "k8s",
+            "repository": "std",
+        }
+
+
+def test_a_deployments_import_from_a_rewritten_url_reuses_the_repository():
+    """The same, for a template patched into a deployment."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        run_cmd(runner, ["--home", "", "init", "--mono", "--var", "VAULT_PASSWORD", "", "."])
+        local_env = LocalEnv(
+            "ensemble/ensemble.yaml",
+            homePath="",
+            overrides=dict(UNFURL_PACKAGE_RULES=PACKAGE_RULES),
+        )
+        manifest = local_env.get_manifest()
+        template = manifest.manifest.config["spec"]["service_template"]
+        std = {"url": "https://unfurl.cloud/onecommons/std.git"}
+        template["repositories"] = {"std": std}
+        tpl_patch = {
+            "name": "ingress",
+            "type": "KubernetesIngressController",
+            "__typename": "ResourceTemplate",
+            "_sourceinfo": {"file": "k8s.py", "url": REWRITTEN_STD},
+        }
+        _apply_ensemble_patch([tpl_patch], manifest)
+        assert template["repositories"] == {"std": std}
+        assert {"file": "k8s.py", "repository": "std"}.items() <= template["imports"][-1].items()
+
+
 v2 = {
     "apiVersion": "unfurl/v1alpha1",
     "kind": "Project",
