@@ -32,11 +32,19 @@ pub(crate) fn refused(error: &str) -> bool {
         || (error.contains("repository '") && error.contains("' not found"))
 }
 
+/// A git credential helper that answers with the username and password in
+/// its environment, as python's `_CREDENTIAL_HELPER`.
+const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get && \
+    printf 'username=%s\\npassword=%s\\n' \"$UNFURL_GIT_USERNAME\" \"$UNFURL_GIT_PASSWORD\"; }; f";
+
 /// How git reaches the cloud server: its protocol, and credentials for its
-/// host, as config in git's environment, which it doesn't store.
+/// host, which it doesn't store.
 #[derive(Clone)]
 pub(crate) struct Access {
     protocol: String,
+    /// `-c` options, which follow [`DISTRUSTED`]'s: its empty
+    /// `credential.helper` drops any helper set before it.
+    config: Vec<String>,
     env: Vec<(String, String)>,
     /// How far the checkout's own git config is trusted.
     pub(crate) trust: Trust,
@@ -46,6 +54,7 @@ impl Access {
     pub(crate) fn anonymous(url: &str) -> Self {
         Access {
             protocol: protocol_of(url),
+            config: Vec::new(),
             env: Vec::new(),
             trust: Trust::Full,
         }
@@ -56,26 +65,33 @@ impl Access {
         self
     }
 
-    /// `credentials` for `url`'s whole host: a `url.<...>.insteadOf`
-    /// rewrite, as python's `credentials_config`.
+    /// `credentials` for `url`'s whole host: a credential helper for it,
+    /// reading them from git's environment, as python's `credentials_env`.
+    /// Anonymous if git's credential protocol can't carry them.
     pub(crate) fn with(url: &str, credentials: &Credentials) -> Self {
         let mut access = Self::anonymous(url);
+        // the protocol is line based; an environment variable can't hold a NUL
+        let carried = |s: &str| !s.contains(['\n', '\0']);
+        if !(carried(&credentials.user) && carried(&credentials.secret)) {
+            return access;
+        }
         if let Ok(parsed) = url::Url::parse(url) {
             if let Some(host) = parsed.host_str() {
                 let host = match parsed.port() {
                     Some(port) => format!("{host}:{port}"),
                     None => host.to_string(),
                 };
-                let scheme = parsed.scheme();
-                let user = urlencoding::encode(&credentials.user);
-                let secret = urlencoding::encode(&credentials.secret);
+                let key = format!("credential.{}://{host}.helper", parsed.scheme());
+                // the empty value first, so no helper configured earlier answers instead
+                access.config = vec![
+                    "-c".into(),
+                    format!("{key}="),
+                    "-c".into(),
+                    format!("{key}={CREDENTIAL_HELPER}"),
+                ];
                 access.env = vec![
-                    ("GIT_CONFIG_COUNT".into(), "1".into()),
-                    (
-                        "GIT_CONFIG_KEY_0".into(),
-                        format!("url.{scheme}://{user}:{secret}@{host}/.insteadOf"),
-                    ),
-                    ("GIT_CONFIG_VALUE_0".into(), format!("{scheme}://{host}/")),
+                    ("UNFURL_GIT_USERNAME".into(), credentials.user.clone()),
+                    ("UNFURL_GIT_PASSWORD".into(), credentials.secret.clone()),
                 ];
             }
         }
@@ -347,6 +363,7 @@ pub(crate) async fn run_git(
     }
     let run = command
         .args(distrusted)
+        .args(&access.config)
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -521,32 +538,98 @@ mod tests {
         ));
     }
 
-    /// Credentials go to git for the cloud server's whole host, encoded,
-    /// and not anywhere it stores them.
+    fn credentials(user: &str, secret: &str) -> Credentials {
+        Credentials {
+            grant: "g".into(),
+            user: user.into(),
+            secret: secret.into(),
+        }
+    }
+
+    /// Credentials go to git for the cloud server's whole host, in its
+    /// environment alone.
     #[test]
     fn credentials_reach_git_for_the_whole_host() {
-        let credentials = Credentials {
-            grant: "g".into(),
-            user: "deploy".into(),
-            secret: "t=k@n:x/y".into(),
-        };
-        let access = Access::with("https://unfurl.cloud:8443/org/proj.git", &credentials);
+        let access = Access::with(
+            "https://unfurl.cloud:8443/org/proj.git",
+            &credentials("deploy", "t=k@n:x/y"),
+        );
+        let key = "credential.https://unfurl.cloud:8443.helper";
+        assert_eq!(
+            access.config,
+            [
+                "-c".to_string(),
+                format!("{key}="),
+                "-c".to_string(),
+                format!("{key}={CREDENTIAL_HELPER}"),
+            ]
+        );
         assert_eq!(
             access.env,
             [
-                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
-                (
-                    "GIT_CONFIG_KEY_0".to_string(),
-                    "url.https://deploy:t%3Dk%40n%3Ax%2Fy@unfurl.cloud:8443/.insteadOf".to_string()
-                ),
-                (
-                    "GIT_CONFIG_VALUE_0".to_string(),
-                    "https://unfurl.cloud:8443/".to_string()
-                ),
+                ("UNFURL_GIT_USERNAME".to_string(), "deploy".to_string()),
+                ("UNFURL_GIT_PASSWORD".to_string(), "t=k@n:x/y".to_string()),
             ]
         );
         assert_eq!(access.protocol, "https");
-        assert!(Access::anonymous("https://h/x.git").env.is_empty());
+        let anonymous = Access::anonymous("https://h/x.git");
+        assert!(anonymous.config.is_empty() && anonymous.env.is_empty());
+    }
+
+    /// Credentials git's credential protocol can't carry aren't given to
+    /// it: a newline would start another field of the helper's answer.
+    #[test]
+    fn credentials_holding_a_newline_or_nul_are_left_out() {
+        for (user, secret) in [
+            ("deploy", "t\nhost=evil"),
+            ("deploy\n", "t"),
+            ("deploy", "t\0"),
+        ] {
+            let access = Access::with("https://h/x.git", &credentials(user, secret));
+            assert!(
+                access.config.is_empty() && access.env.is_empty(),
+                "{user:?} {secret:?}"
+            );
+        }
+    }
+
+    /// No command line git runs holds the credentials, its transport's
+    /// included, as a process listing shows them to anyone on the host.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn credentials_stay_off_gits_command_lines() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // takes the connection and never answers, so git's transport waits
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address").to_string();
+        let url = format!("http://{address}/org/proj.git");
+        let secret = format!("s3cret-{}", std::process::id());
+        let access = Access::with(&url, &credentials("deploy", &secret)).trusting(Trust::Reduced);
+        let fetch = tokio::spawn({
+            let (dir, url) = (tmp.path().to_path_buf(), url.clone());
+            async move { run_git(&dir, &access, &["ls-remote", &url]).await }
+        });
+        let mut listing = String::new();
+        for _ in 0..100 {
+            let ps = tokio::process::Command::new("ps")
+                .args(["axww", "-o", "args="])
+                .output()
+                .await
+                .expect("ps");
+            listing = String::from_utf8_lossy(&ps.stdout).into_owned();
+            let transport = |line: &&str| line.contains("remote-http") && line.contains(&address);
+            if listing.lines().any(|line| transport(&line)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        fetch.abort();
+        let ours: Vec<&str> = listing.lines().filter(|l| l.contains(&address)).collect();
+        assert!(
+            ours.iter().any(|line| line.contains("remote-http")),
+            "git's transport never ran: {ours:?}"
+        );
+        assert!(!listing.contains(&secret), "{ours:?}");
     }
 
     #[test]
