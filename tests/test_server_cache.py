@@ -709,6 +709,47 @@ def test_a_remote_that_cant_tell_and_no_clone_is_main(
     assert len(ls_remotes) == 1
 
 
+def test_populate_cache_reads_a_private_project_only_with_credentials(
+    clone_root, monkeypatch
+):
+    """A private project the server has no clone of can be cloned only with
+    the request's credentials, which GitLab sends for a project that isn't
+    public; without them the files are skipped rather than failing a clone."""
+    from base64 import b64encode
+
+    read: List[Tuple[str, Optional[str], Optional[str]]] = []
+
+    def get_or_set(self, cache, work, latest_commit, *args, **kwargs):
+        # a first clone reads its credentials from the entry's args
+        entry_args = self.args or {}
+        read.append((self.file_path, entry_args.get("username"), entry_args.get("password")))
+        return None, None
+
+    monkeypatch.setattr(server.CacheEntry, "get_or_set", get_or_set)
+    client = server.app.test_client()
+    params = {
+        "auth_project": "proj",
+        "branch": "main",
+        "latest_commit": "HEAD",
+        "visibility": "private",
+    }
+    files = {"files": [{"path": "unfurl.yaml"}]}
+
+    res = client.post("/populate_cache", query_string=params, json=files)
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert read == []
+
+    credentials = b64encode(b"reader-bot:secret").decode()
+    res = client.post(
+        "/populate_cache",
+        query_string=params,
+        json=files,
+        headers={"X-Git-Credentials": credentials},
+    )
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert read == [("unfurl.yaml", "reader-bot", "secret")]
+
+
 def test_a_local_projects_branch_is_its_own(clone_root, ls_remotes):
     """A local project's branch is the one its checkout is on, and its
     remote isn't asked."""

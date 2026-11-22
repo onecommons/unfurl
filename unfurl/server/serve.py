@@ -2276,10 +2276,15 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
 
     visibility = request.args.get("visibility")
     cache = assert_not_none(get_cache())
+    # a first clone takes its credentials from the args, as /export's does
+    args = dict(request.args)
+    credentials = _git_credentials(request)
+    if credentials:
+        args["username"], args["password"] = credentials
 
     def entry_for(path: str) -> CacheEntry:
         cache_entry = CacheEntry(
-            project_id, branch, path, format_from_path(path), args=dict(request.args)
+            project_id, branch, path, format_from_path(path), args=args
         )
         logger.debug(
             "populate cache with %s at %s, (visibility: %s)",
@@ -2303,8 +2308,13 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
 
     # A property of the request rather than of each file, so asked once.
     project_dir = _get_project_repo_dir(project_id, branch, dict(visibility=visibility))
-    if not os.path.isdir(project_dir) and visibility != "public":
-        # don't try to clone private repository
+    if (
+        not os.path.isdir(project_dir)
+        and visibility != "public"
+        and not _git_credentials(request)
+    ):
+        # a private repository can't be cloned without credentials; GitLab
+        # sends a read-only bot's with the push's files
         logger.info("skipping populate cache for private repository %s", project_id)
         return "OK"
 
