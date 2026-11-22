@@ -986,6 +986,22 @@ def pull(repo: GitRepo, branch: str, shallow_since=None) -> str:
     return action
 
 
+#: git's errors for a remote it can't reach or that refuses the credentials
+_UNREACHABLE_REMOTE = re.compile(
+    "could not read (username|password)|authentication failed"
+    "|returned error: (401|403|5[0-9][0-9])|could not resolve host"
+    "|failed to connect|timed out",
+    re.IGNORECASE,
+)
+
+
+def _cant_reach_remote(err: Exception) -> bool:
+    """Whether ``err`` is git failing to reach its remote or authenticate with it."""
+    return isinstance(err, git.GitCommandError) and bool(
+        _UNREACHABLE_REMOTE.search(str(err.stderr))
+    )
+
+
 @dataclass
 class CacheEntry:
     """
@@ -1087,7 +1103,9 @@ class CacheEntry:
                 return self.checked_repo
 
             if stale_ok_age and (
-                stale_ok_age == -1 or time.time() - last_check <= stale_ok_age
+                stale_ok_age == -1
+                # a failed pull left the clone as it was
+                or (action != "failed" and time.time() - last_check <= stale_ok_age)
             ):
                 # last_check was recent enough, no need to pull if the local clone still exists
                 if not self.repo:
@@ -1119,11 +1137,8 @@ class CacheEntry:
                     ahead = _commits_ahead(repo.working_dir)
                     try:
                         action = pull(repo, branch, shallow_since)
-                    except Exception:
-                        logger.info(
-                            f"pull failed for {repo_key}, clearing keys for project",
-                            exc_info=True,
-                        )
+                    except Exception as e:
+                        logger.info(f"pull failed for {repo_key}", exc_info=True)
                         if local_mode():
                             # we don't delete the repo in local developer mode
                             _clear_project(self.project_id)
@@ -1137,6 +1152,9 @@ class CacheEntry:
                                 repo_key,
                             )
                             action = "diverged"
+                        elif _cant_reach_remote(e):
+                            # a clone made again would fail the same way
+                            raise
                         else:
                             # it holds nothing unpushed, by the count made
                             # before the fetch, which clearing can't repeat

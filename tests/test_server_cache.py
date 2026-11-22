@@ -6,7 +6,7 @@ import requests
 import time
 import unittest.mock
 from click.testing import CliRunner
-from git import Repo
+from git import GitCommandError, Repo
 from multiprocessing import Process
 from typing import Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from unfurl.localenv import LocalEnv
@@ -858,6 +858,78 @@ def test_a_clone_of_a_rewritten_remote_isnt_kept_as_diverged(clone_root):
         with pytest.raises(Exception):
             entry.pull(SimpleCache())
         assert not os.path.exists(main)
+
+
+@pytest.fixture(params=["no credentials", "no connection"])
+def unreachable_remote(request, monkeypatch):
+    """The url of a remote that asks for credentials, or that refuses
+    connections."""
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    for name in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT"]:
+        monkeypatch.delenv(name, raising=False)
+    if request.param == "no connection":
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        yield f"http://127.0.0.1:{port}/org/proj.git"
+        return
+
+    class Challenge(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="git"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Challenge)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/org/proj.git"
+    finally:
+        httpd.shutdown()
+
+
+def test_a_failed_pull_keeps_a_clone_it_cant_reach_the_remote_for(
+    clone_root, unreachable_remote
+):
+    """A clean clone whose pull can't reach its remote, or authenticate
+    with it, is kept, as a clone made again would fail the same way; and
+    the next pull doesn't wait out the interval between pulls."""
+    from cachelib import SimpleCache
+
+    remote = _remote(clone_root)
+    with server.app.app_context():
+        main = server._get_project_repo_dir("org/proj", "main", {})
+        _git(clone_root, "clone", "-q", str(remote), main)
+        _git(main, "remote", "set-url", "origin", unreachable_remote)
+        cache = SimpleCache()
+
+        entry = server.CacheEntry(
+            "org/proj", "main", "cloudmap.yaml", "load_yaml", do_clone=False
+        )
+        with pytest.raises(GitCommandError):
+            entry.pull(cache)
+        assert os.path.isdir(main)
+
+        _git(main, "remote", "set-url", "origin", str(remote))
+        (remote / "later").write_text("later")
+        _git(remote, "add", ".")
+        _git(remote, "commit", "-q", "-m", "later")
+        entry = server.CacheEntry(
+            "org/proj", "main", "cloudmap.yaml", "load_yaml", do_clone=False
+        )
+        entry.pull(cache, stale_ok_age=120)
+        assert entry.pull_state == "pulled"
+        assert os.path.exists(os.path.join(main, "later"))
 
 
 def test_clear_project_keeps_a_clone_in_use(clone_root):
