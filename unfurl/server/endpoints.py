@@ -11,8 +11,10 @@ import os
 import re
 from urllib.parse import urlparse
 from base64 import b64decode
+import functools
 from typing import (
     Any,
+    Callable,
     Collection,
     ContextManager,
     Dict,
@@ -71,6 +73,7 @@ from .serve import (
     UNFURL_SERVER_DEBUG_PATCH,
     _get_filepath,
     _get_project_repo,
+    _get_project_repo_dir,
     _hosted,
     _ensemble_outside_error,
     _outside_error,
@@ -81,6 +84,7 @@ from .serve import (
     ensure_local_config,
     get_cache,
     get_project_id_or_abort,
+    git_lock,
     queue_key_ttl,
     set_branch_head,
     refresh_current_localenv,
@@ -207,6 +211,28 @@ def _branch_from_body(body: dict) -> Tuple[Optional[Response], str]:
     return None, branch
 
 
+def _holds_checkout_lock(
+    view: Callable[..., ResponseReturnValue],
+) -> Callable[..., ResponseReturnValue]:
+    """Run the write ``view`` holding the git lock on the checkout it writes to."""
+
+    @functools.wraps(view)
+    def locked(*args, **kwargs) -> ResponseReturnValue:
+        body = _get_body(request)
+        branch_err, branch = _branch_from_body(body)
+        if branch_err:
+            return view(*args, **kwargs)  # which refuses it
+        checkout = _get_project_repo_dir(
+            get_project_id_or_abort(request), branch, body
+        )
+        # a pull would otherwise move HEAD between the base commit check
+        # and the push
+        with git_lock(get_cache(), checkout):
+            return view(*args, **kwargs)
+
+    return locked
+
+
 def _is_error_response(result: ResponseReturnValue) -> bool:
     """Whether a `_patch_*` helper reported failure rather than a patch result.
 
@@ -229,6 +255,7 @@ def _is_error_response(result: ResponseReturnValue) -> bool:
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnvironmentBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def delete_deployment(
     query: ProjectAuthQuery, body_schema: PatchEnvironmentBody
 ) -> ResponseReturnValue:
@@ -247,6 +274,7 @@ def delete_deployment(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnvironmentBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def update_environment(
     query: ProjectAuthQuery, body_schema: PatchEnvironmentBody
 ) -> ResponseReturnValue:
@@ -263,6 +291,7 @@ def update_environment(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnvironmentBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def delete_environment(
     query: ProjectAuthQuery, body_schema: PatchEnvironmentBody
 ) -> ResponseReturnValue:
@@ -279,6 +308,7 @@ def delete_environment(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnsembleBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def create_provider(
     query: ProjectAuthQuery, body_schema: PatchEnsembleBody
 ) -> ResponseReturnValue:
@@ -544,6 +574,7 @@ def _patch_node_template(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnsembleBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def update_ensemble(
     query: ProjectAuthQuery, body_schema: PatchEnsembleBody
 ) -> ResponseReturnValue:
@@ -560,6 +591,7 @@ def update_ensemble(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(PatchEnsembleBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def create_ensemble(
     query: ProjectAuthQuery, body_schema: PatchEnsembleBody
 ) -> ResponseReturnValue:
@@ -636,6 +668,7 @@ def _update_queue_key(
 @app.input(ProjectAuthQuery, location="query", arg_name="query")
 @app.input(BatchPatchBody, location="json", arg_name="body_schema")
 @app.output(PatchResponse)
+@_holds_checkout_lock
 def batch_patch(
     query: ProjectAuthQuery, body_schema: "BatchPatchBody"
 ) -> ResponseReturnValue:

@@ -231,6 +231,49 @@ def test_batch_patch_checks_every_request_branch(monkeypatch):
     assert "branch" in res.json["message"]
 
 
+@pytest.mark.parametrize(
+    "route",
+    [
+        "update_ensemble",
+        "create_ensemble",
+        "update_environment",
+        "delete_environment",
+        "delete_deployment",
+        "create_provider",
+        "batch_patch",
+    ],
+)
+def test_a_write_holds_its_checkouts_git_lock(monkeypatch, route):
+    """Every write holds the git lock on its checkout from its base commit
+    check on, so a pull can't move HEAD under it, and releases it after."""
+    from cachelib import SimpleCache
+
+    client = _missing_auth_project_client(monkeypatch)
+    cache = SimpleCache()
+    monkeypatch.setattr(server_endpoints, "get_cache", lambda: cache)
+    body: dict = {
+        "branch": "main",
+        "latest_commit": "abc123",
+        # a hosted write without credentials is refused before its check
+        "username": "user",
+        "private_token": "token",
+    }
+    body.update({"requests": []} if route == "batch_patch" else {"patch": []})
+    with server.app.app_context():
+        checkout = server._get_project_repo_dir("me/proj", "main", body)
+    held = []
+
+    def check(cache, project_id, branch, deployment_path, latest_commit, args):
+        held.append(cache.get(server._git_lock_key(checkout)))
+        return server.create_error_response("CONFLICT", "stopped by the test"), None
+
+    monkeypatch.setattr(server_endpoints, "localenv_from_cache_checked", check)
+    res = client.post(f"/{route}?auth_project=me/proj", json=body)
+    assert res.status_code == 409, res.get_data(as_text=True)
+    assert len(held) == 1 and held[0] is not None
+    assert cache.get(server._git_lock_key(checkout)) is None, "released"
+
+
 @unittest.skipIf(not UNFURL_TEST_REDIS_URL, "UNFURL_TEST_REDIS_URL not set")
 @unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
 def test_noop_batch_records_the_unchanged_commit():

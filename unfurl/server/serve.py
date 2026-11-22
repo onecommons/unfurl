@@ -1121,7 +1121,9 @@ class CacheEntry:
         # one this thread holds already is released by whoever took it
         nested = lock_key in _held_git_locks()
         if not _take_git_lock(cache, lock_key):
-            return self._wait_for_pull(cache, repo_key, lock_key)
+            return self._wait_for_pull(
+                cache, repo_key, lock_key, stale_ok_age, shallow_since
+            )
         try:
             if not self.repo:
                 self._set_project_repo()
@@ -1184,9 +1186,16 @@ class CacheEntry:
             if not nested:
                 _release_git_lock(cache, lock_key)
 
-    def _wait_for_pull(self, cache: Cache, repo_key: str, lock_key: str) -> Repo:
-        """Wait for the pull another request holds ``lock_key`` for, and
-        take the repository it left."""
+    def _wait_for_pull(
+        self,
+        cache: Cache,
+        repo_key: str,
+        lock_key: str,
+        stale_ok_age: int,
+        shallow_since: Optional[int],
+    ) -> Repo:
+        """Wait for the git work another request holds ``lock_key`` for, then
+        take the repository its pull left, or pull if it made none."""
         logger.debug(f"pull inflight for {repo_key}")
         start_time = time.time()
         while cache.get(lock_key) is not None:
@@ -1194,8 +1203,10 @@ class CacheEntry:
                 raise UnfurlError(f"timed out waiting for the pull of {repo_key}")
             time.sleep(_cache_inflight_sleep_duration)
         val = cache.get(repo_key)
-        if val:
-            self.pull_state = cast(PullCacheEntry, val)[1]
+        if not val or cast(PullCacheEntry, val)[0] < start_time:
+            # the lock's holder was a write, for instance
+            return self.pull(cache, stale_ok_age, shallow_since)
+        self.pull_state = cast(PullCacheEntry, val)[1]
         return self.checked_repo
 
     def _set_commit_info(self, paths: Optional[List[str]] = None) -> None:

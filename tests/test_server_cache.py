@@ -973,6 +973,32 @@ def test_a_failed_pull_keeps_a_clone_it_cant_reach_the_remote_for(
         assert os.path.exists(os.path.join(main, "later"))
 
 
+def test_a_pull_waiting_on_a_write_pulls_after_it(clone_root):
+    """A pull that waits for git work other than a pull, a write for
+    instance, pulls once it's done instead of taking the clone as it was."""
+    import threading
+    from cachelib import SimpleCache
+
+    remote = _remote(clone_root)
+    with server.app.app_context():
+        main = server._get_project_repo_dir("org/proj", "main", {})
+        _git(clone_root, "clone", "-q", str(remote), main)
+        (remote / "later").write_text("later")
+        _git(remote, "add", ".")
+        _git(remote, "commit", "-q", "-m", "later")
+        cache = SimpleCache()
+        lock_key = server._git_lock_key(main)
+        cache.add(lock_key, 1)  # the write's
+        threading.Timer(0.5, cache.delete, [lock_key]).start()
+
+        entry = server.CacheEntry(
+            "org/proj", "main", "cloudmap.yaml", "load_yaml", do_clone=False
+        )
+        entry.pull(cache)
+        assert entry.pull_state == "pulled"
+        assert os.path.exists(os.path.join(main, "later"))
+
+
 def test_clear_project_keeps_a_clone_in_use(clone_root):
     """A clone whose git lock another holds -- a pull, a write, or the rust
     server's commit in progress -- isn't removed from under it."""
