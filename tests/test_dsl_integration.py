@@ -656,6 +656,29 @@ def test_requirement_with_relationship_template_and_target():
     assert client and client.attributes["url"] == "http://storage"
 
 
+class DryRunTopology(tosca.Namespace):
+    class Host(tosca.nodes.Root):
+        simulate: bool
+
+        def configure(self, **kw: Any) -> TemplateConfigurator:
+            self._context  # type: ignore  # so it runs at render
+            return TemplateConfigurator(
+                TemplateInputs(
+                    run="configured", dryrun="simulated" if self.simulate else None
+                )
+            )
+
+    simulated = Host(simulate=True)
+    unsupported = Host(simulate=False)
+
+
+def test_a_dry_run_asks_the_configurator_an_operation_returns():
+    topology, runner = create_runner(DryRunTopology)
+    job = runner.run(JobOptions(skip_save=True, dryrun=True))
+    ran = [task.target.name for task in job.workDone.values() if task.result]
+    assert ran == ["DryRunTopology.simulated"]
+
+
 # an operation that depends on an artifact declared on a LocalRepository template
 # (deriving from a k8s type imports k8s.yaml, which declares the template)
 class ArtifactDependencyTopology(tosca.Namespace):

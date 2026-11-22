@@ -539,6 +539,9 @@ class DslMethodConfigurator(Configurator):
         return obj._invoke(self.func, task)
 
     def can_dry_run(self, task: "TaskView") -> bool:
+        if not self.configurator and not hasattr(self.func, "can_dry_run"):
+            # the configurator an operation returns is only known once it runs
+            self._execute_operation(task)
         if self.configurator:
             return self.configurator.can_dry_run(task)
         can_dry_run = getattr(self.func, "can_dry_run", False)
