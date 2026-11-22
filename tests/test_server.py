@@ -302,6 +302,62 @@ def test_the_gui_rebuilds_an_export_older_than_the_page():
                 _terminate_process(p)
 
 
+def test_the_gui_saves_a_deployment_it_has_exported():
+    """The export's readonly manifest, which the gui's LocalEnv keeps, isn't
+    the one a write saves."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            init_project(
+                runner,
+                args=["init", "--mono", "--var", "VAULT_PASSWORD", "", "served"],
+                env=dict(UNFURL_HOME=""),
+            )
+            project_root = os.path.abspath("served")
+            ensemble_path = os.path.join(
+                project_root, "deployments", "app", "ensemble.yaml"
+            )
+            os.makedirs(os.path.dirname(ensemble_path))
+            with open(ensemble_path, "w") as f:
+                f.write(deployment.format("initial"))
+            repo = GitRepo(Repo(project_root))
+            repo.add_all(project_root)
+            repo.commit("a deployment")
+            p, port = _start_gui_server(project_root, name="export-then-save")
+            base = f"http://{HOST}:{port}"
+            project = f"local:{project_root}"
+            target = dict(
+                deployment_path="deployments/app",
+                branch=repo.active_branch,
+                latest_commit=repo.revision,
+            )
+            res = requests.get(
+                f"{base}/export",
+                params=dict(target, format="deployment", auth_project=project),
+            )
+            assert res.status_code == 200, res.text
+            res = requests.post(
+                f"{base}/update_ensemble?auth_project={project}",
+                json=dict(
+                    target,
+                    patch=[
+                        {
+                            "name": "container_service",
+                            "__typename": "ResourceTemplate",
+                            "title": "changed",
+                        }
+                    ],
+                ),
+            )
+            assert res.status_code == 200, res.text
+            with open(ensemble_path) as f:
+                assert "changed" in f.read()
+        finally:
+            if p:
+                _terminate_process(p)
+
+
 @pytest.mark.parametrize("create_endpoint", ["create_ensemble", "create_provider"])
 def test_gui_branches_dirty_subrepo(create_endpoint):
     """/branches reports `<sha>-dirty` when a sub-ensemble repo is dirty.

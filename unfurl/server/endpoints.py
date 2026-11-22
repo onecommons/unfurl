@@ -1655,6 +1655,9 @@ def _patch_ensemble(
     outside = _ensemble_outside_error(local_env, clone_root)
     if outside:
         return outside
+    # the parent's manifests may include an export's, which is readonly and
+    # skipped the vault
+    local_env._manifests.pop(local_env.manifestPath, None)
     # don't validate in case we are still an incomplete draft
     manifest = local_env.get_manifest(skip_validation=True, safe_mode=True)
     # logger.info("vault secrets %s", manifest.manifest.vault.secrets)
