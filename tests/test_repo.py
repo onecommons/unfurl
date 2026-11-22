@@ -1764,6 +1764,36 @@ def test_a_push_rejected_because_the_branch_moved_isnt_merged(
     assert _git_out("rev-parse", "main", cwd=auth_git_server.root / "served" / "repo.git") == moved
 
 
+def test_a_later_requests_credentials_pull_and_push(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """A server that isn't hosted pulls and pushes its clone with a later
+    request's credentials, which a token holding characters a url reserves
+    doesn't break."""
+    from unfurl.server import endpoints
+
+    serve = _serve(monkeypatch, auth_git_server, tmp_path)
+    for module in [serve, endpoints]:
+        monkeypatch.setattr(module, "_hosted", lambda: False)
+    monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
+    served = auth_git_server.root / "served" / "repo.git"
+    args = {"username": USER, "private_token": TOKEN}
+    with serve.app.test_request_context():
+        serve._clone_repo("repo", "main", None, args)
+        repo = serve._get_project_repo("repo", "main", args)
+        assert isinstance(repo, GitRepo)
+        auth_git_server.commit("repo", {"README": "moved\n"})
+        assert repo.pull(with_exceptions=True)
+        assert repo.revision == _git_out("rev-parse", "main", cwd=served)
+        with open(os.path.join(repo.working_dir, "pushed"), "w") as f:
+            f.write("x")
+        start = repo.revision
+        repo.commit_files([os.path.join(repo.working_dir, "pushed")], "push it")
+        err = endpoints._push_changes(repo, USER, TOKEN, start, "repo", "main")
+    assert err is None, err
+    assert _git_out("rev-parse", "main", cwd=served) == repo.revision
+
+
 @pytest.mark.parametrize("rejected", [False, True], ids=["pushed", "rejected"])
 def test_an_environment_patch_pushes_with_credentials_off_the_command_line(
     auth_git_server, tmp_path, monkeypatch, caplog, rejected

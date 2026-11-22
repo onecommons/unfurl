@@ -29,7 +29,7 @@ from git.objects import Commit
 
 from .logs import getLogger, PY_COLORS
 from contextvars import ContextVar
-from urllib.parse import urlparse, unquote, urlsplit
+from urllib.parse import quote, urlparse, unquote, urlsplit
 from .util import (
     UnfurlError,
     assert_not_none,
@@ -1260,7 +1260,9 @@ class GitRepo(Repo):
         remote = self.remote
         if remote:
             if username or password:
-                new_url = add_user_to_url(remote.url, username, password)
+                new_url = add_user_to_url(
+                    remote.url, quote(username, safe=""), quote(password, safe="")
+                )
             else:
                 # clear credentials
                 new_url = sanitize_url(remote.url, False)
