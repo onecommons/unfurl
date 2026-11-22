@@ -44,7 +44,6 @@ from ..projectpaths import Folders
 from ..repo import (
     GitRepo,
     Repo,
-    add_user_to_url,
     normalize_git_url_hard,
     sanitize_url,
     split_git_url,
@@ -1771,18 +1770,16 @@ def _push_changes(
     `rollback=False` is for callers that roll back themselves, so a batch
     doesn't get reset twice against two different revisions.
     """
-    url = None
     credentials: ContextManager[None] = contextlib.nullcontext()
     if password:
         assert username is not None
-        if _hosted():
-            # so the pull a rejected push makes has them too
-            credentials = repo.with_credentials(repo.url, username, password)
-        else:
-            url = add_user_to_url(repo.url, username, password)
+        # off the command line
+        credentials = repo.with_credentials(repo.url, username, password)
     try:
         with credentials:
-            repo.push(url)
+            # a push rejected because the branch moved isn't merged with
+            # what moved it, which the client hasn't seen
+            repo.push(pull_on_rejected=False)
         logger.info("pushed")
     except Exception as err:
         if rollback:

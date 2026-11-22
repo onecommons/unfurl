@@ -1709,6 +1709,61 @@ def test_the_server_pushes_with_credentials_it_doesnt_store(
     assert quote(TOKEN, safe="") not in _stored_config(repo)
 
 
+def test_a_push_keeps_its_credentials_off_the_command_line(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """A server that isn't hosted pushes a write with the request's
+    credentials, which its push command doesn't hold."""
+    from unfurl.server import endpoints
+
+    serve = _serve(monkeypatch, auth_git_server, tmp_path)
+    monkeypatch.setattr(endpoints, "_hosted", lambda: False)
+    monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
+    args = {"username": USER, "private_token": TOKEN}
+    trace = tmp_path / "trace"
+    with serve.app.test_request_context():
+        # a clone that keeps no credentials, so only the request's can push
+        repo = serve._clone_repo("repo", "main", None, args)
+        start = repo.revision
+        with open(os.path.join(repo.working_dir, "pushed"), "w") as f:
+            f.write("x")
+        repo.commit_files([os.path.join(repo.working_dir, "pushed")], "push it")
+        monkeypatch.setenv("GIT_TRACE", str(trace))
+        err = endpoints._push_changes(repo, USER, TOKEN, start, "repo", "main")
+    assert err is None, err
+    assert _git_out("rev-parse", "main", cwd=auth_git_server.root / "served" / "repo.git") == repo.revision
+    traced = trace.read_text()
+    assert " push " in traced
+    for secret in (TOKEN, quote(TOKEN, safe="")):
+        assert secret not in traced
+
+
+def test_a_push_rejected_because_the_branch_moved_isnt_merged(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """A write whose push is rejected because another commit reached the
+    branch first is rolled back, not merged with a commit its client hasn't
+    seen, on a server that isn't hosted too."""
+    from unfurl.server import endpoints
+
+    serve = _serve(monkeypatch, auth_git_server, tmp_path)
+    for module in [serve, endpoints]:
+        monkeypatch.setattr(module, "_hosted", lambda: False)
+    args = {"username": USER, "private_token": TOKEN}
+    with serve.app.test_request_context():
+        repo = serve._clone_repo("repo", "main", None, args)
+        start = repo.revision
+        auth_git_server.commit("repo", {"README": "moved\n"})
+        moved = _git_out("rev-parse", "main", cwd=auth_git_server.root / "served" / "repo.git")
+        with open(os.path.join(repo.working_dir, "pushed"), "w") as f:
+            f.write("x")
+        repo.commit_files([os.path.join(repo.working_dir, "pushed")], "push it")
+        err = endpoints._push_changes(repo, USER, TOKEN, start, "repo", "main")
+    assert err is not None
+    assert repo.revision == start
+    assert _git_out("rev-parse", "main", cwd=auth_git_server.root / "served" / "repo.git") == moved
+
+
 @pytest.mark.parametrize("rejected", [False, True], ids=["pushed", "rejected"])
 def test_an_environment_patch_pushes_with_credentials_off_the_command_line(
     auth_git_server, tmp_path, monkeypatch, caplog, rejected
