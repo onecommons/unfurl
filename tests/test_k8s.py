@@ -125,6 +125,27 @@ def test_namespace_on_connection():
     assert config_map_instance.query(dict(eval={"is_function_defined": "kubernetes_current_namespace"}))
     assert TEST_NS == config_map_instance.query(dict(eval=dict(kubernetes_current_namespace=None)))
 
+def test_a_dry_run_sets_the_resource_it_would_apply():
+    manifest = YamlManifest(
+        NO_CLUSTER
+        + """
+          interfaces:
+            Standard:
+              inputs:
+                dryrun_resource:
+                  status:
+                    phase: Simulated
+"""
+    )
+    job = Runner(manifest).run(JobOptions(dryrun=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    instance = manifest.rootResource.find_instance("a_config_map")
+    assert instance
+    resource = instance.attributes["apiResource"]
+    assert resource["kind"] == "ConfigMap" and resource["data"] == {"key": "3"}
+    assert resource["status"] == {"phase": "Simulated"}
+
+
 def _get_resources(task):
     # verify resource start (and test get_kubectl_args)
     args = get_kubectl_args(task.inputs.context)
@@ -389,6 +410,11 @@ def test_kompose_ingress():
             assert "foo.com.mymetadata:" in ingress
             assert re.search(r"""annotations:\s+"kubernetes.io/ingress.class": "nginx"\n""", ingress) is not None, ingress
             assert re.search(r"""spec:\s+tls:""", ingress) is not None, ingress
+        # a dry run gives the Ingress a placeholder address, as a cluster would
+        instance = job.rootResource.find_instance("busybox-ingress")
+        assert instance
+        status = instance.attributes["apiResource"]["status"]
+        assert status["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.1"
 
 
 KOMPOSE_INIT = """

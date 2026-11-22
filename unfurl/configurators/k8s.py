@@ -1,10 +1,11 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
 from __future__ import absolute_import
+import copy
 import re
 import os
 from base64 import b64encode, b64decode
-from typing import Any, Dict, List, Mapping, Union, cast
+from typing import Any, Dict, List, Mapping, Optional, Union, cast
 
 from ..projectpaths import get_path
 from ..configurator import Configurator, TaskView, ConfiguratorResult
@@ -18,6 +19,7 @@ from ..runtime import (
     CapabilityInstance,
 )
 from ..util import UnfurlTaskError, wrap_sensitive_value, sensitive_dict
+from ..merge import merge_dicts
 from .ansible import AnsibleConfigurator
 from ..yamlloader import yaml
 from ..eval import Ref, RefContext, set_eval_func, map_value
@@ -318,6 +320,15 @@ class ConnectionConfigurator(ClusterConfigurator):
             yield task.done(True, False, Status.ok)
 
 
+def _applied_definition(playbook: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The resource definition ``playbook`` applies, if it applies one."""
+    for play in playbook:
+        module = play.get("kubernetes.core.k8s")
+        if module and module.get("state") == "present":
+            return copy.deepcopy(dict(module["resource_definition"]))
+    return None
+
+
 def mark_sensitive(task, resource):
     data = resource.get("kind") == "Secret" and resource.get("data")
     if data:
@@ -363,6 +374,10 @@ ClusterScoped_Kinds = [
 
 
 class ResourceConfigurator(AnsibleConfigurator):
+    exclude_from_digest = AnsibleConfigurator.exclude_from_digest + (
+        "dryrun_resource",  # only affects dry runs
+    )
+
     @classmethod
     def set_config_spec_args(
         cls, kw: ConfigurationSpecKeywords, template: EntitySpec
@@ -379,7 +394,16 @@ class ResourceConfigurator(AnsibleConfigurator):
             return self.run(task)
 
     def dry_run(self, task: TaskView):
-        task.logger.info("dry run: generating playbook:\n%s", self.find_playbook(task))
+        playbook = self.find_playbook(task)
+        task.logger.info("dry run: generating playbook:\n%s", playbook)
+        resource = _applied_definition(playbook)
+        if resource:
+            # in place of what a real run reads back, which others can depend on
+            simulated = task.inputs.get_copy("dryrun_resource")
+            if simulated:
+                resource = merge_dicts(resource, simulated)
+            mark_sensitive(task, resource)
+            task.target.attributes["apiResource"] = resource
         yield task.done(True)
 
     def make_secret(self, data: Dict[str, Any], type: str = "Opaque") -> Dict[str, Any]:

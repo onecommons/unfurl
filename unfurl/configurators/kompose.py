@@ -61,6 +61,9 @@ from pathlib import Path
 
 
 TIMEOUT = int(os.getenv("UNFURL_KOMPOSE_TIMEOUT") or 180)  # default timeout in seconds (3 minutes)
+# in a dry run, the address an Ingress waits for: TEST-NET-1 (RFC 5737),
+# reserved for documentation, so it never routes
+DRYRUN_INGRESS_IP = "192.0.2.1"
 NAMEMAX = 52  # max service name length
 # a compose pull_policy, or a Kubernetes imagePullPolicy, by lowercased name
 PULL_POLICIES = {
@@ -452,6 +455,8 @@ def configure_inputs(kind, timeout):
             retries=int(timeout / delay),
             delay=delay,
         )
+        ingress = [dict(ip=DRYRUN_INGRESS_IP)]
+        inputs["dryrun_resource"] = dict(status=dict(loadBalancer=dict(ingress=ingress)))
     return inputs
 
 
