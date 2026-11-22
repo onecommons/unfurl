@@ -2092,6 +2092,9 @@ class AttributeManager:
         self.task = task
         self._context_vars = None
         self.tracker = _Tracker()
+        # what was read that isn't an attribute but changes when its instance
+        # deploys (see find_live_dependencies)
+        self.live_reads: Dict[Tuple[str, str], "EntityInstance"] = {}
 
     @property
     def yaml(self):
@@ -2117,7 +2120,8 @@ class AttributeManager:
             self.statuses[resource.nested_key][1] = newvalue
 
     def mark_referenced_templates(self, template: "EntitySpec"):
-        for resource, attr in self.attributes.values():
+        resources = [resource for resource, attr in self.attributes.values()]
+        for resource in resources + list(self.live_reads.values()):
             if resource.template is not template:
                 resource.template.add_reference(
                     template, template.ReferenceType.Property
@@ -2233,6 +2237,11 @@ class AttributeManager:
         self.attributes = {}
         # self.statuses = {}
         self.tracker = _Tracker()
+        self.live_reads = {}
+
+    def add_live_read(self, instance: "EntityInstance", name: str) -> None:
+        """Record reading ``name`` from ``instance``, which deploying it changes."""
+        self.live_reads[(instance.nested_key, name)] = instance
 
     # def revertChanges(self):
     #   self.attributes = {}
@@ -2258,7 +2267,7 @@ class AttributeManager:
         return changed, live, value.get_before_set()
 
     def find_live_dependencies(self) -> Dict["InstanceKey", List["Dependency"]]:
-        from .configurator import Dependency
+        from .configurator import Dependency, DeployDependency
 
         dependencies: Dict[InstanceKey, List["Dependency"]] = {}
         for resource, attributes in self.attributes.values():
@@ -2274,6 +2283,9 @@ class AttributeManager:
                             resource.key + "::" + key, expected=value, target=resource
                         )
                         dependencies.setdefault(resource.key, []).append(dep)
+        for (key, name), instance in self.live_reads.items():
+            dep = DeployDependency(instance.key + "::" + name, target=instance)
+            dependencies.setdefault(instance.key, []).append(dep)
         return dependencies
 
     def commit_changes(self) -> Tuple[AttributesChanges, _Dependencies]:

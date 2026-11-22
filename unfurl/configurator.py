@@ -1892,3 +1892,11 @@ class Dependency(Operational):
             if self.has_value_changed(result, config):
                 return True
         return False
+
+
+class DeployDependency(Dependency):
+    """Satisfied once ``target`` has deployed, for a read of what deploying it creates."""
+
+    def validate(self) -> bool:
+        status = self.target.local_status if self.target else None
+        return status is not None and status in [Status.ok, Status.degraded]

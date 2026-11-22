@@ -319,14 +319,17 @@ def test_quickstart_dev(namespace):
         print_result=True,
     )
     summary["job"].pop("id")
-    assert summary["job"].pop("ok") >= 8
-    assert summary["job"].pop("changed") >= 8
+    assert summary["job"].pop("ok") >= 14
+    assert summary["job"].pop("changed") >= 14
+    # the dns zone needs the Ingress's address and an unfurl.cloud token,
+    # which the cluster or the test may lack: the Ingress fails and blocks
+    # the zone, or the zone fails
     blocked = summary["job"].pop("blocked", None)
-    assert blocked is None or blocked == 2  # dns blocked on ingress
+    errors = summary["job"].pop("error")
+    assert (errors, blocked) in [(0, None), (1, None), (1, 1)]
     assert {
-        "status": "error",
-        "total": 10,
-        "error": 0,
+        "status": "error" if errors else "ok",
+        "total": 16,
         "unknown": 0,
         "skipped": 0,
     } == summary["job"]

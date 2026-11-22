@@ -1145,6 +1145,13 @@ class NodeInstance(HasInstancesInstance):
     )
 
     templateType = NodeSpec  # type: ignore
+
+    def _get_prop(self, name: str) -> Any:
+        if name in (".instances", ".descendants", ".descendents"):
+            # deploying it creates these, so a render reading them waits for it
+            self.get_attribute_manager().add_live_read(self, name)
+        return super()._get_prop(name)
+
     if TYPE_CHECKING:
         template = templateType()
 

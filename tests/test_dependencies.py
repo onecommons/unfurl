@@ -383,6 +383,135 @@ class DependencyTest(unittest.TestCase):
         )
 
 
+# the zone's record reads a child of the host, which requires the zone; the
+# child exists once the host deploys (like std's PublicK8sContainerHost)
+zone_manifest = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    relationship_types:
+      Records:
+        derived_from: tosca.relationships.Root
+        properties:
+          value:
+            type: string
+            required: %(required)s
+    topology_template:
+      node_templates:
+        zone:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    run:
+                      eval: .capabilities::.relationships::value
+                    dryrun: zone
+                    done:
+                      status: ok
+                      outputs:
+                        value:
+                          eval: .capabilities::.relationships::value
+        host:
+          type: tosca:Root
+          requirements:%(extra_requirement)s
+            - dns:
+                node: zone
+                relationship:
+                  type: Records
+                  properties:
+                    value: %(value)s
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    run: host
+                    dryrun: host
+                    done:
+                      status: ok
+                    resultTemplate: |
+                      - name: ingress
+                        parent: SELF
+                        template:
+                          type: tosca:Root
+                        attributes:
+                          ip: 10.0.0.9
+%(extra_node)s"""
+
+READS_INSTANCES = "{eval: .source::.instances::ip}"
+# a node the host requires, which suspends before it completes
+SLOW = """        slow:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_dependencies.ResumeTestConfigurator
+"""
+
+
+def _zone_manifest(
+    value: str = READS_INSTANCES, required: bool = True, slow: bool = False
+) -> str:
+    return zone_manifest % dict(
+        value=value,
+        required=str(required).lower(),
+        extra_requirement="\n            - slow: slow" if slow else "",
+        extra_node=SLOW if slow else "",
+    )
+
+
+def _run_zone_job(manifest_src: str, dryrun: bool = False) -> Job:
+    job = Runner(YamlManifest(manifest_src)).run(
+        JobOptions(startTime=1, out=io.StringIO(), dryrun=dryrun)
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    return job
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("dryrun", [False, True])
+def test_a_host_goes_before_a_zone_reading_its_instances(
+    dryrun: bool, required: bool
+) -> None:
+    """Without ``required``, the zone renders a null without an error, so only
+    the read of the host's instances makes it wait."""
+    job = _run_zone_job(_zone_manifest(required=required), dryrun)
+    tasks = [(t["target"], t["status"]) for t in job.json_summary()["tasks"]]
+    assert tasks == [("host", "ok"), ("zone", "ok")]
+    outputs = {task.target.name: task.outputs for task in job.workDone.values()}
+    assert outputs["zone"] == {"value": "10.0.0.9"}
+
+
+def test_a_zone_waits_for_a_host_waiting_on_a_suspended_task() -> None:
+    job = _run_zone_job(_zone_manifest(slow=True))
+    tasks = [(t["target"], t["status"]) for t in job.json_summary()["tasks"]]
+    assert tasks[-2:] == [("host", "ok"), ("zone", "ok")], tasks
+    outputs = {task.target.name: task.outputs for task in job.workDone.values()}
+    assert outputs["zone"] == {"value": "10.0.0.9"}
+
+
+def test_a_value_missing_from_a_zone_blocks_its_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A null that doesn't come from deploying the host is a mistake, so
+    nothing deploys."""
+    monkeypatch.delenv("UNFURL_TEST_UNSET_DNS_VALUE", raising=False)
+    manifest = YamlManifest(
+        _zone_manifest(value="{get_env: UNFURL_TEST_UNSET_DNS_VALUE}")
+    )
+    job = Runner(manifest).run(JobOptions(startTime=1, out=io.StringIO()))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    summary = job.json_summary()["job"]
+    assert summary["ok"] == 0 and summary["blocked"] == 2, summary
+
+
 def test_static_dependencies():
     """"""
     manifest = YamlManifest(static_dep_manifest)
