@@ -41,6 +41,7 @@ from typing import (
     List,
     MutableMapping,
     MutableSequence,
+    NamedTuple,
     Optional,
     Set,
     Type,
@@ -80,7 +81,15 @@ from .runtime import (
     NodeInstance,
     RelationshipInstance,
 )
-from .spec import EntitySpec, NodeSpec, RelationshipSpec, PolicySpec, GroupSpec
+from .spec import (
+    ArtifactSpec,
+    EntitySpec,
+    NodeSpec,
+    RelationshipSpec,
+    PolicySpec,
+    GroupSpec,
+)
+from .merge import copy as copy_map
 from .support import Status
 from .repo import RepoView
 from .util import UnfurlError, UnfurlTaskError, get_base_dir
@@ -377,14 +386,25 @@ def proxy_instance(
     return proxy
 
 
+class _SpecFields(NamedTuple):
+    """The fields of a task's configSpec that running its operation changes."""
+
+    inputs: Dict[str, Any]
+    artifact: Optional[ArtifactSpec]
+    className: str
+    arguments: Optional[List[str]]
+
+
 class DslMethodConfigurator(Configurator):
     def __init__(self, cls: Type[ToscaType], func: Callable, action: str):
         self.cls = cls
         self.func = func
+        self._returned_func: Optional[Callable] = None  # run() invokes it
         self.action = action
         self.configurator: Optional[Configurator] = None
         self._generator: Optional[Generator] = None
         self._executed = False  # the operation was invoked
+        self._spec_before: Optional[_SpecFields] = None
 
     def _execute_artifact(self, task: TaskView):
         assert task._artifact
@@ -430,6 +450,13 @@ class DslMethodConfigurator(Configurator):
         if self._executed:
             return
         self._executed = True
+        spec = task.configSpec
+        if self._spec_before is None:
+            self._spec_before = _SpecFields(
+                spec.inputs, spec.artifact, spec.className, spec.arguments
+            )
+            # the operation adds to these, which can be its template's own
+            spec.inputs = copy_map(spec.inputs)
         if self.action == "execute":  # execute the implementation artifact
             self._execute_artifact(task)
         if self.action == "render" or self.action == "parse":
@@ -454,7 +481,7 @@ class DslMethodConfigurator(Configurator):
                 task._inputs = None
                 task.inputs
             elif callable(result):
-                self.func = result  # invoke during run()
+                self._returned_func = result  # invoke during run()
             elif execute_proxy._artifact_executed:
                 name = execute_proxy.get_artifact_name()
                 artifact = task.target.artifacts.get(name)
@@ -481,6 +508,25 @@ class DslMethodConfigurator(Configurator):
             return self.configurator.check_digest(task, changeset)
         else:
             return super().check_digest(task, changeset)
+
+    def _discard(self, task: TaskView) -> None:
+        """Undo running the operation, so the next render runs it again."""
+        if not self._executed:
+            return
+        self.configurator = None
+        self._returned_func = None
+        assert self._spec_before
+        spec = task.configSpec
+        spec.inputs = copy_map(self._spec_before.inputs)
+        spec.artifact = self._spec_before.artifact
+        spec.className = self._spec_before.className
+        spec.arguments = self._spec_before.arguments
+        task._inputs = None
+        task._execute_op = None
+        generator, self._generator = self._generator, None
+        self._executed = False
+        if generator:
+            generator.close()
 
     def render(self, task: TaskView) -> Any:
         self._execute_operation(task)
@@ -512,7 +558,7 @@ class DslMethodConfigurator(Configurator):
             return True
         if self.configurator:
             return self.configurator._is_generator()
-        return inspect.isgeneratorfunction(self.func)
+        return inspect.isgeneratorfunction(self._returned_func or self.func)
 
     def run(
         self, task: "TaskView"
@@ -526,6 +572,10 @@ class DslMethodConfigurator(Configurator):
         #     yield task.done(outputs=outputs)
         #     return
         # XXX live artifact.execute() should return a configurator with _inputs set
+        if task.dry_run and not self.can_dry_run(task):
+            # can_dry_run() said yes before render ran the operation
+            task.logger.warning("Simulating task: it doesn't support dry run.")
+            return task.done(True, modified=task.configSpec.operation != "check")
         if self.configurator:
             return self.configurator.run(task)
         if issubclass(self.cls, ArtifactEntity):
@@ -536,15 +586,20 @@ class DslMethodConfigurator(Configurator):
             )
         else:
             obj = proxy_instance(task.target, self.cls, task.inputs.context)
-        return obj._invoke(self.func, task)
+        return obj._invoke(self._returned_func or self.func, task)
 
     def can_dry_run(self, task: "TaskView") -> bool:
-        if not self.configurator and not hasattr(self.func, "can_dry_run"):
-            # the configurator an operation returns is only known once it runs
-            self._execute_operation(task)
         if self.configurator:
             return self.configurator.can_dry_run(task)
-        can_dry_run = getattr(self.func, "can_dry_run", False)
+        func = self._returned_func or self.func
+        if (
+            not self._executed
+            and self.action in ("render", "parse", "execute")
+            and not hasattr(func, "can_dry_run")
+        ):
+            # render runs the operation, then run() asks what it returned
+            return True
+        can_dry_run = getattr(func, "can_dry_run", False)
         if callable(can_dry_run):
             return can_dry_run(task)  # type: ignore
         return can_dry_run

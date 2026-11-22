@@ -881,6 +881,11 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
         return True
     if req.task:
         task = req.task
+        from .dsl import DslMethodConfigurator
+
+        if isinstance(task._configurator, DslMethodConfigurator):
+            # rendering again: run the operation again too, to read what it waited for
+            task._configurator._discard(task)
         assert task._attributeManager
         task._attributeManager._reset()
         task.target.root.set_attribute_manager(task._attributeManager)

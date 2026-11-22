@@ -16,12 +16,13 @@ from unfurl.result import serialize_value
 from unfurl.support import Status
 from unfurl.testing import runtime_test, create_runner, namespace2manifest
 from unfurl.tosca_plugins import expr, functions
-from typing import Optional, Type
+from typing import Callable, Optional, Type
 from unfurl.util import UnfurlError
 import tosca._tosca
 from unfurl.tosca_plugins.expr import tfvar, tfoutput, find_connection
 from typing import Any
 from unfurl.configurators import DoneDict, TemplateConfigurator, TemplateInputs
+from unfurl.configurator import TaskView
 from unfurl.tosca_plugins.k8s import (
     unfurl_nodes_K8sCluster,
     unfurl_relationships_ConnectsTo_K8sCluster,
@@ -656,15 +657,24 @@ def test_requirement_with_relationship_template_and_target():
     assert client and client.attributes["url"] == "http://storage"
 
 
+def _at_render() -> None:
+    """Defer the calling operation to render, like one that reads an instance."""
+    if tosca.global_state_mode() != "runtime":
+        raise RuntimeError("runs at render")
+
+
 class DryRunTopology(tosca.Namespace):
     class Host(tosca.nodes.Root):
         simulate: bool
+        ran: bool = tosca.Attribute()
 
         def configure(self, **kw: Any) -> TemplateConfigurator:
-            self._context  # type: ignore  # so it runs at render
+            _at_render()
             return TemplateConfigurator(
                 TemplateInputs(
-                    run="configured", dryrun="simulated" if self.simulate else None
+                    run="configured",
+                    dryrun="simulated" if self.simulate else None,
+                    resultTemplate=dict(attributes=dict(ran=True)),
                 )
             )
 
@@ -674,9 +684,100 @@ class DryRunTopology(tosca.Namespace):
 
 def test_a_dry_run_asks_the_configurator_an_operation_returns():
     topology, runner = create_runner(DryRunTopology)
-    job = runner.run(JobOptions(skip_save=True, dryrun=True))
-    ran = [task.target.name for task in job.workDone.values() if task.result]
-    assert ran == ["DryRunTopology.simulated"]
+    runner.run(JobOptions(skip_save=True, dryrun=True))
+    root = runner.manifest.rootResource
+    ran = {
+        name: bool(root.find_instance(f"DryRunTopology.{name}").attributes.get("ran"))
+        for name in ["simulated", "unsupported"]
+    }
+    assert ran == {"simulated": True, "unsupported": False}
+
+
+class WaitingTopology(tosca.Namespace):
+    class Db(tosca.nodes.Root):
+        address: str = tosca.Attribute()
+
+        def configure(self, **kw: Any) -> TemplateConfigurator:
+            _at_render()
+            return TemplateConfigurator(
+                TemplateInputs(
+                    run="db",
+                    dryrun="db",
+                    resultTemplate=dict(attributes=dict(address="10.0.0.1")),
+                )
+            )
+
+    class Host(tosca.nodes.Root):
+        db: "WaitingTopology.Db"
+        runs: int = tosca.Attribute()
+        stale: bool = tosca.Attribute()
+
+        def configure(self, **kw: Any) -> TemplateConfigurator:
+            _at_render()
+            address = self.db.address
+            self.runs = (self.runs or 0) + 1
+            # an input only the run that waits returns
+            waiting = dict(resultTemplate=dict(attributes=dict(stale=True)))
+            return TemplateConfigurator(
+                TemplateInputs(
+                    run=address,
+                    dryrun=dict(address=address),
+                    done=DoneDict(outputs=dict(address=address)),
+                    **({} if address else waiting),
+                )
+            )
+
+    class Switcher(tosca.nodes.Root):
+        db: "WaitingTopology.Db"
+        ran: bool = tosca.Attribute()
+
+        def configure(self, **kw: Any) -> TemplateConfigurator:
+            _at_render()
+            if not self.db.address:
+                return TemplateConfigurator(
+                    TemplateInputs(run="waiting", dryrun="waiting")
+                )
+            # can't dry-run
+            return TemplateConfigurator(
+                TemplateInputs(run="ran", resultTemplate=dict(attributes=dict(ran=True)))
+            )
+
+    class Recorder(tosca.nodes.Root):
+        db: "WaitingTopology.Db"
+        recorded: str = tosca.Attribute()
+
+        def configure(
+            self, **kw: Any
+        ) -> Callable[["WaitingTopology.Recorder", TaskView], bool]:
+            _at_render()
+            self.db.address  # waits for db
+            return WaitingTopology.Recorder.record
+
+        def record(self, task: TaskView) -> bool:
+            self.recorded = self.db.address
+            return True
+
+    db = Db()
+    host = Host(db=db)
+    switcher = Switcher(db=db)
+    recorder = Recorder(db=db)
+
+
+@pytest.mark.parametrize("dryrun", [False, True])
+def test_an_operation_reads_what_it_waited_for(dryrun):
+    topology, runner = create_runner(WaitingTopology)
+    job = runner.run(JobOptions(skip_save=True, dryrun=dryrun))
+    outputs = {task.target.name: task.outputs for task in job.workDone.values()}
+    assert outputs["WaitingTopology.host"] == {"address": "10.0.0.1"}
+    root = runner.manifest.rootResource
+    host = root.find_instance("WaitingTopology.host")
+    # nothing from the run that waited remains
+    assert host and host.attributes["runs"] == 1 and not host.attributes.get("stale")
+    switcher = root.find_instance("WaitingTopology.switcher")
+    assert switcher and bool(switcher.attributes.get("ran")) == (not dryrun)
+    if not dryrun:  # a function can't dry-run
+        recorder = root.find_instance("WaitingTopology.recorder")
+        assert recorder and recorder.attributes["recorded"] == "10.0.0.1"
 
 
 # an operation that depends on an artifact declared on a LocalRepository template
