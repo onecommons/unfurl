@@ -2,8 +2,8 @@
 name = "tosca-solver"
 version = "0.1.1"
 edition = "2021"
-# Set by `indexmap`, the deepest MSRV in this crate's tree.
-rust-version = "1.82"
+# Set by `pyo3` and `hashbrown`, the deepest MSRVs in this crate's tree.
+rust-version = "1.85"
 authors = ["Adam Souzis <adam@souzis.com>"]
 license = "MIT"
 description = "Build a TOSCA topology from a set of TOSCA types and requirements."
@@ -16,10 +16,10 @@ keywords = ["devops"] # https://crates.io/keywords/devops
 name = "tosca_solver"
 
 [dependencies]
-pyo3 = { version = "0.25.1", features = ["hashbrown"] }
+pyo3 = { version = "0.30.1", features = ["hashbrown"] }
 ascent = "0.8.0"
 # add to match py03 version:
-hashbrown = "0.15"
+hashbrown = "0.17"
 log = "0.4.28"
 semver = "1"
 regex = "1"

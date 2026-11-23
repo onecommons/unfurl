@@ -23,7 +23,7 @@ use pyo3::prelude::*;
 
 /// Wrapper around Regex that can be used with PyO3
 /// The Regex field is not exposed to Python - only the pattern string is accessible
-#[cfg_attr(feature = "python", pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Clone, Debug)]
 pub struct CompiledPattern {
     pattern: String,
@@ -84,7 +84,7 @@ type Query = Vec<(QueryType, String, String)>;
 ///
 /// Corresponds to "node", "capability", and "node_filter"
 /// fields on a TOSCA requirement and "valid_target_types" on relationship types.
-#[cfg_attr(feature = "python", pyclass(eq))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq))]
 #[derive(Clone, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 
 pub enum CriteriaTerm {
@@ -138,7 +138,7 @@ impl CriteriaTerm {
     }
 }
 
-#[cfg_attr(feature = "python", pyclass(eq, eq_int))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq, eq_int))]
 #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Hash, Debug)]
 pub enum QueryType {
     TransitiveRelation,
@@ -153,7 +153,7 @@ pub enum QueryType {
 
 /// Constraints used in node filters
 #[allow(non_camel_case_types)]
-#[cfg_attr(feature = "python", pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Clone, Debug)]
 pub enum Constraint {
     equal {
@@ -483,15 +483,17 @@ impl<'py> IntoPyObject<'py> for &OrderedF64 {
 }
 
 #[cfg(feature = "python")]
-impl<'py> FromPyObject<'py> for OrderedF64 {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'py> FromPyObject<'_, 'py> for OrderedF64 {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
         Ok(OrderedF64(ob.extract::<f64>()?))
     }
 }
 
 /// Simple TOSCA value
 #[allow(non_camel_case_types)]
-#[cfg_attr(feature = "python", pyclass(eq, ord))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq, ord))]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SimpleValue {
     // tosca simple values
@@ -586,7 +588,7 @@ sv_from!(Vec<ToscaValue>, list);
 sv_from!(BTreeMap<String, ToscaValue>, map);
 
 /// A TOSCA value. If a complex value or typed scalar, type_name will be set.
-#[cfg_attr(feature = "python", pyclass(eq, ord))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq, ord))]
 #[derive(Clone, PartialOrd, PartialEq, Eq, Hash, Debug)]
 pub struct ToscaValue {
     // `v` comes before `type_name` so the derived ordering compares the
@@ -647,7 +649,7 @@ tv_from!(Vec<ToscaValue>);
 tv_from!(BTreeMap<String, ToscaValue>);
 
 /// Value of a [Node](crate::Node) field.
-#[cfg_attr(feature = "python", pyclass(eq))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq))]
 #[derive(Clone, PartialOrd, PartialEq, Eq, Hash, Debug)]
 pub enum FieldValue {
     Property {
@@ -666,7 +668,7 @@ pub enum FieldValue {
 }
 
 /// [Node](crate::Node) field.
-#[cfg_attr(feature = "python", pyclass(eq, ord))]
+#[cfg_attr(feature = "python", pyclass(from_py_object, eq, ord))]
 #[derive(Clone, PartialOrd, PartialEq, Eq, Hash, Debug)]
 pub struct Field {
     #[cfg(feature = "python")]

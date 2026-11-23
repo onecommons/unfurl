@@ -62,8 +62,7 @@ fn run<T: Send>(
     py: Python<'_>,
     future: impl Future<Output = unfurl_git_sync::Result<T>> + Send,
 ) -> PyResult<T> {
-    py.allow_threads(|| runtime().block_on(future))
-        .map_err(to_py)
+    py.detach(|| runtime().block_on(future)).map_err(to_py)
 }
 
 fn to_py(error: Error) -> PyErr {

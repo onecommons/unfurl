@@ -19,7 +19,9 @@ const PARTS: &[AddPart] = &[
     cloudmap::add,
 ];
 
-#[pymodule]
+// PyO3 0.28 made modules GIL-free by default; nobody has checked this one on
+// free-threaded Python
+#[pymodule(gil_used = true)]
 #[pyo3(name = "_rust")]
 fn unfurl_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // sqlx logs every statement at debug; its warnings (slow statements) stay
