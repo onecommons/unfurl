@@ -17,10 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         include:
           # the oldest OpenTofu Unfurl supports
-          - python: "3.9"
+          - python: "3.10"
             tofu: 1.6.0
           # deployments that haven't migrated keep running terraform
           - python: "3.10"
@@ -40,21 +40,10 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Setup Python
-        if: matrix.python != '3.9'
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: ${{ matrix.python }}
           check-latest: true
-      # setup-python has no 3.9 for the Ubuntu 26.04 runners: a standalone
-      # build from uv, in a venv on PATH with pip, for the steps below
-      - name: Setup uv
-        if: matrix.python == '3.9'
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-      - name: Setup Python 3.9
-        if: matrix.python == '3.9'
-        run: |
-          uv venv --seed --python 3.9 "$HOME/py39"
-          echo "$HOME/py39/bin" >> "$GITHUB_PATH"
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
@@ -533,19 +522,19 @@ jobs:
         include:
           - name: ubuntu-manylinux-x86_64
             os: ubuntu-latest
-            cibw_build: 'cp39-manylinux_x86_64'
+            cibw_build: 'cp310-manylinux_x86_64'
           - name: ubuntu-musllinux-x86_64
             os: ubuntu-latest
-            cibw_build: 'cp39-musllinux_x86_64'
+            cibw_build: 'cp310-musllinux_x86_64'
           - name: ubuntu-manylinux-aarch64
             os: ubuntu-24.04-arm
-            cibw_build: 'cp39-manylinux_aarch64'
+            cibw_build: 'cp310-manylinux_aarch64'
           - name: ubuntu-musllinux-aarch64
             os: ubuntu-24.04-arm
-            cibw_build: 'cp39-musllinux_aarch64'
+            cibw_build: 'cp310-musllinux_aarch64'
           - name: macos-universal2
             os: macos-15
-            cibw_build: 'cp39-macosx_*'
+            cibw_build: 'cp310-macosx_*'
             alt_arch_name: arm64
     timeout-minutes: 60
     steps:

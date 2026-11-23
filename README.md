@@ -147,7 +147,7 @@ The `stable` tag matches the version published to PyPi; `latest` is the latest c
 
 - Linux or MacOS
 - Git
-- Python (3.9 - 3.15)
+- Python (3.10 - 3.15)
 
 Optional: Docker or Podman
 
@@ -212,7 +212,7 @@ If you use `asdf` to manage multiple versions of Python, also install `tox-asdf`
 tox -e py313 tests/test_runtime.py
 ```
 
-Where `-e` specifies one of the environments defined in `tox.ini` (e.g. `py313`, `py39`, etc.) Arguments after `--` are passed to the test runner, e.g. to pass arguments to pytest: `tox -e py313 tests/test_runtime.py -- -s `.
+Where `-e` specifies one of the environments defined in `tox.ini` (e.g. `py313`, `py310`, etc.) Arguments after `--` are passed to the test runner, e.g. to pass arguments to pytest: `tox -e py313 tests/test_runtime.py -- -s `.
 
 When running unit tests, `tox` it will try to build the Rust extension first. To skip building and running associated tests, set the UNFURL_TEST_SKIP_BUILD_RUST=1 environment variable.
 
