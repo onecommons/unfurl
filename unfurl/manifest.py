@@ -136,6 +136,19 @@ class ChangeRecordRecord(ChangeRecord, OperationalInstance):
     changed: Optional[bool] = None
     summary: Optional[str] = None
 
+    def __init__(
+        self,
+        jobId: Optional[str] = None,
+        startTime: Optional[datetime.datetime] = None,
+        taskId: int = 0,
+        previousId: Optional[str] = None,
+        parse: Optional[str] = None,
+    ) -> None:
+        # ChangeRecord.__init__ doesn't call super().__init__(); a parsed
+        # record's attributes override these defaults
+        OperationalInstance.__init__(self)
+        ChangeRecord.__init__(self, jobId, startTime, taskId, previousId, parse)
+
     @staticmethod
     def is_digest_key(key: str) -> bool:
         return key.startswith("digest") and key != "digest"

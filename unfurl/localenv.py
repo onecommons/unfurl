@@ -295,7 +295,11 @@ class Project:
         return None
 
     @staticmethod
-    def get_asdf_paths(projectRoot, asdfDataDir, toolVersions={}) -> List[str]:
+    def get_asdf_paths(
+        projectRoot, asdfDataDir, toolVersions: Optional[dict] = None
+    ) -> List[str]:
+        if toolVersions is None:
+            toolVersions = {}
         paths = []
         toolVersionsFilename = (
             os.getenv("ASDF_DEFAULT_TOOL_VERSIONS_FILENAME") or ".tool-versions"
