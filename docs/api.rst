@@ -235,6 +235,7 @@ Scalars
   :members:
   :private-members:
   :undoc-members:
+  :ignore-module-all:
 
 Utility Functions
 ~~~~~~~~~~~~~~~~~

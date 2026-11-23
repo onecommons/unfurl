@@ -7,7 +7,7 @@ import pprint
 import pytest
 import unfurl
 import tosca
-from tosca import List, Size, MB, EvalData, operation
+from tosca import Size, MB, EvalData, operation
 from unfurl.eval import Ref, RefContext, UnfurlEvalError
 from unfurl.job import JobOptions, Runner
 from unfurl.yamlmanifest import YamlManifest
@@ -16,7 +16,7 @@ from unfurl.result import serialize_value
 from unfurl.support import Status
 from unfurl.testing import runtime_test, create_runner, namespace2manifest
 from unfurl.tosca_plugins import expr, functions
-from typing import Callable, Optional, Type
+from typing import Callable, List, Optional, Type
 from unfurl.util import UnfurlError
 import tosca._tosca
 from unfurl.tosca_plugins.expr import tfvar, tfoutput, find_connection

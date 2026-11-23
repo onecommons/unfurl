@@ -12,10 +12,12 @@ from typing import (
     Optional,
     Iterable,
     Tuple,
+    Type,
     TypedDict,
     TypeVar,
     Union,
     Callable,
+    cast,
     overload,
     Dict,
 )
@@ -28,6 +30,7 @@ except ImportError:
     vendor_dir = os.path.join(os.path.abspath(os.path.dirname(__file__)), "vendor")
     sys.path.insert(0, vendor_dir)
     import toscaparser
+from .scalars import *
 from ._tosca import *
 from ._fields import *
 
