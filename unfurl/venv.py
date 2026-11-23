@@ -157,7 +157,12 @@ def create_venv(projectDir, pipfileLocation, unfurlLocation):
         try:
             from pipenv.routines.install import do_install
 
-            kw: Dict = dict(categories=[], extra_pip_args=[])
+            # 3.9 stays on pipenv 2024.0, from before 2024.3 renamed categories
+            kw: Dict
+            if sys.version_info < (3, 10):
+                kw = dict(categories=[], extra_pip_args=[])
+            else:
+                kw = dict(pipfile_categories=[], extra_pip_args=[])
         except ImportError:
             from pipenv.core import do_install
 
