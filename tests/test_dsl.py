@@ -9,6 +9,7 @@ import logging
 import os
 import textwrap
 import time
+from types import CodeType
 from typing import Any, Callable, List, Optional, Dict, Sequence, Tuple, Type, Union
 from typing_extensions import Literal
 import typing
@@ -33,8 +34,14 @@ except ImportError:
     raise
 
 from tosca.python2yaml import PythonToYaml, python_src_to_yaml_obj
-from tosca.loader import SafeToscaDslNodeTransformer
-from RestrictedPython import compile_restricted
+from tosca.loader import (
+    SafeToscaDslNodeTransformer,
+    ToscaDslNodeTransformer,
+    _compile_restricted,
+    get_allowed_modules as get_tosca_allowed_modules,
+    restricted_exec,
+)
+from RestrictedPython import compile_restricted, compile_restricted_exec
 from toscaparser.elements.entity_type import EntityType, globals
 from unfurl.yamlloader import ImportResolver, load_yaml, yaml
 from unfurl.manifest import Manifest
@@ -3083,6 +3090,84 @@ def test_sandbox_denies_escape(
     reached, error = _escape_attempt(src, True, passed())
     assert isinstance(error, denial), error
     assert not reached_target(reached), "the sandbox let it through"
+
+
+def _bytecode(code: CodeType) -> List[bytes]:
+    """The bytecode of ``code`` and of the code objects nested in it."""
+    return [code.co_code] + [
+        nested
+        for const in code.co_consts
+        if isinstance(const, CodeType)
+        for nested in _bytecode(const)
+    ]
+
+
+@pytest.mark.parametrize(
+    "src, safe_mode_rejects",
+    [
+        pytest.param("x = 1\nprint(x)\n", False, id="print"),
+        pytest.param(
+            "def f(a, *b, **c):\n    return [i for i in b if i]\n", False, id="function"
+        ),
+        pytest.param(
+            "a, *b = [1, 2, 3]\nfor x, y in [(1, 2)]:\n    pass\n", False, id="unpacking"
+        ),
+        pytest.param("from os.path import *\n", False, id="import-star"),
+        pytest.param("x = object.__subclasses__\n", True, id="dunder-attribute"),
+        pytest.param("def f(g):\n    return g.gi_frame\n", True, id="inspect-attribute"),
+        pytest.param(
+            "def f(_getattr_, /):\n    return _getattr_\n",
+            True,
+            id="positional-only-guard-name",
+        ),
+        pytest.param("exec('1')\n", True, id="exec"),
+        pytest.param("x = [1]\nx[0] += 2\n", True, id="augmented-item-assignment"),
+        pytest.param(
+            "try:\n    pass\nexcept* ValueError:\n    pass\n", True, id="except-star"
+        ),
+        # 3.15 syntax (PEP 798, PEP 810); a syntax error before it
+        pytest.param("x = [*a for a in [[1]]]\n", True, id="comprehension-unpacking"),
+        pytest.param("lazy import os\n", True, id="lazy-import"),
+        pytest.param("def f(:\n", True, id="syntax-error"),
+    ],
+)
+@pytest.mark.parametrize(
+    "policy", [ToscaDslNodeTransformer, SafeToscaDslNodeTransformer]
+)
+def test_dsl_compiles_as_restricted_python_does(
+    src: str, safe_mode_rejects: bool, policy: Type[ToscaDslNodeTransformer]
+) -> None:
+    """tosca's copy of ``compile_restricted_exec()`` reports the same errors and
+    compiles the same bytecode."""
+    ours = _compile_restricted(src, policy)
+    theirs = compile_restricted_exec(src, policy=policy)
+    assert (ours.errors, ours.warnings, ours.used_names) == (
+        theirs.errors,
+        theirs.warnings,
+        theirs.used_names,
+    )
+    if policy is SafeToscaDslNodeTransformer:
+        assert bool(theirs.errors) == safe_mode_rejects, theirs.errors
+    if theirs.code is None:
+        assert ours.code is None
+    else:
+        assert ours.code and _bytecode(ours.code) == _bytecode(theirs.code)
+
+
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_dsl_annotations_are_objects(safe_mode: bool) -> None:
+    """RestrictedPython 8.4's own `from __future__ import annotations` doesn't
+    turn the DSL's annotations into strings."""
+    namespace: Dict[str, Any] = {}
+    restricted_exec(
+        "import typing\nclass A:\n    x: typing.Optional[int] = None\n",
+        namespace,
+        "",
+        full_name="annotations_are_objects",
+        modules=get_tosca_allowed_modules() if safe_mode else None,
+        safe_mode=safe_mode,
+    )
+    assert namespace["A"].__annotations__ == {"x": typing.Optional[int]}
 
 
 def test_sandbox_allowlists_name_real_attributes():

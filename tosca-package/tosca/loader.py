@@ -30,7 +30,14 @@ from typing import (
     Union,
 )
 from abc import ABCMeta
-from types import BuiltinMethodType, FrameType, MethodType, ModuleType, resolve_bases
+from types import (
+    BuiltinMethodType,
+    CodeType,
+    FrameType,
+    MethodType,
+    ModuleType,
+    resolve_bases,
+)
 import importlib._bootstrap
 from _ast import AnnAssign, Assign, ClassDef, Module, With, Expr
 from ast import Constant, Name
@@ -41,7 +48,7 @@ import functools
 import string
 import _string
 from toscaparser.imports import ImportResolver
-from RestrictedPython import compile_restricted_exec, CompileResult
+from RestrictedPython import CompileResult
 from RestrictedPython import RestrictingNodeTransformer
 from RestrictedPython import safe_builtins
 from RestrictedPython.transformer import (
@@ -313,7 +320,9 @@ def _get_file_module_spec(fullname, origin_path, modules):
             return None
     assert os.path.isfile(origin_path), origin_path
     loader = ToscaYamlLoader(fullname, origin_path, modules)
-    return spec_from_loader(fullname, loader, origin=origin_path)
+    # typeshed's LoaderProtocol still requires load_module(), which 3.15
+    # removed from importlib.abc.Loader: https://github.com/python/typeshed/pull/16859
+    return spec_from_loader(fullname, loader, origin=origin_path)  # type: ignore[arg-type]
 
 
 def _get_dir_module_spec(fullname, repo_path, modules):
@@ -323,7 +332,7 @@ def _get_dir_module_spec(fullname, repo_path, modules):
         return spec_from_file_location(
             fullname,
             init_path,
-            loader=loader,
+            loader=loader,  # type: ignore[arg-type]  # see _get_file_module_spec()
             submodule_search_locations=[repo_path],
         )
     else:
@@ -590,7 +599,8 @@ def load_private_module(base_dir: str, modules: Dict[str, ModuleType], name: str
                         f"No module named {name} at {origin_path}", name=name
                     )
                 loader = ToscaYamlLoader(name, origin_path, modules)
-                spec = spec_from_loader(name, loader, origin=origin_path)
+                # see _get_file_module_spec()
+                spec = spec_from_loader(name, loader, origin=origin_path)  # type: ignore[arg-type]
                 assert spec and spec.loader
     module = module_from_spec(spec)
     modules[name] = module
@@ -1497,6 +1507,34 @@ def get_safe_mode(current_safe_mode: Optional[bool] = None) -> bool:
     return bool(FORCE_SAFE_MODE) or current_safe_mode
 
 
+def _compile_restricted(
+    python_src: str, policy: Type[RestrictingNodeTransformer]
+) -> CompileResult:
+    """Compile `python_src` as ``compile_restricted_exec()`` does."""
+    # compile_restricted_exec() ignores dont_inherit, so its code inherits the
+    # future imports of RestrictedPython's compile.py. 8.4 added
+    # `from __future__ import annotations` there, which turns the DSL's
+    # annotations into strings of the rewritten source.
+    errors: List[str] = []
+    warnings: List[str] = []
+    used_names: Dict[str, bool] = {}
+    try:
+        tree = ast.parse(python_src, "<string>", "exec")
+    except (TypeError, ValueError) as e:
+        errors.append(str(e))
+    except SyntaxError as e:
+        statement = e.text.strip() if e.text else None
+        errors.append(
+            f"Line {e.lineno}: {e.__class__.__name__}: {e.msg}"
+            f" at statement: {statement!r}"
+        )
+    if errors:
+        return CompileResult(None, tuple(errors), warnings, used_names)
+    policy(errors, warnings, used_names).visit(tree)
+    code = None if errors else compile(tree, "<string>", "exec", dont_inherit=True)
+    return CompileResult(code, tuple(errors), warnings, used_names)
+
+
 def restricted_exec(
     python_src: str,
     namespace,
@@ -1596,7 +1634,7 @@ def restricted_exec(
         namespace["__package__"] = package
     policy = SafeToscaDslNodeTransformer if safe_mode else ToscaDslNodeTransformer
     # print(python_src)
-    result = compile_restricted_exec(python_src, policy=policy)
+    result = _compile_restricted(python_src, policy)
     if PRINT_AST_SRC and sys.version_info.minor >= 9:
         c_ast = result.used_names[":top"]
         print(ast.unparse(c_ast))  # type: ignore
@@ -1625,9 +1663,11 @@ def restricted_exec(
         global_state.safe_mode = safe_mode
         global_state.mode = "parse"
         global_state.modules = modules
+        code: Union[str, CodeType]
         if SKIP_LOADER:
             code = python_src
         else:
+            assert result.code, "compiling only fails with errors, raised above"
             code = result.code
         if temp_module:
             exec(code, temp_module.__dict__)

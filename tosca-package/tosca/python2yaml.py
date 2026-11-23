@@ -821,6 +821,14 @@ class PythonToYaml(YamlVisitor):
         return implementation
 
 
+def _stub_method(self):
+    "A stub."
+
+
+# a stub's body (a docstring, `pass` or `...`) compiles to 6 bytes on 3.14, 8 on 3.15
+_STUB_CODE_SIZE = len(_stub_method.__code__.co_code)
+
+
 def _is_abstract_executable_artifact(a: ArtifactEntity) -> bool:
     try:
         import unfurl
@@ -836,7 +844,7 @@ def _is_abstract_executable_artifact(a: ArtifactEntity) -> bool:
     if func.__name__ == "decorator_operation":
         return True  # = operation()
     if hasattr(func, "__code__"):
-        return len(func.__code__.co_code) <= 6
+        return len(func.__code__.co_code) <= _STUB_CODE_SIZE
     return False
 
 
