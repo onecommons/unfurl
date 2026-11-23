@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from typing import Dict, Optional, Union, TYPE_CHECKING
 
 from importlib.metadata import version as _dist_version, PackageNotFoundError
@@ -164,6 +165,10 @@ if "ANSIBLE_CONFIG" not in os.environ:
     os.environ["ANSIBLE_CONFIG"] = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "configurators", "ansible.cfg")
     )
+    if "ANSIBLE_LOCAL_TEMP" not in os.environ:
+        # Ansible makes a directory here for every process and removes it only
+        # on a clean exit, so put leftovers where the OS cleans up, not ~/.ansible/tmp
+        os.environ["ANSIBLE_LOCAL_TEMP"] = tempfile.gettempdir()
 try:
     import ansible
 except ImportError:
