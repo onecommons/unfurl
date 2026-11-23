@@ -606,3 +606,14 @@ class CliTest(unittest.TestCase):
 
             result = run_cmd(runner, ["--home", "./unfurl_home", "deploy", "p1copy"])
             self.assertRegex(result.output, empty_job_msg)
+
+
+def test_a_pipenv_exit_code_reaches_create_venv() -> None:
+    """_run_pip_env() returns the code pipenv passed to sys.exit()."""
+    from unfurl.venv import _run_pip_env
+
+    def failing_install(project, **kw):
+        sys.exit(3)
+
+    assert _run_pip_env(failing_install, None, {}) == 3
+    assert sys.exit is not None and sys.exit.__name__ == "exit"

@@ -73,6 +73,7 @@ def _run_pip_env(do_install, pipenv_project, kw):
         retcode = 0
 
         def noexit(code):
+            nonlocal retcode
             retcode = code
 
         sys.exit = noexit  # type: ignore
