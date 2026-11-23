@@ -253,6 +253,8 @@ def get_remote_refs(
         blob = gitcmd(c="versionsort.suffix=-").ls_remote(
             url, f"refs/tags/{pattern}", "HEAD", symref=True, sort="-v:refname"
         )
+    # a str unless asked for bytes or a process
+    assert isinstance(blob, str), blob
     tags: List[str] = []
     default_branch = ""
     for line in blob.splitlines():

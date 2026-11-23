@@ -348,6 +348,25 @@ def get_Self(ctx):
 
 
 class Templar(ansible.template.Templar):
+    # ansible-core 2.16.20 warns on every read of `environment` and `_loader`
+    # (it keeps them in `_environment` and `_dataloader`); older releases set
+    # them as plain attributes, which these setters store the same way
+    @property
+    def environment(self):
+        return self._environment
+
+    @environment.setter
+    def environment(self, environment) -> None:
+        self._environment = environment
+
+    @property
+    def _loader(self):
+        return self._dataloader
+
+    @_loader.setter
+    def _loader(self, loader) -> None:
+        self._dataloader = loader
+
     def template(self, variable, **kw):
         if isinstance(variable, Results):
             # template() will eagerly evaluate template strings in lists and dicts
