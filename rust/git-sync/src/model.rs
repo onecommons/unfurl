@@ -189,6 +189,8 @@ pub struct RecordQuery {
     pub file_worktree: Option<i64>,
     /// Restrict to one section, e.g. `/artifacts`.
     pub path: Option<String>,
+    /// Restrict to any of these sections; an empty list matches nothing.
+    pub paths: Option<Vec<String>>,
     /// Restrict to one record key.
     pub key: Option<String>,
     /// Also match a record one of whose [`Alias`] rows carries `key`.
@@ -411,6 +413,12 @@ impl RecordQuery {
     /// With [`Self::path`] set to `path`.
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
+        self
+    }
+
+    /// With [`Self::paths`] set to `paths`.
+    pub fn paths<S: Into<String>>(mut self, paths: impl IntoIterator<Item = S>) -> Self {
+        self.paths = Some(paths.into_iter().map(Into::into).collect());
         self
     }
 

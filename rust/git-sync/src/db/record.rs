@@ -1046,6 +1046,11 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         sql.push_str(&format!(" AND r.path = ?{idx}"));
         *idx += 1;
     }
+    if let Some(paths) = &query.paths {
+        let phs: Vec<String> = (0..paths.len()).map(|i| format!("?{}", *idx + i)).collect();
+        *idx += paths.len();
+        sql.push_str(&format!(" AND r.path IN ({})", phs.join(", ")));
+    }
     if query.key.is_some() {
         if alias_active {
             sql.push_str(&format!(
@@ -1158,6 +1163,9 @@ fn add_filter_args_sqlite<'q>(
         args.add(fp.as_str()).map_err(arg_err)?;
     }
     if let Some(p) = &query.path {
+        args.add(p.as_str()).map_err(arg_err)?;
+    }
+    for p in query.paths.iter().flatten() {
         args.add(p.as_str()).map_err(arg_err)?;
     }
     if let Some(k) = &query.key {
@@ -1366,6 +1374,10 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         sql.push_str(&format!(" AND r.path = ${idx}"));
         *idx += 1;
     }
+    if query.paths.is_some() {
+        sql.push_str(&format!(" AND r.path = ANY(${idx}::text[])"));
+        *idx += 1;
+    }
     if query.key.is_some() {
         if alias_active {
             sql.push_str(&format!(
@@ -1436,6 +1448,9 @@ fn add_filter_args_pg(args: &mut sqlx::postgres::PgArguments, query: &RecordQuer
     }
     if let Some(p) = &query.path {
         args.add(p.as_str()).map_err(arg_err)?;
+    }
+    if let Some(ps) = &query.paths {
+        args.add(ps.as_slice()).map_err(arg_err)?;
     }
     if let Some(k) = &query.key {
         args.add(k.as_str()).map_err(arg_err)?;

@@ -2116,6 +2116,29 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
         let total = sync.facet_records(&one, &spec).await.expect("facet").total;
         assert_eq!(*count, total, "{value}");
     }
+
+    // 10. `paths` keeps the records at any of its paths, in facets and
+    //     finds alike; an empty list keeps none.
+    let two = RecordQuery::default().paths(["/facettest", "/types"]);
+    let rows = sync.facet_records(&two, &spec).await.expect("facet");
+    let types = sync
+        .facet_records(&RecordQuery::default().path("/types"), &spec)
+        .await
+        .expect("facet")
+        .total;
+    assert_eq!(
+        group_counts(&rows.groups),
+        expect(&[("/facettest", 6), ("/types", types)])
+    );
+    assert_eq!(rows.total, 6 + types);
+    let found = sync.find_records(&two).await.expect("find");
+    assert_eq!(found.len() as i64, 6 + types);
+    let none = RecordQuery::default().paths(Vec::<String>::new());
+    assert_eq!(
+        sync.facet_records(&none, &spec).await.expect("facet").total,
+        0
+    );
+    assert!(sync.find_records(&none).await.expect("find").is_empty());
 }
 
 /// A rescan must not undo record edits that haven't reached disk yet.
