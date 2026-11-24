@@ -2299,6 +2299,71 @@ fn pointer_text(tokens: &[String]) -> String {
     format!("/{}", escaped.join("/"))
 }
 
+/// A `group_by` path or `facet` member: `$kind`, the section a record is
+/// in, or a JSON Pointer into the record.
+enum FacetParam {
+    Kind,
+    Pointer(Vec<String>),
+}
+
+impl FacetParam {
+    fn parse(raw: &str) -> Result<Self, LocalError> {
+        if raw.trim() == "$kind" {
+            return Ok(Self::Kind);
+        }
+        pointer_tokens(raw).map(Self::Pointer)
+    }
+
+    /// The spelling `meta` echoes: `$kind`, or the normalized pointer.
+    fn text(&self) -> String {
+        match self {
+            Self::Kind => "$kind".to_string(),
+            Self::Pointer(tokens) => pointer_text(tokens),
+        }
+    }
+
+    /// Whether this is exactly `type`, the path the subtypes rollup applies to.
+    fn is_type(&self) -> bool {
+        matches!(self, Self::Pointer(tokens) if tokens.len() == 1 && tokens[0] == "type")
+    }
+
+    fn facet_path(&self, rollup: bool) -> Result<FacetPath, unfurl_git_sync::Error> {
+        match self {
+            Self::Kind => Ok(FacetPath::record_path()),
+            Self::Pointer(tokens) => FacetPath::new(tokens.clone(), rollup),
+        }
+    }
+}
+
+/// Respell the record paths `rows` holds for `$kind` as their sections.
+fn respell_kinds(rows: &mut FacetRows, group: &FacetParam, columns: &[Vec<FacetParam>]) {
+    let group_is_kind = matches!(group, FacetParam::Kind);
+    if group_is_kind {
+        for (value, _) in &mut rows.groups {
+            respell_kind(value);
+        }
+    }
+    for (column, members) in rows.columns.iter_mut().zip(columns) {
+        for row in column {
+            if group_is_kind {
+                respell_kind(&mut row.group);
+            }
+            for (value, member) in row.members.iter_mut().zip(members) {
+                if matches!(member, FacetParam::Kind) {
+                    respell_kind(value);
+                }
+            }
+        }
+    }
+}
+
+/// `value`, a record path such as `"/artifacts"`, as its section: `"artifacts"`.
+fn respell_kind(value: &mut Value) {
+    if let Some(section) = value.as_str().and_then(section_for_path) {
+        *value = Value::from(section);
+    }
+}
+
 /// Build the `{meta, total, groups}` body for `GET /cloudmap/facets`.
 ///
 /// Record selection is [`Selection::resolve`], shared with `GET
@@ -2325,20 +2390,20 @@ async fn build_facets_response(
         params.cloudmap_path.as_deref(),
     )?;
 
-    let group_tokens = pointer_tokens(&params.group_by)?;
+    let group = FacetParam::parse(&params.group_by)?;
     // Each `facet=` occurrence is one column; a comma within one
     // composes a tuple column from several member paths. Blank
     // members and blank occurrences are dropped, like `select` does.
-    let mut column_tokens: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut columns: Vec<Vec<FacetParam>> = Vec::new();
     for raw in params.facet.as_deref().unwrap_or_default() {
-        let members: Vec<Vec<String>> = raw
+        let members: Vec<FacetParam> = raw
             .split(',')
             .map(str::trim)
             .filter(|p| !p.is_empty())
-            .map(pointer_tokens)
+            .map(FacetParam::parse)
             .collect::<Result<_, _>>()?;
         if !members.is_empty() {
-            column_tokens.push(members);
+            columns.push(members);
         }
     }
 
@@ -2347,14 +2412,13 @@ async fn build_facets_response(
     // elsewhere (it defaults on, so a request without a type column
     // must not error).
     let subtypes = params.subtypes.unwrap_or(true);
-    let is_type_path = |tokens: &[String]| tokens.len() == 1 && tokens[0] == "type";
-    let group_rollup = subtypes && is_type_path(&group_tokens);
-    let member_rollup: Vec<Vec<bool>> = column_tokens
+    let group_rollup = subtypes && group.is_type();
+    let member_rollup: Vec<Vec<bool>> = columns
         .iter()
         .map(|members| {
             members
                 .iter()
-                .map(|tokens| subtypes && is_type_path(tokens))
+                .map(|member| subtypes && member.is_type())
                 .collect()
         })
         .collect();
@@ -2362,15 +2426,15 @@ async fn build_facets_response(
 
     let bad_path = |e: unfurl_git_sync::Error| LocalError::BadRequest(e.to_string());
     let spec = FacetSpec {
-        group: FacetPath::new(group_tokens.clone(), group_rollup).map_err(bad_path)?,
-        columns: column_tokens
+        group: group.facet_path(group_rollup).map_err(bad_path)?,
+        columns: columns
             .iter()
             .zip(&member_rollup)
             .map(|(members, flags)| {
                 members
                     .iter()
                     .zip(flags)
-                    .map(|(tokens, rollup)| FacetPath::new(tokens.clone(), *rollup))
+                    .map(|(member, rollup)| member.facet_path(*rollup))
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()
@@ -2378,14 +2442,15 @@ async fn build_facets_response(
     };
     let mut query = selection.into_query();
     query.file_worktree = plan.file_worktree;
-    let rows = plan
+    let mut rows = plan
         .facets(&query, &spec)
         .await
         .map_err(|e| read_error("facet_records", e))?;
+    respell_kinds(&mut rows, &group, &columns);
 
     // Canonicalize, merge, nest. BTreeMaps double as the sorted-key
     // emission the parity tests byte-compare.
-    let column_count = column_tokens.len();
+    let column_count = columns.len();
     let mut groups: BTreeMap<String, (i64, Vec<BTreeMap<String, i64>>)> = BTreeMap::new();
     for (value, count) in &rows.groups {
         let entry = groups
@@ -2428,14 +2493,14 @@ async fn build_facets_response(
     }
     Ok(json!({
         "meta": {
-            "group_by": pointer_text(&group_tokens),
-            "facets": column_tokens
+            "group_by": group.text(),
+            "facets": columns
                 .iter()
                 .map(|members| {
                     Value::Array(
                         members
                             .iter()
-                            .map(|tokens| Value::String(pointer_text(tokens)))
+                            .map(|member| Value::String(member.text()))
                             .collect(),
                     )
                 })

@@ -1433,9 +1433,9 @@ pub struct FacetsResultFacetGroup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 #[serde(default)]
 pub struct FacetsResultFacetsMeta {
-    /// One entry per facet column, in request order: the normalized member paths of that column. A simple facet is a one-element entry; a comma-composed facet lists each member. Empty when the request did not facet.
+    /// One entry per facet column, in request order: the normalized member paths (or ``$kind``) of that column. A simple facet is a one-element entry; a comma-composed facet lists each member. Empty when the request did not facet.
     pub facets: Option<Vec<Vec<String>>>,
-    /// Normalized JSON Pointer of the grouping path -- what the keys of ``groups`` are values of.
+    /// Normalized JSON Pointer of the grouping path, or ``$kind`` -- what the keys of ``groups`` are values of.
     pub group_by: String,
     /// True when subtype-closure rollup was actually applied: a ``type`` column was present and ``subtypes`` was not disabled. Group and facet buckets then overlap up the type hierarchy instead of partitioning the records.
     #[default(Some(false))]
@@ -1456,7 +1456,7 @@ pub struct FailedRecord {
     /// CloudMap section, e.g. ``artifacts``.
     pub section: String,
 }
-/// Count the selected records grouped by the value at ``group_by``, with an optional per-group breakdown for each ``facet`` column. Record selection (``kind`` / ``type`` / ``filter``) works exactly as on ``GET /cloudmap``; the response carries counts only, no records. Copies of a record (the same ``path`` and ``key`` in several files, or in several of the worktrees the request reads) count as one record.
+/// Count the selected records grouped by the value at ``group_by``, with an optional per-group breakdown for each ``facet`` column. Record selection (``kind`` / ``type`` / ``filter``) works exactly as on ``GET /cloudmap``; the response carries counts only, no records. Copies of a record (the same ``path`` and ``key`` in several files, or in several of the worktrees the request reads) count as one record. ``$kind`` in place of a path stands for the section a record is in, so ``group_by=$kind&facet=type`` counts each section's types in one request.
 #[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
 pub struct GetCloudmapFacetsRequest {
     #[validate(nested)]
@@ -1495,10 +1495,10 @@ pub struct GetCloudmapFacetsRequestQuery {
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
-    /// JSON Pointer path (RFC 6901) to group the selected records by; a path without a leading ``/`` gets one prepended. The value found at the path becomes the group: each element of an array, each key of an object, or the scalar itself. A record without the path lands in no group (but still counts toward ``total``).
+    /// JSON Pointer path (RFC 6901) to group the selected records by; a path without a leading ``/`` gets one prepended. The value found at the path becomes the group: each element of an array, each key of an object, or the scalar itself. A record without the path lands in no group (but still counts toward ``total``). The special path ``$kind`` groups by the section each record is in, spelled as ``kind`` spells it (``artifacts``, ``types``, ...).
     #[validate(length(min = 1u64))]
     pub group_by: String,
-    /// Repeatable: each occurrence adds one facet column, a value-to-count breakdown within every group. A comma-separated list of paths in a single occurrence composes one column keyed by the tuple of values, counting their per-record combinations -- pairing is per record, not per array element, so to correlate fields of the same array element, facet on their parent (the whole element becomes the value) rather than on the fields separately. A record missing any of a column's paths is absent from that column.
+    /// Repeatable: each occurrence adds one facet column, a value-to-count breakdown within every group. A comma-separated list of paths in a single occurrence composes one column keyed by the tuple of values, counting their per-record combinations -- pairing is per record, not per array element, so to correlate fields of the same array element, facet on their parent (the whole element becomes the value) rather than on the fields separately. A record missing any of a column's paths is absent from that column. A path can be ``$kind``, as in ``group_by``.
     pub facet: Option<Vec<String>>,
     /// When true (the default), a column whose path is exactly ``type`` also counts each record under every ancestor of its declared types, per the ``types`` section's ``extends`` graph -- so a base type's bucket includes its subtypes' records, mirroring what the ``type`` selection parameter would match. Buckets then overlap and do not sum to the record count. Pass false to count exact declared names only. Has no effect on other paths.
     #[default(Some(true))]

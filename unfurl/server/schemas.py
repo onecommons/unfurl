@@ -465,7 +465,9 @@ class FacetsQuery(CloudMapSelectionQuery):
             "value found at the path becomes the group: each element of "
             "an array, each key of an object, or the scalar itself. A "
             "record without the path lands in no group (but still counts "
-            "toward ``total``)."
+            "toward ``total``). The special path ``$kind`` groups by the "
+            "section each record is in, spelled as ``kind`` spells it "
+            "(``artifacts``, ``types``, ...)."
         ),
     )
     facet: Optional[List[str]] = Field(
@@ -480,7 +482,7 @@ class FacetsQuery(CloudMapSelectionQuery):
             "array element, facet on their parent (the whole element "
             "becomes the value) rather than on the fields separately. A "
             "record missing any of a column's paths is absent from that "
-            "column."
+            "column. A path can be ``$kind``, as in ``group_by``."
         ),
     )
     subtypes: bool = Field(
@@ -516,17 +518,17 @@ class FacetsMeta(BaseModel):
 
     group_by: str = Field(
         description=(
-            "Normalized JSON Pointer of the grouping path -- what the "
-            "keys of ``groups`` are values of."
+            "Normalized JSON Pointer of the grouping path, or ``$kind`` "
+            "-- what the keys of ``groups`` are values of."
         ),
     )
     facets: List[List[str]] = Field(
         default_factory=list,
         description=(
             "One entry per facet column, in request order: the "
-            "normalized member paths of that column. A simple facet is "
-            "a one-element entry; a comma-composed facet lists each "
-            "member. Empty when the request did not facet."
+            "normalized member paths (or ``$kind``) of that column. A "
+            "simple facet is a one-element entry; a comma-composed facet "
+            "lists each member. Empty when the request did not facet."
         ),
     )
     subtypes: bool = Field(

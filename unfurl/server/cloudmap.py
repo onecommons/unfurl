@@ -735,6 +735,29 @@ def _facet_values(record: Any, tokens: List[str]) -> List[Any]:
     return [node]
 
 
+# A parsed ``group_by`` path or ``facet`` member: ``None`` for ``$kind``,
+# the section a record is in, otherwise the JSON Pointer's reference tokens.
+FacetPath = Optional[List[str]]
+
+
+def _parse_facet_path(raw: str) -> FacetPath:
+    """Parse ``$kind`` or a JSON Pointer, raising ValueError as
+    :func:`_pointer_tokens` does."""
+    if raw.strip() == "$kind":
+        return None
+    return _pointer_tokens(raw)
+
+
+def _facet_path_text(path: FacetPath) -> str:
+    """The spelling ``meta`` echoes: ``$kind``, or the normalized pointer."""
+    return "$kind" if path is None else _pointer_text(path)
+
+
+def _path_values(section: str, record: Any, path: FacetPath) -> List[Any]:
+    """:func:`_facet_values` at ``path``, or ``[section]`` for ``$kind``."""
+    return [section] if path is None else _facet_values(record, path)
+
+
 def _type_ancestors(types_section: Dict[str, Any], type_name: str) -> Set[str]:
     """``type_name`` plus every ancestor reachable through the ``types``
     section's ``extends`` lists -- the up-walk mirror of
@@ -778,7 +801,9 @@ def _canonical_facet_key(value: Any) -> str:
         "as on ``GET /cloudmap``; the response carries counts only, no "
         "records. Copies of a record (the same ``path`` and ``key`` in "
         "several files, or in several of the worktrees the request reads) "
-        "count as one record."
+        "count as one record. ``$kind`` in place of a path stands for the "
+        "section a record is in, so ``group_by=$kind&facet=type`` counts "
+        "each section's types in one request."
     ),
     tags=["Export"],
 )
@@ -798,7 +823,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         return forwarded
     branch = _cloudmap_branch(project_id, query.branch)
     try:
-        group_tokens = _pointer_tokens(query.group_by)
+        group_path = _parse_facet_path(query.group_by)
     except ValueError as parse_err:
         return create_error_response("BAD_REQUEST", f"group_by: {parse_err}")
 
@@ -807,11 +832,13 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     # `request.args.to_dict()`, which keeps only the FIRST value of a
     # repeated key, so the model's `facet` field documents the parameter
     # but can't carry it.
-    columns: List[List[List[str]]] = []
+    columns: List[List[FacetPath]] = []
     for raw in request.args.getlist("facet"):
         try:
             members = [
-                _pointer_tokens(part.strip()) for part in raw.split(",") if part.strip()
+                _parse_facet_path(part.strip())
+                for part in raw.split(",")
+                if part.strip()
             ]
         except ValueError as parse_err:
             return create_error_response("BAD_REQUEST", f"facet {raw!r}: {parse_err}")
@@ -847,10 +874,9 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     types_section = doc.get("types") or {}
     # The subtypes rollup applies to every column whose path is exactly
     # `type` -- the group or any facet member -- and is inert elsewhere.
-    group_rollup = query.subtypes and group_tokens == ["type"]
+    group_rollup = query.subtypes and group_path == ["type"]
     member_rollup = [
-        [query.subtypes and tokens == ["type"] for tokens in members]
-        for members in columns
+        [query.subtypes and path == ["type"] for path in members] for members in columns
     ]
     rollup_applied = group_rollup or any(any(flags) for flags in member_rollup)
 
@@ -878,7 +904,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     for section_name, record_key, record in _selected_records(doc, query.kind, matcher):
         rid = (section_name, record_key)
         total += 1
-        group_values = _facet_values(record, group_tokens)
+        group_values = _path_values(section_name, record, group_path)
         if group_rollup:
             group_values = _expand_types(group_values)
         group_keys = {_canonical_facet_key(v) for v in group_values}
@@ -891,8 +917,8 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         for index, members in enumerate(columns):
             member_values: List[List[Any]] = []
             missing = False
-            for tokens, rollup in zip(members, member_rollup[index]):
-                values = _facet_values(record, tokens)
+            for path, rollup in zip(members, member_rollup[index]):
+                values = _path_values(section_name, record, path)
                 if rollup:
                     values = _expand_types(values)
                 if not values:
@@ -934,9 +960,9 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         groups_body[gkey] = entry
     body = {
         "meta": {
-            "group_by": _pointer_text(group_tokens),
+            "group_by": _facet_path_text(group_path),
             "facets": [
-                [_pointer_text(member) for member in members] for members in columns
+                [_facet_path_text(member) for member in members] for members in columns
             ],
             "subtypes": rollup_applied,
         },

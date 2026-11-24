@@ -1817,7 +1817,7 @@
         "description": "Names the dimensions of a ``/cloudmap/facets`` result, echoing\nthe request parameters that produced it in normalized form.",
         "properties": {
           "facets": {
-            "description": "One entry per facet column, in request order: the normalized member paths of that column. A simple facet is a one-element entry; a comma-composed facet lists each member. Empty when the request did not facet.",
+            "description": "One entry per facet column, in request order: the normalized member paths (or ``$kind``) of that column. A simple facet is a one-element entry; a comma-composed facet lists each member. Empty when the request did not facet.",
             "items": {
               "items": {
                 "type": "string"
@@ -1828,7 +1828,7 @@
             "type": "array"
           },
           "group_by": {
-            "description": "Normalized JSON Pointer of the grouping path -- what the keys of ``groups`` are values of.",
+            "description": "Normalized JSON Pointer of the grouping path, or ``$kind`` -- what the keys of ``groups`` are values of.",
             "title": "Group By",
             "type": "string"
           },
@@ -4341,7 +4341,7 @@
     },
     "/cloudmap/facets": {
       "get": {
-        "description": "Count the selected records grouped by the value at ``group_by``, with an optional per-group breakdown for each ``facet`` column. Record selection (``kind`` / ``type`` / ``filter``) works exactly as on ``GET /cloudmap``; the response carries counts only, no records. Copies of a record (the same ``path`` and ``key`` in several files, or in several of the worktrees the request reads) count as one record.",
+        "description": "Count the selected records grouped by the value at ``group_by``, with an optional per-group breakdown for each ``facet`` column. Record selection (``kind`` / ``type`` / ``filter``) works exactly as on ``GET /cloudmap``; the response carries counts only, no records. Copies of a record (the same ``path`` and ``key`` in several files, or in several of the worktrees the request reads) count as one record. ``$kind`` in place of a path stands for the section a record is in, so ``group_by=$kind&facet=type`` counts each section's types in one request.",
         "parameters": [
           {
             "in": "query",
@@ -4527,7 +4527,7 @@
             "name": "group_by",
             "required": true,
             "schema": {
-              "description": "JSON Pointer path (RFC 6901) to group the selected records by; a path without a leading ``/`` gets one prepended. The value found at the path becomes the group: each element of an array, each key of an object, or the scalar itself. A record without the path lands in no group (but still counts toward ``total``).",
+              "description": "JSON Pointer path (RFC 6901) to group the selected records by; a path without a leading ``/`` gets one prepended. The value found at the path becomes the group: each element of an array, each key of an object, or the scalar itself. A record without the path lands in no group (but still counts toward ``total``). The special path ``$kind`` groups by the section each record is in, spelled as ``kind`` spells it (``artifacts``, ``types``, ...).",
               "title": "Group By",
               "type": "string"
             }
@@ -4549,7 +4549,7 @@
                 }
               ],
               "default": null,
-              "description": "Repeatable: each occurrence adds one facet column, a value-to-count breakdown within every group. A comma-separated list of paths in a single occurrence composes one column keyed by the tuple of values, counting their per-record combinations -- pairing is per record, not per array element, so to correlate fields of the same array element, facet on their parent (the whole element becomes the value) rather than on the fields separately. A record missing any of a column's paths is absent from that column.",
+              "description": "Repeatable: each occurrence adds one facet column, a value-to-count breakdown within every group. A comma-separated list of paths in a single occurrence composes one column keyed by the tuple of values, counting their per-record combinations -- pairing is per record, not per array element, so to correlate fields of the same array element, facet on their parent (the whole element becomes the value) rather than on the fields separately. A record missing any of a column's paths is absent from that column. A path can be ``$kind``, as in ``group_by``.",
               "title": "Facet"
             }
           },

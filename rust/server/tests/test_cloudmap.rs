@@ -3768,6 +3768,71 @@ async fn facets_missing_group_path_yields_empty_groups() {
 }
 
 #[tokio::test]
+async fn facets_group_by_kind() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    seed_facet_records(cm.clone()).await;
+
+    // Each section's group counts what `kind=` selects, and its rolled-up
+    // `type` column is that section's own `group_by=type`.
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(app, "/cloudmap/facets?group_by=$kind&facet=type").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(
+        body["meta"],
+        serde_json::json!({"group_by": "$kind", "facets": [["/type"]], "subtypes": true})
+    );
+    let groups = body["groups"].as_object().expect("groups object");
+    assert!(groups.contains_key("artifacts"), "{groups:?}");
+    assert!(groups.contains_key("types"), "{groups:?}");
+    for (kind, entry) in groups {
+        let app = router(make_state(cm.clone()));
+        let (status, selected) = get_json(app, &format!("/cloudmap?kind={kind}")).await;
+        assert_eq!(status, StatusCode::OK, "{selected:?}");
+        assert_eq!(
+            entry["count"].as_u64().expect("count") as usize,
+            count_records(&selected["result"]),
+            "{kind}"
+        );
+        let app = router(make_state(cm.clone()));
+        let uri = format!("/cloudmap/facets?kind={kind}&group_by=type");
+        let (status, by_type) = get_json(app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{by_type:?}");
+        let type_counts: serde_json::Map<String, Value> = by_type["groups"]
+            .as_object()
+            .expect("groups object")
+            .iter()
+            .map(|(name, group)| (name.clone(), group["count"].clone()))
+            .collect();
+        assert_eq!(entry["facets"][0], Value::Object(type_counts), "{kind}");
+    }
+
+    // In a composite column, and with `kind=` selecting one section.
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(
+        app,
+        "/cloudmap/facets?kind=artifacts&group_by=$kind&facet=$kind,type&subtypes=false",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(
+        body["meta"]["facets"],
+        serde_json::json!([["$kind", "/type"]])
+    );
+    let groups = body["groups"].as_object().expect("groups object");
+    assert_eq!(groups.keys().collect::<Vec<_>>(), ["artifacts"]);
+    let cells = &groups["artifacts"]["facets"][0];
+    assert_eq!(cells[r#"["artifacts","FacetDerived"]"#], 2, "{cells:?}");
+    assert_eq!(cells[r#"["artifacts","FacetBase"]"#], 1, "{cells:?}");
+
+    // With a leading slash it's an ordinary pointer, which no record has.
+    let app = router(make_state(cm));
+    let (status, body) = get_json(app, "/cloudmap/facets?group_by=/$kind").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["meta"]["group_by"], "/$kind");
+    assert_eq!(body["groups"], serde_json::json!({}));
+}
+
+#[tokio::test]
 async fn facets_non_ascii_canonical_keys() {
     // Canonical keys carry non-ASCII characters raw. The python test
     // test_cloudmap_facets_non_ascii_canonical_keys asserts this same

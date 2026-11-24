@@ -721,6 +721,60 @@ def test_server_cloudmap(server_env):
             assert body["groups"] == {"true": {"count": 1}}
             assert body["total"] == 4
 
+            # `$kind` groups by section: each group counts what `kind=`
+            # selects, and its rolled-up `type` column is that section's
+            # own `group_by=type`. Scoped like the request above.
+            scoped = {"cloudmap_path": "cloudmap.yaml"}
+            res = requests.get(
+                facets_url, params={"group_by": "$kind", "facet": "type", **scoped}
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["meta"] == {
+                "group_by": "$kind",
+                "facets": [["/type"]],
+                "subtypes": True,
+            }
+            assert {"artifacts", "repositories"} <= set(body["groups"]), body
+            for kind, entry in body["groups"].items():
+                sel = requests.get(cloudmap_url, params={"kind": kind, **scoped})
+                assert sel.status_code == 200, sel.text
+                assert entry["count"] == len(sel.json()["result"][kind]), kind
+                res = requests.get(
+                    facets_url, params={"kind": kind, "group_by": "type", **scoped}
+                )
+                assert res.status_code == 200, res.text
+                assert entry["facets"][0] == {
+                    name: group["count"] for name, group in res.json()["groups"].items()
+                }, kind
+
+            # In a composite column, under a `kind=` selection: one group,
+            # and every cell pairs the section with a declared type
+            # (unscoped, like `declared`).
+            res = requests.get(
+                facets_url,
+                params={
+                    "kind": "artifacts",
+                    "group_by": "$kind",
+                    "facet": "$kind,type",
+                    "subtypes": "false",
+                },
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["meta"]["facets"] == [["$kind", "/type"]]
+            assert list(body["groups"]) == ["artifacts"]
+            assert body["groups"]["artifacts"]["facets"][0] == {
+                json.dumps(["artifacts", name], separators=(",", ":")): count
+                for name, count in declared.items()
+            }
+
+            # With a leading slash it's an ordinary pointer.
+            res = requests.get(facets_url, params={"group_by": "/$kind", **scoped})
+            assert res.status_code == 200, res.text
+            assert res.json()["meta"]["group_by"] == "/$kind"
+            assert res.json()["groups"] == {}
+
             # Error parity: a missing group_by violates the schema (422);
             # an empty path segment is a bad request (400).
             res = requests.get(facets_url, params={"kind": "artifacts"})
