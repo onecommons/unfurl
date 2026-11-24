@@ -6,10 +6,22 @@ import os
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    cast,
+)
 from typing_extensions import Literal, Required, Self, TypedDict
 from toscaparser.nodetemplate import NodeTemplate
 from toscaparser.elements.statefulentitytype import StatefulEntityType
+from toscaparser.elements.nodetype import NodeType
+from toscaparser.elements.relationshiptype import RelationshipType
 
 from . import (
     CloudMapDB,
@@ -207,7 +219,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             artifact_url = repo_info.artifact_url(self.path)
 
             # Create main artifact using helper method
-            artifact, cloud_type = create_artifact_from_notable(
+            artifact, _ = create_artifact_from_notable(
                 artifact_pkg=artifact_url,
                 artifact_type=self.artifact_type,
                 name=template_name,
@@ -222,29 +234,53 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 ctx=context,
                 digest=self.digest,
                 instantiates_key=node.name if node else "",
+                record_type=False,
             )
 
-            # Add CloudType if created
-            if cloud_type:
-                context.add_record(cloud_type)
-
-            # Create CloudTypes for dependencies
             if node:
-                for dep_typename in dependencies.values():
-                    # Check if type already exists
-                    if context.get_type(dep_typename) is None:
-                        # Get type information for dependency type
-                        type_def = node.topology.find_type(dep_typename)
-                        if type_def:
-                            dep_type_info = self.get_type_info(
-                                node.topology, types, type_def
-                            )
-
-                            dep_cloud_type = create_cloud_type_from_type_info(
-                                dep_type_info, context
-                            )
-                            if dep_cloud_type:
-                                context.add_record(dep_cloud_type)
+                root_def = assert_not_none(node.toscaEntityTemplate.type_definition)
+                # a dependency is named qualified, which find_type doesn't take
+                found = (
+                    (types._make_typedef(name) if "@" in name else None)
+                    or node.topology.find_type(name)
+                    for name in dependencies.values()
+                )
+                # a type is this package's when its template defines it; an
+                # ensemble's root usually comes from its blueprint's package
+                package = _template_package(types.custom_defs)
+                owned_defs: List[StatefulEntityType] = []
+                other_defs: List[StatefulEntityType] = []
+                for type_def in (root_def, *found):
+                    if type_def is None:
+                        continue
+                    if _type_package(types.get_typename(type_def)) == package:
+                        owned_defs.append(type_def)
+                    else:
+                        other_defs.append(type_def)
+                cloud_types = cloud_types_from_tosca(
+                    node.topology,
+                    types,
+                    owned_defs,
+                    other_defs,
+                    # the artifact names each of them
+                    record_all=True,
+                    instantiated=[typename],
+                    artifact_metadata={
+                        "description": template_description,
+                        "thumbnail_url": repo_info.metadata.thumbnail_url,
+                    },
+                    template_metadata=metadata,
+                    source=artifact_url,
+                    ctx=context,
+                )
+            elif self.artifact_type == EntitySchema.TOSCASchema:
+                cloud_types = self._library_cloud_types(
+                    spec, repo_info, metadata, context
+                )
+            else:
+                cloud_types = []
+            for cloud_type in cloud_types:
+                context.add_record(cloud_type)
 
             # Create Instantiation and Service for Ensemble artifacts
             if self.artifact_type == EntitySchema.Ensemble and typename:
@@ -306,6 +342,34 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             )
 
         return dep_type_info
+
+    def _library_cloud_types(
+        self,
+        spec: ToscaSpec,
+        repo_info: Repository,
+        metadata: Dict[str, Any],
+        context: AnalyzerContext,
+    ) -> List[CloudType]:
+        """The types a type library's package defines, for a template that
+        only exists to export them; `cloud_types_from_tosca` decides which
+        are concrete and listed."""
+        topology = assert_not_none(spec.topology)
+        custom_defs = assert_not_none(spec.template.topology_template).custom_defs
+        types = ResourceTypesByName(repo_info.package_id, custom_defs)
+        package = _template_package(custom_defs)
+        package_defs: List[StatefulEntityType] = []
+        for local_name in list(custom_defs):
+            global_name, _ = custom_defs.get_global_name_and_prefix(local_name)
+            if _type_package(global_name) != package:
+                continue
+            typedef = types._make_typedef(global_name)
+            # connection types are relationship types, which the environment
+            # check reads; data, capability and other types aren't listed
+            if isinstance(typedef, (NodeType, RelationshipType)):
+                package_defs.append(typedef)
+        return cloud_types_from_tosca(
+            topology, types, package_defs, template_metadata=metadata, ctx=context
+        )
 
     @classmethod
     def init(
@@ -597,15 +661,10 @@ def create_cloud_type_from_type_info(
         metadata.thumbnail_url = type_info["icon"]
 
     extensions: Dict[str, Any] = {}
+    # absent means unknown, unlike [] (abstract)
     if "implementations" in type_info:
-        # what an export would say for this type on its own: as a leaf, a type
-        # with requirements but no operations of its own is still creatable
-        leaf = cast(ResourceType, dict(type_info))
-        leaf["extends"] = list(type_info.get("extends") or [TypeName(type_name)])
-        leaf["implementations"] = list(type_info["implementations"])
-        mark_leaf_types(cast(ResourceTypesByName, {type_name: leaf}))
         extensions[TOSCA_METADATA_EXTENSION] = {
-            "implementations": leaf["implementations"]
+            "implementations": list(type_info["implementations"])
         }
 
     # XXX include properties schema
@@ -619,9 +678,19 @@ def create_cloud_type_from_type_info(
         extends=cast(List[str], type_info.get("extends", [])),
         **extensions,
     )
-    existing = ctx.get_type(type_name) if ctx is not None else None
-    # a type recorded before implementations and icons were is written again to
-    # add them, which the analysis merges into the stored record
+    return _unless_held(cloud_type, ctx)
+
+
+def _unless_held(
+    cloud_type: CloudType, ctx: Optional[AnalyzerContext]
+) -> Optional[CloudType]:
+    """``cloud_type``, or None when the cloudmap's record already holds all of it.
+
+    Reading the record through ``ctx`` is also what keeps it from being swept.
+    A record from before a field was recorded is written again to add it, and
+    the analysis merges that into the stored record.
+    """
+    existing = ctx.get_type(cloud_type.name) if ctx is not None else None
     if existing is not None and _holds(existing.asdict(), cloud_type.asdict()):
         return None
     return cloud_type
@@ -634,6 +703,308 @@ def _holds(stored: Any, produced: Any) -> bool:
             _holds(stored.get(key), value) for key, value in produced.items()
         )
     return stored == produced
+
+
+IMPLEMENTATION_REQUIREMENTS_LABEL = "implementation_requirements"
+"""The ``dependencies`` label under which a type lists the providers (the
+connection types) it needs, as TOSCA's interface requirements."""
+
+
+def _type_package(type_name: str) -> str:
+    """The package a qualified type name (``Local@package:module``) comes from."""
+    return type_name.partition("@")[2].partition(":")[0]
+
+
+def _template_package(custom_defs: Any) -> str:
+    """The package the analyzed template's own types are named for.
+
+    Not the repository record's: a mirror checked out from another host names
+    its types for that host (``Baserow@gitlab.com/...`` in a repository recorded
+    as ``unfurl.cloud/...``), and they are still this template's.
+    """
+    return str(getattr(custom_defs, "namespace_id", "") or "").partition(":")[0]
+
+
+def _documentation_url(type_name: str, template: str) -> str:
+    """``template`` (a ``documentation_url_template``) filled in for ``type_name``,
+    as unfurl-gui's ``typeToTemplateParams`` does, or "" if the name lacks a part."""
+    local, _, package_spec = type_name.partition("@")
+    package_id, _, module_path = package_spec.partition(":")
+    parts = package_id.split("/") if package_id else []
+    params = {
+        "host": parts[0] if parts else "",
+        "type": local,
+        "module": module_path.replace("/", "."),
+        "project": parts[-1] if parts else "",
+        "namespace": ".".join(parts[1:-1]),
+    }
+    if not all(params.values()):
+        return ""
+    url = re.sub(r"{(\w+)}", lambda m: params.get(m.group(1), m.group(0)), template)
+    if "{" in url:
+        return ""  # names a parameter only a browser page has
+    # a protocol-relative template works in a page, not as data
+    return "https:" + url if url.startswith("//") else url
+
+
+def _catalog_cloud_type(
+    info: ResourceType,
+    typedef: StatefulEntityType,
+    category_titles: Mapping[str, str],
+    documentation_url_template: str,
+    source: str,
+    operations: List[str],
+    instantiated: bool,
+    artifact_metadata: Mapping[str, str],
+) -> CloudType:
+    """The full record for a type its package owns: what /cloud reads.
+
+    ``operations`` are the ones the type defines itself; ``implementations``
+    also has the ``create`` a leaf gets for its requirements alone.
+    ``instantiated``: the analyzed artifact instantiates it (a blueprint's
+    root type), which then takes the artifact's description and thumbnail
+    (``artifact_metadata``) where the type has none of its own."""
+    name = info["name"]
+    fallback = artifact_metadata if instantiated else {}
+    metadata = CommonMetadata()
+    if info.get("title"):
+        metadata.title = info["title"]
+    description = info.get("description") or fallback.get("description")
+    if description:
+        metadata.description = description
+    thumbnail = info.get("icon") or fallback.get("thumbnail_url")
+    if thumbnail:
+        metadata.thumbnail_url = thumbnail
+    # inherited: get_value merges each ancestor's keys in, the nearest first
+    category = (typedef.get_value("metadata", parent=True) or {}).get("category")
+    if category:
+        metadata.topics = [category_titles.get(category) or category]
+    documentation_url = info.get("details_url") or (
+        _documentation_url(name, documentation_url_template)
+        if documentation_url_template
+        else ""
+    )
+    if documentation_url:
+        metadata.documentation_url = documentation_url
+    providers = info.get("implementation_requirements") or []
+    implementations = list(info.get("implementations") or [])
+    extensions: Dict[str, Any] = {
+        TOSCA_METADATA_EXTENSION: {
+            "implementations": implementations,
+            "operations": operations,
+            "deployable": _deployable(
+                info, category, implementations, operations, instantiated
+            ),
+        }
+    }
+    return CloudType(
+        name=name,
+        kind="component",  # XXX inferred from artifact_type
+        source=source,
+        metadata=metadata,
+        extends=cast(List[str], info.get("extends", [])),
+        dependencies=TypeRefs.urls_fromdict(
+            {IMPLEMENTATION_REQUIREMENTS_LABEL: TypeRefs({p: None for p in providers})}
+            if providers
+            else {}
+        ),
+        **extensions,
+    )
+
+
+def _deployable(
+    info: ResourceType,
+    category: Optional[str],
+    implementations: List[str],
+    operations: List[str],
+    instantiated: bool,
+) -> bool:
+    """Whether a user would deploy the type itself: what /cloud draws.
+
+    It has to be creatable or connectable. An application that is creatable
+    only through its requirements is what a blueprint is built from, unless a
+    blueprint instantiates it -- its root type is built the same way.
+    """
+    if _hidden(info) or not implementations:
+        return False
+    return category != "app" or bool(operations) or instantiated
+
+
+def _hidden(info: ResourceType) -> bool:
+    """Whether a converted type stands in for another, so isn't listed: an
+    alias or deprecated (its own metadata, not inherited), as /cloud treats it.
+    An ``internal`` type is listed; the export only makes its templates hidden."""
+    own = info.get("metadata") or {}
+    return bool(own.get("alias") or own.get("deprecated"))
+
+
+def _listed(info: ResourceType, typedef: StatefulEntityType) -> bool:
+    """Whether a library lists a type: a visible one that is concrete, or a
+    connection type, which is connected to rather than created, so has no
+    operations of its own to make it concrete."""
+    return not _hidden(info) and (
+        bool(info.get("implementations")) or isinstance(typedef, RelationshipType)
+    )
+
+
+# what the owning package's analysis decides on a type's record; a person or
+# another tool may add other metadata and extensions, which it leaves alone
+_OWNED_METADATA = (
+    "title",
+    "description",
+    "thumbnail_url",
+    "topics",
+    "documentation_url",
+)
+
+
+def _owned_record(
+    produced: CloudType, ctx: Optional[AnalyzerContext]
+) -> Optional[CloudType]:
+    """The record to write for a type its package owns, or None if the
+    cloudmap's already says it.
+
+    An existing record is updated in place, from the copy the context lends:
+    handing that back is a deliberate change of the stored record, so the
+    owner takes over the fields it sets even where another source (a
+    dependency's stub, an older analysis) wrote them first, and a value it no
+    longer produces is removed. Reading it also keeps it from being swept.
+    """
+    lent = ctx.get_type(produced.name) if ctx is not None else None
+    if lent is None:
+        return produced
+    before = lent.asdict()
+    lent.kind = produced.kind
+    lent.source = produced.source
+    lent.extends = produced.extends
+    lent.dependencies = produced.dependencies
+    for name in _OWNED_METADATA:
+        setattr(lent.metadata, name, getattr(produced.metadata, name))
+    if TOSCA_METADATA_EXTENSION in produced.extensions:
+        lent.extensions[TOSCA_METADATA_EXTENSION] = produced.extensions[
+            TOSCA_METADATA_EXTENSION
+        ]
+    else:
+        lent.extensions.pop(TOSCA_METADATA_EXTENSION, None)
+    return None if lent.asdict() == before else lent
+
+
+def cloud_types_from_tosca(
+    topology: TopologySpec,
+    types: ResourceTypesByName,
+    package_types: Iterable[StatefulEntityType],
+    other_types: Iterable[StatefulEntityType] = (),
+    *,
+    record_all: bool = False,
+    instantiated: Iterable[str] = (),
+    artifact_metadata: Optional[Mapping[str, str]] = None,
+    include_bases: bool = False,
+    template_metadata: Optional[Mapping[str, Any]] = None,
+    source: str = "",
+    ctx: Optional[AnalyzerContext] = None,
+) -> List[CloudType]:
+    """The cloudmap types to add for TOSCA types an analysis found.
+
+    ``package_types`` are the types the analyzed package defines: they get the
+    full record, and "concrete" is decided over all of them at once
+    (``mark_leaf_types``), since a type something else in the package extends
+    is abstract. A library lists only concrete, visible types and connection
+    types (`_listed`); with ``record_all`` (a blueprint's root and the
+    dependency types it defines, which its artifact names) every one is
+    recorded, with the ``implementations`` it has. ``instantiated`` names the
+    types the analyzed artifact instantiates (a blueprint's root), which are
+    deployable however they are built, and take the artifact's description
+    and thumbnail (``artifact_metadata``: a blueprint's template description
+    and repository thumbnail) where they have none of their own.
+    ``other_types`` (a
+    template's dependency types, and with ``include_bases`` the package types'
+    ancestors) belong to other packages, whose own analysis records them: they
+    get a stub (name, title, extends) only when the cloudmap has no record.
+
+    ``template_metadata`` is the analyzed service template's ``metadata``: its
+    ``categories`` titles a category id (else ``std_categories``), and its
+    ``documentation_url_template`` gives a type without a ``details_url`` its
+    documentation link. ``source`` is the artifact that defines the package
+    types, for names it can't be derived from (a blueprint's root type).
+
+    Every type kept is read through ``ctx``, which keeps its record from being
+    swept; a dropped abstract type isn't, so the run's claim on it is
+    retracted. The package's own types are written as `_owned_record`
+    describes.
+    """
+    template_metadata = template_metadata or {}
+    category_titles = {
+        **std_categories,
+        **{
+            key: value["title"]
+            for key, value in (template_metadata.get("categories") or {}).items()
+            if isinstance(value, dict) and value.get("title")
+        },
+    }
+    owned: Dict[str, Tuple[ResourceType, StatefulEntityType]] = {}
+    for typedef in package_types:
+        # not the summary: mark_leaf_types reads requirements
+        info = node_type_to_graphql(topology, typedef, types, include_matches=False)
+        if info:
+            owned[info["name"]] = (info, typedef)
+    operations = {
+        name: list(info.get("implementations") or [])
+        for name, (info, _) in owned.items()
+    }
+    mark_leaf_types(
+        cast(ResourceTypesByName, {name: info for name, (info, _) in owned.items()})
+    )
+
+    roots = set(instantiated)
+    produced: List[CloudType] = []
+    kept = [
+        (info, typedef)
+        for info, typedef in owned.values()
+        if record_all or _listed(info, typedef)
+    ]
+    for info, typedef in kept:
+        cloud_type = _owned_record(
+            _catalog_cloud_type(
+                info,
+                typedef,
+                category_titles,
+                template_metadata.get("documentation_url_template") or "",
+                source,
+                operations[info["name"]],
+                info["name"] in roots,
+                artifact_metadata or {},
+            ),
+            ctx,
+        )
+        if cloud_type:
+            produced.append(cloud_type)
+
+    others = list(other_types)
+    if include_bases:
+        for info, _ in kept:
+            for base in info.get("extends", [])[1:]:
+                base_def = types._make_typedef(base) if "@" in base else None
+                if base_def is not None:
+                    others.append(base_def)
+    seen = set(owned)
+    for typedef in others:
+        name = types.get_typename(typedef)
+        if name in seen:
+            continue
+        seen.add(name)
+        if ctx is not None and ctx.get_type(name) is not None:
+            continue  # its own package's analysis owns the record
+        info = node_type_to_graphql(topology, typedef, types, True)
+        if info:
+            produced.append(
+                CloudType(
+                    name=info["name"],
+                    kind="component",
+                    metadata=CommonMetadata(title=info.get("title") or ""),
+                    extends=cast(List[str], info.get("extends", [])),
+                )
+            )
+    return produced
 
 
 def create_artifact_from_notable(
@@ -650,6 +1021,7 @@ def create_artifact_from_notable(
     ctx: Optional[AnalyzerContext] = None,
     digest: str = "",
     instantiates_key: str = "",
+    record_type: bool = True,
 ) -> Tuple[Artifact, Optional[CloudType]]:
     """
     Create an Artifact from notable metadata fields.
@@ -667,6 +1039,8 @@ def create_artifact_from_notable(
         type_info: Type definition dict with 'name', 'title', 'extends' (creates CloudType)
         ctx: Optional CloudMapView used to check for existing types
         digest: Digest of the artifact (e.g., "git:blob:abc123")
+        record_type: False when the caller records ``type_info``'s type itself
+            (through `cloud_types_from_tosca`)
 
     Returns:
         Tuple of (Artifact, Optional[CloudType]) - CloudType is returned if created
@@ -684,7 +1058,8 @@ def create_artifact_from_notable(
     instantiates: Dict[str, Optional[TypeRefs]] = {}
     cloud_type = None
     if type_info and isinstance(type_info, dict):
-        cloud_type = create_cloud_type_from_type_info(type_info, ctx)
+        if record_type:
+            cloud_type = create_cloud_type_from_type_info(type_info, ctx)
         type_name = type_info.get("name", "")
         if type_name:
             # Add to artifact's instantiates under the caller-supplied URL/label key

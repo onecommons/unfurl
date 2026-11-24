@@ -5607,7 +5607,7 @@ def test_a_cloud_type_records_its_implementations_and_icon():
     })
     assert cloud_type
     record = cloud_type.asdict()
-    assert record[TOSCA_METADATA_EXTENSION] == {"implementations": ["create", "delete"]}
+    assert record[TOSCA_METADATA_EXTENSION]["implementations"] == ["create", "delete"]
     assert record["metadata"]["thumbnail_url"] == "https://example.com/app.png"
     # an extension property, so the record still fits the cloudmap schema
     from unfurl.cloudmap.db import CloudMapDB
@@ -5615,23 +5615,7 @@ def test_a_cloud_type_records_its_implementations_and_icon():
     doc = CloudMapDB.make_empty_cloudmap()
     doc["types"] = {cloud_type.key: record}
     db = CloudMapDB("", contents=doc)
-    assert db.get_type(cloud_type.key).extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create", "delete"]}
-
-
-def test_a_compound_cloud_type_is_creatable():
-    """A type made only of its requirements has no operations of its own; an
-    export (mark_leaf_types) still offers it to create, so the record says so."""
-    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
-    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
-
-    cloud_type = create_cloud_type_from_type_info({
-        "name": "Compound@example.com/org/app",
-        "extends": ["Compound@example.com/org/app"],
-        "implementations": [],
-        "requirements": [{"name": "db"}],
-    })
-    assert cloud_type
-    assert cloud_type.extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create"]}
+    assert db.get_type(cloud_type.key).extensions[TOSCA_METADATA_EXTENSION]["implementations"] == ["create", "delete"]
 
 
 def test_a_cloud_type_without_type_details_records_no_implementations():
@@ -5671,8 +5655,415 @@ def test_reanalysis_records_implementations_on_an_existing_type(tmp_path):
     type_info.update(implementations=["create"], icon="https://example.com/dep.png")
     cm.analyze_url("stub:one", "yes")
     recorded = db.types["dep.Type"]
-    assert recorded.extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create"]}
+    assert recorded.extensions[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
     assert recorded.metadata.thumbnail_url == "https://example.com/dep.png"
+
+
+_TYPE_LIBRARY = """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    metadata:
+      categories:
+        db: {title: Databases}
+    node_types:
+      Base:
+        derived_from: tosca.nodes.Root
+        metadata: {category: db}
+        interfaces:
+          Standard:
+            operations:
+              configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+      Leaf:
+        derived_from: Base
+        metadata: {title: Leaf DB, icon: https://example.com/leaf.png}
+        interfaces:
+          Standard:
+            requirements: [unfurl.relationships.ConnectsTo.GoogleCloudProject]
+      Compound:
+        derived_from: tosca.nodes.Root
+        metadata: {category: db}
+        requirements:
+          - db: {node: Base}
+      Alias:
+        derived_from: Base
+        metadata: {alias: true}
+      GenericApp:
+        derived_from: tosca.nodes.Root
+        metadata: {category: app}
+        requirements:
+          - db: {node: Base}
+      Internal:
+        derived_from: tosca.nodes.Root
+        metadata: {category: db, internal: true}
+        interfaces:
+          Standard:
+            operations:
+              configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+%s
+    relationship_types:
+      ConnectsTo.Thing:
+        derived_from: unfurl.relationships.ConnectsTo.CloudAccount
+        interfaces:
+          Install:
+            operations:
+              check: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+      ConnectsTo.Bare:
+        derived_from: unfurl.relationships.ConnectsTo.CloudAccount
+"""
+_LIBRARY_URL = "git://example.com/org/lib.git"
+_LEAF = "Leaf@example.com/org/lib"
+
+
+def _type_library(tmp_path, extra_types=""):
+    """A checkout of a type library: in a git repository with a remote, so its
+    types are named for the package rather than the directory."""
+    import git
+
+    lib = tmp_path / "lib"
+    lib.mkdir(exist_ok=True)
+    (lib / "dummy-ensemble.yaml").write_text(_TYPE_LIBRARY % extra_types)
+    if not (lib / ".git").exists():
+        repo = git.Repo.init(lib)
+        repo.create_remote("origin", "https://example.com/org/lib.git")
+    repo = git.Repo(lib)
+    repo.index.add(["dummy-ensemble.yaml"])
+    repo.index.commit("library")
+    return lib
+
+
+def _analyze_library(cm, lib):
+    """Analyze the library's template as a repository analysis does: tracked
+    under the repository's url, counted as analyzed, then swept."""
+    repo = MagicMock()
+    repo.working_dir = str(lib)
+    context = cm.directory.context
+    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True) as provenance:
+        cm.directory.analyze(
+            Repository(url=_LIBRARY_URL, path="org/lib"), repo, ["dummy-ensemble.yaml"]
+        )
+        context._analyzed()
+    context.replace_from_source(_LIBRARY_URL, provenance)
+
+
+def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
+    from unfurl.cloudmap.analyzers import IMPLEMENTATION_REQUIREMENTS_LABEL
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_library(cm, _type_library(tmp_path))
+    db = cm.directory.store
+    # Base is extended within the package, so abstract; Alias stands in for
+    # another type; an internal type is listed, as /cloud lists it; connection
+    # types are listed with or without operations of their own
+    assert sorted(db.types) == [
+        "Compound@example.com/org/lib",
+        "ConnectsTo.Bare@example.com/org/lib",
+        "ConnectsTo.Thing@example.com/org/lib",
+        "GenericApp@example.com/org/lib",
+        "Internal@example.com/org/lib",
+        _LEAF,
+    ]
+    leaf = db.types[_LEAF].asdict()
+    assert leaf["metadata"]["title"] == "Leaf DB"
+    assert leaf["metadata"]["thumbnail_url"] == "https://example.com/leaf.png"
+    # inherited from Base, titled by the template's own categories
+    assert leaf["metadata"]["topics"] == ["Databases"]
+    assert leaf[TOSCA_METADATA_EXTENSION] == {
+        "implementations": ["configure"],
+        # inherited from Base, so its own as far as the chart is concerned
+        "operations": ["configure"],
+        "deployable": True,
+    }
+    assert leaf["dependencies"] == {
+        IMPLEMENTATION_REQUIREMENTS_LABEL: {
+            "unfurl.relationships.ConnectsTo.GoogleCloudProject": None
+        }
+    }
+    assert "Base@example.com/org/lib" in leaf["extends"]
+    # no operations of its own, but a leaf with requirements is creatable
+    compound = db.types["Compound@example.com/org/lib"].asdict()
+    assert compound[TOSCA_METADATA_EXTENSION] == {
+        "implementations": ["create"],
+        "operations": [],
+        # built from its requirements, but not an application
+        "deployable": True,
+    }
+    # an application built only from its requirements is what a blueprint
+    # extends, not one a user deploys
+    generic = db.types["GenericApp@example.com/org/lib"].asdict()
+    assert generic[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
+    assert generic[TOSCA_METADATA_EXTENSION]["deployable"] is False
+    # every record fits the cloudmap schema
+    doc = CloudMapDB.make_empty_cloudmap()
+    doc["types"] = {name: record.asdict() for name, record in db.types.items()}
+    CloudMapDB("", contents=doc)
+
+
+def _load_library(lib):
+    from unfurl.localenv import LocalEnv
+
+    localenv = LocalEnv(str(lib / "dummy-ensemble.yaml"), can_be_empty=True)
+    localenv.overrides["format"] = "blueprint"
+    return localenv.get_manifest(skip_validation=True, safe_mode=True).tosca
+
+
+def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, monkeypatch):
+    """Unchanged, three runs keep the same records; a type that becomes
+    abstract is no longer read, so the run retracts its claim on the record."""
+    from unfurl.cloudmap.analyzers import UnfurlAnalyzer
+    from unfurl.cloudmap.gc import find_garbage
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    lib = _type_library(tmp_path)
+
+    class _LibraryAnalyzer(_StubURLAnalyzer):
+        """The library branch of UnfurlAnalyzer, run inside analyze_url so
+        the run is tracked and swept as a real one is."""
+
+        url_schemes = ("stub:",)
+
+        def analyze_url(self, directory):
+            spec = _load_library(lib)
+            repo_info = Repository(url=_LIBRARY_URL, path="org/lib")
+            metadata = spec.template.tpl.get("metadata") or {}
+            for cloud_type in UnfurlAnalyzer._library_cloud_types(
+                None, spec, repo_info, metadata, directory
+            ):
+                directory.add_record(cloud_type)
+            return Artifact(url="pkg:generic/lib")
+
+    cm = _stub_cloudmap(tmp_path, {"stub:lib": []})
+    cm.register_url_analyzer(_LibraryAnalyzer)
+    db = cm.directory.store
+    recorded = None
+    for run in range(3):
+        cm.analyze_url("stub:lib", "yes")
+        records = {name: record.asdict() for name, record in db.types.items()}
+        for record in records.values():
+            record["metadata"].pop("discovery", None)
+        assert _LEAF in records
+        assert recorded is None or records == recorded, f"changed on run {run + 1}"
+        recorded = records
+
+    _type_library(tmp_path, "      SubLeaf:\n        derived_from: Leaf\n")
+    cm.analyze_url("stub:lib", "yes")
+    assert _sources(db.types["SubLeaf@example.com/org/lib"]) == ["stub:lib"]
+    # the run retracts its claim; collecting the orphan is garbage collection's
+    assert _sources(db.types[_LEAF]) == []
+    assert _LEAF in {record.key for record in find_garbage(db)}
+
+
+def test_a_dependency_stub_never_overwrites_the_package_s_own_record(tmp_path, monkeypatch):
+    """The same type through both routes, in both orders: the package's own
+    analysis decides what its record says."""
+    from unfurl.cloudmap.analyzers import cloud_types_from_tosca
+    from unfurl.graphql import ResourceTypesByName
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    lib = _type_library(tmp_path)
+    spec = _load_library(lib)
+    topology = spec.topology
+    custom_defs = spec.template.topology_template.custom_defs
+
+    def as_dependency(cm):
+        """What a blueprint depending on Leaf records for it."""
+        types = ResourceTypesByName("example.com/org/blueprint", custom_defs)
+        context = cm.directory.context
+        with context._tracking_provenance("git://example.com/org/blueprint.git", new_analysis=True):
+            for cloud_type in cloud_types_from_tosca(
+                topology, types, [], [types._make_typedef(_LEAF)], ctx=context
+            ):
+                context.add_record(cloud_type)
+
+    owned_first = _stub_cloudmap(tmp_path / "a", {})
+    _analyze_library(owned_first, lib)
+    as_dependency(owned_first)
+    stub_first = _stub_cloudmap(tmp_path / "b", {})
+    as_dependency(stub_first)
+    assert TOSCA_METADATA_EXTENSION not in stub_first.directory.store.types[_LEAF].asdict()
+    _analyze_library(stub_first, lib)
+
+    for cm in (owned_first, stub_first):
+        leaf = cm.directory.store.types[_LEAF].asdict()
+        assert leaf[TOSCA_METADATA_EXTENSION]["implementations"] == ["configure"]
+        assert leaf["metadata"]["topics"] == ["Databases"]
+
+
+_BLUEPRINT = """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      MyApp:
+        derived_from: tosca.nodes.Root
+        metadata: {category: app, icon: https://example.com/app.png}
+        requirements:
+          - host: {node: tosca.nodes.Compute}
+    topology_template:
+      substitution_mappings:
+        node: the_app
+      node_templates:
+        the_app:
+          type: MyApp
+"""
+
+
+def _analyze_blueprint(tmp_path, template, remote, thumbnail_url=""):
+    """Analyze a blueprint checkout whose remote is ``remote``; the repository
+    is recorded as git://example.com/org/myapp.git."""
+    from unfurl.tosca_plugins.cloudmap_defs import RepositoryMetadata
+
+    import git
+
+    checkout = tmp_path / "myapp"
+    checkout.mkdir()
+    (checkout / "ensemble-template.yaml").write_text(template)
+    repo = git.Repo.init(checkout)
+    repo.create_remote("origin", remote)
+    repo.index.add(["ensemble-template.yaml"])
+    repo.index.commit("blueprint")
+    cm = _stub_cloudmap(tmp_path, {})
+    working = MagicMock()
+    working.working_dir = str(checkout)
+    url = "git://example.com/org/myapp.git"
+    with cm.directory.context._tracking_provenance(url, new_analysis=True):
+        cm.directory.analyze(
+            Repository(
+                url=url,
+                path="org/myapp",
+                metadata=RepositoryMetadata(thumbnail_url=thumbnail_url),
+            ),
+            working,
+            ["ensemble-template.yaml"],
+        )
+    return cm.directory.store
+
+
+def test_a_mirrored_blueprint_owns_its_root_type(tmp_path, monkeypatch):
+    """A checkout from a mirror names its types for the mirror's host
+    (``MyApp@gitlab.com/...``) while the repository is recorded under another;
+    they are still the template's own, so the root gets its full record and the
+    dependency type a stub."""
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    db = _analyze_blueprint(tmp_path, _BLUEPRINT, "https://gitlab.com/org/myapp.git")
+    root = db.types["MyApp@gitlab.com/org/myapp"].asdict()
+    assert root[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
+    # creatable through its requirements, with no operations of its own, yet
+    # deployable: the blueprint instantiates it
+    assert root[TOSCA_METADATA_EXTENSION]["operations"] == []
+    assert root[TOSCA_METADATA_EXTENSION]["deployable"] is True
+    assert root["metadata"]["topics"] == ["Application"]
+    assert root["source"] == (
+        "git://example.com/org/myapp.git#:ensemble-template.yaml%23spec/service_template"
+    )
+    assert TOSCA_METADATA_EXTENSION not in db.types["tosca.nodes.Compute"].asdict()
+
+
+def test_a_blueprint_records_its_own_types_whatever_they_implement(tmp_path, monkeypatch):
+    """The root and a dependency type the blueprint defines are recorded in
+    full, even with no operations: the artifact names both. The dependency is
+    named qualified, which a lookup by local name wouldn't find."""
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    template = """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      MyDB:
+        derived_from: tosca.nodes.Root
+        metadata: {category: db}
+        interfaces:
+          Standard:
+            operations:
+              configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+      Empty:
+        derived_from: tosca.nodes.Root
+        requirements:
+          - db: {node: MyDB}
+    topology_template:
+      substitution_mappings:
+        node: the_app
+      node_templates:
+        the_app:
+          type: Empty
+"""
+    # the root has no operations, only a requirement, which as a leaf makes
+    # it creatable
+    db = _analyze_blueprint(tmp_path, template, "https://example.com/org/myapp.git")
+    root = db.types["Empty@example.com/org/myapp"].asdict()
+    assert root[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
+    dep = db.types["MyDB@example.com/org/myapp"].asdict()
+    assert dep[TOSCA_METADATA_EXTENSION]["implementations"] == ["configure"]
+    assert dep["metadata"]["topics"] == ["Database"]
+
+
+def test_a_blueprint_root_with_nothing_to_implement_is_still_recorded(tmp_path, monkeypatch):
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    template = _BLUEPRINT.replace(
+        "        requirements:\n          - host: {node: tosca.nodes.Compute}\n", ""
+    )
+    assert "requirements" not in template
+    db = _analyze_blueprint(tmp_path, template, "https://example.com/org/myapp.git")
+    root = db.types["MyApp@example.com/org/myapp"].asdict()
+    assert root[TOSCA_METADATA_EXTENSION]["implementations"] == []
+
+
+def test_a_value_the_package_no_longer_produces_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNFURL_HOME", "")
+    cm = _stub_cloudmap(tmp_path, {})
+    lib = _type_library(tmp_path)
+    _analyze_library(cm, lib)
+    assert "dependencies" in cm.directory.store.types[_LEAF].asdict()
+
+    (lib / "dummy-ensemble.yaml").write_text(
+        (_TYPE_LIBRARY % "")
+        .replace("        metadata: {title: Leaf DB, icon: https://example.com/leaf.png}\n", "")
+        .replace(
+            "        interfaces:\n          Standard:\n"
+            "            requirements: [unfurl.relationships.ConnectsTo.GoogleCloudProject]\n",
+            "",
+        )
+    )
+    _analyze_library(cm, lib)
+    leaf = cm.directory.store.types[_LEAF].asdict()
+    assert "dependencies" not in leaf
+    assert "thumbnail_url" not in leaf["metadata"]
+    assert leaf["metadata"]["title"] == "Leaf"
+
+
+def test_the_package_takes_over_what_another_source_wrote_first(tmp_path, monkeypatch):
+    """A stub or an older analysis may have written a type's fields first; the
+    package that defines the type replaces them, and the other source's next
+    run doesn't take them back."""
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    compound = "Compound@example.com/org/lib"
+    stale = CloudType(
+        name=compound,
+        kind="component",
+        metadata=CommonMetadata(title="Old Title", topics=["db"]),
+        **{TOSCA_METADATA_EXTENSION: {"implementations": []}},
+    )
+    cm = _stub_cloudmap(tmp_path, {"stub:older": [stale]})
+    cm.analyze_url("stub:older")
+    _analyze_library(cm, _type_library(tmp_path))
+    for _ in range(2):
+        record = cm.directory.store.types[compound].asdict()
+        assert record["metadata"]["title"] == "Compound"
+        assert record["metadata"]["topics"] == ["Databases"]
+        assert record[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
+        cm.analyze_url("stub:older", "yes")
 
 
 def test_a_type_name_never_names_the_repository_its_package_is_in():
@@ -5684,3 +6075,34 @@ def test_a_type_name_never_names_the_repository_its_package_is_in():
     source = "git://example.com/org/lib.git#:dummy-ensemble.yaml"
     assert not _source_matches_key(source, "App@example.com/org/lib")
     assert _source_matches_key(source, "git://example.com/org/lib.git")
+
+
+def test_a_blueprint_root_takes_the_template_s_description_and_the_repository_s_thumbnail(
+    tmp_path, monkeypatch
+):
+    """What a blueprint shows on /cloud: its template's description and its
+    repository's thumbnail, unless the root type has its own."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    template = _BLUEPRINT.replace(
+        "spec:\n  service_template:\n",
+        "spec:\n  service_template:\n    description: A blogging platform.\n",
+    ).replace(
+        "metadata: {category: app, icon: https://example.com/app.png}",
+        "metadata: {category: app}",
+    )
+    db = _analyze_blueprint(
+        tmp_path,
+        template,
+        "https://example.com/org/myapp.git",
+        thumbnail_url="https://example.com/repo.png",
+    )
+    root = db.types["MyApp@example.com/org/myapp"].asdict()
+    assert root["metadata"]["description"] == "A blogging platform."
+    assert root["metadata"]["thumbnail_url"] == "https://example.com/repo.png"
+    # a type's own icon wins (the mirrored blueprint's MyApp has one)
+    (tmp_path / "own").mkdir()
+    own = _analyze_blueprint(
+        tmp_path / "own", _BLUEPRINT, "https://example.com/org/myapp.git",
+        thumbnail_url="https://example.com/repo.png",
+    )
+    assert own.types["MyApp@example.com/org/myapp"].metadata.thumbnail_url == "https://example.com/app.png"
