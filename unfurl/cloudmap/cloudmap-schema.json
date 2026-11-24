@@ -981,7 +981,9 @@
     },
     "urlString": {
       "type": "string",
-      "description": "A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.",
+      "description": "A URL, or a relative one such as a path; no whitespace allowed.",
+      "$$target": "#/definitions/urlString",
+      "title": "URL",
       "pattern": "^[^\\s]*$"
     }
   },

@@ -142,6 +142,8 @@ Cloudmap definitions
 
 .. jsonschema:: cloudmap-schema.json#/definitions/upstreamRef
 
+.. jsonschema:: cloudmap-schema.json#/definitions/urlString
+
 .. jsonschema:: cloudmap-schema.json#/definitions/service
 
 .. jsonschema:: cloudmap-schema.json#/definitions/artifact

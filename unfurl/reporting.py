@@ -1150,6 +1150,7 @@ _SECTION_FOR_KIND: Dict[str, str] = {
     "Instantiation": "Instantiations",
     "Service": "Services",
     "Type": "Types",
+    "Component": "Components",
 }
 
 

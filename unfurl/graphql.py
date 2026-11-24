@@ -327,7 +327,7 @@ def add_unique_prefix(namespace: Namespace, import_def: ImportDef, namespace_id:
     repository = import_def.get("repository")
     prefix = import_def.get("prefix", repository)
     if not prefix:
-        url = import_def.get("url") or ""
+        # url = import_def.get("url") or ""
         prefix = re.sub(r"\W", "_", namespace_id)
     import_def["prefix"] = unique_name(
         prefix, [n.partition(".")[0] for n in namespace.imports.values()]
