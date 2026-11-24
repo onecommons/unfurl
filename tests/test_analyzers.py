@@ -5673,3 +5673,14 @@ def test_reanalysis_records_implementations_on_an_existing_type(tmp_path):
     recorded = db.types["dep.Type"]
     assert recorded.extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create"]}
     assert recorded.metadata.thumbnail_url == "https://example.com/dep.png"
+
+
+def test_a_type_name_never_names_the_repository_its_package_is_in():
+    """``App@example.com/org/lib`` reads like a url in the repository, which
+    made the library's analysis treat the type as the repository itself:
+    never attributed to it, so never swept."""
+    from unfurl.cloudmap.provenance import _source_matches_key
+
+    source = "git://example.com/org/lib.git#:dummy-ensemble.yaml"
+    assert not _source_matches_key(source, "App@example.com/org/lib")
+    assert _source_matches_key(source, "git://example.com/org/lib.git")

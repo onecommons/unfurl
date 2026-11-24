@@ -63,6 +63,7 @@ from ..tosca_plugins.cloudmap_defs import (
     Service,
     get_repository_url,
     section_of,
+    url_scheme,
 )
 import git
 
@@ -727,6 +728,10 @@ def _canonical(url: str) -> Tuple[str, str]:
 def _source_matches_key(source: str, key: str) -> bool:
     if source == key:
         return True
+    # a type's name isn't a url: read as one, ``App@host/org/repo`` would
+    # name the repository its package is in
+    if not url_scheme(key):
+        return False
     # Comparing the strings isn't enough: a record is keyed by the canonical
     # form of its URL, so analyzing ``https://host/repo.git#:f`` yields an
     # artifact keyed ``git://host/repo.git#:f``.
