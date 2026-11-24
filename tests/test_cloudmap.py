@@ -4818,6 +4818,45 @@ def test_the_graph_walks_each_record_at_a_url() -> None:
     assert [ref["url"] for ref in instantiation["rels"]["source"]] == [source]
 
 
+def test_a_graph_reference_keeps_its_entry_s_constraints() -> None:
+    """Two artifacts reference a third with different constraints: each
+    reference carries its own, whichever the walk reached first."""
+    from unfurl.reporting import cloudmap_graph_json
+
+    thing = "cloudmap.artifacts.Thing"
+    target = "git://example.com/org/app.git#:x.yaml"
+    referrers = {
+        "git://example.com/org/app.git#:a.yaml": "1",
+        "git://example.com/org/app.git#:b.yaml": "2",
+    }
+    db = CloudMapDB(
+        "",
+        contents={
+            **CloudMapDB.make_empty_cloudmap(),
+            "artifacts": {
+                **{
+                    url: {
+                        "type": {thing: None},
+                        "references": {target: {thing: {"version": version}}},
+                    }
+                    for url, version in referrers.items()
+                },
+                target: {"type": {thing: None}},
+            },
+        },
+        validate=False,
+    )
+    artifacts = cloudmap_graph_json(db)["sections"]["Artifacts"]
+    for url, version in referrers.items():
+        assert artifacts[url]["rels"]["references"] == [
+            {
+                "url": target,
+                "kind": "Artifact",
+                "type_refs": [{"type": thing, "constraints": {"version": version}}],
+            }
+        ], url
+
+
 def test_a_type_s_name_is_not_read_as_its_repository() -> None:
     """A type's name ("Name@host/path") reads as a git url, which
     get_repository() would match to the repository at host/path; the graph

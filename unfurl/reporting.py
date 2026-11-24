@@ -959,7 +959,7 @@ class CloudMapGraphWalker:
                 child_kind,
                 url,
                 child_record,
-                type_refs=_merge_typerefs(child_record),
+                type_refs=_merge_typerefs(child_record, type_refs),
                 walk_only=_walk_only,
             ):
                 return
