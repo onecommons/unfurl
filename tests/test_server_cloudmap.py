@@ -1662,6 +1662,9 @@ def test_cloudmap_proxy_round_trip(server_env):
                 {"types": ["SoftwareService@unfurl.cloud/onecommons/std:generic_types"]},
                 {"types": ["SoftwareService@unfurl.cloud/onecommons/std:generic_types", "cloudmap.artifacts.GitLabPipeline"]},
                 {"kind": "repositories", "exists": ["/metadata/topics"]},
+                {"any": ["/private=true,/metadata/topics=library"]},
+                {"kind": "repositories", "filter": ["!/metadata/topics"]},
+                {"kind": "repositories", "filter": ["/metadata/topics!=library"]},
             ):
                 expected = {(section_of(r), r.key) for r in local.search(**args)}
                 assert expected, args

@@ -172,6 +172,8 @@ def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
                 "pkg:generic/deleted": titled("grafana"),
                 # as a server that ignores `text` returns it
                 "pkg:generic/other": titled("other"),
+                # ...and one that ignores `any`
+                "pkg:generic/b": titled("grafana b"),
             }
         }
     )
@@ -187,6 +189,7 @@ def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
             kind="artifacts",
             filter=["/metadata/title"],
             exists=["/metadata/title"],
+            any=["/metadata/title^=G,/metadata/title^=new"],
             text="GRAFANA",
         )
     )
@@ -197,6 +200,7 @@ def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
         ("kind", "artifacts"),
         ("filter", "/metadata/title"),
         ("exists", "/metadata/title"),
+        ("any", "/metadata/title^=G,/metadata/title^=new"),
         ("text", "GRAFANA"),
     ):
         assert param in params

@@ -582,13 +582,14 @@ class CloudMapStore(CloudMapWriter):
         types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
+        any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
         """The records of section ``kind``, or of every section, that ``GET
         /cloudmap``'s parameters of the same names select, ``types`` being
-        its repeated ``type``, including changes not saved yet; no more than
-        ``limit`` of them, if given.
+        its repeated ``type`` and ``any`` its repeated ``any``, including
+        changes not saved yet; no more than ``limit`` of them, if given.
 
         Raises:
             ValueError: For an argument the endpoint answers with a 400 or 422.
@@ -1131,6 +1132,7 @@ class CloudMapDB(CloudMapStore):
         types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
+        any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
@@ -1139,7 +1141,7 @@ class CloudMapDB(CloudMapStore):
             if kind not in sections:
                 raise ValueError(f"{kind!r} isn't a cloudmap section")
             sections = [kind]
-        matcher = _record_matcher(self.types, types, filter, exists, text)
+        matcher = _record_matcher(self.types, types, filter, exists, text, any)
         found = (
             record
             for section in sections

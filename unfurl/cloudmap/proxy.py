@@ -935,6 +935,7 @@ class CloudMapProxy(CloudMapStore):
         types: Sequence[str] = (),
         filter: Sequence[str] = (),
         exists: Sequence[str] = (),
+        any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
     ) -> Iterator[CloudMapRecord]:
@@ -945,16 +946,19 @@ class CloudMapProxy(CloudMapStore):
         if kind and kind not in _SECTIONS:
             raise ValueError(f"{kind!r} isn't a cloudmap section")
         # checks the arguments before any request
-        matcher = _record_matcher({}, (), filter, exists, text)
+        matcher = _record_matcher({}, (), filter, exists, text, any)
         types = [name for name in types if name]
         if types:
             # the subtypes come from every `extends` edge
             self._ensure_section("types")
-            matcher = _record_matcher(self._cache.types, types, filter, exists, text)
+            matcher = _record_matcher(
+                self._cache.types, types, filter, exists, text, any
+            )
         params = [("kind", kind)] if kind else []
         params += [("type", name) for name in types]
         params += [("filter", expr) for expr in filter]
         params += [("exists", path) for path in exists]
+        params += [("any", terms) for terms in any]
         if text:
             params.append(("text", text))
         return self._search(params, (kind,) if kind else _SECTIONS, matcher, limit)

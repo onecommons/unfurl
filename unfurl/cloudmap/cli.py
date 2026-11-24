@@ -382,8 +382,18 @@ def cloudmap(
     multiple=True,
     metavar="EXPR",
     help="Only records whose value at a JSON Pointer path matches: PATH=VALUE "
-    "(equals the value, or is an array containing it), PATH^=PREFIX (a string "
-    "starting with it). Repeatable.",
+    "(equals the value, or is an array containing it), PATH!=VALUE (doesn't), "
+    "PATH^=PREFIX (a string starting with it), PATH (the path exists) or !PATH "
+    "(it doesn't). Quote a path or value as a JSON string to include = or ,. "
+    "Repeatable.",
+)
+@click.option(
+    "--any",
+    "any_terms",
+    multiple=True,
+    metavar="TERMS",
+    help="Only records matching at least one of these comma-separated --filter "
+    "expressions. Repeatable: every --any has to match.",
 )
 @click.option(
     "--exists",
@@ -419,6 +429,7 @@ def search(
     types: Tuple[str, ...],
     filters: Tuple[str, ...],
     exists: Tuple[str, ...],
+    any_terms: Tuple[str, ...],
     text: str,
     limit: Optional[int],
     output: str,
@@ -446,7 +457,15 @@ def search(
     ctx.call_on_close(cloud_map.close)
     store = cloud_map.directory.store
     try:
-        found = store.search(kind or "", types, filters, exists, text, limit)
+        found = store.search(
+            kind or "",
+            types,
+            filters,
+            exists,
+            any=any_terms,
+            text=text,
+            limit=limit,
+        )
         records = list(found)
     except ValueError as e:
         raise click.UsageError(str(e))

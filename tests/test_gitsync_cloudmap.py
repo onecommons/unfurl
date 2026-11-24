@@ -119,6 +119,7 @@ def _found(db: CloudMapDB, **args: Any) -> Set[Tuple[str, str]]:
 
 
 STD = ("repositories", "git://unfurl.cloud/onecommons/std.git")
+DASHBOARD_REPO = ("repositories", "git://unfurl.cloud/feb20a/dashboard.git")
 
 
 def test_search_selects_as_the_endpoint_does(both) -> None:
@@ -150,7 +151,21 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
             db, types=["cloudmap.artifacts.GitLabPipeline"]
         )
         assert len(_found(db, types=["cloudmap.artifacts.GitLabPipeline"])) == 4
-        for bad in ({"text": "ab"}, {"kind": "nosuch"}, {"filter": ["/metadata//title=x"]}):
+        # `any` ORs its terms; `!` and `!=` select what the bare path and `=`
+        # don't
+        either = ["/private=true,/metadata/topics=library"]
+        assert _found(db, any=either) == {STD, DASHBOARD_REPO}
+        assert _found(db, any=either, filter=["/private!=true"]) == {STD}
+        assert _found(db, filter=["!/metadata/topics"]) == _found(db) - {STD}
+        assert _found(db, any=["!/metadata/topics,/metadata/topics=[]"]) == (
+            _found(db) - {STD}
+        )
+        for bad in (
+            {"text": "ab"},
+            {"kind": "nosuch"},
+            {"filter": ["/metadata//title=x"]},
+            {"any": ["/private=[1,"]},
+        ):
             with pytest.raises(ValueError):
                 db.search(**bad)
 

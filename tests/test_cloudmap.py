@@ -2607,6 +2607,24 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
             + [("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest")],
         ),
         (["--text", "no such text"], []),
+        (
+            ["--any", "/private=true,/metadata/topics=library"],
+            [
+                ("repositories", "git://unfurl.cloud/feb20a/dashboard.git"),
+                ("repositories", "git://unfurl.cloud/onecommons/std.git"),
+            ],
+        ),
+        (
+            [
+                "--kind",
+                "repositories",
+                "--any",
+                "/private=true,/metadata/topics=library",
+                "--any",
+                "/metadata/topics",
+            ],
+            [("repositories", "git://unfurl.cloud/onecommons/std.git")],
+        ),
     ],
 )
 def test_search_on_the_command_line(
@@ -2665,6 +2683,7 @@ def test_search_reads_the_file_path_names(tmp_path: Path) -> None:
     "args, message",
     [
         (["--filter", '/metadata/title={"a": 1}'], "filter value can't be an object"),
+        (["--any", "/private=[1,"], "is not valid JSON"),
         (["--text", "ab"], "needs 3 letters or digits in a row"),
         (["--kind", "nonsense"], "'nonsense' is not one of"),
     ],
