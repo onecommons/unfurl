@@ -4818,6 +4818,25 @@ def test_the_graph_walks_each_record_at_a_url() -> None:
     assert [ref["url"] for ref in instantiation["rels"]["source"]] == [source]
 
 
+def test_a_type_s_name_is_not_read_as_its_repository() -> None:
+    """A type's name ("Name@host/path") reads as a git url, which
+    get_repository() would match to the repository at host/path; the graph
+    at that name is the type's alone."""
+    from unfurl.reporting import cloudmap_graph_json
+
+    name = "App@example.com/org/app"
+    db = CloudMapDB(
+        "",
+        contents={
+            **CloudMapDB.make_empty_cloudmap(),
+            "repositories": {"git://example.com/org/app.git": {"git": "git://example.com/org/app.git"}},
+            "types": {name: {"name": name, "kind": "component", "extends": [name]}},
+        },
+        validate=False,
+    )
+    assert cloudmap_graph_json(db, name)["roots"] == [{"kind": "Type", "url": name}]
+
+
 def test_analyze_endpoint_url_guard():
     from unfurl.server.cloudmap import _analyzable_url
 

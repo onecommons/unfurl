@@ -753,18 +753,24 @@ class CloudMapGraphWalker:
         self, url: str, type_refs: Optional[TypeRefs] = None
     ) -> List[Tuple[str, Any]]:
         results: List[Tuple[str, Any]] = []
+        cloud_type = self.view.get_type(url)
         for kind, getter in (
             ("Instantiation", self.view.get_instantiation),
             ("Artifact", self.view.get_artifact),
             ("Component", self.view.get_component),
             ("Service", self.view.get_service),
             ("Repository", self.view.get_repository),
-            ("Type", self.view.get_type),
         ):
+            if kind == "Repository" and ("#" in url or cloud_type is not None):
+                # get_repository() normalizes git urls, so it would match an
+                # artifact's url (it has a # fragment) or a type's name
+                # ("Name@host/path") to the repository they're in
+                continue
             found = getter(url)
-            if found is not None and (kind != "Repository" or "#" not in url):
-                # get_repository() normalizes git artifact URLs with # fragments, so skip those
+            if found is not None:
                 results.append((kind, found))
+        if cloud_type is not None:
+            results.append(("Type", cloud_type))
         if not results and type_refs:
             pairs = type_refs.aslist()
             if pairs and pairs[0][0].startswith("cloudmap.artifacts."):
