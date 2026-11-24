@@ -1081,74 +1081,113 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         *idx += 1;
     }
     for jq in &query.json_queries {
-        // `json_each` unwraps whatever is at the path: one row per element for
-        // an array and a single row for a scalar, so "contains" and "equals"
-        // are the same predicate and the record's shape doesn't have to be
-        // known. Object members are *excluded* (`typeof(jq.key) != 'text'`, an
-        // array's keys being its integer indexes and a scalar's key NULL) to
-        // match postgres, where the equivalent `.*` jsonpath can't use a GIN
-        // index; address a member by putting its key in the query path.
-        // Booleans and null are matched on `type` because sqlite renders them
-        // as 1/0/NULL, which would also equal the numbers 1 and 0.
-        if jq.op == QueryOp::Exists {
-            // `json_type` returns NULL only when the path doesn't resolve; a
-            // JSON null yields the string 'null', so it counts as existing --
-            // same as postgres' bare-path `@?`.
-            sql.push_str(&format!(" AND json_type(r.json, ?{idx}) IS NOT NULL"));
-            *idx += 1;
-        } else if jq.op == QueryOp::StartsWith {
-            // `jq.type = 'text'` keeps LIKE from coercing a number to text
-            // (sqlite would match 4200 for the prefix "42"); postgres'
-            // `starts with` is string-only for the same reason.
-            sql.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM json_each(r.json, ?{idx}) jq \
-                 WHERE jq.type = 'text' AND jq.value LIKE ?{} ESCAPE '\\' \
-                 AND typeof(jq.key) != 'text')",
-                *idx + 1
-            ));
-            *idx += 2;
-        } else {
-            match &jq.value {
-                // An array literal is an exact match, not a containment test:
-                // compare the whole value at the path. Both sides are minified by
-                // sqlite (`json_extract` renders containers as text, `json()`
-                // normalises the bound literal), so whitespace doesn't matter.
-                serde_json::Value::Array(_) => {
-                    sql.push_str(&format!(
-                        " AND json_extract(r.json, ?{idx}) = json(?{})",
-                        *idx + 1
-                    ));
-                    *idx += 2;
-                }
-                serde_json::Value::Bool(b) => {
-                    let ty = if *b { "true" } else { "false" };
-                    sql.push_str(&format!(
-                        " AND EXISTS (SELECT 1 FROM json_each(r.json, ?{idx}) jq \
-                     WHERE jq.type = '{ty}' AND typeof(jq.key) != 'text')"
-                    ));
-                    *idx += 1;
-                }
-                serde_json::Value::Null => {
-                    sql.push_str(&format!(
-                        " AND EXISTS (SELECT 1 FROM json_each(r.json, ?{idx}) jq \
-                     WHERE jq.type = 'null' AND typeof(jq.key) != 'text')"
-                    ));
-                    *idx += 1;
-                }
-                _ => {
-                    sql.push_str(&format!(
-                        " AND EXISTS (SELECT 1 FROM json_each(r.json, ?{idx}) jq \
-                     WHERE jq.value = ?{} AND typeof(jq.key) != 'text')",
-                        *idx + 1
-                    ));
-                    *idx += 2;
-                }
-            }
-        }
+        let clause = json_clause_sqlite(jq, idx);
+        sql.push_str(&format!(" AND {clause}"));
+    }
+    for group in &query.json_any {
+        let clauses: Vec<String> = group.iter().map(|jq| json_clause_sqlite(jq, idx)).collect();
+        sql.push_str(&format!(" AND {}", any_of(&clauses)));
     }
     if query.since_version.is_some() {
         sql.push_str(&format!(" AND r.version > ?{idx}"));
         *idx += 1;
+    }
+}
+
+/// `clauses` ORed together, for a [`RecordQuery::json_any`] group:
+/// `FALSE` when there are none.
+fn any_of(clauses: &[String]) -> String {
+    if clauses.is_empty() {
+        "FALSE".to_string()
+    } else {
+        format!("({})", clauses.join(" OR "))
+    }
+}
+
+/// `clause`, or its opposite for a query whose operator
+/// [negates](QueryOp::negates) another. A test that is NULL where the path
+/// doesn't resolve counts as not matching first.
+fn negated(jq: &JsonQuery, clause: String) -> String {
+    if jq.op.negates() {
+        format!("NOT COALESCE({clause}, FALSE)")
+    } else {
+        clause
+    }
+}
+
+/// One JSON predicate, numbering its placeholders from `*idx` as
+/// [`add_json_query_args_sqlite`] binds them.
+///
+/// `json_each` unwraps whatever is at the path: one row per element for an
+/// array and a single row for a scalar, so "contains" and "equals" are the
+/// same predicate and the record's shape doesn't have to be known. Object
+/// members are *excluded* (`typeof(jq.key) != 'text'`, an array's keys being
+/// its integer indexes and a scalar's key NULL) to match postgres, where the
+/// equivalent `.*` jsonpath can't use a GIN index; address a member by
+/// putting its key in the query path.
+fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
+    let at = *idx;
+    let clause = match jq.op {
+        QueryOp::Exists | QueryOp::Missing => {
+            // `json_type` returns NULL only when the path doesn't resolve; a
+            // JSON null yields the string 'null', so it counts as existing --
+            // same as postgres' bare-path `@?`.
+            *idx += 1;
+            format!("json_type(r.json, ?{at}) IS NOT NULL")
+        }
+        QueryOp::StartsWith => {
+            // `jq.type = 'text'` keeps LIKE from coercing a number to text
+            // (sqlite would match 4200 for the prefix "42"); postgres'
+            // `starts with` is string-only for the same reason.
+            *idx += 2;
+            format!(
+                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                 WHERE jq.type = 'text' AND jq.value LIKE ?{} ESCAPE '\\' \
+                 AND typeof(jq.key) != 'text')",
+                at + 1
+            )
+        }
+        QueryOp::Equals | QueryOp::NotEquals => json_equals_clause_sqlite(&jq.value, idx),
+    };
+    negated(jq, clause)
+}
+
+/// The [`QueryOp::Equals`] test for `value`, numbering placeholders from
+/// `*idx`. Booleans and null are matched on `type` because sqlite renders
+/// them as 1/0/NULL, which would also equal the numbers 1 and 0.
+fn json_equals_clause_sqlite(value: &serde_json::Value, idx: &mut usize) -> String {
+    let at = *idx;
+    let of_type = |ty: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+             WHERE jq.type = '{ty}' AND typeof(jq.key) != 'text')"
+        )
+    };
+    match value {
+        // An array literal is an exact match, not a containment test: compare
+        // the whole value at the path. `->` renders it as minified JSON, as
+        // `json()` does the bound literal; unlike `json_extract`, it keeps a
+        // string's quotes, so the string "[]" isn't the empty array.
+        serde_json::Value::Array(_) => {
+            *idx += 2;
+            format!("r.json -> ?{at} = json(?{})", at + 1)
+        }
+        serde_json::Value::Bool(b) => {
+            *idx += 1;
+            of_type(if *b { "true" } else { "false" })
+        }
+        serde_json::Value::Null => {
+            *idx += 1;
+            of_type("null")
+        }
+        _ => {
+            *idx += 2;
+            format!(
+                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                 WHERE jq.value = ?{} AND typeof(jq.key) != 'text')",
+                at + 1
+            )
+        }
     }
 }
 
@@ -1182,7 +1221,11 @@ fn add_filter_args_sqlite<'q>(
         let phrase = format!("\"{}\"", lowered.replace('"', "\"\""));
         args.add(phrase).map_err(arg_err)?;
     }
-    for jq in &query.json_queries {
+    for jq in query
+        .json_queries
+        .iter()
+        .chain(query.json_any.iter().flatten())
+    {
         add_json_query_args_sqlite(args, jq)?;
     }
     if let Some(v) = query.since_version {
@@ -1199,12 +1242,11 @@ fn add_json_query_args_sqlite<'q>(
 ) -> Result<()> {
     use sqlx::Arguments;
     args.add(jq.sql_path()).map_err(arg_err)?;
-    if jq.op == QueryOp::Exists {
+    match jq.op {
         // the path is the whole clause; nothing else to bind
-    } else if jq.op == QueryOp::StartsWith {
-        args.add(jq.like_pattern()).map_err(arg_err)?;
-    } else {
-        match &jq.value {
+        QueryOp::Exists | QueryOp::Missing => {}
+        QueryOp::StartsWith => args.add(jq.like_pattern()).map_err(arg_err)?,
+        QueryOp::Equals | QueryOp::NotEquals => match &jq.value {
             // the `type` clause carries these; no value to bind
             serde_json::Value::Bool(_) | serde_json::Value::Null => {}
             // the whole array, rendered as JSON text for `json()`
@@ -1219,7 +1261,7 @@ fn add_json_query_args_sqlite<'q>(
             }
             // arrays/objects can't be compared element-wise; match their text
             other => args.add(other.to_string()).map_err(arg_err)?,
-        }
+        },
     }
     Ok(())
 }
@@ -1405,37 +1447,68 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         *idx += 1;
     }
     for jq in &query.json_queries {
-        // `@?` is the *operator* form of `jsonb_path_exists`, and unlike the
-        // function call it can be served by a GIN index over `json` (measured:
-        // Bitmap Index Scan vs Seq Scan, and identical plans when no index
-        // exists). It takes no `vars`, so the value is written into the
-        // jsonpath itself — still one bound parameter. SQL/JSON path in `lax`
-        // mode (the default) unwraps arrays and wraps scalars, so `[*]` covers
-        // both.
-        if jq.indexed_key().is_some() {
-            // the key-existence `?` the sources index serves
-            sql.push_str(&format!(" AND {SOURCE_URLS} ? ${idx}"));
-            *idx += 1;
-        } else if jq.is_exact() {
-            // Exact array match. `#>` equality is structural but can't use an
-            // index, so it rides behind a containment pre-filter, which can:
-            // every element of an equal array is contained, so the pre-filter
-            // never drops a match.
-            sql.push_str(&format!(
-                " AND r.json @> ${idx}::jsonb AND r.json #> ${}::text[] = ${}::jsonb",
-                *idx + 1,
-                *idx + 2
-            ));
-            *idx += 3;
-        } else {
-            sql.push_str(&format!(" AND r.json @? ${idx}::jsonpath"));
-            *idx += 1;
-        }
+        let clause = json_clause_pg(jq, idx);
+        sql.push_str(&format!(" AND {clause}"));
+    }
+    for group in &query.json_any {
+        let clauses: Vec<String> = group.iter().map(|jq| json_clause_pg(jq, idx)).collect();
+        sql.push_str(&format!(" AND {}", any_of(&clauses)));
     }
     if query.since_version.is_some() {
         sql.push_str(&format!(" AND r.version > ${idx}"));
         *idx += 1;
     }
+}
+
+/// One JSON predicate, numbering its placeholders from `*idx` as
+/// [`add_json_query_args_pg`] binds them.
+///
+/// `@?` is the *operator* form of `jsonb_path_exists`, and unlike the function
+/// call it can be served by a GIN index over `json` (measured: Bitmap Index
+/// Scan vs Seq Scan, and identical plans when no index exists). It takes no
+/// `vars`, so the value is written into the jsonpath itself — still one bound
+/// parameter. SQL/JSON path in `lax` mode (the default) unwraps arrays and
+/// wraps scalars, so `[*]` covers both. A negated test can't use an index.
+#[cfg(feature = "postgres")]
+fn json_clause_pg(jq: &JsonQuery, idx: &mut usize) -> String {
+    let at = *idx;
+    let clause = if jq.indexed_key().is_some() {
+        // the key-existence `?` the sources index serves
+        *idx += 1;
+        format!("{SOURCE_URLS} ? ${at}")
+    } else if jq.is_exact() {
+        // Exact array match. `#>` equality is structural but can't use an
+        // index, so it rides behind a containment pre-filter, which can:
+        // every element of an equal array is contained, so the pre-filter
+        // never drops a match.
+        *idx += 3;
+        format!(
+            "(r.json @> ${at}::jsonb AND r.json #> ${}::text[] = ${}::jsonb)",
+            at + 1,
+            at + 2
+        )
+    } else {
+        *idx += 1;
+        format!("r.json @? ${at}::jsonpath")
+    };
+    negated(jq, clause)
+}
+
+/// [`add_filter_args_pg`]'s values for one of the query's JSON predicates, in
+/// the order its clause numbers them.
+#[cfg(feature = "postgres")]
+fn add_json_query_args_pg(args: &mut sqlx::postgres::PgArguments, jq: &JsonQuery) -> Result<()> {
+    use sqlx::Arguments;
+    if let Some(key) = jq.indexed_key() {
+        args.add(key).map_err(arg_err)?;
+    } else if jq.is_exact() {
+        args.add(jq.containment()).map_err(arg_err)?;
+        args.add(jq.tokens.clone()).map_err(arg_err)?;
+        args.add(jq.value.clone()).map_err(arg_err)?;
+    } else {
+        args.add(jq.jsonpath()).map_err(arg_err)?;
+    }
+    Ok(())
 }
 
 /// Encode the values for [`push_filter_sql_pg`]'s placeholders, in the
@@ -1465,16 +1538,12 @@ fn add_filter_args_pg(args: &mut sqlx::postgres::PgArguments, query: &RecordQuer
         );
         args.add(pattern).map_err(arg_err)?;
     }
-    for jq in &query.json_queries {
-        if let Some(key) = jq.indexed_key() {
-            args.add(key).map_err(arg_err)?;
-        } else if jq.is_exact() {
-            args.add(jq.containment()).map_err(arg_err)?;
-            args.add(jq.tokens.clone()).map_err(arg_err)?;
-            args.add(jq.value.clone()).map_err(arg_err)?;
-        } else {
-            args.add(jq.jsonpath()).map_err(arg_err)?;
-        }
+    for jq in query
+        .json_queries
+        .iter()
+        .chain(query.json_any.iter().flatten())
+    {
+        add_json_query_args_pg(args, jq)?;
     }
     if let Some(v) = query.since_version {
         args.add(v).map_err(arg_err)?;

@@ -159,6 +159,20 @@ pub enum QueryOp {
     /// The path resolves at all. A `null` or an empty array/object counts as
     /// existing; only a missing path doesn't. The query value is unused.
     Exists,
+    /// The opposite of [`Self::Equals`]: a record matches exactly when
+    /// `Equals` wouldn't, so a path that doesn't resolve matches too.
+    NotEquals,
+    /// The opposite of [`Self::Exists`]: the path doesn't resolve. The query
+    /// value is unused.
+    Missing,
+}
+
+impl QueryOp {
+    /// Whether the operator is the opposite of another: its clause is that
+    /// operator's, negated.
+    pub fn negates(self) -> bool {
+        matches!(self, Self::NotEquals | Self::Missing)
+    }
 }
 
 /// The filters of a record search, as one value.
@@ -213,6 +227,10 @@ pub struct RecordQuery {
     /// predicate is applied independently — two filters may be
     /// satisfied by different elements of the same array.
     pub json_queries: Vec<JsonQuery>,
+    /// Only records satisfying at least one predicate of every group: a
+    /// group's predicates OR together, and the groups AND with each other
+    /// and with [`Self::json_queries`]. An empty group matches nothing.
+    pub json_any: Vec<Vec<JsonQuery>>,
     /// Only records with a string value containing this text, ignoring the
     /// case of ASCII letters. It needs 3 letters or digits in a row, no line
     /// break or NUL, and at most 256 characters
@@ -466,6 +484,12 @@ impl RecordQuery {
         self
     }
 
+    /// With [`Self::json_any`] set to `groups`.
+    pub fn json_any(mut self, groups: impl IntoIterator<Item = Vec<JsonQuery>>) -> Self {
+        self.json_any = groups.into_iter().collect();
+        self
+    }
+
     /// With [`Self::alias`] set to `alias`.
     pub fn alias(mut self, alias: bool) -> Self {
         self.alias = alias;
@@ -567,15 +591,20 @@ impl JsonQuery {
     /// serialized as JSON, which is also jsonpath literal syntax, so strings
     /// arrive quoted and escaped and `true` / `null` / numbers stay bare.
     /// `[*]` is what makes an array and a scalar behave the same: in `lax`
-    /// mode (the default) it unwraps an array and wraps a scalar.
+    /// mode (the default) it unwraps an array and wraps a scalar. A query
+    /// whose operator [negates](QueryOp::negates) another gets that
+    /// operator's path, which its clause negates: jsonpath's own `!=` would
+    /// match `["a","b"]` for "a", since one element differs.
     pub fn jsonpath(&self) -> String {
         let literal = serde_json::to_string(&self.value).unwrap_or_else(|_| "null".to_string());
         match self.op {
             // A bare path is an existence test. Postgres can't serve it from a
             // GIN index (the extractor has no value to look up), so this plans
             // as a sequential scan -- see the 20260101000003 migration.
-            QueryOp::Exists => self.sql_path(),
-            QueryOp::Equals => format!("{}[*] ? (@ == {literal})", self.sql_path()),
+            QueryOp::Exists | QueryOp::Missing => self.sql_path(),
+            QueryOp::Equals | QueryOp::NotEquals => {
+                format!("{}[*] ? (@ == {literal})", self.sql_path())
+            }
             // `starts with` only applies to strings, so a number or a boolean
             // at the path never matches -- which is what the sqlite side gets
             // from its `jq.type = 'text'` guard.
@@ -593,10 +622,11 @@ impl JsonQuery {
         format!("{}%", escape_like(self.value.as_str().unwrap_or_default()))
     }
 
-    /// Whether this query is an exact match on an array rather than the
-    /// "equals or contains" test a scalar gets.
+    /// Whether this query is an exact match on an array (or, for
+    /// [`QueryOp::NotEquals`], its opposite) rather than the "equals or
+    /// contains" test a scalar gets.
     pub fn is_exact(&self) -> bool {
-        self.op == QueryOp::Equals && self.value.is_array()
+        matches!(self.op, QueryOp::Equals | QueryOp::NotEquals) && self.value.is_array()
     }
 
     /// The value nested under the path, e.g. `{"metadata":{"topics":["a"]}}`.
@@ -636,12 +666,13 @@ impl JsonQuery {
         Ok(query)
     }
 
-    /// The key this existence test looks for in the discovery sources map,
-    /// which an index of the map's keys serves; `None` for any other query.
+    /// The key this existence test (or, for [`QueryOp::Missing`], its
+    /// opposite) looks for in the discovery sources map, which an index of
+    /// the map's keys serves; `None` for any other query.
     pub fn indexed_key(&self) -> Option<&str> {
         match self.tokens.as_slice() {
             [metadata, discovery, sources, key]
-                if self.op == QueryOp::Exists
+                if matches!(self.op, QueryOp::Exists | QueryOp::Missing)
                     && metadata == "metadata"
                     && discovery == "discovery"
                     && sources == "sources" =>
@@ -657,6 +688,20 @@ impl JsonQuery {
     pub fn starts_with(tokens: Vec<String>, prefix: String) -> Result<Self> {
         let mut query = Self::new(tokens, serde_json::Value::String(prefix))?;
         query.op = QueryOp::StartsWith;
+        Ok(query)
+    }
+
+    /// A [`QueryOp::NotEquals`] query, rejecting what [`Self::new`] does.
+    pub fn not_equals(tokens: Vec<String>, value: serde_json::Value) -> Result<Self> {
+        let mut query = Self::new(tokens, value)?;
+        query.op = QueryOp::NotEquals;
+        Ok(query)
+    }
+
+    /// A [`QueryOp::Missing`] query: the path doesn't resolve.
+    pub fn missing(tokens: Vec<String>) -> Result<Self> {
+        let mut query = Self::exists(tokens)?;
+        query.op = QueryOp::Missing;
         Ok(query)
     }
 }

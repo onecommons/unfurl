@@ -2611,6 +2611,153 @@ async fn find_records_json_query(sync: &SyncedRepo, _tmp: &TempDir) {
 }
 
 crud_test!(find_records_json_query);
+
+/// A `NotEquals` query matches exactly the records its `Equals` twin
+/// doesn't, those without the path among them, and `json_any` ORs a group's
+/// queries and ANDs the groups, in a find and a facet alike.
+async fn find_records_not_equals_and_any(sync: &SyncedRepo, _tmp: &TempDir) {
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use unfurl_git_sync::{FacetPath, FacetSpec};
+
+    let source = "https://example.com/grid-source";
+    let grid = [
+        ("missing", json!({"grid": true})),
+        ("null", json!({"grid": true, "tags": null})),
+        ("empty", json!({"grid": true, "tags": []})),
+        ("a", json!({"grid": true, "tags": ["a"]})),
+        ("ab", json!({"grid": true, "tags": ["a", "b"]})),
+        (
+            "b",
+            json!({"grid": true, "tags": ["b"],
+                   "metadata": {"discovery": {"sources": {source: {}}}}}),
+        ),
+        ("string-a", json!({"grid": true, "tags": "a"})),
+        ("string-[]", json!({"grid": true, "tags": "[]"})),
+    ];
+    for (key, value) in grid {
+        sync.create_record(Some("cloudmap.yaml"), "/artifacts", key, value, None, false)
+            .await
+            .expect("create");
+    }
+    let tags = || vec!["tags".to_string()];
+    let in_grid = || JsonQuery::new(vec!["grid".to_string()], json!(true)).expect("query");
+    let keys = |groups: Vec<Vec<JsonQuery>>| async move {
+        sync.find_records(
+            &RecordQuery::default()
+                .json_queries([in_grid()])
+                .json_any(groups),
+        )
+        .await
+        .expect("find")
+        .into_iter()
+        .map(|r| r.key)
+        .collect::<BTreeSet<_>>()
+    };
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    let all = set(&[
+        "missing",
+        "null",
+        "empty",
+        "a",
+        "ab",
+        "b",
+        "string-a",
+        "string-[]",
+    ]);
+    let ne = |value: serde_json::Value| JsonQuery::not_equals(tags(), value).expect("query");
+    let eq = |value: serde_json::Value| JsonQuery::new(tags(), value).expect("query");
+
+    for value in [json!("a"), json!([]), json!(null), json!(["a"])] {
+        let equal = keys(vec![vec![eq(value.clone())]]).await;
+        let unequal = keys(vec![vec![ne(value.clone())]]).await;
+        assert!(
+            equal.is_disjoint(&unequal),
+            "{value}: {equal:?} {unequal:?}"
+        );
+        assert_eq!(&equal | &unequal, all, "{value}");
+    }
+    assert_eq!(
+        keys(vec![vec![ne(json!("a"))]]).await,
+        set(&["missing", "null", "empty", "b", "string-[]"]),
+        "!= a leaves out a value or an array holding it"
+    );
+    // the string "[]" isn't the empty array, on either backend
+    assert_eq!(keys(vec![vec![eq(json!([]))]]).await, set(&["empty"]));
+
+    let source_tokens = ["metadata", "discovery", "sources", source].map(str::to_string);
+    let has_source = || JsonQuery::exists(source_tokens.to_vec()).expect("query");
+    assert_eq!(
+        keys(vec![vec![eq(json!("a")), eq(json!(null))]]).await,
+        set(&["null", "a", "ab", "string-a"]),
+        "a group ORs its queries"
+    );
+    assert_eq!(
+        keys(vec![
+            vec![eq(json!("b")), eq(json!(null))],
+            vec![ne(json!("a")), has_source()]
+        ])
+        .await,
+        set(&["null", "b"]),
+        "the groups AND together"
+    );
+    assert_eq!(
+        keys(vec![vec![has_source(), eq(json!(["a"]))]]).await,
+        set(&["a", "b"]),
+        "the sources index and an exact array inside a group"
+    );
+    assert!(keys(vec![vec![]]).await.is_empty(), "an empty group");
+
+    let missing = |tokens: Vec<String>| JsonQuery::missing(tokens).expect("query");
+    let present = keys(vec![vec![JsonQuery::exists(tags()).expect("query")]]).await;
+    let absent = keys(vec![vec![missing(tags())]]).await;
+    assert_eq!(absent, set(&["missing"]), "a null or an empty list exists");
+    assert!(present.is_disjoint(&absent));
+    assert_eq!(&present | &absent, all);
+    assert_eq!(
+        keys(vec![vec![missing(tags()), eq(json!([]))]]).await,
+        set(&["missing", "empty"]),
+        "no tags, or an empty list"
+    );
+    assert_eq!(
+        keys(vec![vec![missing(source_tokens.to_vec())]]).await,
+        &all - &set(&["b"]),
+        "a missing source"
+    );
+    // a source sits in the sources map itself, not behind an array, on
+    // Postgres too, whose lax jsonpath would walk through one
+    sync.create_record(
+        Some("cloudmap.yaml"),
+        "/artifacts",
+        "nested-source",
+        json!({"nested": true, "metadata": [{"discovery": {"sources": {source: {}}}}]}),
+        None,
+        false,
+    )
+    .await
+    .expect("create");
+    let nested = JsonQuery::new(vec!["nested".to_string()], json!(true)).expect("query");
+    let hits = sync
+        .find_records(
+            &RecordQuery::default().json_queries([nested, missing(source_tokens.to_vec())]),
+        )
+        .await
+        .expect("find");
+    assert_eq!(hits.len(), 1, "an array in the path holds no source");
+
+    // a facet binds its own values around the filter's
+    let spec = FacetSpec {
+        group: FacetPath::new(tags(), false).expect("path"),
+        columns: vec![],
+    };
+    let query = RecordQuery::default()
+        .json_queries([in_grid(), ne(json!([]))])
+        .json_any([vec![eq(json!("a")), has_source()]]);
+    let rows = sync.facet_records(&query, &spec).await.expect("facet");
+    assert_eq!(rows.total, 4, "a, ab, b and string-a");
+}
+
+crud_test!(find_records_not_equals_and_any);
 crud_test!(find_records_type_filter);
 crud_test!(pending_token_distinguishes_concurrent_updates);
 crud_test!(pending_token_survives_commit_roll_forward);
