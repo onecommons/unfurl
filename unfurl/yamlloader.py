@@ -1586,23 +1586,19 @@ class YamlConfig:
                     pass  # reload
                 else:
                     break
-            skip_validation = "no_jsonschema_check" in (
+            skip_validation = not validate or "no_jsonschema_check" in (
                 os.getenv("UNFURL_VALIDATION_MODE") or ""
             )
-            if skip_validation:
-                errors = None
-                self.valid = True
-            else:
+            self.valid = True
+            if not skip_validation:
                 errors = schema and self.validate(self.expanded)
-                if errors and validate:
+                if errors:
                     (message, schemaErrors) = errors
                     raise UnfurlSchemaError(
                         err_msg + ": JSON Schema validation failed: " + message,
                         errors,
                         self.config,
                     )
-                else:
-                    self.valid = not not errors
         except UnfurlBadDocumentError:
             raise
         except Exception:
