@@ -1535,7 +1535,12 @@ impl Selection {
             .json_queries(self.json_filters);
         query.worktrees = self.worktrees;
         query.file_path = self.file_path;
-        query.path = self.path.map(str::to_string);
+        match self.path {
+            Some(path) => query.path = Some(path.to_string()),
+            // every section `kind` can name, which leaves out a singleton
+            // such as `/metadata`
+            None => query.paths = Some(KIND_TO_PATH.iter().map(|(_, p)| p.to_string()).collect()),
+        }
         query.type_names = (!self.type_names.is_empty()).then_some(self.type_names);
         query.text = self.text;
         query

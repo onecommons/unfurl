@@ -3768,6 +3768,70 @@ async fn facets_missing_group_path_yields_empty_groups() {
 }
 
 #[tokio::test]
+async fn reads_without_kind_leave_out_the_metadata_singleton() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = dir.path().join("cloudmap.yaml");
+    let mut yaml = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE))
+        .expect("fixture exists");
+    yaml.push_str("metadata:\n  title: The map\n  topics: [db]\n");
+    std::fs::write(&fixture, yaml).expect("write fixture");
+    let (cm, _tmp) = open_cloudmap_state_from(fixture.to_str().expect("utf-8 path")).await;
+
+    // Facets count what `/cloudmap` returns, in sections `kind` can name.
+    let app = router(make_state(cm.clone()));
+    let (status, all) = get_json(app, "/cloudmap").await;
+    assert_eq!(status, StatusCode::OK, "{all:?}");
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(app, "/cloudmap/facets?group_by=$kind").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["total"], count_records(&all["result"]));
+    let groups = body["groups"].as_object().expect("groups object");
+    assert!(
+        groups
+            .keys()
+            .all(|kind| KIND_TO_PATH_KINDS.contains(&kind.as_str())),
+        "{groups:?}"
+    );
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(app, "/cloudmap/facets?group_by=topics").await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(
+        body["groups"],
+        serde_json::json!({}),
+        "the map's own topics"
+    );
+
+    // Paging one record at a time never stops at the singleton.
+    let mut token: Option<String> = None;
+    let mut seen = 0;
+    loop {
+        let uri = match &token {
+            Some(t) => format!("/cloudmap?limit=1&page_token={}", urlencoding::encode(t)),
+            None => "/cloudmap?limit=1".to_string(),
+        };
+        let app = router(make_state(cm.clone()));
+        let (status, page) = get_json(app, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {page:?}");
+        seen += count_records(&page["result"]);
+        match page.get("next_page_token").and_then(Value::as_str) {
+            Some(t) => token = Some(t.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(seen, count_records(&all["result"]));
+}
+
+/// The sections the `kind` parameter accepts.
+const KIND_TO_PATH_KINDS: &[&str] = &[
+    "repositories",
+    "artifacts",
+    "components",
+    "services",
+    "instantiations",
+    "types",
+];
+
+#[tokio::test]
 async fn facets_group_by_kind() {
     let (cm, _tmp) = open_cloudmap_state().await;
     seed_facet_records(cm.clone()).await;
