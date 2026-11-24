@@ -14,13 +14,13 @@
 //! - [`CloudMapFormat::find_alias`] ports `VersionedRecord._load_versions`
 //!   (`unfurl/tosca_plugins/cloudmap_defs.py:416–441`) plus
 //!   `join_resource_url` (`unfurl/tosca_plugins/cloudmap_defs.py:64–92`).
-//! - [`CloudMapFormat::follow`] ports `CloudMapGraphWalker._walk_edges`
-//!   (`unfurl/reporting.py:658–740`). It deserializes each record's
-//!   JSON into the typed structs in [`crate::formats::cloudmap_types`]
-//!   (generated from `unfurl/cloudmap/cloudmap-schema.json`) and walks
-//!   the typed fields, so a schema change that renames or removes a
-//!   field surfaces as a compile error here rather than silently
-//!   producing empty follow-edges.
+//! - [`CloudMapFormat::graph_entries`] ports `CloudMapGraphWalker._walk_edges`
+//!   (`unfurl/reporting.py`), and [`CloudMapFormat::follow_edges`] reads
+//!   its URLs and types. It reads a record's JSON in document order, only
+//!   for a record that fits its type in [`crate::formats::cloudmap_types`]
+//!   (generated from `unfurl/cloudmap/cloudmap-schema.json`). A test checks
+//!   the fields it reads against the schema's, so a schema change that
+//!   renames or removes one fails it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -88,6 +88,260 @@ impl CloudMapFormat {
     fn record_section(record: &Record) -> Option<&'static str> {
         let head = record.path.trim_start_matches('/');
         PATH_PREFIXES.iter().copied().find(|p| *p == head)
+    }
+
+    /// The relationships of `record` as the cloudmap graph shows them, in
+    /// field order: a port of `CloudMapGraphWalker._walk_edges` in
+    /// `unfurl/reporting.py`. A record that doesn't fit its schema type has
+    /// none, except an artifact's repository.
+    pub fn graph_entries(record: &Record) -> Vec<GraphEntry> {
+        let Some(section) = Self::record_section(record) else {
+            return Vec::new();
+        };
+        let json = &record.json;
+        let mut entries = GraphEntries::default();
+        if check_record_type(section, json).is_none() {
+            entries.fields(section, &record.key, json);
+        }
+        if section == "artifacts" {
+            if let Some(repository) = artifact_repository(&record.key) {
+                entries.url("repository", repository);
+            }
+        }
+        entries.0
+    }
+}
+
+/// One entry under a relationship of a record, as the cloudmap graph shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphEntry {
+    /// One of [`EDGE_LABELS`], or `extends`.
+    pub relationship: &'static str,
+    pub item: GraphItem,
+}
+
+/// What a [`GraphEntry`] names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GraphItem {
+    /// A URL, with the types its entry gives it.
+    Url { url: String, types: Vec<NamedType> },
+    /// Types named without a URL, under their entry's label.
+    Types {
+        label: String,
+        types: Vec<NamedType>,
+    },
+    /// An entry with neither a URL nor types, or the type a type extends.
+    Label(String),
+}
+
+/// A type an entry names, with its constraints if it has any.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedType {
+    pub name: String,
+    pub constraints: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// How [`GraphEntries::fields`] reads a field.
+#[derive(Clone, Copy)]
+enum Field {
+    /// One URL.
+    Url,
+    /// A typed-URL map.
+    Typed,
+    /// A repository's `contains`: a typed-URL map keyed by file path.
+    Contained,
+    /// A type's `extends`.
+    Extends,
+}
+
+/// The fields each section's graph entries come from, in the order
+/// `_walk_edges` in `unfurl/reporting.py` visits them.
+const GRAPH_FIELDS: &[(&str, &[(&str, Field)])] = &[
+    (
+        "repositories",
+        &[
+            ("contains", Field::Contained),
+            ("fork_of", Field::Url),
+            ("mirror_of", Field::Url),
+            ("moved_to", Field::Url),
+            ("service", Field::Url),
+        ],
+    ),
+    (
+        "artifacts",
+        &[
+            ("contains", Field::Typed),
+            ("references", Field::Typed),
+            ("dependencies", Field::Typed),
+            ("instantiates", Field::Typed),
+            ("instantiated_by", Field::Typed),
+        ],
+    ),
+    (
+        "components",
+        &[
+            ("contains", Field::Typed),
+            ("references", Field::Typed),
+            ("instantiates", Field::Typed),
+            ("dependencies", Field::Typed),
+            ("instantiated_by", Field::Typed),
+        ],
+    ),
+    (
+        "instantiations",
+        &[
+            ("source", Field::Url),
+            ("instantiated", Field::Typed),
+            ("inputs", Field::Typed),
+        ],
+    ),
+    (
+        "services",
+        &[
+            ("connections", Field::Typed),
+            ("instantiated_by", Field::Typed),
+        ],
+    ),
+    (
+        "types",
+        &[
+            ("extends", Field::Extends),
+            ("source", Field::Url),
+            ("model", Field::Url),
+        ],
+    ),
+];
+
+/// The entries [`CloudMapFormat::graph_entries`] collects.
+#[derive(Default)]
+struct GraphEntries(Vec<GraphEntry>);
+
+impl GraphEntries {
+    /// The entries of the fields of a record of `section` at `key`.
+    fn fields(&mut self, section: &str, key: &str, json: &serde_json::Value) {
+        let fields = GRAPH_FIELDS.iter().find(|(s, _)| *s == section);
+        for &(name, field) in fields.map_or(&[][..], |(_, fields)| fields) {
+            let value = json.get(name);
+            match field {
+                Field::Url => self.url_field(name, value),
+                Field::Typed => self.typed(name, value),
+                Field::Contained => self.contained(key, value),
+                Field::Extends => self.extends(key, value),
+            }
+        }
+    }
+
+    fn url(&mut self, relationship: &'static str, url: String) {
+        self.0.push(GraphEntry {
+            relationship,
+            item: GraphItem::Url {
+                url,
+                types: Vec::new(),
+            },
+        });
+    }
+
+    /// A field holding one URL, if it's a non-empty string.
+    fn url_field(&mut self, relationship: &'static str, value: Option<&serde_json::Value>) {
+        if let Some(url) = value.and_then(|v| v.as_str()).filter(|url| !url.is_empty()) {
+            self.url(relationship, url.to_string());
+        }
+    }
+
+    /// A typed-URL map's entries, read as `TypeRefs.urls_fromdict` in
+    /// `unfurl/tosca_plugins/cloudmap_defs.py` reads one.
+    fn typed(&mut self, relationship: &'static str, value: Option<&serde_json::Value>) {
+        for (key, value) in value.and_then(|v| v.as_object()).into_iter().flatten() {
+            if !is_label(key) {
+                self.entry(relationship, "", key, value);
+            } else if let Some(urls) = value.as_object().filter(|map| keys_are_urls(map)) {
+                for (url, types) in urls {
+                    self.entry(relationship, key, url, types);
+                }
+            } else {
+                self.entry(relationship, key, "", value);
+            }
+        }
+    }
+
+    /// A repository's `contains`, whose keys are file paths in it.
+    fn contained(&mut self, repository: &str, value: Option<&serde_json::Value>) {
+        for (path, types) in value.and_then(|v| v.as_object()).into_iter().flatten() {
+            let url = match path.is_empty() {
+                true => String::new(),
+                false => derive_artifact_url(repository, path),
+            };
+            self.entry("contains", "", &url, types);
+        }
+    }
+
+    /// The first type a type extends, other than itself.
+    fn extends(&mut self, name: &str, value: Option<&serde_json::Value>) {
+        let extended = value
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .find(|extended| *extended != name);
+        if let Some(extended) = extended {
+            self.0.push(GraphEntry {
+                relationship: "extends",
+                item: GraphItem::Label(extended.to_string()),
+            });
+        }
+    }
+
+    /// One `(label, url)` entry of a typed-URL map, as `_walk_typed_urls` in
+    /// `unfurl/reporting.py` takes it.
+    fn entry(
+        &mut self,
+        relationship: &'static str,
+        label: &str,
+        url: &str,
+        types: &serde_json::Value,
+    ) {
+        let types = named_types(types);
+        let item = if !url.is_empty() {
+            GraphItem::Url {
+                url: url.to_string(),
+                types,
+            }
+        } else if !types.is_empty() {
+            GraphItem::Types {
+                label: label.to_string(),
+                types,
+            }
+        } else {
+            GraphItem::Label(label.to_string())
+        };
+        self.0.push(GraphEntry { relationship, item });
+    }
+}
+
+/// Whether `map` is non-empty and every key starts with a URL scheme, as
+/// `_keys_are_urls` in `unfurl/tosca_plugins/cloudmap_defs.py` decides.
+fn keys_are_urls(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    !map.is_empty() && map.keys().all(|key| url_scheme(key).is_some())
+}
+
+/// The types a type reference names, as `TypeRefs` in
+/// `unfurl/tosca_plugins/cloudmap_defs.py` reads it: a name alone, or a map
+/// from names to constraints, whose `metadata` key isn't a type.
+fn named_types(value: &serde_json::Value) -> Vec<NamedType> {
+    match value {
+        serde_json::Value::String(name) => vec![NamedType {
+            name: name.clone(),
+            constraints: None,
+        }],
+        serde_json::Value::Object(types) => types
+            .iter()
+            .filter(|(name, _)| *name != "metadata")
+            .map(|(name, constraints)| NamedType {
+                name: name.clone(),
+                constraints: constraints.as_object().filter(|c| !c.is_empty()).cloned(),
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -404,74 +658,13 @@ impl DataFormat for CloudMapFormat {
     }
 
     fn follow_edges(&self, record: &Record) -> Vec<Edge> {
-        // Equivalent to CloudMapGraphWalker._walk_edges in `unfurl/reporting.py`.
-        // Records are deserialized into the typed structs in
-        // `cloudmap_types` so field names are checked against the JSON
-        // Schema at compile time.
-        let Some(prefix) = Self::record_section(record) else {
-            return Vec::new();
-        };
         let mut edges = Edges::default();
-        let json = &record.json;
-        let parent_key = record.key.as_str();
-
-        match prefix {
-            "repositories" => {
-                if let Ok(repo) = serde_json::from_value::<ct::Repository>(json.clone()) {
-                    edges.url("fork_of", repo.fork_of);
-                    edges.url("mirror_of", repo.mirror_of);
-                    edges.url("moved_to", repo.moved_to);
-                    edges.url("service", repo.service);
-                    // `Repository.contains` keys are repo-relative file
-                    // paths (with optional `#fragment`); the artifact URL
-                    // they refer to is derived from the repository key.
-                    if let Some(contains) = repo.contains {
-                        for key in contains.0.keys() {
-                            edges.url("contains", Some(derive_artifact_url(parent_key, key)));
-                        }
-                    }
-                }
+        for entry in Self::graph_entries(record) {
+            match entry.item {
+                GraphItem::Url { url, .. } => edges.url(entry.relationship, Some(url)),
+                GraphItem::Types { types, .. } => edges.types(entry.relationship, types),
+                GraphItem::Label(_) => {}
             }
-            "artifacts" => {
-                if let Ok(art) = serde_json::from_value::<ct::Artifact>(json.clone()) {
-                    edges.typed("contains", art.contains.as_ref());
-                    edges.typed("references", art.references.as_ref());
-                    edges.typed("dependencies", art.dependencies.as_ref());
-                    edges.typed("instantiated_by", art.instantiated_by.as_ref());
-                    edges.typed("instantiates", art.instantiates.as_ref());
-                }
-                edges.url("repository", artifact_repository(parent_key));
-            }
-            "components" => {
-                if let Ok(comp) = serde_json::from_value::<ct::Component>(json.clone()) {
-                    edges.typed("contains", comp.contains.as_ref());
-                    edges.typed("references", comp.references.as_ref());
-                    edges.typed("dependencies", comp.dependencies.as_ref());
-                    edges.typed("instantiates", comp.instantiates.as_ref());
-                    edges.typed("instantiated_by", comp.instantiated_by.as_ref());
-                }
-            }
-            "instantiations" => {
-                if let Ok(inst) = serde_json::from_value::<ct::Instantiation>(json.clone()) {
-                    edges.url("source", inst.source);
-                    edges.typed("instantiated", inst.instantiated.as_ref());
-                    edges.typed("inputs", inst.inputs.as_ref());
-                }
-            }
-            "services" => {
-                if let Ok(svc) = serde_json::from_value::<ct::Service>(json.clone()) {
-                    edges.typed("connections", svc.connections.as_ref());
-                    edges.typed("instantiated_by", svc.instantiated_by.as_ref());
-                }
-            }
-            "types" => {
-                if let Ok(ty) = serde_json::from_value::<ct::Type>(json.clone()) {
-                    edges.url("source", ty.source);
-                    edges.url("model", ty.model);
-                    // `extends` is type-name labelled, not URL-shaped — skip.
-                }
-            }
-            _ => {}
         }
         edges.0
     }
@@ -622,38 +815,14 @@ impl Edges {
         });
     }
 
-    /// The urls of a [`ct::TypedUrLs`] map under `label`, and the types
-    /// it names under a label without one, as `_walk_typed_urls` in
-    /// `unfurl/reporting.py` does.
-    fn typed(&mut self, label: &'static str, typed: Option<&ct::TypedUrLs>) {
-        let Some(typed) = typed else {
-            return;
-        };
-        for (key, value) in typed.0.iter() {
-            let key = key.to_string();
-            if is_url(&key) {
-                self.url(label, Some(key));
-                continue;
-            }
-            match value {
-                // a label's type reference: its keys are type names
-                ct::TypedUrLsValue::Variant1(types) => {
-                    for name in types.keys() {
-                        self.0.push(Edge {
-                            label,
-                            key: name.to_string(),
-                            kind: EdgeKind::Type { section: "/types" },
-                        });
-                    }
-                }
-                // a label's nested map: its keys are urls
-                ct::TypedUrLsValue::Variant2(urls) => {
-                    for url in urls.keys() {
-                        self.url(label, Some(url.to_string()));
-                    }
-                }
-                ct::TypedUrLsValue::Variant0 => {}
-            }
+    /// The types an entry names without a URL, under `label`.
+    fn types(&mut self, label: &'static str, types: Vec<NamedType>) {
+        for named in types {
+            self.0.push(Edge {
+                label,
+                key: named.name,
+                kind: EdgeKind::Type { section: "/types" },
+            });
         }
     }
 }
@@ -2047,5 +2216,172 @@ mod tests {
             CloudMapFormat.follow(&record),
             ["https://example.com/inner"]
         );
+    }
+
+    fn graph_record(path: &str, key: &str, json: serde_json::Value) -> Record {
+        Record {
+            id: 1,
+            worktree_id: 1,
+            file_path: "cloudmap.yaml".into(),
+            path: path.into(),
+            key: key.into(),
+            commit_id: None,
+            json,
+            deleted: false,
+            version: 1,
+            conflict: None,
+        }
+    }
+
+    fn entry(relationship: &'static str, item: GraphItem) -> GraphEntry {
+        GraphEntry { relationship, item }
+    }
+
+    fn url(url: &str, types: &[(&str, serde_json::Value)]) -> GraphItem {
+        GraphItem::Url {
+            url: url.into(),
+            types: named(types),
+        }
+    }
+
+    fn named(types: &[(&str, serde_json::Value)]) -> Vec<NamedType> {
+        types
+            .iter()
+            .map(|(name, constraints)| NamedType {
+                name: name.to_string(),
+                constraints: constraints.as_object().cloned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn graph_entries_read_typed_urls_as_python_does() {
+        let record = graph_record(
+            "/artifacts",
+            "git://example.com/org/app.git#:ensemble.yaml",
+            json!({
+                "references": {
+                    "pkg:oci/app": {"cloudmap.artifacts.Image": {"version": "1"}},
+                    "the_db": {"Db@example.com/types": {"version": "2"}, "metadata": null},
+                    "mirrors": {"https://a.example/x": null, "https://b.example/y": {"T": null}},
+                    "just_a_label": null,
+                    "dir/file.yaml": {"T2": null},
+                },
+                "contains": {"git://example.com/org/app.git#:dir/x.yaml": {"cloudmap.artifacts.File": {}}},
+            }),
+        );
+        if let Some(err) = check_record_type("artifacts", &record.json) {
+            panic!("the record doesn't fit: {err:?}");
+        }
+        assert_eq!(
+            CloudMapFormat::graph_entries(&record),
+            [
+                entry(
+                    "contains",
+                    url(
+                        "git://example.com/org/app.git#:dir/x.yaml",
+                        &[("cloudmap.artifacts.File", json!(null))]
+                    )
+                ),
+                entry(
+                    "references",
+                    url(
+                        "pkg:oci/app",
+                        &[("cloudmap.artifacts.Image", json!({"version": "1"}))]
+                    )
+                ),
+                entry(
+                    "references",
+                    GraphItem::Types {
+                        label: "the_db".into(),
+                        types: named(&[("Db@example.com/types", json!({"version": "2"}))]),
+                    }
+                ),
+                entry("references", url("https://a.example/x", &[])),
+                entry(
+                    "references",
+                    url("https://b.example/y", &[("T", json!(null))])
+                ),
+                entry("references", GraphItem::Label("just_a_label".into())),
+                entry("references", url("dir/file.yaml", &[("T2", json!(null))])),
+                entry("repository", url("git://example.com/org/app.git", &[])),
+            ]
+        );
+    }
+
+    #[test]
+    fn graph_entries_of_a_repository_and_a_type() {
+        let key = "git://example.com/org/app.git";
+        let repository = graph_record(
+            "/repositories",
+            key,
+            json!({
+                "git": key,
+                "contains": {"dir/x.yaml": {"cloudmap.artifacts.File": null}},
+                "fork_of": "git://example.com/other/app.git",
+                "moved_to": "",
+            }),
+        );
+        assert_eq!(
+            CloudMapFormat::graph_entries(&repository),
+            [
+                entry(
+                    "contains",
+                    url(
+                        &derive_artifact_url(key, "dir/x.yaml"),
+                        &[("cloudmap.artifacts.File", json!(null))]
+                    )
+                ),
+                entry("fork_of", url("git://example.com/other/app.git", &[])),
+            ]
+        );
+        let name = "App@example.com/org/app";
+        let ty = graph_record(
+            "/types",
+            name,
+            json!({
+                "name": name,
+                "kind": "component",
+                "extends": [name, "Base@example.com/types", "Root@example.com/types"],
+                "source": "git://example.com/org/app.git#:app.py",
+            }),
+        );
+        assert_eq!(
+            CloudMapFormat::graph_entries(&ty),
+            [
+                entry("extends", GraphItem::Label("Base@example.com/types".into())),
+                entry("source", url("git://example.com/org/app.git#:app.py", &[])),
+            ]
+        );
+    }
+
+    #[test]
+    fn graph_entries_skip_a_record_that_doesnt_fit_its_type() {
+        let record = graph_record(
+            "/artifacts",
+            "git://example.com/org/app.git#:ensemble.yaml",
+            json!({"references": {"pkg:oci/app": null}, "contains": 5}),
+        );
+        assert_eq!(
+            CloudMapFormat::graph_entries(&record),
+            [entry(
+                "repository",
+                url("git://example.com/org/app.git", &[])
+            )]
+        );
+    }
+
+    #[test]
+    fn graph_fields_are_schema_fields() {
+        for (section, fields) in GRAPH_FIELDS {
+            let declared = CloudMapFormat.field_order(section);
+            for (name, _) in *fields {
+                assert!(declared.contains(name), "{section}: {name}");
+                assert!(
+                    *name == "extends" || EDGE_LABELS.contains(name),
+                    "{section}: {name}"
+                );
+            }
+        }
     }
 }
