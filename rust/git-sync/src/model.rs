@@ -267,10 +267,12 @@ pub struct FollowSpec {
     pub limit: u32,
     /// Ids of records the caller holds, which it doesn't return.
     pub exclude: Vec<i64>,
-    /// The relationships ([`crate::Edge::label`]) it takes, one hop out
-    /// from the starting records; `None` for every edge
-    /// [`crate::DataFormat::follow`] gives, as far as `limit` allows.
-    pub edges: Option<std::collections::BTreeSet<String>>,
+    /// The paths it takes from the starting records, each a relationship
+    /// ([`crate::Edge::label`]) per hop, ending at the path's last hop; `None`
+    /// for every edge [`crate::DataFormat::follow`] gives, as far as `limit`
+    /// allows. A path walk passes through records it doesn't return: the
+    /// starting ones, `exclude`'s, and those `since_version` leaves out.
+    pub paths: Option<Vec<Vec<String>>>,
 }
 
 /// What [`crate::SyncedDir::follow_records_with`] found.

@@ -4054,7 +4054,7 @@
                 }
               ],
               "default": null,
-              "description": "With ``follow``, the relationships the walk takes, comma-separated like ``select``, one hop out from the records the query selected: ``connections``, ``contains``, ``dependencies``, ``fork_of``, ``inputs``, ``instantiated``, ``instantiated_by``, ``instantiates``, ``mirror_of``, ``model``, ``moved_to``, ``references``, ``repository`` (an artifact's own repository), ``service`` or ``source``. A type named under one of them without a url is looked up in ``types``. Any other name is a 400. Without it, ``follow`` takes every relationship as far as its limit allows.",
+              "description": "With ``follow``, the paths the walk takes from the records the query selected, comma-separated like ``select``. A path names a relationship per hop, separated by ``/`` (e.g. ``source/repository``), and ends at its last hop; a bare relationship is one hop. A relationship is a record field that names other records in the CloudMap schema, such as ``source`` or ``dependencies``, or the synthesized key ``repository`` to follow an artifact's own repository. A type named under one without a url is looked up in ``types``. The walk returns every record a path reaches except those the query selected, those in ``exclude`` and those ``since_version`` leaves out, which it still walks through. Any other name, more than 4 hops in a path or more than 8 paths is a 400. Without it, ``follow`` takes every relationship as far as its limit allows.",
               "title": "Rels"
             }
           },

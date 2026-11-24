@@ -2223,6 +2223,93 @@ crud_test!(create_resurrects_tombstone);
 crud_test!(create_with_pending_token_on_committed_file_is_conflict);
 crud_test!(find_records_alias_lookup);
 crud_test!(find_records_follow_walk);
+
+/// The keys a walk from `init` along `paths` returns.
+async fn followed_keys(
+    sync: &SyncedRepo,
+    init: &[unfurl_git_sync::Record],
+    paths: &[&[&str]],
+    exclude: Vec<i64>,
+    since_version: Option<i64>,
+) -> std::collections::BTreeSet<String> {
+    let spec = unfurl_git_sync::FollowSpec {
+        limit: 100,
+        exclude,
+        paths: Some(
+            paths
+                .iter()
+                .map(|path| path.iter().map(|hop| hop.to_string()).collect())
+                .collect(),
+        ),
+    };
+    let followed = sync
+        .follow_records_with(init, &spec, since_version, None)
+        .await
+        .expect("follow");
+    followed.records.into_iter().map(|r| r.key).collect()
+}
+
+/// A path walk takes the relationship each hop names, as deep as the path
+/// goes, resolving an alias at any hop, and passes through records it
+/// doesn't return. The fixture's chain: odoo.git `contains` the template,
+/// whose `references` name the OCI image by an alias. (They also name a
+/// tag of unfurl-types, whose bare repository only a walk naming no
+/// relationships takes.)
+async fn follow_records_takes_paths(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let odoo = "git://unfurl.cloud/onecommons/blueprints/odoo.git";
+    let ci = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml";
+    let template = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template";
+    let oci = "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo";
+    let keys = |keys: &[&str]| -> std::collections::BTreeSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    };
+    let init = sync
+        .find_records(&RecordQuery::default().path("/repositories").key(odoo))
+        .await
+        .expect("find");
+    assert_eq!(init.len(), 1);
+
+    // a bare label is one hop
+    let one = followed_keys(sync, &init, &[&["contains"]], vec![], None).await;
+    assert_eq!(one, keys(&[ci, template]));
+    // two hops, the second through an alias; the path ends there
+    let two = followed_keys(sync, &init, &[&["contains", "references"]], vec![], None).await;
+    assert_eq!(two, keys(&[ci, template, oci]));
+    // a path ending at the template doesn't stop another going on from it
+    let both = &[&["contains"][..], &["contains", "references"][..]];
+    let both = followed_keys(sync, &init, both, vec![], None).await;
+    assert_eq!(both, two);
+
+    // through a record the caller holds
+    let held = sync
+        .find_records(&RecordQuery::default().path("/artifacts").key(template))
+        .await
+        .expect("find");
+    let held: Vec<i64> = held.iter().map(|r| r.id).collect();
+    let past = followed_keys(sync, &init, &[&["contains", "references"]], held, None).await;
+    assert_eq!(past, keys(&[ci, oci]));
+
+    // through records unchanged since `since_version`, returning the one
+    // that changed
+    let all = sync
+        .find_records(&RecordQuery::default())
+        .await
+        .expect("find");
+    let since = all.iter().map(|r| r.version).max();
+    let image = all.iter().find(|r| r.key == oci).expect("the OCI image");
+    let mut json = image.json.clone();
+    json["metadata"] = serde_json::json!({"title": "changed"});
+    sync.update_record(Some(&image.file_path), "/artifacts", oci, json, None, false)
+        .await
+        .expect("update");
+    let changed = followed_keys(sync, &init, &[&["contains", "references"]], vec![], since).await;
+    assert_eq!(changed, keys(&[oci]));
+}
+
+crud_test!(follow_records_takes_paths);
 crud_test!(facet_records);
 async fn find_records_json_query(sync: &SyncedRepo, _tmp: &TempDir) {
     // A `JsonQuery` is pushed into the SQL WHERE clause. The same predicate has

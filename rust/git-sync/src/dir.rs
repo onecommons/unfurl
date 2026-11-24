@@ -431,57 +431,101 @@ const MAX_BATCH_KEYS: usize = 100;
 /// binds one parameter.
 const MAX_EXCLUDE_IDS: usize = 10000;
 
+/// Where a path walk has reached: the index of a [`FollowSpec::paths`]
+/// path and how many of its hops it has taken.
+type Hop = (usize, usize);
+
 /// A follow walk's state: what it has visited, the records it has yet to
 /// walk from, and what it has found.
 struct FollowWalk<'a> {
     spec: &'a FollowSpec,
+    /// On a path walk, the `since_version` of what it returns.
+    since: Option<i64>,
     /// `(path, key)` dedupes the records found; ids become the SQL
     /// `id NOT IN (...)` predicate, so the database skips what the walk
     /// has seen or the caller excluded.
     visited: BTreeSet<(String, String)>,
     visited_ids: BTreeSet<i64>,
-    queue: std::collections::VecDeque<Record>,
+    /// On a path walk, each `(path, key)` and hop it has gone on from: a
+    /// record reached at another hop goes on from there too.
+    walked: BTreeSet<(String, String, Hop)>,
+    /// The records to walk from, each with its hop on a path walk.
+    queue: std::collections::VecDeque<(Record, Option<Hop>)>,
     followed: Followed,
 }
 
-/// The keys one round of a follow walk looks up.
+/// What one round of a follow walk looks up, by the hop it leads to:
+/// `None` on a walk naming no paths.
 #[derive(Default)]
 struct FollowBatch {
+    lookups: std::collections::BTreeMap<Option<Hop>, FollowLookup>,
+    len: usize,
+}
+
+/// The keys and types one lookup of a follow round names.
+#[derive(Default)]
+struct FollowLookup {
     keys: BTreeSet<String>,
     /// Type names, each with the section that holds it.
     types: BTreeSet<(String, &'static str)>,
 }
 
+impl FollowBatch {
+    fn add(&mut self, hop: Option<Hop>, edge: Edge) {
+        let lookup = self.lookups.entry(hop).or_default();
+        let added = match edge.kind {
+            EdgeKind::Type { section } => lookup.types.insert((edge.key, section)),
+            EdgeKind::Key | EdgeKind::Implied => lookup.keys.insert(edge.key),
+        };
+        self.len += usize::from(added);
+    }
+}
+
 impl<'a> FollowWalk<'a> {
-    fn new(initial: &[Record], spec: &'a FollowSpec) -> Self {
+    fn new(initial: &[Record], spec: &'a FollowSpec, since_version: Option<i64>) -> Self {
         let mut visited_ids: BTreeSet<i64> = spec.exclude.iter().copied().collect();
         visited_ids.extend(initial.iter().map(|r| r.id));
+        let starts: Vec<Option<Hop>> = match &spec.paths {
+            None => vec![None],
+            Some(paths) => (0..paths.len()).map(|p| Some((p, 0))).collect(),
+        };
         Self {
             spec,
+            since: since_version.filter(|_| spec.paths.is_some()),
             visited: initial
                 .iter()
                 .map(|r| (r.path.clone(), r.key.clone()))
                 .collect(),
             visited_ids,
-            queue: initial.iter().cloned().collect(),
+            walked: BTreeSet::new(),
+            queue: initial
+                .iter()
+                .flat_map(|r| starts.iter().map(|hop| (r.clone(), *hop)))
+                .collect(),
             followed: Followed::default(),
         }
     }
 
-    /// Whether the walk takes `edge`: one naming no relationships takes
-    /// every key and no types, one naming some takes theirs alone.
-    fn takes(&self, edge: &Edge) -> bool {
-        match &self.spec.edges {
-            None => !matches!(edge.kind, EdgeKind::Type { .. }),
-            Some(labels) => edge.kind != EdgeKind::Implied && labels.contains(edge.label),
+    /// Whether the walk takes `edge` from a record it reached at `hop`: one
+    /// naming no paths takes every key and no types, a path walk the edge
+    /// its path names next.
+    fn takes(&self, edge: &Edge, hop: Option<Hop>) -> bool {
+        match (&self.spec.paths, hop) {
+            (Some(paths), Some((p, i))) => {
+                edge.kind != EdgeKind::Implied && paths[p].get(i).is_some_and(|l| l == edge.label)
+            }
+            _ => !matches!(edge.kind, EdgeKind::Type { .. }),
         }
     }
 
     /// Adds the records of `hits` it hasn't visited; false once the limit
     /// stops it.
-    fn take(&mut self, hits: Vec<Record>) -> bool {
-        for r in hits {
-            if !self.visited.insert((r.path.clone(), r.key.clone())) {
+    fn take(&mut self, hits: Vec<(Record, Option<Hop>)>) -> bool {
+        for (r, hop) in hits {
+            if let Some(hop) = hop {
+                self.walk_on(&r, hop);
+            }
+            if !self.returns(&r) {
                 continue;
             }
             if self.followed.records.len() >= self.spec.limit as usize {
@@ -489,13 +533,36 @@ impl<'a> FollowWalk<'a> {
                 return false;
             }
             self.visited_ids.insert(r.id);
-            // one naming its relationships goes one hop out
-            if self.spec.edges.is_none() {
-                self.queue.push_back(r.clone());
+            // a walk naming no paths goes on from every record it finds
+            if hop.is_none() {
+                self.queue.push_back((r.clone(), None));
             }
             self.followed.records.push(r);
         }
         true
+    }
+
+    /// Whether the walk returns `r`: not a record it started from, has
+    /// returned or the caller holds, nor one `since` leaves out.
+    fn returns(&mut self, r: &Record) -> bool {
+        if self.visited_ids.contains(&r.id) || self.since.is_some_and(|v| r.version <= v) {
+            return false;
+        }
+        self.visited.insert((r.path.clone(), r.key.clone()))
+    }
+
+    /// Queues `r`, reached at `hop`, to walk the rest of its path from,
+    /// unless the path ends there or the walk has gone on from it there.
+    fn walk_on(&mut self, r: &Record, hop: Hop) {
+        let (p, i) = hop;
+        let ends = self
+            .spec
+            .paths
+            .as_ref()
+            .is_none_or(|paths| i >= paths[p].len());
+        if !ends && self.walked.insert((r.path.clone(), r.key.clone(), hop)) {
+            self.queue.push_back((r.clone(), Some(hop)));
+        }
     }
 }
 
@@ -1594,7 +1661,7 @@ impl SyncedDir {
         let spec = FollowSpec {
             limit: follow,
             exclude,
-            edges: None,
+            paths: None,
         };
         let followed = self
             .follow_records_with(initial, &spec, since_version, worktrees)
@@ -1626,13 +1693,13 @@ impl SyncedDir {
         if spec.limit == 0 || initial.is_empty() {
             return Ok(Followed::default());
         }
-        let mut walk = FollowWalk::new(initial, spec);
+        let mut walk = FollowWalk::new(initial, spec, since_version);
         // file_path → format name, so `file` isn't queried once per record
         let mut formats: std::collections::HashMap<(i64, String), Option<String>> =
             std::collections::HashMap::new();
         loop {
             let batch = self.follow_batch(&mut walk, &mut formats).await?;
-            if batch.keys.is_empty() && batch.types.is_empty() {
+            if batch.lookups.is_empty() {
                 break;
             }
             // visited_ids grows as the walk discovers records: past the SQL
@@ -1659,7 +1726,7 @@ impl SyncedDir {
         formats: &mut std::collections::HashMap<(i64, String), Option<String>>,
     ) -> Result<FollowBatch> {
         let mut batch = FollowBatch::default();
-        while let Some(rec) = walk.queue.pop_front() {
+        while let Some((rec, hop)) = walk.queue.pop_front() {
             // the record's own worktree: the walk may span several
             let file = (rec.worktree_id, rec.file_path.clone());
             let name = match formats.get(&file) {
@@ -1674,60 +1741,76 @@ impl SyncedDir {
             let Some(fmt) = name.and_then(|name| self.formats().by_name(&name)) else {
                 continue;
             };
+            let next = hop.map(|(p, i)| (p, i + 1));
             for edge in fmt.follow_edges(&rec) {
-                if !walk.takes(&edge) {
-                    continue;
-                }
-                match edge.kind {
-                    EdgeKind::Type { section } => {
-                        batch.types.insert((edge.key, section));
-                    }
-                    EdgeKind::Key | EdgeKind::Implied => {
-                        batch.keys.insert(edge.key);
-                    }
+                if walk.takes(&edge, hop) {
+                    batch.add(next, edge);
                 }
             }
-            if batch.keys.len() + batch.types.len() >= MAX_BATCH_KEYS {
+            if batch.len >= MAX_BATCH_KEYS {
                 break;
             }
         }
         Ok(batch)
     }
 
-    /// The records `batch` names that `walk` hasn't visited: its keys in
-    /// any section, alias-resolved, and its types in their own section.
+    /// The records `batch` names, each with the hop its lookup leads to.
+    /// A walk naming no paths leaves out what it has visited; a path walk
+    /// passes through those, so it looks them up too.
     async fn follow_hits(
         &self,
         walk: &FollowWalk<'_>,
         batch: &FollowBatch,
         since_version: Option<i64>,
         worktrees: Option<&crate::model::WorktreeFilter>,
+    ) -> Result<Vec<(Record, Option<Hop>)>> {
+        let (exclude, since_version) = match walk.spec.paths {
+            None => (walk.visited_ids.iter().copied().collect(), since_version),
+            Some(_) => (Vec::new(), None),
+        };
+        let mut hits = Vec::new();
+        for (hop, lookup) in &batch.lookups {
+            let found = self
+                .follow_lookup(lookup, &exclude, since_version, worktrees)
+                .await?;
+            hits.extend(found.into_iter().map(|r| (r, *hop)));
+        }
+        Ok(hits)
+    }
+
+    /// The records `lookup` names, except `exclude`'s: its keys in any
+    /// section, alias-resolved, and its types in their own section.
+    async fn follow_lookup(
+        &self,
+        lookup: &FollowLookup,
+        exclude: &[i64],
+        since_version: Option<i64>,
+        worktrees: Option<&crate::model::WorktreeFilter>,
     ) -> Result<Vec<Record>> {
-        let exclude: Vec<i64> = walk.visited_ids.iter().copied().collect();
-        let keys: Vec<&str> = batch.keys.iter().map(String::as_str).collect();
+        let keys: Vec<&str> = lookup.keys.iter().map(String::as_str).collect();
         let mut hits = db::record::find_many(
             self.db(),
             self.worktree_id(),
             worktrees,
             &keys,
             true,
-            &exclude,
+            exclude,
             since_version,
         )
         .await?;
-        let names: Vec<&str> = batch.types.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = lookup.types.iter().map(|(name, _)| name.as_str()).collect();
         let types = db::record::find_many(
             self.db(),
             self.worktree_id(),
             worktrees,
             &names,
             false,
-            &exclude,
+            exclude,
             since_version,
         )
         .await?;
         hits.extend(types.into_iter().filter(|r| {
-            batch
+            lookup
                 .types
                 .iter()
                 .any(|(name, section)| r.key == *name && r.path == *section)

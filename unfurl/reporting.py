@@ -3,9 +3,9 @@
 import itertools
 import json
 from typing import (
-    AbstractSet,
     Any,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Sequence,
@@ -589,23 +589,70 @@ EDGE_LABELS = frozenset(
 """The relationships a walk's ``rels`` may name, as the rust format's
 ``EDGE_LABELS`` lists them."""
 
+# Where a ``rels`` walk has reached: each (index of a path, how many of its
+# hops it has taken) a record was reached at.
+Hops = FrozenSet[Tuple[int, int]]
+
 
 class CloudMapGraphWalker:
     """Walk a CloudMap graph calling visitor methods for each record and edge.
 
-    With ``rels``, only the relationships it names are walked, one hop out
-    from the records the walk starts from.
+    With ``rels``, paths each naming a relationship per hop, the walk takes
+    only those paths from the records it starts from, ending at each path's
+    last hop. A bare relationship is a one-hop path.
     """
 
     def __init__(
         self,
         view: "CloudMapView",
         visitor: CloudMapGraphVisitor,
-        rels: Optional[AbstractSet[str]] = None,
+        rels: Optional[Iterable[Union[str, Sequence[str]]]] = None,
     ) -> None:
         self.view = view
         self.visitor = visitor
-        self.rels = rels
+        self.paths: Optional[List[Tuple[str, ...]]] = (
+            None
+            if rels is None
+            else [(path,) if isinstance(path, str) else tuple(path) for path in rels]
+        )
+
+    def _start(self) -> Hops:
+        """The hops of a record the walk starts from: none without paths."""
+        return frozenset((p, 0) for p in range(len(self.paths or ())))
+
+    def _advance(self, hops: Hops, label: str) -> Optional[Hops]:
+        """The hops an edge under ``label`` leads to from a record reached at
+        ``hops``; None where the walk doesn't take it."""
+        if self.paths is None:
+            return hops
+        paths = self.paths
+        taken = frozenset(
+            (p, i + 1) for p, i in hops if paths[p][i : i + 1] == (label,)
+        )
+        return taken or None
+
+    def _unvisited(
+        self, kind: str, url: str, hops: Hops, visited: set
+    ) -> Optional[Hops]:
+        """Mark the record reached at ``hops`` visited, returning the hops it
+        wasn't already visited at; None if none."""
+        if self.paths is None:
+            if (kind, url) in visited:
+                return None
+            visited.add((kind, url))
+            return hops
+        new = frozenset(hop for hop in hops if (kind, url, hop) not in visited)
+        visited.update((kind, url, hop) for hop in new)
+        return new or None
+
+    def _walk_on(self, hops: Hops) -> Optional[Hops]:
+        """The hops to walk on from a record visited at ``hops``: all of them
+        without paths, else those whose path goes on; None if none."""
+        if self.paths is None:
+            return hops
+        paths = self.paths
+        going_on = frozenset((p, i) for p, i in hops if i < len(paths[p]))
+        return going_on or None
 
     @staticmethod
     def _record_key(record: Any) -> str:
@@ -655,7 +702,7 @@ class CloudMapGraphWalker:
                         kind, key, record, type_refs=_merge_typerefs(record)
                     ):
                         break
-                    self._walk_edges(record, kind, visited)
+                    self._walk_edges(record, kind, visited, self._start())
                     self.visitor.leave_record(kind, key, record)
             self.visitor.end_graph(empty=not visited)
 
@@ -684,7 +731,12 @@ class CloudMapGraphWalker:
             )
             for section, url in roots
         ]
-        visited = {(kind, url) for url, found in starts for kind, _ in found}
+        # a path walk can reach a root again further along a path
+        visited: set = (
+            {(kind, url) for url, found in starts for kind, _ in found}
+            if self.paths is None
+            else set()
+        )
         for url, found in starts:
             if not found:
                 self.visitor.not_found(url)
@@ -694,7 +746,7 @@ class CloudMapGraphWalker:
                     kind, url, record, type_refs=_merge_typerefs(record)
                 ):
                     return
-                self._walk_edges(record, kind, visited)
+                self._walk_edges(record, kind, visited, self._start())
                 self.visitor.leave_record(kind, url, record)
 
     def _find_all_records(
@@ -722,9 +774,14 @@ class CloudMapGraphWalker:
         return results
 
     def _walk_typed_urls(
-        self, label: str, typed_urls: Dict[Tuple[str, str], Any], visited: set
+        self,
+        label: str,
+        typed_urls: Dict[Tuple[str, str], Any],
+        visited: set,
+        hops: Hops,
     ) -> None:
-        if not typed_urls or not self._takes(label):
+        next_hops = self._advance(hops, label) if typed_urls else None
+        if next_hops is None:
             return
         self.visitor.visit_relationship(label)
         # keys are (entry_label, url) tuples; only the url is followed, the
@@ -732,20 +789,29 @@ class CloudMapGraphWalker:
         for (entry_label, url), tr in typed_urls.items():
             if url:
                 # walk the url as a record ref with type_refs metadata
-                self._walk_child(url, visited, type_refs=tr)
+                self._walk_child(url, visited, next_hops, type_refs=tr)
             elif isinstance(tr, TypeRefs) and tr.types:
                 # no followable url — each type name becomes a type ref
                 for name, constraint in tr.aslist():
                     self.visitor.visit_type_ref(
                         name, constraint, label=entry_label or url
                     )
-                    self._walk_child(name, visited, _walk_only=True)
+                    self._walk_child(name, visited, next_hops, _walk_only=True)
                     self.visitor.leave_type_ref()
             else:
                 self.visitor.visit_label(entry_label or url)
         self.visitor.leave_relationship(label)
 
-    def _walk_edges(self, record: Any, kind: str, visited: set) -> None:
+    def _walk_urls(self, label: str, urls: List[str], visited: set, hops: Hops) -> None:
+        next_hops = self._advance(hops, label) if urls else None
+        if next_hops is None:
+            return
+        self.visitor.visit_relationship(label)
+        for url in urls:
+            self._walk_child(url, visited, next_hops)
+        self.visitor.leave_relationship(label)
+
+    def _walk_edges(self, record: Any, kind: str, visited: set, hops: Hops) -> None:
         edges: List[Tuple[str, List[str]]] = []
 
         if kind == "Repository":
@@ -766,21 +832,25 @@ class CloudMapGraphWalker:
                     (entry_label, record.contains_artifact_url(url) if url else ""): type_refs
                     for (entry_label, url), type_refs in record.contains.items()
                 }
-                self._walk_typed_urls("contains", contains_urls, visited)
+                self._walk_typed_urls("contains", contains_urls, visited, hops)
 
         elif kind == "Artifact":
             assert isinstance(record, Artifact)
             if record.contains:
-                self._walk_typed_urls("contains", record.contains, visited)
+                self._walk_typed_urls("contains", record.contains, visited, hops)
             if record.references:
-                self._walk_typed_urls("references", record.references, visited)
+                self._walk_typed_urls("references", record.references, visited, hops)
             if record.dependencies:
-                self._walk_typed_urls("dependencies", record.dependencies, visited)
+                self._walk_typed_urls(
+                    "dependencies", record.dependencies, visited, hops
+                )
             if record.instantiates:
-                self._walk_typed_urls("instantiates", record.instantiates, visited)
+                self._walk_typed_urls(
+                    "instantiates", record.instantiates, visited, hops
+                )
             if record.instantiated_by:
                 self._walk_typed_urls(
-                    "instantiated_by", record.instantiated_by, visited
+                    "instantiated_by", record.instantiated_by, visited, hops
                 )
             repo_url = record.get_repository_url()
             if repo_url:
@@ -788,37 +858,41 @@ class CloudMapGraphWalker:
 
         elif kind == "Instantiation":
             assert isinstance(record, Instantiation)
-            if record.source and self._takes("source"):
-                self.visitor.visit_relationship("source")
-                self._walk_child(record.source, visited)
-                self.visitor.leave_relationship("source")
+            if record.source:
+                self._walk_urls("source", [record.source], visited, hops)
             if record.instantiated:
-                self._walk_typed_urls("instantiated", record.instantiated, visited)
+                self._walk_typed_urls(
+                    "instantiated", record.instantiated, visited, hops
+                )
             if record.inputs:
-                self._walk_typed_urls("inputs", record.inputs, visited)
+                self._walk_typed_urls("inputs", record.inputs, visited, hops)
 
         elif kind == "Service":
             assert isinstance(record, Service)
             if record.connections:
-                self._walk_typed_urls("connections", record.connections, visited)
+                self._walk_typed_urls("connections", record.connections, visited, hops)
             if record.instantiated_by:
                 self._walk_typed_urls(
-                    "instantiated_by", record.instantiated_by, visited
+                    "instantiated_by", record.instantiated_by, visited, hops
                 )
 
         elif kind == "Component":
             assert isinstance(record, Component)
             if record.contains:
-                self._walk_typed_urls("contains", record.contains, visited)
+                self._walk_typed_urls("contains", record.contains, visited, hops)
             if record.references:
-                self._walk_typed_urls("references", record.references, visited)
+                self._walk_typed_urls("references", record.references, visited, hops)
             if record.instantiates:
-                self._walk_typed_urls("instantiates", record.instantiates, visited)
+                self._walk_typed_urls(
+                    "instantiates", record.instantiates, visited, hops
+                )
             if record.dependencies:
-                self._walk_typed_urls("dependencies", record.dependencies, visited)
+                self._walk_typed_urls(
+                    "dependencies", record.dependencies, visited, hops
+                )
             if record.instantiated_by:
                 self._walk_typed_urls(
-                    "instantiated_by", record.instantiated_by, visited
+                    "instantiated_by", record.instantiated_by, visited, hops
                 )
 
         elif kind == "Type":
@@ -836,24 +910,17 @@ class CloudMapGraphWalker:
                 edges.append(("model", [record.model]))
 
         for label, urls in edges:
-            if not urls or not self._takes(label):
-                continue
-            self.visitor.visit_relationship(label)
-            for url in urls:
-                self._walk_child(url, visited)
-            self.visitor.leave_relationship(label)
-
-    def _takes(self, label: str) -> bool:
-        return self.rels is None or label in self.rels
+            self._walk_urls(label, urls, visited, hops)
 
     def _walk_child(
         self,
         url: str,
         visited: set,
+        hops: Hops,
         type_refs: Optional[TypeRefs] = None,
         _walk_only: bool = False,
     ) -> None:
-        """Walk the records at ``url``, every section's.
+        """Walk the records at ``url``, every section's, reached at ``hops``.
 
         When *_walk_only* is True the record's edges are walked (to populate
         sections) but no ref is added to the current relationship list — a
@@ -871,7 +938,8 @@ class CloudMapGraphWalker:
                 self.visitor.visit_ref(url, missing=True, type_refs=type_refs)
             return
         for child_kind, child_record in found:
-            if (child_kind, url) in visited:
+            new = self._unvisited(child_kind, url, hops, visited)
+            if new is None:
                 if not _walk_only:
                     self.visitor.visit_record(
                         child_kind,
@@ -881,7 +949,6 @@ class CloudMapGraphWalker:
                         type_refs=_merge_typerefs(child_record, type_refs),
                     )
                 continue
-            visited.add((child_kind, url))
             if self.visitor.visit_record(
                 child_kind,
                 url,
@@ -890,8 +957,9 @@ class CloudMapGraphWalker:
                 walk_only=_walk_only,
             ):
                 return
-            if self.rels is None:
-                self._walk_edges(child_record, child_kind, visited)
+            going_on = self._walk_on(new)
+            if going_on is not None:
+                self._walk_edges(child_record, child_kind, visited, going_on)
             self.visitor.leave_record(child_kind, url, child_record)
 
 
@@ -908,10 +976,10 @@ def walk_cloudmap_graph_from(
     view: "CloudMapView",
     visitor: CloudMapGraphVisitor,
     roots: Iterable[Tuple[str, str]],
-    rels: Optional[AbstractSet[str]] = None,
+    rels: Optional[Iterable[Union[str, Sequence[str]]]] = None,
 ) -> None:
     """Walk the CloudMap graph outward from several records at once, each a
-    ``(section, key)``, along ``rels`` alone if given.
+    ``(section, key)``, along only the paths ``rels`` names if given.
 
     See :meth:`CloudMapGraphWalker.walk_from`.
     """

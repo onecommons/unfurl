@@ -206,6 +206,53 @@ def test_server_cloudmap(server_env):
             )
             assert res.status_code == 400, res.text
 
+            # `rels` paths: a relationship per hop, from the instantiation
+            # to its source, then that artifact's repository or the types
+            # its dependencies name
+            from_instantiation = {"kind": "instantiations", "follow": 10}
+            odoo = "git://unfurl.cloud/onecommons/blueprints/odoo.git"
+            connects_to = [
+                "unfurl.relationships.ConnectsTo.AWSAccount",
+                "unfurl.relationships.ConnectsTo.GoogleCloudProject",
+            ]
+            for rels, followed in [
+                ("source", {"artifacts": [template]}),
+                (
+                    "source/repository",
+                    {"artifacts": [template], "repositories": [odoo]},
+                ),
+                (
+                    "source/dependencies",
+                    {"artifacts": [template], "types": connects_to},
+                ),
+                (
+                    "source/repository,source/dependencies",
+                    {
+                        "artifacts": [template],
+                        "repositories": [odoo],
+                        "types": connects_to,
+                    },
+                ),
+            ]:
+                res = requests.get(
+                    cloudmap_url, params={**from_instantiation, "rels": rels}
+                )
+                assert res.status_code == 200, res.text
+                assert {
+                    s: sorted(r) for s, r in res.json()["followed"].items()
+                } == followed, rels
+            for rels in [
+                "source/nosuch",
+                "source//repository",
+                "source/repository/contains/contains/contains",
+                "source,model,repository,contains,references,dependencies,"
+                "inputs,service,connections",
+            ]:
+                res = requests.get(
+                    cloudmap_url, params={**from_instantiation, "rels": rels}
+                )
+                assert res.status_code == 400, f"{rels}: {res.text}"
+
             # No record declares the type (or a subtype) → empty doc,
             # not an error.
             res = requests.get(
@@ -1772,6 +1819,68 @@ def test_follow_starts_from_the_records_selected(monkeypatch):
     result, followed = follow(kind="artifacts", filter="/metadata/title=Odoo")
     assert url in result["artifacts"]
     assert url in followed["instantiations"]
+
+
+def test_a_walk_takes_a_bare_relationship_as_a_one_hop_path():
+    """``rels`` may name bare relationships, as callers outside unfurl pass
+    them: each is a one-hop path, not a string of one-letter hops."""
+    from pathlib import Path
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.reporting import CollectVisitor, walk_cloudmap_graph_from
+
+    fixture = Path(__file__).parent / "fixtures" / "expected_cloudmap.yaml"
+    db = CloudMapDB(str(fixture))
+    root = (
+        "instantiations",
+        "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml",
+    )
+    template = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template"
+
+    def walk(rels):
+        visitor = CollectVisitor({root}, limit=10)
+        walk_cloudmap_graph_from(db, visitor, [root], rels)
+        return {section: sorted(found) for section, found in visitor.result.items()}
+
+    source = {"artifacts": [template]}
+    assert walk({"source"}) == source
+    assert walk({"source", "repository"}) == source
+    assert walk([("source", "repository")]) == {
+        **source,
+        "repositories": ["git://unfurl.cloud/onecommons/blueprints/odoo.git"],
+    }
+
+
+def test_a_path_walk_goes_on_from_a_record_reached_again_earlier_on_the_path(
+    tmp_path,
+):
+    """R references A and B, and A references B: along
+    ``references/references`` the depth-first walk reaches B at its second
+    hop through A, and only reaching it again at the first, from R, goes on
+    to C."""
+    from ruamel.yaml import YAML
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.reporting import CollectVisitor, walk_cloudmap_graph_from
+
+    def artifact(*references):
+        return {
+            "type": {"cloudmap.artifacts.Text": None},
+            "references": {url: None for url in references},
+        }
+
+    r, a, b, c = (f"pkg:generic/{name}" for name in "rabc")
+    doc = {
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "CloudMap",
+        "artifacts": {r: artifact(a, b), a: artifact(b), b: artifact(c), c: artifact()},
+    }
+    path = tmp_path / "cloudmap.yaml"
+    with path.open("w") as f:
+        YAML().dump(doc, f)
+    db = CloudMapDB(str(path))
+    root = ("artifacts", r)
+    visitor = CollectVisitor({root}, limit=10)
+    walk_cloudmap_graph_from(db, visitor, [root], [("references", "references")])
+    assert sorted(visitor.result["artifacts"]) == [a, b, c]
 
 
 def test_a_request_naming_no_project_isnt_forwarded_to_the_rust_server(monkeypatch):

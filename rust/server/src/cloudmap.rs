@@ -19,7 +19,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
@@ -1716,26 +1716,42 @@ async fn insert_followed(
     Ok(())
 }
 
-/// The relationships a `rels` parameter names, comma-separated like
-/// `select`; `None` for none, which walks them all.
-fn parse_rels(rels: Option<&str>) -> Result<Option<BTreeSet<String>>, LocalError> {
-    let names: BTreeSet<String> = rels
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect();
-    if let Some(unknown) = names
-        .iter()
-        .find(|name| !EDGE_LABELS.contains(&name.as_str()))
-    {
+/// The most paths a `rels` parameter may name.
+const MAX_REL_PATHS: usize = 8;
+/// The most hops a `rels` path may take.
+const MAX_REL_HOPS: usize = 4;
+
+/// The paths a `rels` parameter names, comma-separated like `select`, each
+/// a `/`-separated relationship per hop; `None` for none, which walks them
+/// all.
+fn parse_rels(rels: Option<&str>) -> Result<Option<Vec<Vec<String>>>, LocalError> {
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    for path in rels.unwrap_or_default().split(',').map(str::trim) {
+        if path.is_empty() {
+            continue;
+        }
+        let hops: Vec<String> = path.split('/').map(|hop| hop.trim().to_string()).collect();
+        if let Some(unknown) = hops.iter().find(|hop| !EDGE_LABELS.contains(&hop.as_str())) {
+            return Err(LocalError::BadRequest(format!(
+                "rels: no relationship {unknown:?}; one of {}",
+                EDGE_LABELS.join(", ")
+            )));
+        }
+        if hops.len() > MAX_REL_HOPS {
+            return Err(LocalError::BadRequest(format!(
+                "rels: {path:?} takes more than {MAX_REL_HOPS} hops"
+            )));
+        }
+        if !paths.contains(&hops) {
+            paths.push(hops);
+        }
+    }
+    if paths.len() > MAX_REL_PATHS {
         return Err(LocalError::BadRequest(format!(
-            "rels: no relationship {unknown:?}; one of {}",
-            EDGE_LABELS.join(", ")
+            "rels: more than {MAX_REL_PATHS} paths"
         )));
     }
-    Ok((!names.is_empty()).then_some(names))
+    Ok((!paths.is_empty()).then_some(paths))
 }
 
 async fn split_copies(
@@ -2057,7 +2073,7 @@ async fn build_response(
         limit: follow,
         exclude: exclude_ids,
         // without a walk, there's nothing for `rels` to restrict
-        edges: match follow {
+        paths: match follow {
             0 => None,
             _ => parse_rels(params.rels.as_deref())?,
         },

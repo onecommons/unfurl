@@ -233,22 +233,37 @@ def _current_cloudmap_local_path(project_id: str) -> Optional[str]:
     )
 
 
-def _parse_rels(raw: str) -> Optional[Set[str]]:
-    """The relationships ``rels`` names, comma-separated like ``select``;
-    None for none, which walks them all.
+_MAX_REL_PATHS = 8
+_MAX_REL_HOPS = 4
+
+
+def _parse_rels(raw: str) -> Optional[List[Tuple[str, ...]]]:
+    """The paths ``rels`` names, comma-separated like ``select``, each a
+    ``/``-separated relationship per hop; None for none, which walks them all.
 
     Raises:
-        ValueError: For a name the walker gives no edges under.
+        ValueError: For a hop the walker gives no edges under, or past the
+            most paths or hops a walk takes.
     """
     from ..reporting import EDGE_LABELS
 
-    names = {name.strip() for name in raw.split(",") if name.strip()}
-    unknown = sorted(names - EDGE_LABELS)
-    if unknown:
-        raise ValueError(
-            f"rels: no relationship {unknown[0]!r}; one of {', '.join(sorted(EDGE_LABELS))}"
-        )
-    return names or None
+    paths: List[Tuple[str, ...]] = []
+    for path in (part.strip() for part in raw.split(",")):
+        if not path:
+            continue
+        hops = tuple(hop.strip() for hop in path.split("/"))
+        unknown = [hop for hop in hops if hop not in EDGE_LABELS]
+        if unknown:
+            raise ValueError(
+                f"rels: no relationship {unknown[0]!r}; one of {', '.join(sorted(EDGE_LABELS))}"
+            )
+        if len(hops) > _MAX_REL_HOPS:
+            raise ValueError(f"rels: {path!r} takes more than {_MAX_REL_HOPS} hops")
+        if hops not in paths:
+            paths.append(hops)
+    if len(paths) > _MAX_REL_PATHS:
+        raise ValueError(f"rels: more than {_MAX_REL_PATHS} paths")
+    return paths or None
 
 
 def _forward_default(path: str) -> Optional[Response]:
@@ -505,7 +520,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
         except ValueError as page_err:
             return create_error_response("BAD_REQUEST", str(page_err))
     need_db = follow > 0
-    rels: Optional[Set[str]] = None
+    rels: Optional[List[Tuple[str, ...]]] = None
     if need_db and query.rels is not None:
         try:
             rels = _parse_rels(query.rels)

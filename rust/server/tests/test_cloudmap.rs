@@ -1505,6 +1505,74 @@ async fn rels_names_only_relationships_the_walk_has() {
 }
 
 #[tokio::test]
+async fn rels_paths_take_a_relationship_per_hop() {
+    let (cm, _tmp) = open_cloudmap_state_from(PYTHON_FIXTURE).await;
+    let state = make_state(cm.clone());
+    let odoo = "git://unfurl.cloud/onecommons/blueprints/odoo.git";
+    let from_instantiation = "/cloudmap?kind=instantiations&follow=10";
+
+    // the instantiation's source, then on to that artifact's repository
+    let uri = format!("{from_instantiation}&rels=source");
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let source = BTreeMap::from([(
+        "artifacts".to_string(),
+        BTreeSet::from([ODOO_TEMPLATE.to_string()]),
+    )]);
+    assert_eq!(sections(&body["followed"]), source);
+    let template_id = body["followed"]["artifacts"][ODOO_TEMPLATE]["unfurl.server.id"].clone();
+    let uri = format!("{from_instantiation}&rels=source/repository");
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let repository = BTreeMap::from([(
+        "repositories".to_string(),
+        BTreeSet::from([odoo.to_string()]),
+    )]);
+    let mut both = source.clone();
+    both.extend(repository.clone());
+    assert_eq!(sections(&body["followed"]), both);
+
+    // through the source when the client already holds it
+    let uri = format!("{from_instantiation}&rels=source/repository&exclude={template_id}");
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sections(&body["followed"]), repository);
+
+    // a type's source, then the types that artifact's dependencies name
+    let key = "PathTest@example.org";
+    let (status, _) = post_json(
+        router(state.clone()),
+        serde_json::json!({"types": {key: {"name": key, "kind": "component", "source": ODOO_TEMPLATE}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let uri = format!("/cloudmap?kind=types&key={key}&follow=20&rels=source/dependencies");
+    let (status, body) = get_json(router(state.clone()), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut dependencies = source.clone();
+    dependencies.insert(
+        "types".to_string(),
+        BTreeSet::from([
+            "unfurl.relationships.ConnectsTo.AWSAccount".to_string(),
+            "unfurl.relationships.ConnectsTo.GoogleCloudProject".to_string(),
+        ]),
+    );
+    assert_eq!(sections(&body["followed"]), dependencies, "{body}");
+
+    // every hop names a relationship, and the walk is bounded
+    for rels in [
+        "source/nosuch",
+        "source//repository",
+        "source/repository/contains/contains/contains",
+        "source,model,repository,contains,references,dependencies,inputs,service,connections",
+    ] {
+        let uri = format!("{from_instantiation}&rels={rels}");
+        let (status, body) = get_json(router(state.clone()), &uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rels}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn type_filter_without_matches_returns_empty_doc() {
     // `tosca.relationships.ConnectsTo` has subtypes in /types
     // (AWSAccount, GoogleCloudProject) but no record *declares* any of

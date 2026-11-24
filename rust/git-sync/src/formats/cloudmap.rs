@@ -577,7 +577,7 @@ pub fn is_label(s: &str) -> bool {
 }
 
 /// The relationships [`CloudMapFormat::follow_edges`] gives edges under,
-/// which a walk's [`crate::FollowSpec::edges`] may name.
+/// which a walk's [`crate::FollowSpec::paths`] may name.
 pub const EDGE_LABELS: &[&str] = &[
     "connections",
     "contains",

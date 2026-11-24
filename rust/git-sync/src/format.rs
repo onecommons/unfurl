@@ -15,7 +15,7 @@ use crate::Record;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     /// The relationship it's under, e.g. `references`, which
-    /// [`crate::FollowSpec::edges`] names.
+    /// [`crate::FollowSpec::paths`] names.
     pub label: &'static str,
     pub key: String,
     pub kind: EdgeKind,
