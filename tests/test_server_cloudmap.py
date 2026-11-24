@@ -26,19 +26,19 @@ pytestmark = RERUN_ON_SERVER_ERROR
 
 @pytest.mark.parametrize("server_env", server_env)
 def test_server_cloudmap(server_env):
-    """Test /cloudmap and /graph endpoints across all server variants.
+    """Test /cloudmap and /cloudmap/graph endpoints across all server variants.
 
     Variants exercised:
 
-    - ``no-redis`` / ``redis``: pure Python; /cloudmap and /graph read
+    - ``no-redis`` / ``redis``: pure Python; /cloudmap and /cloudmap/graph read
       ``cloudmap.yaml`` directly.
     - ``redis-rust``: rust proxy with the cloudmap fast-path
       (``UNFURL_CLOUDMAP_REPO`` + ``UNFURL_CLOUDMAP_DB_URL`` set).
-      /graph reaches the fast-path through ``CloudMapProxy`` (wired up
+      /cloudmap/graph reaches the fast-path through ``CloudMapProxy`` (wired up
       via ``UNFURL_LOCAL_CLOUDMAP_URL``); /cloudmap POSTs stage in-flight
       (``commit=None``) instead of committing synchronously.
     - ``queue-rust``: rust proxy *without* a cloudmap-sync DB. /cloudmap
-      and /graph are proxied through to Python — same behavior as the
+      and /cloudmap/graph are proxied through to Python — same behavior as the
       pure-Python variants. This is the rust passthrough path.
     """
     from pathlib import Path
@@ -46,7 +46,7 @@ def test_server_cloudmap(server_env):
     is_rust = "rust" in server_env
     # Only the ``redis-rust`` variant configures the rust cloudmap
     # fast-path; ``queue-rust`` runs the rust proxy *without* a
-    # cloudmap-sync DB, so /cloudmap and /graph are proxied through to
+    # cloudmap-sync DB, so /cloudmap and /cloudmap/graph are proxied through to
     # the Python backend (the YAML path) — that's the variant we use to
     # exercise the passthrough.
     rust_cloudmap_local = server_env == "redis-rust"
@@ -98,7 +98,7 @@ def test_server_cloudmap(server_env):
         p._error_queue = error_queue
         try:
             start_server_process(p, port, is_rust=is_rust)
-            base = f"http://{HOST}:{port}/graph"
+            base = f"http://{HOST}:{port}/cloudmap/graph"
 
             # Full graph. Scoped to cloudmap.yaml so the second cloudmap in
             # the worktree stays out of it: a request naming no cloudmap_path
@@ -841,7 +841,7 @@ def test_server_cloudmap(server_env):
             # repository is private. Scoped to the primary file because
             # an unscoped request means "every indexed file" to the rust
             # fast-path, which also sees zz-alt-cloudmap.yaml's
-            # repository (see the /graph request above).
+            # repository (see the /cloudmap/graph request above).
             res = requests.get(
                 facets_url,
                 params={
@@ -1247,9 +1247,10 @@ def test_server_cloudmap(server_env):
             sent_back = res.json()["result"]["repositories"][id_key]
             assert sent_back.get("unfurl.server.id") != 987654, sent_back
 
-            # /graph honors it too
+            # /cloudmap/graph honors it too
             res = requests.get(
-                f"http://{HOST}:{port}/graph", params={"cloudmap_path": alt_path}
+                f"http://{HOST}:{port}/cloudmap/graph",
+                params={"cloudmap_path": alt_path},
             )
             assert res.status_code == 200, res.text
 
@@ -2421,7 +2422,7 @@ def test_head_names_the_default_branch(monkeypatch):
 
 def test_a_view_naming_no_file_reads_the_current_cloudmaps_own(monkeypatch):
     """Without a proxy, ``/types?cloudmap=`` naming the current cloudmap's
-    checkout reads that cloudmap's file, as ``/graph`` and analysis do, and
+    checkout reads that cloudmap's file, as ``/cloudmap/graph`` and analysis do, and
     any other project's ``cloudmap.yaml``."""
     from unfurl.server import cache
 

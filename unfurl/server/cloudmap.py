@@ -1744,7 +1744,7 @@ def analyze_pushed_files(
             result.get_data(as_text=True),
         )
 
-@app.get("/graph")
+@app.get("/cloudmap/graph")
 @app.doc(
     summary="CloudMap graph",
     description="Return the CloudMap dependency graph as JSON, optionally filtered to a single URL.",

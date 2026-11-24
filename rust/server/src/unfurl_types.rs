@@ -1557,6 +1557,46 @@ impl IntoResponse for GetCloudmapFacetsResponse {
         }
     }
 }
+/// Return the CloudMap dependency graph as JSON, optionally filtered to a single URL.
+#[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
+pub struct GetCloudmapGraphRequest {
+    pub query: GetCloudmapGraphRequestQuery,
+}
+impl GetCloudmapGraphRequest {}
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, oas3_gen_support::Default)]
+pub struct GetCloudmapGraphRequestQuery {
+    /// Project ID for authorization and cache key scoping
+    pub auth_project: Option<String>,
+    /// Commit hash used to validate the cache entry
+    pub latest_commit: Option<String>,
+    /// Git branch name
+    pub branch: Option<String>,
+    /// Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.
+    pub cloudmap_path: Option<String>,
+    /// Optional artifact or instantiation URL to filter the graph to
+    pub url: Option<String>,
+}
+/// Response types for GetCloudmapGraphResponse
+#[derive(Debug, Clone)]
+pub enum GetCloudmapGraphResponse {
+    ///200: CloudMap dependency graph as JSON
+    Ok(CloudMapResponse),
+    ///422: Validation error
+    UnprocessableEntity(ValidationError),
+    ///default: Unknown response
+    Unknown,
+}
+impl IntoResponse for GetCloudmapGraphResponse {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Ok(data) => (http::StatusCode::OK, axum::Json(data)).into_response(),
+            Self::UnprocessableEntity(data) => {
+                (http::StatusCode::UNPROCESSABLE_ENTITY, axum::Json(data)).into_response()
+            }
+            Self::Unknown => http::StatusCode::OK.into_response(),
+        }
+    }
+}
 /// Return the CloudMap document under ``result`` — the raw CloudMap, or the subset selected by ``kind`` / ``key`` / ``type`` / ``filter``.
 ///
 /// Two further keys appear only when the request asked for what they carry, so a client can tell 'you didn't ask' from 'there is none': ``followed`` holds the records reached by walking the graph, and is present only when ``follow`` > 0 with a ``key``; ``next_page_token`` is the cursor for the next page, and is present only on a ``limit`` request that has one.
@@ -1748,46 +1788,6 @@ impl core::str::FromStr for GetExportRequestQueryFormat {
                 "unknown variant '{}', expected one of: {}",
                 s, "deployment, blueprint, environments"
             )),
-        }
-    }
-}
-/// Return the CloudMap dependency graph as JSON, optionally filtered to a single URL.
-#[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
-pub struct GetGraphRequest {
-    pub query: GetGraphRequestQuery,
-}
-impl GetGraphRequest {}
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, oas3_gen_support::Default)]
-pub struct GetGraphRequestQuery {
-    /// Project ID for authorization and cache key scoping
-    pub auth_project: Option<String>,
-    /// Commit hash used to validate the cache entry
-    pub latest_commit: Option<String>,
-    /// Git branch name
-    pub branch: Option<String>,
-    /// Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.
-    pub cloudmap_path: Option<String>,
-    /// Optional artifact or instantiation URL to filter the graph to
-    pub url: Option<String>,
-}
-/// Response types for GetGraphResponse
-#[derive(Debug, Clone)]
-pub enum GetGraphResponse {
-    ///200: CloudMap dependency graph as JSON
-    Ok(CloudMapResponse),
-    ///422: Validation error
-    UnprocessableEntity(ValidationError),
-    ///default: Unknown response
-    Unknown,
-}
-impl IntoResponse for GetGraphResponse {
-    fn into_response(self) -> axum::response::Response {
-        match self {
-            Self::Ok(data) => (http::StatusCode::OK, axum::Json(data)).into_response(),
-            Self::UnprocessableEntity(data) => {
-                (http::StatusCode::UNPROCESSABLE_ENTITY, axum::Json(data)).into_response()
-            }
-            Self::Unknown => http::StatusCode::OK.into_response(),
         }
     }
 }

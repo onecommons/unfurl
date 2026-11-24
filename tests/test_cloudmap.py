@@ -3556,13 +3556,13 @@ def test_cloudmap_endpoint_paging_rejects_key(cloudmap_test_client):
 
 
 def test_graph_endpoint_reports_a_missing_record(cloudmap_test_client):
-    """/graph answers a URL it can't find with a `NOT_FOUND` ErrorResponse.
+    """/cloudmap/graph answers a URL it can't find with a `NOT_FOUND` ErrorResponse.
 
     `cloudmap_graph_json` reports a missing record by returning a document whose
     only key is `error`, which used to be served as the response body as-is --
     a shape found nowhere else and in no schema.
     """
-    resp = cloudmap_test_client.get("/graph?url=nonexistent://url")
+    resp = cloudmap_test_client.get("/cloudmap/graph?url=nonexistent://url")
     assert resp.status_code == 404, resp.get_data(as_text=True)
     body = resp.get_json()
     assert body["code"] == "NOT_FOUND", body

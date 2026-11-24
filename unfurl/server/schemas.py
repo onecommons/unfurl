@@ -231,7 +231,7 @@ class CloudMapBaseQuery(ProjectQuery):
 
 
 class CloudMapQuery(CloudMapBaseQuery):
-    """Query parameters for /graph endpoint."""
+    """Query parameters for the ``/cloudmap/graph`` endpoint."""
 
     url: Optional[str] = Field(
         default=None,
