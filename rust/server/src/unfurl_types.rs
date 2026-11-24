@@ -328,21 +328,21 @@ impl core::str::FromStr for CloudMapResultConflictKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapArtifact {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub dependencies: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub dependencies: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Cryptographic digest of the artifact.
     pub digest: Option<String>,
     /// Indicates whether the artifact identifier refers to an artifact that will not change.
     pub immutable: Option<bool>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiated_by: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiates: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiates: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Human-readable metadata about the artifact.
     pub metadata: Option<serde_json::Value>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub references: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Scheduled Release for an artifact or service.
     pub release_schedule: Option<Vec<serde_json::Value>>,
     pub status: Option<CloudmapLifecycleStatus>,
@@ -363,18 +363,18 @@ pub struct CloudmapArtifact {
 )]
 pub struct CloudmapComponent {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub dependencies: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub dependencies: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiated_by: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiates: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiates: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
     #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub references: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     pub status: Option<CloudmapLifecycleStatus>,
     /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
     #[serde(rename = "type")]
@@ -396,7 +396,7 @@ pub struct CloudmapDiscovery {
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub sources: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub sources: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
 }
 /// **(Deprecated)** Inline artifact
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
@@ -413,9 +413,9 @@ pub struct CloudmapInstantiation {
     /// Cryptographic digest of the document referenced by the instantiation URL.
     pub digest: Option<String>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub inputs: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub inputs: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiated: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiated: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
     #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
@@ -560,15 +560,15 @@ pub struct CloudmapMetadata {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapRelationships {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub dependencies: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub dependencies: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiated_by: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiates: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiates: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub references: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
 }
 /// Scheduled Release for an artifact or service.
 pub type CloudmapReleaseSchedule = Vec<CloudmapReleaseScheduleCloudmapReleaseSchedule>;
@@ -602,7 +602,7 @@ pub struct CloudmapRepository {
     /// Map of branch names to their commit SHA hashes.
     pub branches: Option<std::collections::HashMap<String, String>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub contains: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Default branch name (e.g., main, master).
     pub default_branch: Option<String>,
     /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
@@ -695,11 +695,11 @@ pub struct CloudmapService {
     /// Access to the service (who can resolve the URL).
     pub access: Option<CloudmapServiceAccess>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub connections: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub connections: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub endpoints: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub endpoints: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub instantiated_by: Option<std::collections::HashMap<String, Box<CloudmapTypeRef>>>,
+    pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
     #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
@@ -941,7 +941,7 @@ impl core::str::FromStr for CloudmapTypeStatus {
 pub struct CloudmapTypedUrLs {
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
-    pub additional_properties: std::collections::HashMap<String, Box<CloudmapTypeRef>>,
+    pub additional_properties: std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>,
 }
 /// How a branch or tag compares with the corresponding ref in an upstream repository.
 #[serde_with::skip_serializing_none]

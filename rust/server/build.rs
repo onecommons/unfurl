@@ -21,7 +21,7 @@
 //! response types, which is the orientation the server needs.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Default location of the OpenAPI spec, relative to this crate's
@@ -151,10 +151,12 @@ fn main() {
         return;
     }
 
+    let codegen_spec = work_dir.join("openapi.json");
+    write_codegen_spec(Path::new(&spec_path), &codegen_spec);
     let status = Command::new("oas3-gen")
         .arg("generate")
         .arg("--input")
-        .arg(&spec_path)
+        .arg(&codegen_spec)
         .arg("--output")
         .arg(&work_dir)
         .arg("--all-schemas")
@@ -187,6 +189,28 @@ fn main() {
     // Write directly to src/unfurl_types.rs — declared as a normal module in
     // lib.rs and committed to git as the fallback for builds without oas3-gen.
     std::fs::write(&committed, formatted).expect("write src/unfurl_types.rs");
+}
+
+/// Write the spec at `spec_path` to `out` with a typed-URL map's values
+/// narrowed to their `null` and `typeRef` branches. oas3-gen drops `null`
+/// from a `oneOf` of three, so a `{url: null}` entry failed to deserialize;
+/// a label's nested map still parses, as `CloudmapTypeRef` takes any key.
+fn write_codegen_spec(spec_path: &Path, out: &Path) {
+    let text = std::fs::read_to_string(spec_path).expect("read the OpenAPI spec");
+    let mut spec: serde_json::Value = serde_json::from_str(&text).expect("parse the OpenAPI spec");
+    let branches = spec
+        .pointer_mut("/components/schemas/cloudmap_typedURLs/additionalProperties/oneOf")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("cloudmap_typedURLs values are a oneOf");
+    branches.retain(|branch| {
+        branch.get("type") == Some(&serde_json::Value::from("null")) || branch.get("$ref").is_some()
+    });
+    assert_eq!(branches.len(), 2, "a null and a typeRef branch");
+    std::fs::write(
+        out,
+        serde_json::to_string(&spec).expect("serialize the spec"),
+    )
+    .expect("write the codegen spec");
 }
 
 /// Pipe `src` through `rustfmt --emit stdout` (edition 2021) and return the

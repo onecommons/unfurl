@@ -3900,6 +3900,33 @@ const KIND_TO_PATH_KINDS: &[&str] = &[
 ];
 
 #[tokio::test]
+async fn post_keeps_every_form_of_a_typed_url_entry() {
+    // A client posting back a record it read sends all three: no type,
+    // a type reference, and under a label a nested map of the same.
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let key = "pkg:generic/typed-urls";
+    let references = serde_json::json!({
+        "pkg:generic/plain": null,
+        "pkg:generic/typed": {"tosca.artifacts.File": null},
+        "a-label": {"pkg:generic/nested": null},
+    });
+    let record = serde_json::json!({
+        "type": {"cloudmap.artifacts.Text": null},
+        "references": references,
+    });
+    let (status, body) = post_json(
+        router(make_state(cm.clone())),
+        serde_json::json!({"artifacts": {key: record}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uri = format!("/cloudmap?kind=artifacts&key={}", urlencoding::encode(key));
+    let (status, body) = get_json(router(make_state(cm)), &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["artifacts"][key]["references"], references);
+}
+
+#[tokio::test]
 async fn facets_group_by_kind() {
     let (cm, _tmp) = open_cloudmap_state().await;
     seed_facet_records(cm.clone()).await;
