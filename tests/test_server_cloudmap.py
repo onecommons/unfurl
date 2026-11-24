@@ -602,6 +602,92 @@ def test_server_cloudmap(server_env):
             res = requests.get(cloudmap_url, params={"filter": "//empty/segment"})
             assert res.status_code == 400, res.text
 
+            # ----- `!=`, `!`, quoted paths and values, `any` -----
+            # scoped to one file: the rust fast-path reads every file when
+            # `cloudmap_path` is omitted, the python fallback only one
+            sections = (
+                "repositories",
+                "artifacts",
+                "components",
+                "services",
+                "instantiations",
+                "types",
+            )
+
+            def selected(params):
+                res = requests.get(
+                    cloudmap_url, params=[("cloudmap_path", "cloudmap.yaml"), *params]
+                )
+                assert res.status_code == 200, res.text
+                return {
+                    (section, key)
+                    for section, records in res.json()["result"].items()
+                    if section in sections
+                    for key in records
+                }
+
+            everything = selected([])
+            std = ("repositories", std_repo)
+            dash = ("repositories", dashboard)
+            # `!=` and `!` select exactly what `=` and the bare path don't,
+            # the records without the path included
+            assert selected([("filter", "/metadata/topics!=documentation")]) == (
+                everything - {std}
+            )
+            assert selected(
+                [("filter", '/metadata/topics!=["documentation","library"]')]
+            ) == (everything - {std})
+            assert selected([("filter", "/metadata/topics!=[]")]) == everything
+            assert selected([("filter", "/private!=true")]) == everything - {dash}
+            assert selected([("filter", "!/metadata/topics")]) == everything - {std}
+            present = selected([("filter", "/contains")])
+            assert present and selected([("filter", "!/contains")]) == (
+                everything - present
+            ), "a null-valued member exists"
+
+            # a quoted path or value is a JSON string: a key may hold "="
+            ref = "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"
+            pointer = "/references/" + ref.replace("~", "~0").replace("/", "~1")
+            with_ref = selected([("filter", json.dumps(pointer))])
+            assert len(with_ref) == 2, "two artifacts reference the image"
+            assert {section for section, _ in with_ref} == {"artifacts"}, with_ref
+            assert selected([("filter", "!" + json.dumps(pointer))]) == (
+                everything - with_ref
+            )
+            assert selected([("filter", '"/metadata/topics"=library')]) == {std}
+            assert selected(
+                [("filter", '/metadata/homepage_url^="https://unfurl.cloud/feb20a"')]
+            ) == {dash}
+            assert selected(
+                [("filter", '/metadata/homepage_url!="https://unfurl.cloud/feb20a/dashboard"')]
+            ) == (everything - {dash})
+
+            # `any` ORs its terms; several `any`s AND with each other and the
+            # rest, and a comma inside an array doesn't end a term
+            either = [("any", "/private=true,/metadata/topics=library")]
+            assert selected(either) == {std, dash}
+            assert selected(either + [("any", "/metadata/topics")]) == {std}
+            assert selected(either + [("filter", "/private!=true")]) == {std}
+            assert selected(
+                [("any", '/metadata/topics=["documentation","library"], /private=true')]
+            ) == {std, dash}
+            assert selected([("any", "!/metadata/topics,/metadata/topics=[]")]) == (
+                everything - {std}
+            )
+            assert selected([("any", " , ")]) == everything, "blank terms drop"
+
+            for name, bad in [
+                ("filter", "!/private=true"),
+                ("filter", '/private="x"y'),
+                ("filter", '/metadata/title="C:\\dir"'),
+                ("filter", '"/private"x'),
+                ("filter", '/metadata/"title'),
+                ("any", "/private=[1,2]x,/metadata"),
+                ("any", '/private=true,/metadata/"title'),
+            ]:
+                res = requests.get(cloudmap_url, params={name: bad})
+                assert res.status_code == 400, f"{name}={bad}: {res.text}"
+
             # ----- GET /cloudmap?select=... (projection; rust and
             # Python must return byte-identical records since the
             # `unfurl.server.*` annotations are dropped unless
@@ -827,6 +913,26 @@ def test_server_cloudmap(server_env):
             res = requests.get(facets_url, params={"kind": "artifacts"})
             assert res.status_code == 422, res.text
             res = requests.get(facets_url, params={"group_by": "a//b"})
+            assert res.status_code == 400, res.text
+
+            # the selection parameters `!=`, `!` and `any` apply to facets too
+            res = requests.get(
+                facets_url,
+                params={
+                    "group_by": "$kind",
+                    "any": "/private=true,/metadata/topics=library",
+                    **scoped,
+                },
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()["groups"] == {"repositories": {"count": 2}}
+            res = requests.get(
+                facets_url,
+                params={"group_by": "$kind", "filter": "!/metadata/topics", **scoped},
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()["total"] == len(everything) - 1
+            res = requests.get(facets_url, params={"group_by": "$kind", "any": "/a=[1"})
             assert res.status_code == 400, res.text
 
             # ----- POST /cloudmap end-to-end -----

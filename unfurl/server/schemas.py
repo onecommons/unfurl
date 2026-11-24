@@ -273,26 +273,45 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "```text\n"
             "/metadata/topics=library                       equals, or array-contains\n"
             '/metadata/topics=["documentation","library"]   exact array match\n'
+            "/metadata/topics!=library                      the opposite of =\n"
             "/metadata/homepage_url^=https://unfurl.cloud/  prefix (strings only)\n"
             "/metadata/discovery                            the path exists\n"
+            "!/metadata/discovery                           the path doesn't exist\n"
             "```\n"
             "\n"
             "``=`` matches when the value at the path equals the value or "
             "is an array containing it; an array literal is an exact match "
             "instead -- same elements, same order -- and an object literal "
-            "is rejected. ``^=`` needs a string at the path, or a string "
-            "element of an array there, that starts with the value; a "
-            "number never matches a prefix. A path with no operator at all "
-            "matches when the path resolves, counting a ``null`` or an "
-            "empty array or object as present.\n"
+            "is rejected. ``!=`` matches exactly the records ``=`` doesn't, "
+            "those without the path included. ``^=`` needs a string at the "
+            "path, or a string element of an array there, that starts with "
+            "the value; a number never matches a prefix. A path with no "
+            "operator at all matches when the path resolves, counting a "
+            "``null`` or an empty array or object as present; with a ``!`` "
+            "before it, when the path doesn't resolve.\n"
             "\n"
-            "Values are read as JSON: ``true``, ``false``, ``null`` and "
-            "numbers keep their type, an array has to be valid JSON "
-            '(``["a","b"]``, not ``[a,b]``), and anything else is a '
-            "string. Wrap a value in double quotes to force a string "
-            '(``="42"``). Wildcards in the path aren\'t supported yet. '
-            "Combines with the other selection parameters: a record has "
-            "to match all of them."
+            "A bare path runs to the first ``=``. A path or a value in double "
+            "quotes is a JSON string, with JSON's escapes, so it can hold "
+            '``=``, ``,``, ``!`` and ``^``: ``"/metadata/a=b"=x``. No path '
+            'segment can hold a ``"`` or a ``\\``. Values are read as JSON: '
+            "``true``, ``false``, "
+            "``null`` and numbers keep their type, a value starting with "
+            '``[`` is an array (``["a","b"]``, not ``[a,b]``), a quoted '
+            'value is always a string (``="42"``), and anything else is a '
+            "string. Wildcards in the path aren't supported yet. Combines "
+            "with the other selection parameters: a record has to match all "
+            "of them."
+        ),
+    )
+    any: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Comma-separated ``filter`` terms, of which a record has to "
+            "match at least one: ``/metadata/topics=db,!/metadata/topics``. "
+            "Repeatable: every ``any`` has to match, and they combine with "
+            "the other selection parameters. A comma ends a term except "
+            "inside a quoted path or value or an array literal, so quote a "
+            'value that holds one: ``/metadata/title="a, b"``.'
         ),
     )
     text: Optional[str] = Field(
@@ -316,7 +335,7 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
         ),
     )
 
-    @field_validator("type", "filter", "exists", mode="before")
+    @field_validator("type", "filter", "any", "exists", mode="before")
     @classmethod
     def _coerce_single_filter(cls, value: object) -> object:
         # APIFlask's pydantic adapter binds query params via

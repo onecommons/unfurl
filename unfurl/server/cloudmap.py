@@ -570,6 +570,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
             filter_params,
             request.args.getlist("exists"),
             query.text,
+            request.args.getlist("any"),
         )
     except ValueError as err:
         return create_error_response("BAD_REQUEST", str(err))
@@ -611,7 +612,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
             )
         elif not _matches(section[key]):
             hint = " with matching type" if any(type_names) else ""
-            if filter_params:
+            if filter_params or request.args.getlist("any"):
                 hint += " matching the filter"
             return create_error_response(
                 "NOT_FOUND", f"key {key!r} not found in {kind!r}{hint}"
@@ -882,6 +883,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
             request.args.getlist("filter"),
             request.args.getlist("exists"),
             query.text,
+            request.args.getlist("any"),
         )
     except ValueError as parse_err:
         return create_error_response("BAD_REQUEST", str(parse_err))

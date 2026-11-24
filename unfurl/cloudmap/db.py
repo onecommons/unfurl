@@ -183,30 +183,49 @@ def _pointer_tokens(path: str) -> List[str]:
     return tokens
 
 
-def _json_literal(raw: str) -> Any:
-    """Parse a ``filter`` value the way JSON would, defaulting to a string.
+FilterTerm = Tuple[List[str], Any, str]
+"""A parsed ``filter`` term: the path's reference tokens, the value, and the
+operator, one of ``"eq"``, ``"ne"``, ``"prefix"``, ``"exists"`` and
+``"missing"``."""
 
-    ``"42"`` (quoted) stays the string ``42`` -- the escape hatch for values
-    that would otherwise be read as a number, a keyword or an array.
+_NEGATIONS = {"ne": "eq", "missing": "exists"}
+"""Each operator that is the opposite of another, and that other."""
+
+_JSON_DECODER = json.JSONDecoder()
+
+_SPACE = " \t\r\n"
+
+
+def _query_tokens(path: str) -> List[str]:
+    """:func:`_pointer_tokens` for a ``filter`` or ``exists`` path, stripped
+    of surrounding whitespace.
 
     Raises:
-        ValueError: If the value is an object literal (address a member by
-            putting its key in the path instead) or a malformed array.
+        ValueError: If a segment is empty or holds a ``"`` or ``\\``, which
+            git-sync's SQL path syntax can't escape.
     """
-    if len(raw) > 1 and raw.startswith('"') and raw.endswith('"'):
-        return raw[1:-1]
+    tokens = _pointer_tokens(path.strip())
+    for token in tokens:
+        if '"' in token or "\\" in token:
+            raise ValueError(
+                f"path segment {token!r} can't contain a quote or backslash"
+            )
+    return tokens
+
+
+def _json_literal(raw: str) -> Any:
+    """Parse a bare ``filter`` value: ``true``, ``false``, ``null`` and numbers
+    keep their type, anything else is a string.
+
+    Raises:
+        ValueError: If the value starts with ``{``: address an object's member
+            by putting its key in the path instead.
+    """
     if raw.startswith("{"):
         raise ValueError(
             "filter value can't be an object: address a member by putting its "
             "key in the path"
         )
-    if raw.startswith("["):
-        # an array literal is an exact match; a bad one is an error rather
-        # than a string, which would silently never match
-        try:
-            return json.loads(raw)
-        except ValueError as err:
-            raise ValueError(f"filter value {raw!r} is not valid JSON: {err}") from err
     if raw in ("true", "false"):
         return raw == "true"
     if raw == "null":
@@ -221,61 +240,162 @@ def _json_literal(raw: str) -> Any:
         return raw
 
 
-def _parse_json_filter(expr: str) -> Tuple[List[str], Any, str]:
-    """Split a ``filter`` param into JSON Pointer tokens and the value to match.
+class _TermReader:
+    """Reads ``filter`` terms from ``text``: one term filling it, or for an
+    ``any`` parameter (``in_any``), terms separated by commas."""
 
-    Args:
-        expr: ``<json pointer>=<value>``, e.g. ``/metadata/version=1.0``;
-            ``<json pointer>^=<prefix>`` for prefix matching; or a bare
-            ``<json pointer>`` to test that the path exists. A leading "/" is
-            optional; tokens are unescaped per RFC 6901.
+    def __init__(self, text: str, in_any: bool) -> None:
+        self.text = text
+        self.pos = 0
+        self.in_any = in_any
 
-    Returns:
-        The pointer's reference tokens, the parsed value, and the operator:
-        ``"eq"``, ``"prefix"`` or ``"exists"``.
+    def at_end(self) -> bool:
+        """Whether the current term ends here."""
+        return self.pos == len(self.text) or (
+            self.in_any and self.text[self.pos] == ","
+        )
+
+    def skip_space(self) -> None:
+        while self.pos < len(self.text) and self.text[self.pos] in _SPACE:
+            self.pos += 1
+
+    def take(self, stops: str) -> str:
+        """The text up to the first of ``stops`` or the end of the term."""
+        if self.in_any:
+            stops += ","
+        start = self.pos
+        while self.pos < len(self.text) and self.text[self.pos] not in stops:
+            self.pos += 1
+        return self.text[start : self.pos]
+
+    def json(self, what: str) -> Any:
+        """The JSON string or array starting here."""
+        try:
+            value, self.pos = _JSON_DECODER.raw_decode(self.text, self.pos)
+        except ValueError as err:
+            raise ValueError(
+                f"{what} {self.text[self.pos :]!r} is not valid JSON: {err}"
+            ) from err
+        return value
+
+    def end_term(self, after: str) -> None:
+        """Require the term to end here, but for whitespace."""
+        self.skip_space()
+        if not self.at_end():
+            raise ValueError(f"unexpected {self.text[self.pos :]!r} after {after}")
+
+    def operator(self) -> Optional[str]:
+        """The operator following a quoted path, or ``None`` at the term's end."""
+        for spelling, op in (("=", "eq"), ("^=", "prefix"), ("!=", "ne")):
+            if self.text.startswith(spelling, self.pos):
+                self.pos += len(spelling)
+                return op
+        self.end_term("a quoted path")
+        return None
+
+    def path(self) -> Tuple[str, Optional[str]]:
+        """The path, as JSON Pointer text, and the operator after it."""
+        if self.text.startswith('"', self.pos):
+            pointer = self.json("path")
+            return pointer, self.operator()
+        path = self.take("=")
+        if self.at_end():
+            return path, None
+        self.pos += 1
+        # "^=" and "!=": the operator's first character ends the bare path
+        for suffix, op in (("^", "prefix"), ("!", "ne")):
+            if path.endswith(suffix):
+                return path[: -len(suffix)], op
+        return path, "eq"
+
+    def value(self, op: str) -> Any:
+        """The value after the operator ``op``."""
+        if self.text.startswith('"', self.pos) or (
+            op != "prefix" and self.text.startswith("[", self.pos)
+        ):
+            value = self.json("value")
+            self.end_term("the value")
+            return value
+        raw = self.take("")
+        # a prefix is textual, so a bare one is never read as JSON
+        return raw if op == "prefix" else _json_literal(raw)
+
+    def term(self) -> FilterTerm:
+        """The term starting here; the reader stops at its end."""
+        self.skip_space()
+        negated = self.text.startswith("!", self.pos)
+        if negated:
+            self.pos += 1
+        path, op = self.path()
+        tokens = _query_tokens(path)
+        if op is None:
+            return tokens, None, "missing" if negated else "exists"
+        if negated:
+            raise ValueError(
+                "a leading `!` only negates a bare path; compare with `!=`"
+            )
+        return tokens, self.value(op), op
+
+
+def _parse_json_filter(expr: str) -> FilterTerm:
+    """Parse a ``filter`` parameter: one term, ``[!]<path>`` or
+    ``<path><op><value>``, where the path is a JSON Pointer, bare or in
+    double quotes, and ``<op>`` is ``=``, ``!=`` or ``^=``.
+
+    A quoted path or value is a JSON string; a value starting with ``[`` is a
+    JSON array, matched exactly. A bare path runs to the first ``=``, and a
+    bare value to the end.
 
     Raises:
-        ValueError: If the filter has an empty path segment.
+        ValueError: If the term doesn't parse; the endpoints answer 400.
     """
-    path, sep, raw = expr.partition("=")
-    path = path.strip()
-    # "^=" is prefix matching; the "^" is at the end of the path half
-    prefix = path.endswith("^")
-    if prefix:
-        path = path[:-1]
     try:
-        tokens = _pointer_tokens(path)
-    except ValueError:
-        raise ValueError(
-            f"filter {expr!r} needs a path of non-empty segments"
-        ) from None
-    if not sep:
-        # a bare path: the filter is satisfied when the path resolves
-        return tokens, None, "exists"
-    if prefix:
-        # a prefix is textual, so it is never parsed as JSON -- only unquoted,
-        # so a prefix that looks like a number can be written either way
-        if len(raw) > 1 and raw.startswith('"') and raw.endswith('"'):
-            raw = raw[1:-1]
-        return tokens, raw, "prefix"
-    return tokens, _json_literal(raw), "eq"
+        return _TermReader(expr, False).term()
+    except ValueError as err:
+        raise ValueError(f"filter {expr!r}: {err}") from None
+
+
+def _parse_any(expr: str) -> List[FilterTerm]:
+    """Parse an ``any`` parameter: comma-separated ``filter`` terms, of which
+    one has to match. A comma inside a quoted path or value, or an array,
+    doesn't end a term; blank terms are dropped.
+
+    Raises:
+        ValueError: If a term doesn't parse; the endpoints answer 400.
+    """
+    reader = _TermReader(expr, True)
+    terms: List[FilterTerm] = []
+    try:
+        while True:
+            reader.skip_space()
+            if reader.pos >= len(expr):
+                return terms
+            if not reader.at_end():
+                terms.append(reader.term())
+            # the term stopped at a comma or the end
+            reader.pos += 1
+    except ValueError as err:
+        raise ValueError(f"any {expr!r}: {err}") from None
 
 
 def _json_filter_matches(
     record: Any, tokens: List[str], value: Any, op: str = "eq"
 ) -> bool:
-    """Whether ``value`` is at ``tokens`` in ``record``.
+    """Whether ``record`` passes the :data:`FilterTerm` ``(tokens, value, op)``.
 
     Mirrors what the rust path pushes into SQL: a scalar ``value`` matches if
     the value at the path equals it or is an array containing it, while an
     array ``value`` is an exact match (same elements, same order). With
     ``op="prefix"``, a string value at the path -- or any string element of an
     array there -- has to start with ``value``; with ``op="exists"`` the path
-    just has to resolve. A member of
-    an object is addressed by putting its key in the path, not by searching the
-    object's values -- postgres can't serve that from a GIN index. A path that
-    doesn't resolve never matches.
+    just has to resolve. ``"ne"`` and ``"missing"`` are the opposites of
+    ``"eq"`` and ``"exists"``. A member of an object is addressed by putting
+    its key in the path, not by searching the object's values -- postgres
+    can't serve that from a GIN index. A path that doesn't resolve never
+    matches ``"eq"``, ``"prefix"`` or ``"exists"``.
     """
+    if op in _NEGATIONS:
+        return not _json_filter_matches(record, tokens, value, _NEGATIONS[op])
     current: Any = record
     for token in tokens:
         if not isinstance(current, dict) or token not in current:
@@ -342,6 +462,7 @@ def _record_matcher(
     filter_exprs: Sequence[str],
     exists_paths: Sequence[str] = (),
     text: Optional[str] = None,
+    any_exprs: Sequence[str] = (),
 ) -> Optional[Callable[[Any], bool]]:
     """Build the record predicate for the shared selection parameters.
 
@@ -355,13 +476,15 @@ def _record_matcher(
     (two filters may be satisfied by different elements of the same array)
     -- mirroring the ANDed SQL clauses the rust fast-path emits. Each of
     ``exists_paths`` is a path that has to exist in the record, and ``text``,
-    if given, has to be in one of its string values. Returns ``None`` when
-    nothing filters, which callers can use to keep their unfiltered fast
-    paths.
+    if given, has to be in one of its string values. Each of ``any_exprs``
+    is an ``any`` parameter, whose terms OR together; the parameters AND
+    with each other and the rest. Returns ``None`` when nothing filters,
+    which callers can use to keep their unfiltered fast paths.
 
     Raises:
-        ValueError: If a filter expression doesn't parse, or ``text`` can't
-            be searched for (the endpoints return either as a 400).
+        ValueError: If a filter or ``any`` expression doesn't parse, or
+            ``text`` can't be searched for (the endpoints return either as a
+            400).
     """
     search = _search_text(text) if text else None
     declared: Optional[Set[str]] = None
@@ -369,13 +492,17 @@ def _record_matcher(
     if names:
         children = extends_children(types)
         declared = set().union(*(subtype_closure(children, name) for name in names))
-    json_filters: List[Tuple[List[str], Any, str]] = [
+    json_filters: List[FilterTerm] = [
         _parse_json_filter(expr) for expr in filter_exprs if expr.strip()
     ]
-    json_filters += [
-        (_pointer_tokens(path), None, "exists") for path in exists_paths if path.strip()
-    ]
-    if declared is None and not json_filters and search is None:
+    for path in exists_paths:
+        if path.strip():
+            try:
+                json_filters.append((_query_tokens(path), None, "exists"))
+            except ValueError as err:
+                raise ValueError(f"exists {path!r}: {err}") from None
+    groups = [terms for terms in map(_parse_any, any_exprs) if terms]
+    if declared is None and not json_filters and not groups and search is None:
         return None
 
     def _matches(record: Any) -> bool:
@@ -385,6 +512,9 @@ def _record_matcher(
             return False
         return all(
             _json_filter_matches(record, *json_filter) for json_filter in json_filters
+        ) and all(
+            any(_json_filter_matches(record, *term) for term in group)
+            for group in groups
         )
 
     return _matches

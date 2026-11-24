@@ -4755,15 +4755,17 @@ impl ::std::convert::TryFrom<::std::string::String> for UpstreamRefStatus {
         value.parse()
     }
 }
-#[doc = "A URL, or a relative one such as a path: no whitespace, as python's validate_url checks."]
+#[doc = "A URL, or a relative one such as a path; no whitespace allowed."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
-#[doc = "  \"description\": \"A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.\","]
+#[doc = "  \"title\": \"URL\","]
+#[doc = "  \"description\": \"A URL, or a relative one such as a path; no whitespace allowed.\","]
 #[doc = "  \"type\": \"string\","]
-#[doc = "  \"pattern\": \"^[^\\\\s]*$\""]
+#[doc = "  \"pattern\": \"^[^\\\\s]*$\","]
+#[doc = "  \"$$target\": \"#/definitions/urlString\""]
 #[doc = "}"]
 #[doc = r" ```"]
 #[doc = r" </details>"]

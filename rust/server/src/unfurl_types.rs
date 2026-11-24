@@ -421,7 +421,7 @@ pub struct CloudmapInstantiation {
     pub metadata: Option<CloudmapMetadata>,
     /// If instantiation URL references a repository, source control revision of that repository.
     pub revision: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source: Option<String>,
     /// If source URL references a repository, the branch or tag name.
@@ -519,28 +519,28 @@ pub struct CloudmapMetadata {
     pub description: Option<String>,
     /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub discussion_url: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub documentation_url: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub homepage_url: Option<String>,
     /// Informal pointer to source ref (branch or tag name).
     pub source_ref: Option<String>,
     /// Informal pointer to source code revision. Use when deployment information is not available.
     pub source_revision: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source_url: Option<String>,
     /// License(s) as an SPDX License Expression.
     pub spdx_licenses: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub thumbnail_url: Option<String>,
     /// Human-readable title.
@@ -580,7 +580,7 @@ pub struct CloudmapReleaseScheduleCloudmapReleaseSchedule {
     /// The date and time the release will happen (RFC 3339 format).
     pub effective_date: Option<chrono::DateTime<chrono::Utc>>,
     pub status: Option<CloudmapLifecycleStatus>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub url: Option<String>,
     /// Version of the upcoming release.
@@ -605,7 +605,7 @@ pub struct CloudmapRepository {
     pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Default branch name (e.g., main, master).
     pub default_branch: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
     /// Deprecated: replaced by the record's key (url). URL of the repository, used instead of the key when the cloudmap is loaded.
@@ -617,10 +617,10 @@ pub struct CloudmapRepository {
     pub internal_id: Option<String>,
     /// Metadata about the repository that isn't stored in the git repository itself but might be provided by the host (e.g., metadata found on the repository's GitHub or GitLab project page).
     pub metadata: Option<serde_json::Value>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub mirror_of: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub moved_to: Option<String>,
     /// Repository name.
@@ -632,7 +632,7 @@ pub struct CloudmapRepository {
     pub path: Option<String>,
     /// True if the repository is not publicly accessible.
     pub private: Option<bool>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub project_url: Option<String>,
     /// List of protocols available to clone the repository (e.g., https, ssh).
@@ -758,10 +758,10 @@ impl core::str::FromStr for CloudmapServiceAccess {
     Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
 )]
 pub struct CloudmapServicePolicies {
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub privacy_policy: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub terms_of_service: Option<String>,
 }
@@ -777,28 +777,28 @@ pub struct CloudmapSharedMetadata {
     pub description: Option<String>,
     /// How this metadata was discovered.
     pub discovery: Option<CloudmapDiscovery>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub discussion_url: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub documentation_url: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub fork_of: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub homepage_url: Option<String>,
     /// Informal pointer to source ref (branch or tag name).
     pub source_ref: Option<String>,
     /// Informal pointer to source code revision. Use when deployment information is not available.
     pub source_revision: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source_url: Option<String>,
     /// License(s) as an SPDX License Expression.
     pub spdx_licenses: Option<String>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub thumbnail_url: Option<String>,
     /// Human-readable title.
@@ -841,7 +841,7 @@ pub struct CloudmapType {
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
     #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub model: Option<String>,
     /// Fully-qualified name of the type. Repeats the key this type is stored under.
@@ -850,7 +850,7 @@ pub struct CloudmapType {
     pub properties: Option<serde_json::Value>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
-    /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+    /// A URL, or a relative one such as a path; no whitespace allowed.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source: Option<String>,
     /// Maturity level of the type definition.
@@ -1032,7 +1032,7 @@ impl core::str::FromStr for CloudmapUpstreamRefStatus {
         }
     }
 }
-/// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
+/// A URL, or a relative one such as a path; no whitespace allowed.
 pub type CloudmapUrlString = String;
 /// The 409 body of ``POST /cloudmap``.
 ///
@@ -1493,14 +1493,18 @@ pub struct GetCloudmapFacetsRequestQuery {
     /// ```text
     /// /metadata/topics=library                       equals, or array-contains
     /// /metadata/topics=["documentation","library"]   exact array match
+    /// /metadata/topics!=library                      the opposite of =
     /// /metadata/homepage_url^=https://unfurl.cloud/  prefix (strings only)
     /// /metadata/discovery                            the path exists
+    /// !/metadata/discovery                           the path doesn't exist
     /// ```
     ///
-    /// ``=`` matches when the value at the path equals the value or is an array containing it; an array literal is an exact match instead -- same elements, same order -- and an object literal is rejected. ``^=`` needs a string at the path, or a string element of an array there, that starts with the value; a number never matches a prefix. A path with no operator at all matches when the path resolves, counting a ``null`` or an empty array or object as present.
+    /// ``=`` matches when the value at the path equals the value or is an array containing it; an array literal is an exact match instead -- same elements, same order -- and an object literal is rejected. ``!=`` matches exactly the records ``=`` doesn't, those without the path included. ``^=`` needs a string at the path, or a string element of an array there, that starts with the value; a number never matches a prefix. A path with no operator at all matches when the path resolves, counting a ``null`` or an empty array or object as present; with a ``!`` before it, when the path doesn't resolve.
     ///
-    /// Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, an array has to be valid JSON (``["a","b"]``, not ``[a,b]``), and anything else is a string. Wrap a value in double quotes to force a string (``="42"``). Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
+    /// A bare path runs to the first ``=``. A path or a value in double quotes is a JSON string, with JSON's escapes, so it can hold ``=``, ``,``, ``!`` and ``^``: ``"/metadata/a=b"=x``. No path segment can hold a ``"`` or a ``\``. Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, a value starting with ``[`` is an array (``["a","b"]``, not ``[a,b]``), a quoted value is always a string (``="42"``), and anything else is a string. Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
     pub filter: Option<Vec<String>>,
+    /// Comma-separated ``filter`` terms, of which a record has to match at least one: ``/metadata/topics=db,!/metadata/topics``. Repeatable: every ``any`` has to match, and they combine with the other selection parameters. A comma ends a term except inside a quoted path or value or an array literal, so quote a value that holds one: ``/metadata/title="a, b"``.
+    pub any: Option<Vec<String>>,
     /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
@@ -1563,14 +1567,18 @@ pub struct GetCloudmapRequestQuery {
     /// ```text
     /// /metadata/topics=library                       equals, or array-contains
     /// /metadata/topics=["documentation","library"]   exact array match
+    /// /metadata/topics!=library                      the opposite of =
     /// /metadata/homepage_url^=https://unfurl.cloud/  prefix (strings only)
     /// /metadata/discovery                            the path exists
+    /// !/metadata/discovery                           the path doesn't exist
     /// ```
     ///
-    /// ``=`` matches when the value at the path equals the value or is an array containing it; an array literal is an exact match instead -- same elements, same order -- and an object literal is rejected. ``^=`` needs a string at the path, or a string element of an array there, that starts with the value; a number never matches a prefix. A path with no operator at all matches when the path resolves, counting a ``null`` or an empty array or object as present.
+    /// ``=`` matches when the value at the path equals the value or is an array containing it; an array literal is an exact match instead -- same elements, same order -- and an object literal is rejected. ``!=`` matches exactly the records ``=`` doesn't, those without the path included. ``^=`` needs a string at the path, or a string element of an array there, that starts with the value; a number never matches a prefix. A path with no operator at all matches when the path resolves, counting a ``null`` or an empty array or object as present; with a ``!`` before it, when the path doesn't resolve.
     ///
-    /// Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, an array has to be valid JSON (``["a","b"]``, not ``[a,b]``), and anything else is a string. Wrap a value in double quotes to force a string (``="42"``). Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
+    /// A bare path runs to the first ``=``. A path or a value in double quotes is a JSON string, with JSON's escapes, so it can hold ``=``, ``,``, ``!`` and ``^``: ``"/metadata/a=b"=x``. No path segment can hold a ``"`` or a ``\``. Values are read as JSON: ``true``, ``false``, ``null`` and numbers keep their type, a value starting with ``[`` is an array (``["a","b"]``, not ``[a,b]``), a quoted value is always a string (``="42"``), and anything else is a string. Wildcards in the path aren't supported yet. Combines with the other selection parameters: a record has to match all of them.
     pub filter: Option<Vec<String>>,
+    /// Comma-separated ``filter`` terms, of which a record has to match at least one: ``/metadata/topics=db,!/metadata/topics``. Repeatable: every ``any`` has to match, and they combine with the other selection parameters. A comma ends a term except inside a quoted path or value or an array literal, so quote a value that holds one: ``/metadata/title="a, b"``.
+    pub any: Option<Vec<String>>,
     /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.

@@ -4025,6 +4025,144 @@ async fn facets_non_ascii_canonical_keys() {
     );
 }
 
+/// The `(section, key)` of every record `GET /cloudmap` returns for the
+/// query string `query`, or its status when that isn't 200.
+async fn selected(
+    cm: &CloudMapState,
+    query: &[(&str, &str)],
+) -> Result<BTreeSet<(String, String)>, StatusCode> {
+    let encoded: Vec<String> = query
+        .iter()
+        .map(|(name, value)| format!("{name}={}", urlencoding::encode(value)))
+        .collect();
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(app, &format!("/cloudmap?{}", encoded.join("&"))).await;
+    if status != StatusCode::OK {
+        return Err(status);
+    }
+    let result = body["result"].as_object().expect("a result object");
+    Ok(result
+        .iter()
+        .flat_map(|(section, records)| {
+            let keys = records.as_object().expect("a section").keys();
+            keys.map(move |key| (section.clone(), key.clone()))
+        })
+        .collect())
+}
+
+/// [`selected`], which has to answer 200.
+async fn pick(cm: &CloudMapState, query: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    selected(cm, query).await.expect("200")
+}
+
+#[tokio::test]
+async fn negations_quoting_and_any_select_records() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let set = |keys: &[(&str, &str)]| -> BTreeSet<(String, String)> {
+        keys.iter()
+            .map(|(s, k)| (s.to_string(), k.to_string()))
+            .collect()
+    };
+    let everything = pick(&cm, &[]).await;
+    let std = set(&[("repositories", "git://unfurl.cloud/onecommons/std.git")]);
+    let dash = set(&[("repositories", "git://unfurl.cloud/feb20a/dashboard.git")]);
+    let without = |out: &BTreeSet<(String, String)>| &everything - out;
+
+    // `!=` and `!` select exactly what `=` and the bare path don't, records
+    // without the path included
+    assert_eq!(
+        pick(&cm, &[("filter", "/metadata/topics!=documentation")]).await,
+        without(&std)
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &[(
+                "filter",
+                "/metadata/topics!=[\"documentation\",\"library\"]"
+            )]
+        )
+        .await,
+        without(&std)
+    );
+    assert_eq!(
+        pick(&cm, &[("filter", "/private!=true")]).await,
+        without(&dash)
+    );
+    assert_eq!(
+        pick(&cm, &[("filter", "!/metadata/topics")]).await,
+        without(&std)
+    );
+
+    // a quoted path or value is a JSON string
+    assert_eq!(
+        pick(&cm, &[("filter", "\"/metadata/topics\"=library")]).await,
+        std
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &[(
+                "filter",
+                "/metadata/homepage_url^=\"https://unfurl.cloud/feb20a\""
+            )]
+        )
+        .await,
+        dash
+    );
+    assert_eq!(
+        pick(&cm, &[("filter", "\"/metadata/odd!\"!=x")]).await,
+        everything,
+        "a quoted key may end in `!`"
+    );
+
+    // `any` ORs its terms, and the `any`s AND with each other and the rest
+    let either = ("any", "/private=true,/metadata/topics=library");
+    assert_eq!(pick(&cm, &[either]).await, &std | &dash);
+    assert_eq!(pick(&cm, &[either, ("any", "/metadata/topics")]).await, std);
+    assert_eq!(
+        pick(&cm, &[either, ("filter", "/private!=true")]).await,
+        std
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &[(
+                "any",
+                "/metadata/topics=[\"documentation\",\"library\"], /private=true"
+            )]
+        )
+        .await,
+        &std | &dash,
+        "a comma inside an array doesn't end a term"
+    );
+    assert_eq!(
+        pick(&cm, &[("any", "!/metadata/topics,/metadata/topics=[]")]).await,
+        without(&std)
+    );
+    assert_eq!(
+        pick(&cm, &[("any", " , ")]).await,
+        everything,
+        "blank terms drop"
+    );
+
+    for bad in [
+        ("filter", "!/private=true"),
+        ("filter", "/private=\"x\"y"),
+        ("filter", "/metadata/title=\"C:\\dir\""),
+        ("filter", "\"/private\"x"),
+        ("filter", "/metadata/\"title"),
+        ("any", "/private=[1,2]x,/metadata"),
+        ("any", "/private=true,/metadata/\"title"),
+    ] {
+        assert_eq!(
+            selected(&cm, &[bad]).await,
+            Err(StatusCode::BAD_REQUEST),
+            "{bad:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn repeated_filters_and_together() {
     // `filter=` repeats: every occurrence must match (the clauses AND in

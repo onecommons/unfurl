@@ -24,7 +24,7 @@ use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
     FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry, JsonQuery, Layers,
-    Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
+    QueryOp, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
 };
 
 use crate::clone::{relative, Cloner, RequestAccess};
@@ -1471,20 +1471,66 @@ struct Selection {
     /// one, is selected.
     type_names: Vec<String>,
     json_filters: Vec<JsonQuery>,
+    /// Every non-blank `any`, its terms parsed; see [`RecordQuery::json_any`].
+    json_any: Vec<Vec<JsonQuery>>,
     /// See [`RecordQuery::text`].
     text: Option<String>,
+}
+
+/// The selection parameters `GET /cloudmap` and `GET /cloudmap/facets`
+/// share, as the request spelled them.
+struct SelectionParams<'a> {
+    kind: Option<&'a str>,
+    types: &'a [String],
+    filters: &'a [String],
+    any: &'a [String],
+    exists: &'a [String],
+    text: Option<&'a str>,
+    cloudmap_path: Option<&'a str>,
+}
+
+impl<'a> From<&'a unfurl_types::GetCloudmapRequestQuery> for SelectionParams<'a> {
+    fn from(params: &'a unfurl_types::GetCloudmapRequestQuery) -> Self {
+        Self {
+            kind: params.kind.as_deref(),
+            types: params.r#type.as_deref().unwrap_or_default(),
+            filters: params.filter.as_deref().unwrap_or_default(),
+            any: params.any.as_deref().unwrap_or_default(),
+            exists: params.exists.as_deref().unwrap_or_default(),
+            text: params.text.as_deref(),
+            cloudmap_path: params.cloudmap_path.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a unfurl_types::GetCloudmapFacetsRequestQuery> for SelectionParams<'a> {
+    fn from(params: &'a unfurl_types::GetCloudmapFacetsRequestQuery) -> Self {
+        Self {
+            kind: params.kind.as_deref(),
+            types: params.r#type.as_deref().unwrap_or_default(),
+            filters: params.filter.as_deref().unwrap_or_default(),
+            any: params.any.as_deref().unwrap_or_default(),
+            exists: params.exists.as_deref().unwrap_or_default(),
+            text: params.text.as_deref(),
+            cloudmap_path: params.cloudmap_path.as_deref(),
+        }
+    }
 }
 
 impl Selection {
     fn resolve(
         worktrees: Option<WorktreeFilter>,
-        kind: Option<&str>,
-        types: &[String],
-        filters: &[String],
-        exists: &[String],
-        text: Option<&str>,
-        cloudmap_path: Option<&str>,
+        params: SelectionParams<'_>,
     ) -> Result<Self, LocalError> {
+        let SelectionParams {
+            kind,
+            types,
+            filters,
+            any,
+            exists,
+            text,
+            cloudmap_path,
+        } = params;
         // Scope the read to one cloudmap file when the request names one;
         // `None` matches records from every file in the worktree, which is
         // what a request without `cloudmap_path` has always done.
@@ -1516,6 +1562,14 @@ impl Selection {
                 .map_err(|e| LocalError::BadRequest(format!("exists {path:?}: {e}")))?;
             json_filters.push(query);
         }
+        // each `any` ORs its terms; the groups AND with the rest
+        let mut json_any = Vec::new();
+        for expr in any {
+            let terms = parse_any(expr)?;
+            if !terms.is_empty() {
+                json_any.push(terms);
+            }
+        }
 
         Ok(Self {
             worktrees,
@@ -1523,6 +1577,7 @@ impl Selection {
             path,
             type_names: types.iter().filter(|t| !t.is_empty()).cloned().collect(),
             json_filters,
+            json_any,
             text: text.filter(|t| !t.is_empty()).map(str::to_string),
         })
     }
@@ -1532,7 +1587,8 @@ impl Selection {
     fn into_query(self) -> RecordQuery {
         let mut query = RecordQuery::default()
             .subtypes(true)
-            .json_queries(self.json_filters);
+            .json_queries(self.json_filters)
+            .json_any(self.json_any);
         query.worktrees = self.worktrees;
         query.file_path = self.file_path;
         match self.path {
@@ -2030,15 +2086,7 @@ async fn build_response(
     let synced = plan.synced;
     let kind = params.kind.as_deref();
     let key = params.key.as_deref();
-    let selection = Selection::resolve(
-        plan.worktrees.clone(),
-        kind,
-        params.r#type.as_deref().unwrap_or_default(),
-        params.filter.as_deref().unwrap_or_default(),
-        params.exists.as_deref().unwrap_or_default(),
-        params.text.as_deref(),
-        params.cloudmap_path.as_deref(),
-    )?;
+    let selection = Selection::resolve(plan.worktrees.clone(), params.into())?;
 
     // A walk starts from every record the query selected, so it needs no
     // key: `find_records_follow` seeds its queue from the whole initial
@@ -2080,7 +2128,7 @@ async fn build_response(
     };
 
     let type_filtered = !selection.type_names.is_empty();
-    let content_filtered = !selection.json_filters.is_empty();
+    let content_filtered = !selection.json_filters.is_empty() || !selection.json_any.is_empty();
 
     // `select` reduces every returned record to the requested properties.
     // Parsed once here; empty / all-blank values mean "no projection".
@@ -2296,6 +2344,11 @@ async fn paged_response(
 /// `unfurl/server/cloudmap.py`, so `group_by` and `facet` paths mean
 /// the same thing on both servers.
 fn pointer_tokens(path: &str) -> Result<Vec<String>, LocalError> {
+    pointer_segments(path).map_err(LocalError::BadRequest)
+}
+
+/// [`pointer_tokens`], with its error as a message.
+fn pointer_segments(path: &str) -> Result<Vec<String>, String> {
     let trimmed = path.trim();
     let body = trimmed.strip_prefix('/').unwrap_or(trimmed);
     let tokens: Vec<String> = body
@@ -2303,9 +2356,7 @@ fn pointer_tokens(path: &str) -> Result<Vec<String>, LocalError> {
         .map(|t| t.replace("~1", "/").replace("~0", "~"))
         .collect();
     if tokens.iter().any(|t| t.is_empty()) {
-        return Err(LocalError::BadRequest(format!(
-            "path {path:?} needs non-empty segments"
-        )));
+        return Err(format!("path {path:?} needs non-empty segments"));
     }
     Ok(tokens)
 }
@@ -2401,15 +2452,7 @@ async fn build_facets_response(
     plan: &Plan<'_>,
     params: &unfurl_types::GetCloudmapFacetsRequestQuery,
 ) -> Result<Value, LocalError> {
-    let selection = Selection::resolve(
-        plan.worktrees.clone(),
-        params.kind.as_deref(),
-        params.r#type.as_deref().unwrap_or_default(),
-        params.filter.as_deref().unwrap_or_default(),
-        params.exists.as_deref().unwrap_or_default(),
-        params.text.as_deref(),
-        params.cloudmap_path.as_deref(),
-    )?;
+    let selection = Selection::resolve(plan.worktrees.clone(), params.into())?;
 
     let group = FacetParam::parse(&params.group_by)?;
     // Each `facet=` occurrence is one column; a comma within one
@@ -2533,74 +2576,204 @@ async fn build_facets_response(
     }))
 }
 
-/// Parse the `filter` param: `<json pointer>=<value>`.
-///
-/// Ports `_parse_json_filter` in `unfurl/server/cloudmap.py`. The path is a
-/// JSON Pointer (RFC 6901, leading "/" optional); the value is read as JSON --
-/// `true`, `false`, `null` and numbers keep their type, anything else is a
-/// string, and a double-quoted value is always a string.
-fn parse_json_filter(expr: &str) -> Result<JsonQuery, LocalError> {
-    // No "=" at all is an existence test: the path has to resolve, whatever
-    // it holds.
-    let (path, raw) = match expr.split_once('=') {
-        Some((path, raw)) => (path, Some(raw)),
-        None => (expr, None),
-    };
-    let path = path.trim();
-    // `^=` is prefix matching; the "^" sits at the end of the path half once
-    // the query has been split on "=".
-    let (path, prefix) = match path.strip_suffix('^') {
-        Some(head) => (head, true),
-        None => (path, false),
-    };
-    let path = path.strip_prefix('/').unwrap_or(path);
-    let tokens: Vec<String> = path
-        .split('/')
-        .map(|t| t.replace("~1", "/").replace("~0", "~"))
-        .collect();
-    let Some(raw) = raw else {
-        return JsonQuery::exists(tokens)
-            .map_err(|e| LocalError::BadRequest(format!("filter {expr:?}: {e}")));
-    };
-    let built = if prefix {
-        // a prefix is textual, so the value is never parsed as JSON -- only
-        // unquoted, so a prefix that looks like a number can be written either
-        // way
-        let raw = raw
-            .strip_prefix('"')
-            .and_then(|r| r.strip_suffix('"'))
-            .unwrap_or(raw);
-        JsonQuery::starts_with(tokens, raw.to_string())
-    } else {
-        JsonQuery::new(tokens, parse_json_literal(raw)?)
-    };
-    built.map_err(|e| LocalError::BadRequest(format!("filter {expr:?}: {e}")))
+/// Reads `filter` terms from `text`: one term filling it, or for an `any`
+/// parameter (`in_any`), terms separated by commas. Ports `_TermReader` in
+/// `unfurl/cloudmap/db.py`; errors are messages for a 400.
+struct TermReader<'a> {
+    text: &'a str,
+    pos: usize,
+    in_any: bool,
 }
 
-/// Read a `filter` value as JSON, defaulting to a string.
-///
-/// An array literal is parsed as JSON (it means an exact match); a malformed
-/// one is an error rather than a string, which would silently never match. An
-/// object literal is rejected -- [`JsonQuery::new`] says why. A value that
-/// would otherwise be read as a number, a keyword or an array can be forced to
-/// a string by quoting it.
-fn parse_json_literal(raw: &str) -> Result<Value, LocalError> {
-    if raw.len() > 1 && raw.starts_with('"') && raw.ends_with('"') {
-        return Ok(Value::String(raw[1..raw.len() - 1].to_string()));
+impl<'a> TermReader<'a> {
+    fn new(text: &'a str, in_any: bool) -> Self {
+        Self {
+            text,
+            pos: 0,
+            in_any,
+        }
     }
+
+    fn rest(&self) -> &'a str {
+        self.text.get(self.pos..).unwrap_or_default()
+    }
+
+    /// Whether the current term ends here.
+    fn at_end(&self) -> bool {
+        let rest = self.rest();
+        rest.is_empty() || (self.in_any && rest.starts_with(','))
+    }
+
+    fn skip_space(&mut self) {
+        let rest = self.rest();
+        self.pos += rest.len() - rest.trim_start_matches([' ', '\t', '\r', '\n']).len();
+    }
+
+    /// The text up to the first of `stops` or the end of the term.
+    fn take(&mut self, stops: &[char]) -> &'a str {
+        let rest = self.rest();
+        let in_any = self.in_any;
+        let end = rest
+            .find(|c: char| stops.contains(&c) || (in_any && c == ','))
+            .unwrap_or(rest.len());
+        self.pos += end;
+        &rest[..end]
+    }
+
+    /// The JSON string or array starting here.
+    fn json(&mut self, what: &str) -> Result<Value, String> {
+        let rest = self.rest();
+        let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value)) => {
+                self.pos += values.byte_offset();
+                Ok(value)
+            }
+            Some(Err(e)) => Err(format!("{what} {rest:?} is not valid JSON: {e}")),
+            None => Err(format!("{what} is missing")),
+        }
+    }
+
+    /// Require the term to end here, but for whitespace.
+    fn end_term(&mut self, after: &str) -> Result<(), String> {
+        self.skip_space();
+        if self.at_end() {
+            Ok(())
+        } else {
+            Err(format!("unexpected {:?} after {after}", self.rest()))
+        }
+    }
+
+    /// The operator following a quoted path, or `None` at the term's end.
+    fn operator(&mut self) -> Result<Option<QueryOp>, String> {
+        for (spelling, op) in [
+            ("=", QueryOp::Equals),
+            ("^=", QueryOp::StartsWith),
+            ("!=", QueryOp::NotEquals),
+        ] {
+            if self.rest().starts_with(spelling) {
+                self.pos += spelling.len();
+                return Ok(Some(op));
+            }
+        }
+        self.end_term("a quoted path")?;
+        Ok(None)
+    }
+
+    /// The path, as JSON Pointer text, and the operator after it.
+    fn path(&mut self) -> Result<(String, Option<QueryOp>), String> {
+        if self.rest().starts_with('"') {
+            let Value::String(pointer) = self.json("path")? else {
+                return Err("a quoted path has to be a string".to_string());
+            };
+            return Ok((pointer, self.operator()?));
+        }
+        let path = self.take(&['=']);
+        if self.at_end() {
+            return Ok((path.to_string(), None));
+        }
+        self.pos += 1;
+        // "^=" and "!=": the operator's first character ends the bare path
+        let (path, op) = if let Some(head) = path.strip_suffix('^') {
+            (head, QueryOp::StartsWith)
+        } else if let Some(head) = path.strip_suffix('!') {
+            (head, QueryOp::NotEquals)
+        } else {
+            (path, QueryOp::Equals)
+        };
+        Ok((path.to_string(), Some(op)))
+    }
+
+    /// The value after the operator `op`.
+    fn value(&mut self, op: QueryOp) -> Result<Value, String> {
+        let rest = self.rest();
+        if rest.starts_with('"') || (op != QueryOp::StartsWith && rest.starts_with('[')) {
+            let value = self.json("value")?;
+            self.end_term("the value")?;
+            return Ok(value);
+        }
+        let raw = self.take(&[]);
+        // a prefix is textual, so a bare one is never read as JSON
+        if op == QueryOp::StartsWith {
+            Ok(Value::String(raw.to_string()))
+        } else {
+            parse_json_literal(raw)
+        }
+    }
+
+    /// The term starting here; the reader stops at its end.
+    fn term(&mut self) -> Result<JsonQuery, String> {
+        self.skip_space();
+        let negated = self.rest().starts_with('!');
+        if negated {
+            self.pos += 1;
+        }
+        let (path, op) = self.path()?;
+        let tokens = pointer_segments(&path)?;
+        let query = match (op, negated) {
+            (None, false) => JsonQuery::exists(tokens),
+            (None, true) => JsonQuery::missing(tokens),
+            (Some(_), true) => {
+                return Err("a leading `!` only negates a bare path; compare with `!=`".to_string())
+            }
+            (Some(op), false) => match (op, self.value(op)?) {
+                (QueryOp::StartsWith, Value::String(prefix)) => {
+                    JsonQuery::starts_with(tokens, prefix)
+                }
+                (QueryOp::NotEquals, value) => JsonQuery::not_equals(tokens, value),
+                (_, value) => JsonQuery::new(tokens, value),
+            },
+        };
+        query.map_err(|e| e.to_string())
+    }
+}
+
+/// Parse a `filter` param: one term, `[!]<path>` or `<path><op><value>`,
+/// where the path is a JSON Pointer, bare or in double quotes, and `<op>` is
+/// `=`, `!=` or `^=`.
+///
+/// Ports `_parse_json_filter` in `unfurl/cloudmap/db.py`. A quoted path or
+/// value is a JSON string; a value starting with `[` is a JSON array,
+/// matched exactly. A bare path runs to the first `=`, and a bare value to
+/// the end.
+fn parse_json_filter(expr: &str) -> Result<JsonQuery, LocalError> {
+    TermReader::new(expr, false)
+        .term()
+        .map_err(|e| LocalError::BadRequest(format!("filter {expr:?}: {e}")))
+}
+
+/// Parse an `any` param: comma-separated `filter` terms, of which one has to
+/// match. A comma inside a quoted path or value, or an array, doesn't end a
+/// term; blank terms are dropped. Ports `_parse_any`.
+fn parse_any(expr: &str) -> Result<Vec<JsonQuery>, LocalError> {
+    let mut reader = TermReader::new(expr, true);
+    let mut terms = Vec::new();
+    loop {
+        reader.skip_space();
+        if reader.rest().is_empty() {
+            return Ok(terms);
+        }
+        if !reader.at_end() {
+            let term = reader
+                .term()
+                .map_err(|e| LocalError::BadRequest(format!("any {expr:?}: {e}")))?;
+            terms.push(term);
+        }
+        // the term stopped at a comma or the end
+        reader.pos += 1;
+    }
+}
+
+/// Read a bare `filter` value as JSON, defaulting to a string: `true`,
+/// `false`, `null` and numbers keep their type. An object literal is
+/// rejected -- [`JsonQuery::new`] says why.
+fn parse_json_literal(raw: &str) -> Result<Value, String> {
     if raw.starts_with('{') {
-        // rejected here rather than by `JsonQuery::new` so the message is the
-        // same whether or not the object parses as JSON
-        return Err(LocalError::BadRequest(
+        return Err(
             "filter value can't be an object: address a member by putting its key \
              in the path"
                 .to_string(),
-        ));
-    }
-    if raw.starts_with('[') {
-        return serde_json::from_str(raw).map_err(|e| {
-            LocalError::BadRequest(format!("filter value {raw:?} is not valid JSON: {e}"))
-        });
+        );
     }
     Ok(match raw {
         "true" => Value::Bool(true),
