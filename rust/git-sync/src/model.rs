@@ -666,6 +666,9 @@ pub struct FacetPath {
     /// its `/types` record's `extends` list reaches, transitively, read
     /// from the query's worktrees and `file_path`.
     pub rollup: bool,
+    /// Extract the record's own [`Record::path`] as a string instead of a
+    /// value inside it; `tokens` is then empty.
+    pub record_path: bool,
 }
 
 impl FacetPath {
@@ -673,7 +676,20 @@ impl FacetPath {
     /// (the same rule as [`JsonQuery::new`]).
     pub fn new(tokens: Vec<String>, rollup: bool) -> Result<Self> {
         validate_path_tokens(&tokens)?;
-        Ok(Self { tokens, rollup })
+        Ok(Self {
+            tokens,
+            rollup,
+            record_path: false,
+        })
+    }
+
+    /// The path extracting each record's [`Record::path`], e.g. `"/artifacts"`.
+    pub fn record_path() -> Self {
+        Self {
+            tokens: Vec::new(),
+            rollup: false,
+            record_path: true,
+        }
     }
 
     /// The path as SQL/JSON path syntax (see [`JsonQuery::sql_path`]).

@@ -1762,6 +1762,30 @@ fn facet_value_sqlite(alias: &str) -> String {
     )
 }
 
+/// The `json_each` arguments expanding `path` on sqlite, taking placeholder
+/// `*idx` and advancing it unless `path` is the record's own path, which
+/// binds nothing.
+fn facet_source_sqlite(path: &FacetPath, idx: &mut usize) -> String {
+    if path.record_path {
+        return "json_quote(r.path)".to_string();
+    }
+    let i = *idx;
+    *idx += 1;
+    format!("r.json, ?{i}")
+}
+
+/// The jsonb `path` reads on postgres, taking placeholder `*idx` and
+/// advancing it unless `path` is the record's own path, which binds nothing.
+#[cfg(feature = "postgres")]
+fn facet_source_pg(path: &FacetPath, idx: &mut usize) -> String {
+    if path.record_path {
+        return "to_jsonb(r.path)".to_string();
+    }
+    let i = *idx;
+    *idx += 1;
+    format!("r.json #> ${i}::text[]")
+}
+
 async fn facet_sqlite(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     worktree_id: i64,
@@ -2069,15 +2093,10 @@ async fn facet_aggregate_sqlite(
     // only the types' CTE reads, group path, member paths, the types' file.
     // The filters were applied making `facet_rows`.
     let mut idx: usize = if scoped { 4 } else { 1 };
-    let group_idx = idx;
-    idx += 1;
-    let member_idx: Vec<usize> = members
+    let paths: Vec<&FacetPath> = std::iter::once(group).chain(members).collect();
+    let sources: Vec<String> = paths
         .iter()
-        .map(|_| {
-            let i = idx;
-            idx += 1;
-            i
-        })
+        .map(|path| facet_source_sqlite(path, &mut idx))
         .collect();
     let types_file_idx = scoped.then(|| {
         let i = idx;
@@ -2109,9 +2128,9 @@ async fn facet_aggregate_sqlite(
         ));
     }
     extracted.push_str(FACET_ROWS);
-    extracted.push_str(&format!(" JOIN json_each(r.json, ?{group_idx}) jg"));
-    for (i, idx) in member_idx.iter().enumerate() {
-        extracted.push_str(&format!(" JOIN json_each(r.json, ?{idx}) j{i}"));
+    extracted.push_str(&format!(" JOIN json_each({}) jg", sources[0]));
+    for (i, source) in sources[1..].iter().enumerate() {
+        extracted.push_str(&format!(" JOIN json_each({source}) j{i}"));
     }
     sql.push_str(&facet_cells_sql(group.rollup, members, &extracted));
 
@@ -2122,9 +2141,8 @@ async fn facet_aggregate_sqlite(
         args.add(scope.origin).map_err(arg_err)?;
         args.add(scope.branch).map_err(arg_err)?;
     }
-    args.add(group.sql_path()).map_err(arg_err)?;
-    for member in members {
-        args.add(member.sql_path()).map_err(arg_err)?;
+    for path in paths.iter().filter(|path| !path.record_path) {
+        args.add(path.sql_path()).map_err(arg_err)?;
     }
     if types_file_idx.is_some() {
         args.add(query.file_path.as_deref()).map_err(arg_err)?;
@@ -2268,15 +2286,10 @@ async fn facet_aggregate_pg(
     // only the types' CTE reads, group path, member paths, the types' file.
     // The filters were applied making `facet_rows`.
     let mut idx: usize = if scoped { 4 } else { 1 };
-    let group_idx = idx;
-    idx += 1;
-    let member_idx: Vec<usize> = members
+    let paths: Vec<&FacetPath> = std::iter::once(group).chain(members).collect();
+    let sources: Vec<String> = paths
         .iter()
-        .map(|_| {
-            let i = idx;
-            idx += 1;
-            i
-        })
+        .map(|path| facet_source_pg(path, &mut idx))
         .collect();
     let types_file_idx = scoped.then(|| {
         let i = idx;
@@ -2298,16 +2311,16 @@ async fn facet_aggregate_pg(
     }
     // fenced, so each path is read once per record rather than once per
     // reference in its lateral
-    let mut paths = format!("SELECT vis.k, r.json #> ${group_idx}::text[] AS pg");
-    for (i, idx) in member_idx.iter().enumerate() {
-        paths.push_str(&format!(", r.json #> ${idx}::text[] AS p{i}"));
+    let mut fenced = format!("SELECT vis.k, {} AS pg", sources[0]);
+    for (i, source) in sources[1..].iter().enumerate() {
+        fenced.push_str(&format!(", {source} AS p{i}"));
     }
-    paths.push_str(FACET_ROWS);
+    fenced.push_str(FACET_ROWS);
     let mut extracted = String::from("SELECT x.k, jg.v AS g");
     for i in 0..members.len() {
         extracted.push_str(&format!(", j{i}.v AS u{i}"));
     }
-    extracted.push_str(&format!(" FROM ({paths} OFFSET 0) x"));
+    extracted.push_str(&format!(" FROM ({fenced} OFFSET 0) x"));
     extracted.push_str(&facet_lateral_pg("jg", "x.pg"));
     for i in 0..members.len() {
         extracted.push_str(&facet_lateral_pg(&format!("j{i}"), &format!("x.p{i}")));
@@ -2324,9 +2337,8 @@ async fn facet_aggregate_pg(
         args.add(scope.origin).map_err(arg_err)?;
         args.add(scope.branch).map_err(arg_err)?;
     }
-    args.add(&group.tokens).map_err(arg_err)?;
-    for member in members {
-        args.add(&member.tokens).map_err(arg_err)?;
+    for path in paths.iter().filter(|path| !path.record_path) {
+        args.add(&path.tokens).map_err(arg_err)?;
     }
     if types_file_idx.is_some() {
         args.add(query.file_path.as_deref()).map_err(arg_err)?;

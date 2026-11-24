@@ -2067,6 +2067,55 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(rows.total, 6);
     assert!(rows.groups.is_empty());
+
+    // 9. The record's own path: every record has one, next to a rolled-up
+    //    `type` member, and in a composite with a JSON path.
+    let spec = FacetSpec {
+        group: FacetPath::record_path(),
+        columns: vec![
+            vec![path(&["type"], true)],
+            vec![FacetPath::record_path(), path(&["type"], false)],
+        ],
+    };
+    let rows = sync.facet_records(&query, &spec).await.expect("facet");
+    assert_eq!(group_counts(&rows.groups), expect(&[("/facettest", 6)]));
+    assert_eq!(
+        cell_counts(&rows.columns[0]),
+        [
+            (cell("/facettest", &["Base"]), 3),
+            (cell("/facettest", &["Derived"]), 2),
+            (cell("/facettest", &["Other"]), 1),
+            (cell("/facettest", &["Unknown"]), 1),
+        ]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    );
+    assert_eq!(
+        cell_counts(&rows.columns[1]),
+        [
+            (cell("/facettest", &["/facettest", "Base"]), 1),
+            (cell("/facettest", &["/facettest", "Derived"]), 2),
+            (cell("/facettest", &["/facettest", "Other"]), 1),
+            (cell("/facettest", &["/facettest", "Unknown"]), 1),
+        ]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    );
+    // Across every path, each group counts what a query for its path does.
+    let spec = FacetSpec {
+        group: FacetPath::record_path(),
+        columns: vec![],
+    };
+    let rows = sync
+        .facet_records(&RecordQuery::default(), &spec)
+        .await
+        .expect("facet");
+    assert!(rows.groups.len() > 1, "{:?}", rows.groups);
+    for (value, count) in &rows.groups {
+        let one = RecordQuery::default().path(value.as_str().expect("a path string"));
+        let total = sync.facet_records(&one, &spec).await.expect("facet").total;
+        assert_eq!(*count, total, "{value}");
+    }
 }
 
 /// A rescan must not undo record edits that haven't reached disk yet.
