@@ -788,14 +788,60 @@ def find_schema_errors(
             _checked_schema_paths.add(schema_path)
     validator = validator_class(schema, registry=registry)
     errors = list(validator.iter_errors(obj))
-    error = jsonschema.exceptions.best_match(errors)
-    if not error:
+    if not errors:
         return None
+    error = jsonschema.exceptions.best_match([max(errors, key=_error_relevance)])
+    assert error
     message = "%s in %s" % (
-        error.message,
+        _error_message(error, schema),
         "/".join([str(p) for p in error.absolute_path]),
     )
     return message, errors
+
+
+def _error_relevance(error: "jsonschema.exceptions.ValidationError") -> Tuple[Any, ...]:
+    """``best_match``'s ranking, except that an ``unevaluatedProperties`` error
+    ranks below every other, and the deepest of them first. A failure inside
+    an ``allOf`` branch leaves the properties that branch declares unevaluated
+    too, and that error would otherwise be reported instead of the failure."""
+    if error.validator == "unevaluatedProperties":
+        return (False, len(error.path))
+    return (True, *jsonschema.exceptions.relevance(error))
+
+
+def _error_message(
+    error: "jsonschema.exceptions.ValidationError", root: Mapping[str, Any]
+) -> str:
+    """The error's message, naming the patterns an undeclared property must
+    match where the schema allows some."""
+    patterns: List[str] = []
+    if error.validator == "unevaluatedProperties":
+        _extension_patterns(error.schema, root, patterns)
+    if not patterns:
+        return error.message
+    regexes = ", ".join(repr(pattern) for pattern in patterns)
+    return (
+        f"{error.message}: an undeclared property does not match any of the regexes: "
+        + regexes
+    )
+
+
+def _extension_patterns(node: Any, root: Mapping[str, Any], found: List[str]) -> None:
+    """Add to ``found`` the ``patternProperties`` patterns of ``node`` and of
+    the ``allOf`` branches it builds on, following ``root``'s ``$ref``s."""
+    if not isinstance(node, Mapping):
+        return
+    for pattern in node.get("patternProperties") or ():
+        if pattern not in found:
+            found.append(pattern)
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        target: Any = root
+        for part in ref[2:].split("/"):
+            target = target.get(part) if isinstance(target, Mapping) else None
+        _extension_patterns(target, root, found)
+    for branch in node.get("allOf") or ():
+        _extension_patterns(branch, root, found)
 
 
 class ChainMap(MutableMapping):

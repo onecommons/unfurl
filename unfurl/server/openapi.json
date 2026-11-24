@@ -2707,93 +2707,82 @@
       "cloudmap_artifact": {
         "$$target": "#/definitions/artifact",
         "additionalProperties": true,
-        "properties": {
-          "contains": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/cloudmap_relationships"
           },
-          "dependencies": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
-          },
-          "digest": {
-            "description": "Cryptographic digest of the artifact.",
-            "type": "string"
-          },
-          "immutable": {
-            "description": "Indicates whether the artifact identifier refers to an artifact that will not change.",
-            "type": "boolean"
-          },
-          "instantiated_by": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "URLs referencing instantiations that created or validated this record."
-          },
-          "instantiates": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/cloudmap_sharedMetadata"
+          {
+            "properties": {
+              "digest": {
+                "description": "Cryptographic digest of the artifact.",
+                "type": "string"
               },
-              {
-                "properties": {
-                  "platforms": {
-                    "description": "List of platforms this artifact supports.",
-                    "items": {
-                      "properties": {
-                        "architecture": {
-                          "description": "CPU architecture (e.g., amd64, arm64).",
-                          "type": "string"
+              "immutable": {
+                "description": "Indicates whether the artifact identifier refers to an artifact that will not change.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": true,
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/cloudmap_sharedMetadata"
+                  },
+                  {
+                    "properties": {
+                      "platforms": {
+                        "description": "List of platforms this artifact supports.",
+                        "items": {
+                          "properties": {
+                            "architecture": {
+                              "description": "CPU architecture (e.g., amd64, arm64).",
+                              "type": "string"
+                            },
+                            "os": {
+                              "description": "Operating system (e.g., linux, windows).",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         },
-                        "os": {
-                          "description": "Operating system (e.g., linux, windows).",
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
+                        "type": "array"
+                      }
                     },
-                    "type": "array"
+                    "type": "object"
                   }
+                ],
+                "description": "Human-readable metadata about the artifact."
+              },
+              "release_schedule": {
+                "$ref": "#/components/schemas/cloudmap_release_schedule"
+              },
+              "status": {
+                "$ref": "#/components/schemas/cloudmap_lifecycle_status"
+              },
+              "tags": {
+                "description": "List of available tags for this artifact (e.g., container image tags).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "versions": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/cloudmap_artifact"
+                },
+                "description": "Artifacts that are variants of this artifact (for example, releases or snapshots). Each artifact inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base ID as this package. If versions share the same digest, the artifact identifier refers to the same physical artifact, such as a tagged container image.",
+                "propertyNames": {
+                  "description": "A PURL identifier or another URL if the artifact is of a type not supported by PURL.",
+                  "pattern": "^[^\\s]*$"
                 },
                 "type": "object"
               }
-            ],
-            "description": "Human-readable metadata about the artifact."
-          },
-          "references": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
-          },
-          "release_schedule": {
-            "$ref": "#/components/schemas/cloudmap_release_schedule"
-          },
-          "status": {
-            "$ref": "#/components/schemas/cloudmap_lifecycle_status"
-          },
-          "tags": {
-            "description": "List of available tags for this artifact (e.g., container image tags).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
+            }
+          }
+        ],
+        "properties": {
           "type": {
             "$ref": "#/components/schemas/cloudmap_typeRef",
             "description": "Type identifier from types/artifacts with optional version constraints."
-          },
-          "versions": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/cloudmap_artifact"
-            },
-            "description": "Artifacts that are variants of this artifact (for example, releases or snapshots). Each artifact inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base ID as this package. If versions share the same digest, the artifact identifier refers to the same physical artifact, such as a tagged container image.",
-            "propertyNames": {
-              "description": "A PURL identifier or another URL if the artifact is of a type not supported by PURL.",
-              "pattern": "^[^\\s]*$"
-            },
-            "type": "object"
           }
         },
         "title": "Artifact",
@@ -2802,49 +2791,38 @@
       "cloudmap_component": {
         "$$target": "#/definitions/component",
         "additionalProperties": true,
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/cloudmap_relationships"
+          },
+          {
+            "properties": {
+              "metadata": {
+                "$ref": "#/components/schemas/cloudmap_metadata",
+                "description": "Human-readable metadata about the service."
+              },
+              "status": {
+                "$ref": "#/components/schemas/cloudmap_lifecycle_status",
+                "description": "Lifecycle status of the component."
+              },
+              "versions": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/cloudmap_component"
+                },
+                "description": "Components that are variants of this component (for example, different versions or configurations). Each component inherits the metadata of this one unless overridden in its declaration.",
+                "propertyNames": {
+                  "description": "URL of the component variant.",
+                  "pattern": "^[^\\s]*$"
+                },
+                "type": "object"
+              }
+            }
+          }
+        ],
         "properties": {
-          "contains": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
-          },
-          "dependencies": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
-          },
-          "instantiated_by": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "URLs referencing instantiations that created or validated this record."
-          },
-          "instantiates": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
-          },
-          "metadata": {
-            "$ref": "#/components/schemas/cloudmap_metadata",
-            "description": "Human-readable metadata about the service."
-          },
-          "references": {
-            "$ref": "#/components/schemas/cloudmap_typedURLs",
-            "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
-          },
-          "status": {
-            "$ref": "#/components/schemas/cloudmap_lifecycle_status",
-            "description": "Lifecycle status of the component."
-          },
           "type": {
             "$ref": "#/components/schemas/cloudmap_typeRef",
             "description": "Type identifier from types/components with optional version constraints."
-          },
-          "versions": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/cloudmap_component"
-            },
-            "description": "Components that are variants of this component (for example, different versions or configurations). Each component inherits the metadata of this one unless overridden in its declaration.",
-            "propertyNames": {
-              "description": "URL of the component variant.",
-              "pattern": "^[^\\s]*$"
-            },
-            "type": "object"
           }
         },
         "title": "Component",
@@ -3453,6 +3431,11 @@
       "cloudmap_type": {
         "$$target": "#/definitions/type",
         "additionalProperties": true,
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/cloudmap_relationships"
+          }
+        ],
         "properties": {
           "extends": {
             "description": "List of fully-qualified type names that this type extends.",
@@ -3518,50 +3501,64 @@
               "type": "null"
             },
             {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/cloudmap_relationships"
-                },
-                {
-                  "properties": {
-                    "metadata": {
-                      "description": "Additional metadata about the type reference.",
-                      "type": "object"
-                    },
-                    "model": {
-                      "description": "URL of artifact or service model that constrains this type reference.",
-                      "type": "string"
-                    },
-                    "properties": {
-                      "description": "Constraints on instance properties that are associated with the type. Actual interpretation of properties is entirely up to the type definition.",
-                      "type": "object"
-                    },
-                    "status": {
-                      "description": "Status of the instance or capability.",
-                      "enum": [
-                        "unknown",
-                        "absent",
-                        "present",
-                        "failed",
-                        "validated"
-                      ],
-                      "type": "string"
-                    },
-                    "version": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "number"
-                        }
-                      ],
-                      "description": "Version constraint for the type."
-                    }
-                  }
-                }
-              ],
+              "additionalProperties": false,
               "description": "Constraints on the type.",
+              "properties": {
+                "contains": {
+                  "$ref": "#/components/schemas/cloudmap_typedURLs",
+                  "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
+                },
+                "dependencies": {
+                  "$ref": "#/components/schemas/cloudmap_typedURLs",
+                  "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
+                },
+                "instantiated_by": {
+                  "$ref": "#/components/schemas/cloudmap_typedURLs",
+                  "description": "URLs referencing instantiations that created or validated this record."
+                },
+                "instantiates": {
+                  "$ref": "#/components/schemas/cloudmap_typedURLs",
+                  "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
+                },
+                "metadata": {
+                  "description": "Additional metadata about the type reference.",
+                  "type": "object"
+                },
+                "model": {
+                  "description": "URL of artifact or service model that constrains this type reference.",
+                  "type": "string"
+                },
+                "properties": {
+                  "description": "Constraints on instance properties that are associated with the type. Actual interpretation of properties is entirely up to the type definition.",
+                  "type": "object"
+                },
+                "references": {
+                  "$ref": "#/components/schemas/cloudmap_typedURLs",
+                  "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
+                },
+                "status": {
+                  "description": "Status of the instance or capability.",
+                  "enum": [
+                    "unknown",
+                    "absent",
+                    "present",
+                    "failed",
+                    "validated"
+                  ],
+                  "type": "string"
+                },
+                "version": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
+                  "description": "Version constraint for the type."
+                }
+              },
               "type": "object"
             }
           ]

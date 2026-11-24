@@ -1455,6 +1455,38 @@ mod tests {
                 "versions",
             ]
         );
+        assert_eq!(
+            CloudMapFormat.field_order("components"),
+            [
+                "type",
+                "contains",
+                "references",
+                "instantiates",
+                "dependencies",
+                "instantiated_by",
+                "metadata",
+                "status",
+                "versions",
+            ]
+        );
+        assert_eq!(
+            CloudMapFormat.field_order("types"),
+            [
+                "name",
+                "kind",
+                "source",
+                "extends",
+                "status",
+                "model",
+                "metadata",
+                "properties",
+                "contains",
+                "references",
+                "instantiates",
+                "dependencies",
+                "instantiated_by",
+            ]
+        );
     }
 
     #[test]

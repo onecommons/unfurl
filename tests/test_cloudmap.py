@@ -469,7 +469,7 @@ def test_dataclass_field_order_matches_schema():
         (CommonMetadata, defs["metadata"]),
         (Discovery, defs["discovery"]),
         # metadata subclasses, defined inline where they're used
-        (ArtifactMetadata, defs["artifact"]["properties"]["metadata"]),
+        (ArtifactMetadata, defs["artifact"]["allOf"][1]["properties"]["metadata"]),
         (RepositoryMetadata, defs["repository"]["properties"]["metadata"]),
         (UpstreamRef, defs["upstreamRef"]),
     ]
@@ -6130,6 +6130,29 @@ def test_a_type_needs_a_kind(route: str, tmp_path: Path) -> None:
         (ValidationError, UnfurlSchemaError), match="'kind' is a required property"
     ):
         _load_records(route, records, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "section, key, record, unexpected",
+    [
+        ("artifacts", "pkg:npm/example", {"metadata": {"bogus": 1}}, "bogus"),
+        ("types", "Thing@example.com", {"kind": "component", "x": 1}, "x"),
+    ],
+)
+def test_an_undeclared_key_is_reported_with_the_extension_pattern(
+    section: str, key: str, record: dict, unexpected: str
+) -> None:
+    """Also where the record or its metadata takes its properties through
+    ``allOf``, which jsonschema reports as unevaluated properties."""
+    from unfurl.server.schemas import load_cloudmap_schema
+    from unfurl.util import find_schema_errors
+
+    doc = {"apiVersion": "unfurl/v1.0.0", "kind": "CloudMap", section: {key: record}}
+    found = find_schema_errors(doc, load_cloudmap_schema())
+    assert found is not None
+    message = found[0]
+    assert f"'{unexpected}' was unexpected" in message, message
+    assert "does not match any of the regexes" in message, message
 
 
 _METADATA_EXTENSIONS = {

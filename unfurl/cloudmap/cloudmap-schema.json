@@ -160,49 +160,63 @@
           {
             "type": "object",
             "description": "Constraints on the type.",
-            "allOf": [
-              {
-                "$ref": "#/definitions/relationships"
+            "properties": {
+              "contains": {
+                "$ref": "#/definitions/typedURLs",
+                "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
               },
-              {
-                "properties": {
-                  "version": {
-                    "description": "Version constraint for the type.",
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "number"
-                      }
-                    ]
+              "references": {
+                "$ref": "#/definitions/typedURLs",
+                "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
+              },
+              "instantiates": {
+                "$ref": "#/definitions/typedURLs",
+                "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
+              },
+              "dependencies": {
+                "$ref": "#/definitions/typedURLs",
+                "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
+              },
+              "instantiated_by": {
+                "$ref": "#/definitions/typedURLs",
+                "description": "URLs referencing instantiations that created or validated this record."
+              },
+              "version": {
+                "description": "Version constraint for the type.",
+                "anyOf": [
+                  {
+                    "type": "string"
                   },
-                  "metadata": {
-                    "description": "Additional metadata about the type reference.",
-                    "type": "object"
-                  },
-                  "model": {
-                    "type": "string",
-                    "description": "URL of artifact or service model that constrains this type reference."
-                  },
-                  "properties": {
-                    "type": "object",
-                    "description": "Constraints on instance properties that are associated with the type. Actual interpretation of properties is entirely up to the type definition."
-                  },
-                  "status": {
-                    "type": "string",
-                    "description": "Status of the instance or capability.",
-                    "enum": [
-                      "unknown",
-                      "absent",
-                      "present",
-                      "failed",
-                      "validated"
-                    ]
+                  {
+                    "type": "number"
                   }
-                }
+                ]
+              },
+              "metadata": {
+                "description": "Additional metadata about the type reference.",
+                "type": "object"
+              },
+              "model": {
+                "type": "string",
+                "description": "URL of artifact or service model that constrains this type reference."
+              },
+              "properties": {
+                "type": "object",
+                "description": "Constraints on instance properties that are associated with the type. Actual interpretation of properties is entirely up to the type definition."
+              },
+              "status": {
+                "type": "string",
+                "description": "Status of the instance or capability.",
+                "enum": [
+                  "unknown",
+                  "absent",
+                  "present",
+                  "failed",
+                  "validated"
+                ]
               }
-            ]
+            },
+            "additionalProperties": false
           }
         ]
       }
@@ -336,95 +350,84 @@
         "type": {
           "$ref": "#/definitions/typeRef",
           "description": "Type identifier from types/artifacts with optional version constraints."
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/relationships"
         },
-        "contains": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
-        },
-        "references": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
-        },
-        "instantiates": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
-        },
-        "dependencies": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
-        },
-        "instantiated_by": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "URLs referencing instantiations that created or validated this record."
-        },
-        "digest": {
-          "type": "string",
-          "description": "Cryptographic digest of the artifact."
-        },
-        "immutable": {
-          "type": "boolean",
-          "description": "Indicates whether the artifact identifier refers to an artifact that will not change."
-        },
-        "status": {
-          "$ref": "#/definitions/lifecycle_status"
-        },
-        "release_schedule": {
-          "$ref": "#/definitions/release_schedule"
-        },
-        "metadata": {
-          "description": "Human-readable metadata about the artifact.",
-          "unevaluatedProperties": false,
-          "allOf": [
-            {
-              "$ref": "#/definitions/sharedMetadata"
+        {
+          "properties": {
+            "digest": {
+              "type": "string",
+              "description": "Cryptographic digest of the artifact."
             },
-            {
-              "type": "object",
-              "properties": {
-                "platforms": {
-                  "type": "array",
-                  "description": "List of platforms this artifact supports.",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "architecture": {
-                        "type": "string",
-                        "description": "CPU architecture (e.g., amd64, arm64)."
-                      },
-                      "os": {
-                        "type": "string",
-                        "description": "Operating system (e.g., linux, windows)."
+            "immutable": {
+              "type": "boolean",
+              "description": "Indicates whether the artifact identifier refers to an artifact that will not change."
+            },
+            "status": {
+              "$ref": "#/definitions/lifecycle_status"
+            },
+            "release_schedule": {
+              "$ref": "#/definitions/release_schedule"
+            },
+            "metadata": {
+              "description": "Human-readable metadata about the artifact.",
+              "unevaluatedProperties": false,
+              "allOf": [
+                {
+                  "$ref": "#/definitions/sharedMetadata"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "platforms": {
+                      "type": "array",
+                      "description": "List of platforms this artifact supports.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "architecture": {
+                            "type": "string",
+                            "description": "CPU architecture (e.g., amd64, arm64)."
+                          },
+                          "os": {
+                            "type": "string",
+                            "description": "Operating system (e.g., linux, windows)."
+                          }
+                        }
                       }
                     }
                   }
                 }
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "List of available tags for this artifact (e.g., container image tags)."
+            },
+            "versions": {
+              "type": "object",
+              "description": "Artifacts that are variants of this artifact (for example, releases or snapshots). Each artifact inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base ID as this package. If versions share the same digest, the artifact identifier refers to the same physical artifact, such as a tagged container image.",
+              "propertyNames": {
+                "description": "A PURL identifier or another URL if the artifact is of a type not supported by PURL.",
+                "pattern": "^[^\\s]*$"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/artifact"
               }
             }
-          ]
-        },
-        "tags": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "List of available tags for this artifact (e.g., container image tags)."
-        },
-        "versions": {
-          "type": "object",
-          "description": "Artifacts that are variants of this artifact (for example, releases or snapshots). Each artifact inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base ID as this package. If versions share the same digest, the artifact identifier refers to the same physical artifact, such as a tagged container image.",
-          "propertyNames": {
-            "description": "A PURL identifier or another URL if the artifact is of a type not supported by PURL.",
-            "pattern": "^[^\\s]*$"
-          },
-          "additionalProperties": {
-            "$ref": "#/definitions/artifact"
           }
         }
-      },
+      ],
       "patternProperties": {
         "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$": {}
       },
-      "additionalProperties": false
+      "unevaluatedProperties": false
     },
     "component": {
       "type": "object",
@@ -434,51 +437,40 @@
         "type": {
           "$ref": "#/definitions/typeRef",
           "description": "Type identifier from types/components with optional version constraints."
-        },
-        "contains": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Map of URLs of interesting artifacts that this record embeds or incorporates."
-        },
-        "references": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."
-        },
-        "instantiates": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."
-        },
-        "dependencies": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."
-        },
-        "instantiated_by": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "URLs referencing instantiations that created or validated this record."
-        },
-        "metadata": {
-          "description": "Human-readable metadata about the service.",
-          "$ref": "#/definitions/metadata"
-        },
-        "status": {
-          "$ref": "#/definitions/lifecycle_status",
-          "description": "Lifecycle status of the component."
-        },
-        "versions": {
-          "type": "object",
-          "description": "Components that are variants of this component (for example, different versions or configurations). Each component inherits the metadata of this one unless overridden in its declaration.",
-          "propertyNames": {
-            "description": "URL of the component variant.",
-            "pattern": "^[^\\s]*$"
-          },
-          "additionalProperties": {
-            "$ref": "#/definitions/component"
-          }
         }
       },
+      "allOf": [
+        {
+          "$ref": "#/definitions/relationships"
+        },
+        {
+          "properties": {
+            "metadata": {
+              "description": "Human-readable metadata about the service.",
+              "$ref": "#/definitions/metadata"
+            },
+            "status": {
+              "$ref": "#/definitions/lifecycle_status",
+              "description": "Lifecycle status of the component."
+            },
+            "versions": {
+              "type": "object",
+              "description": "Components that are variants of this component (for example, different versions or configurations). Each component inherits the metadata of this one unless overridden in its declaration.",
+              "propertyNames": {
+                "description": "URL of the component variant.",
+                "pattern": "^[^\\s]*$"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/component"
+              }
+            }
+          }
+        }
+      ],
       "patternProperties": {
         "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$": {}
       },
-      "additionalProperties": false
+      "unevaluatedProperties": false
     },
     "service": {
       "type": "object",
@@ -977,10 +969,15 @@
           "description": "JSON Schema describing the properties of instances of this type."
         }
       },
+      "allOf": [
+        {
+          "$ref": "#/definitions/relationships"
+        }
+      ],
       "patternProperties": {
         "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$": {}
       },
-      "additionalProperties": false
+      "unevaluatedProperties": false
     },
     "urlString": {
       "type": "string",

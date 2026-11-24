@@ -909,6 +909,46 @@ def test_server_cloudmap(server_env):
             assert res.status_code == 200, res.text
             assert res.json()["result"] == {}, res.text
 
+            # 1c. A type's relationships round-trip, e.g. a TOSCA type's
+            #     requirements as type references under `dependencies`.
+            type_key = "app.Server@example.org"
+            relationships = {
+                "dependencies": {"db": {"PostgresDB@example.org": None}},
+                "references": {"git://example.org/lib.git": None},
+            }
+            res = requests.post(
+                cloudmap_url,
+                json={
+                    "types": {
+                        type_key: {"name": type_key, "kind": "component", **relationships}
+                    }
+                },
+            )
+            assert res.status_code == 200, res.text
+            read_back = requests.get(
+                cloudmap_url, params={"kind": "types", "key": type_key}
+            )
+            assert read_back.status_code == 200, read_back.text
+            record = read_back.json()["result"]["types"][type_key]
+            assert {k: record.get(k) for k in relationships} == relationships, record
+
+            # 1d. A type constraint takes the relationships and its own keys,
+            #     and nothing else: a misspelled key is refused.
+            constrained = "pkg:generic/constrained"
+            for constraint, status in [
+                ({"version": "1.0", **relationships}, 200),
+                ({"verison": "1.0"}, 422),
+            ]:
+                res = requests.post(
+                    cloudmap_url,
+                    json={
+                        "artifacts": {
+                            constrained: {"type": {"tosca.artifacts.File": constraint}}
+                        }
+                    },
+                )
+                assert res.status_code == status, f"{constraint}: {res.text}"
+
             # 2. Delete via `unfurl.server.deleted: true`.
             import yaml as _yaml
 
@@ -1881,6 +1921,32 @@ def test_a_path_walk_goes_on_from_a_record_reached_again_earlier_on_the_path(
     visitor = CollectVisitor({root}, limit=10)
     walk_cloudmap_graph_from(db, visitor, [root], [("references", "references")])
     assert sorted(visitor.result["artifacts"]) == [a, b, c]
+
+
+def test_a_type_keeps_its_relationships_through_load_and_save(tmp_path):
+    from ruamel.yaml import YAML
+    from unfurl.cloudmap.db import CloudMapDB
+
+    type_key = "app.Server@example.org"
+    relationships = {
+        "dependencies": {"db": {"PostgresDB@example.org": None}},
+        "references": {"git://example.org/lib.git": None},
+    }
+    record = {"name": type_key, "kind": "component", **relationships}
+    path = tmp_path / "cloudmap.yaml"
+    with path.open("w") as f:
+        YAML().dump(
+            {"apiVersion": "unfurl/v1.0.0", "kind": "CloudMap", "types": {type_key: record}},
+            f,
+        )
+    db = CloudMapDB(str(path))
+    cloud_type = db.get_type(type_key)
+    assert cloud_type is not None
+    assert list(cloud_type.dependencies) == [("db", "")]
+    assert list(cloud_type.references) == [("", "git://example.org/lib.git")]
+    db.save()
+    saved = YAML(typ="safe").load(path.read_text())["types"][type_key]
+    assert saved == record
 
 
 def test_a_request_naming_no_project_isnt_forwarded_to_the_rust_server(monkeypatch):

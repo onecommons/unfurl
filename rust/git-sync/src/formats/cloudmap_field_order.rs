@@ -142,6 +142,11 @@ pub const FIELD_ORDER: &[(&str, &[&str])] = &[
             "model",
             "metadata",
             "properties",
+            "contains",
+            "references",
+            "instantiates",
+            "dependencies",
+            "instantiated_by",
         ],
     ),
 ];

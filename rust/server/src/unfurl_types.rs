@@ -826,8 +826,16 @@ pub enum CloudmapSharedMetadataVersion {
     Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
 )]
 pub struct CloudmapType {
+    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
+    pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
+    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
+    pub dependencies: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// List of fully-qualified type names that this type extends.
     pub extends: Option<Vec<String>>,
+    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
+    pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
+    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
+    pub instantiates: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// The kind of the type. One of: component, artifact, capability, or facet.
     pub kind: CloudmapTypeKind,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
@@ -840,6 +848,8 @@ pub struct CloudmapType {
     pub name: Option<String>,
     /// JSON Schema describing the properties of instances of this type.
     pub properties: Option<serde_json::Value>,
+    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
+    pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// A URL, or a relative one such as a path: no whitespace, as python's validate_url checks.
     #[validate(regex(path = "REGEX_CLOUDMAP_INSTANTIATION_SOURCE"))]
     pub source: Option<String>,

@@ -1707,6 +1707,16 @@ class CloudType(CloudMapRecord):
     """Additional metadata about the type"""
     properties: Optional[Dict[str, Any]] = None
     """JSON Schema describing the properties of instances of this type."""
+    contains: TypedUrls = field(default_factory=dict)
+    """Map of URLs of interesting artifacts that instances of this type embed or incorporate."""
+    references: TypedUrls = field(default_factory=dict)
+    """Map of URLs of interesting artifacts, repositories or services that instances of this type may reference."""
+    instantiates: TypedUrls = field(default_factory=dict)
+    """Map of URLs (or labels) of entities instances of this type instantiate with optional type constraints."""
+    dependencies: TypedUrls = field(default_factory=dict)
+    """Software, services, or environment context that instances of this type may depend on. Keys are labels or URLs, values are type constraints of components or capabilities."""
+    instantiated_by: TypedUrls = field(default_factory=dict)
+    """URLs referencing entries in instantiations with optional type constraints."""
 
     @property
     def key(self) -> str:
@@ -1717,6 +1727,11 @@ class CloudType(CloudMapRecord):
             self.source = validate_url(self.source, "CloudType.source")
         if self.model:
             self.model = validate_url(self.model, "CloudType.model")
+        self.contains = TypeRefs.urls_fromdict(self.contains)
+        self.references = TypeRefs.urls_fromdict(self.references)
+        self.instantiates = TypeRefs.urls_fromdict(self.instantiates)
+        self.dependencies = TypeRefs.urls_fromdict(self.dependencies)
+        self.instantiated_by = TypeRefs.urls_fromdict(self.instantiated_by)
         if not isinstance(self.metadata, CommonMetadata):
             self.metadata = CommonMetadata(**(self.metadata or {}))
 
@@ -1725,6 +1740,14 @@ class CloudType(CloudMapRecord):
         for k, v in asdict(self).items():
             if k == "metadata":
                 v = metadata_asdict(self.metadata)
+            elif k in (
+                "contains",
+                "references",
+                "instantiates",
+                "dependencies",
+                "instantiated_by",
+            ):
+                v = TypeRefs.urls_asdict(v)
             if v:  # exclude empty values
                 result[k] = v
         result.update(self.own_extensions())

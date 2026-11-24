@@ -173,6 +173,7 @@ fn field_order_source(schema_text: &str) -> String {
         .or_else(|| root.get("definitions"))
         .and_then(|v| v.as_object())
         .expect("cloudmap-schema.json has definitions");
+    check_type_constraint_relationships(defs);
 
     let mut entries = String::new();
     let mut patterns = String::new();
@@ -247,7 +248,7 @@ fn metadata_entry(
     definition: &serde_json::Value,
     defs: &serde_json::Map<String, serde_json::Value>,
 ) -> String {
-    let Some(node) = definition.get("properties").and_then(|p| p.get("metadata")) else {
+    let Some(node) = property_schema(definition, "metadata", defs) else {
         return String::new();
     };
     let node = resolved(node, defs);
@@ -256,6 +257,49 @@ fn metadata_entry(
     };
     let fields = quoted(schema_properties(node, defs));
     format!("    ({section:?}, &[{fields}], {pattern:?}),\n")
+}
+
+/// The schema `definition` declares for its property `name`, among its own
+/// `properties` or those of the `allOf` branches it builds on.
+fn property_schema<'a>(
+    definition: &'a serde_json::Value,
+    name: &str,
+    defs: &'a serde_json::Map<String, serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    if let Some(found) = definition.get("properties").and_then(|p| p.get(name)) {
+        return Some(found);
+    }
+    definition
+        .get("allOf")
+        .and_then(|v| v.as_array())?
+        .iter()
+        .find_map(|branch| property_schema(resolved(branch, defs), name, defs))
+}
+
+/// Panics unless the `typeRef` constraint object's copies of the
+/// `relationships` definition's properties match it. The constraint object
+/// declares them itself, rather than through `allOf`, so that
+/// `additionalProperties: false` closes it, which typify can enforce.
+fn check_type_constraint_relationships(defs: &serde_json::Map<String, serde_json::Value>) {
+    let shared = defs
+        .get("relationships")
+        .and_then(|d| d.get("properties"))
+        .and_then(|p| p.as_object())
+        .expect("a relationships definition");
+    let constraint = defs
+        .get("typeRef")
+        .and_then(|d| d.pointer("/additionalProperties/oneOf"))
+        .and_then(|v| v.as_array())
+        .and_then(|branches| branches.iter().find(|b| b.get("properties").is_some()))
+        .and_then(|b| b.get("properties"))
+        .expect("typeRef's constraint object");
+    for (name, schema) in shared {
+        assert_eq!(
+            constraint.get(name),
+            Some(schema),
+            "typeRef's constraint object must copy relationships.{name} exactly"
+        );
+    }
 }
 
 /// The definition `node` names by `$ref`, or `node` itself if it has none.
