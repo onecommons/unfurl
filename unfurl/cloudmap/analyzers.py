@@ -44,8 +44,9 @@ from ..tosca_plugins.cloudmap_defs import (
     TypedUrls,
     filter_dict,
     build_oci_purl,
+    TOSCA_METADATA_EXTENSION,
 )
-from ..to_json import get_blueprint_path, node_type_to_graphql
+from ..to_json import get_blueprint_path, mark_leaf_types, node_type_to_graphql
 from ..util import API_VERSION, UnfurlError, assert_not_none
 from ..localenv import LocalEnv
 from ..logs import getLogger
@@ -553,41 +554,86 @@ def ensemble_from_instantiation(
     return doc
 
 
+std_categories = {
+    "compute": "Compute",
+    "db": "Database",
+    "kv_store": "Key-Value Store",
+    "dns": "DNS",
+    "mail": "Mail",
+    "app": "Application",
+    "volume": "Volume",
+    "repository": "Repository",
+}
+
+
 def create_cloud_type_from_type_info(
     type_info: ResourceType, ctx: Optional[AnalyzerContext] = None
 ) -> Optional[CloudType]:
     """
-    Create a CloudType from type_info dict if it doesn't already exist.
+    Create a CloudType from type_info dict unless the cloudmap already has it.
 
     Args:
         type_info: Dict with 'name', 'title', 'extends' keys
         ctx: Optional CloudMapView used to check for an existing type
 
     Returns:
-        CloudType if created, None if type_info is empty or type already exists
+        CloudType to add, None if type_info is empty or the existing type
+        already holds everything it would say
     """
     type_name = type_info.get("name", "")
     if not type_name:
         return None
 
-    # Don't create if it already exists
-    if ctx is not None and ctx.get_type(type_name) is not None:
-        return None
-
     metadata = CommonMetadata()
+    if type_info.get("description"):
+        metadata.description = type_info["description"]
+    type_metadata = type_info.get("metadata")
+    if type_metadata and type_metadata.get("category"):
+        topic = type_metadata["category"]
+        metadata.topics = [std_categories.get(topic) or topic]
     if type_info.get("title"):
         metadata.title = type_info["title"]
+    if type_info.get("icon"):
+        metadata.thumbnail_url = type_info["icon"]
+
+    extensions: Dict[str, Any] = {}
+    if "implementations" in type_info:
+        # what an export would say for this type on its own: as a leaf, a type
+        # with requirements but no operations of its own is still creatable
+        leaf = cast(ResourceType, dict(type_info))
+        leaf["extends"] = list(type_info.get("extends") or [TypeName(type_name)])
+        leaf["implementations"] = list(type_info["implementations"])
+        mark_leaf_types(cast(ResourceTypesByName, {type_name: leaf}))
+        extensions[TOSCA_METADATA_EXTENSION] = {
+            "implementations": leaf["implementations"]
+        }
 
     # XXX include properties schema
     # properties_schema = type_info.get("computedPropertiesSchema", {})
     # properties_schema.update(type_info.get("inputsSchema", {}))
-    return CloudType(
+    cloud_type = CloudType(
         name=type_name,
         kind="component",  # XXX inferred from artifact_type
         metadata=metadata,
         # properties=properties_schema,
         extends=cast(List[str], type_info.get("extends", [])),
+        **extensions,
     )
+    existing = ctx.get_type(type_name) if ctx is not None else None
+    # a type recorded before implementations and icons were is written again to
+    # add them, which the analysis merges into the stored record
+    if existing is not None and _holds(existing.asdict(), cloud_type.asdict()):
+        return None
+    return cloud_type
+
+
+def _holds(stored: Any, produced: Any) -> bool:
+    """Whether ``stored`` already has every value in ``produced``."""
+    if isinstance(produced, dict):
+        return isinstance(stored, dict) and all(
+            _holds(stored.get(key), value) for key, value in produced.items()
+        )
+    return stored == produced
 
 
 def create_artifact_from_notable(

@@ -20,7 +20,7 @@ import hashlib
 import os
 
 from ..cloudmap import CloudMapDB, EntitySchema, CloudMap
-from ..tosca_plugins.cloudmap_defs import CloudMapView
+from ..tosca_plugins.cloudmap_defs import CloudMapView, TOSCA_METADATA_EXTENSION
 from ..logs import getLogger
 from ..graphql import ImportDef, ResourceType, ResourceTypesByName
 
@@ -330,10 +330,21 @@ def _get_cloudmap_types(
                     )
                     if artifact.metadata.description:
                         resource_type["description"] = artifact.metadata.description
-                    # XXX hack, always set for root type:
-                    resource_type["implementations"] = ["connect", "create"]
+                    # a cloudmap analyzed before the analyzer recorded them doesn't say
+                    implementations = (
+                        cloud_type.extensions.get(TOSCA_METADATA_EXTENSION) or {}
+                    ).get("implementations")
+                    resource_type["implementations"] = (
+                        list(implementations)
+                        if implementations is not None
+                        else ["connect", "create"]
+                    )
+                    # marks a placeholder: picking it fetches the real type from its repository
                     resource_type["directives"] = ["substitute"]
-                    thumbnail = artifact.metadata.thumbnail_url
+                    thumbnail = (
+                        cloud_type.metadata.thumbnail_url
+                        or artifact.metadata.thumbnail_url
+                    )
                     if thumbnail:
                         resource_type["icon"] = thumbnail
                     dependencies = artifact.dependencies

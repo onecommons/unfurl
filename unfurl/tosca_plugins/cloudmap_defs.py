@@ -1681,6 +1681,11 @@ class Service(VersionedRecord):
         return result
 
 
+TOSCA_METADATA_EXTENSION = "unfurl.tosca.metadata"
+"""Extension property on a `CloudType` holding what an export says about the
+TOSCA type that no other cloudmap field carries, e.g. ``implementations``."""
+
+
 @extensible_dataclass
 class CloudType(CloudMapRecord):
     """A type definition for artifacts, services, software, or capabilities."""

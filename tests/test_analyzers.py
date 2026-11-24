@@ -5592,3 +5592,84 @@ def test_a_returned_copy_of_any_record_is_written(tmp_path: Path) -> None:
     service = db.services["https://svc.example.com/s"]
     assert service.metadata.title == "retitled"
     assert any("metadata/title" in fields for fields in service.metadata.discovery.applied.values())
+
+
+def test_a_cloud_type_records_its_implementations_and_icon():
+    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    cloud_type = create_cloud_type_from_type_info({
+        "name": "App@example.com/org/app",
+        "title": "App",
+        "extends": ["App@example.com/org/app", "tosca.nodes.Root"],
+        "implementations": ["create", "delete"],
+        "icon": "https://example.com/app.png",
+    })
+    assert cloud_type
+    record = cloud_type.asdict()
+    assert record[TOSCA_METADATA_EXTENSION] == {"implementations": ["create", "delete"]}
+    assert record["metadata"]["thumbnail_url"] == "https://example.com/app.png"
+    # an extension property, so the record still fits the cloudmap schema
+    from unfurl.cloudmap.db import CloudMapDB
+
+    doc = CloudMapDB.make_empty_cloudmap()
+    doc["types"] = {cloud_type.key: record}
+    db = CloudMapDB("", contents=doc)
+    assert db.get_type(cloud_type.key).extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create", "delete"]}
+
+
+def test_a_compound_cloud_type_is_creatable():
+    """A type made only of its requirements has no operations of its own; an
+    export (mark_leaf_types) still offers it to create, so the record says so."""
+    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    cloud_type = create_cloud_type_from_type_info({
+        "name": "Compound@example.com/org/app",
+        "extends": ["Compound@example.com/org/app"],
+        "implementations": [],
+        "requirements": [{"name": "db"}],
+    })
+    assert cloud_type
+    assert cloud_type.extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create"]}
+
+
+def test_a_cloud_type_without_type_details_records_no_implementations():
+    """The minimal type the analyzer falls back to knows nothing of them, so
+    readers keep their default rather than reading an empty list."""
+    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    cloud_type = create_cloud_type_from_type_info({"name": "Bare@example.com/org/app", "extends": []})
+    assert cloud_type
+    assert TOSCA_METADATA_EXTENSION not in cloud_type.asdict()
+
+
+def test_reanalysis_records_implementations_on_an_existing_type(tmp_path):
+    """A type analyzed before implementations were recorded gets them the next
+    time its source is analyzed, though the analyzer skips existing types."""
+    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    type_info = {"name": "dep.Type", "title": "Dep"}
+
+    class _TypeAnalyzer(_StubURLAnalyzer):
+        url_schemes = ("stub:",)
+
+        def analyze_url(self, directory):
+            cloud_type = create_cloud_type_from_type_info(dict(type_info), directory)
+            if cloud_type:
+                directory.add_record(cloud_type)
+            return Artifact(url="pkg:generic/a")
+
+    cm = _stub_cloudmap(tmp_path, {"stub:one": []})
+    cm.register_url_analyzer(_TypeAnalyzer)
+    db = cm.directory.store
+    cm.analyze_url("stub:one", "yes")
+    assert TOSCA_METADATA_EXTENSION not in db.types["dep.Type"].extensions
+
+    type_info.update(implementations=["create"], icon="https://example.com/dep.png")
+    cm.analyze_url("stub:one", "yes")
+    recorded = db.types["dep.Type"]
+    assert recorded.extensions[TOSCA_METADATA_EXTENSION] == {"implementations": ["create"]}
+    assert recorded.metadata.thumbnail_url == "https://example.com/dep.png"

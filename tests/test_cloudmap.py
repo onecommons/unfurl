@@ -3145,6 +3145,47 @@ def test_get_cloudmap_types(mocker):
             }
 
 
+def test_get_cloudmap_types_reads_what_the_analyzer_recorded() -> None:
+    """A type's recorded implementations and thumbnail win; a type analyzed
+    before they were recorded keeps the defaults."""
+    from unfurl.server.cache import _get_cloudmap_types
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    blueprint = {"cloudmap.artifacts.tosca.ServiceTemplate": {"version": 0.1}}
+    doc = CloudMapDB.make_empty_cloudmap()
+    doc["artifacts"] = {
+        "git://example.com/org/new.git#:ensemble-template.yaml": {
+            "type": blueprint,
+            "instantiates": {"app": {"New@example.com/org/new": None}},
+            "metadata": {"thumbnail_url": "https://example.com/repo.png"},
+        },
+        "git://example.com/org/old.git#:ensemble-template.yaml": {
+            "type": blueprint,
+            "instantiates": {"app": {"Old@example.com/org/old": None}},
+            "metadata": {"thumbnail_url": "https://example.com/old-repo.png"},
+        },
+    }
+    doc["types"] = {
+        "New@example.com/org/new": {
+            "name": "New@example.com/org/new",
+            "kind": "component",
+            "metadata": {"thumbnail_url": "https://example.com/type.png"},
+            TOSCA_METADATA_EXTENSION: {"implementations": ["create"]},
+        },
+        "Old@example.com/org/old": {"name": "Old@example.com/org/old", "kind": "component"},
+    }
+    types = _get_cloudmap_types(CloudMapDB("", contents=doc))
+
+    new = types["New@example.com/org/new"]
+    assert new["implementations"] == ["create"]
+    assert new["icon"] == "https://example.com/type.png"
+    assert new["directives"] == ["substitute"]
+    old = types["Old@example.com/org/old"]
+    assert old["implementations"] == ["connect", "create"]
+    assert old["icon"] == "https://example.com/old-repo.png"
+
+
+
 def test_get_cloudmap_types_through_a_proxy_reads_repositories_alone() -> None:
     """Through a cloudmap server the types are the same, and each blueprint's
     repository is fetched without the records it leads to."""
