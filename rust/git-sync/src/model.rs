@@ -207,6 +207,8 @@ pub struct RecordQuery {
     pub paths: Option<Vec<String>>,
     /// Restrict to one record key.
     pub key: Option<String>,
+    /// Restrict to these `(path, key)` pairs; an empty list matches nothing.
+    pub path_keys: Option<Vec<(String, String)>>,
     /// Also match a record one of whose [`Alias`] rows carries `key`.
     /// A no-op without `key`.
     pub alias: bool,
@@ -481,6 +483,12 @@ impl RecordQuery {
     /// With [`Self::json_queries`] set to `queries`.
     pub fn json_queries(mut self, queries: impl IntoIterator<Item = JsonQuery>) -> Self {
         self.json_queries = queries.into_iter().collect();
+        self
+    }
+
+    /// With [`Self::path_keys`] set to `pairs`.
+    pub fn path_keys(mut self, pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.path_keys = Some(pairs.into_iter().collect());
         self
     }
 
@@ -762,6 +770,13 @@ pub struct FacetSpec {
     pub group: FacetPath,
     /// The facet columns, each a list of member paths.
     pub columns: Vec<Vec<FacetPath>>,
+    /// Also return each row's first `sample` records, as
+    /// [`FacetColumnRow::sample`].
+    pub sample: Option<usize>,
+    /// Count a record with no value at a path -- the path doesn't resolve,
+    /// or holds an empty array or object -- under `None` rather than leave
+    /// it out.
+    pub missing: bool,
 }
 
 /// Render a JSON value as canonical text: minified, object keys sorted
@@ -817,17 +832,24 @@ pub fn canonical_facet_key(value: &serde_json::Value) -> String {
     }
 }
 
-/// One row of a facet column: a (group value, member values)
-/// combination and its distinct-record count.
+/// One row of a facet aggregation: a (group value, member values)
+/// combination and its distinct-record count. A group's own row has no
+/// members.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FacetColumnRow {
-    /// The (possibly rolled-up) group value this combination fell under.
-    pub group: serde_json::Value,
-    /// One extracted value per member path, in column order.
-    pub members: Vec<serde_json::Value>,
+    /// The (possibly rolled-up) group value this combination fell under;
+    /// `None` for no value ([`FacetSpec::missing`]).
+    pub group: Option<serde_json::Value>,
+    /// One extracted value per member path, in column order; `None` as for
+    /// `group`.
+    pub members: Vec<Option<serde_json::Value>>,
     /// Distinct records contributing this combination.
     pub count: i64,
+    /// The `(path, key)` of the row's first [`FacetSpec::sample`] records,
+    /// ordered byte-wise as [`crate::SyncedRepo::find_records`] pages them;
+    /// empty without `sample`.
+    pub sample: Vec<(String, String)>,
 }
 
 /// The raw rows of a facet aggregation, values as extracted -- no
@@ -838,8 +860,8 @@ pub struct FacetRows {
     /// Records matching the query's filters, whether or not they
     /// produced a group value.
     pub total: i64,
-    /// Distinct-record count per group value.
-    pub groups: Vec<(serde_json::Value, i64)>,
+    /// One row per group value, with no members.
+    pub groups: Vec<FacetColumnRow>,
     /// Per facet column, in [`FacetSpec::columns`] order.
     pub columns: Vec<Vec<FacetColumnRow>>,
 }

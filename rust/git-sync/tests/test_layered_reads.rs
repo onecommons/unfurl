@@ -281,7 +281,7 @@ crud_test!(a_moved_record_is_its_new_row);
 /// A facet across both counts what the read shows: the branch's change,
 /// not main's row it supersedes.
 async fn a_facet_counts_the_branchs_change_alone(sync: &SyncedRepo, tmp: &TempDir) {
-    use unfurl_git_sync::{canonical_facet_key, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetPath, FacetSpec};
     let (branch, _dir) = a_branch(sync, tmp).await;
     name(&branch, "feature").await;
     let query = RecordQuery::default()
@@ -294,13 +294,11 @@ async fn a_facet_counts_the_branchs_change_alone(sync: &SyncedRepo, tmp: &TempDi
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
-    let groups: Vec<(String, i64)> = rows
-        .groups
-        .iter()
-        .map(|(v, n)| (canonical_facet_key(v), *n))
-        .collect();
+    let groups: Vec<(String, i64)> = rows.groups.iter().map(common::group_count).collect();
     assert_eq!((rows.total, groups), (1, vec![("feature".into(), 1)]));
 }
 crud_test!(a_facet_counts_the_branchs_change_alone);
@@ -310,7 +308,7 @@ crud_test!(a_facet_counts_the_branchs_change_alone);
 /// type filter with subtypes nor a rolled-up facet finds its records
 /// under the type main's copy extends.
 async fn a_type_the_branch_changed_is_its_change_alone(sync: &SyncedRepo, tmp: &TempDir) {
-    use unfurl_git_sync::{canonical_facet_key, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetPath, FacetSpec};
     let write = async |on: &SyncedRepo, path: &str, key: &str, json: serde_json::Value| {
         on.upsert_record(Some("cloudmap.yaml"), path, key, json, None, false)
             .await
@@ -362,13 +360,11 @@ async fn a_type_the_branch_changed_is_its_change_alone(sync: &SyncedRepo, tmp: &
     let spec = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
-    let groups: Vec<(String, i64)> = rows
-        .groups
-        .iter()
-        .map(|(v, n)| (canonical_facet_key(v), *n))
-        .collect();
+    let groups: Vec<(String, i64)> = rows.groups.iter().map(common::group_count).collect();
     assert_eq!(groups, [("test.Sub".to_string(), 1)]);
 }
 crud_test!(a_type_the_branch_changed_is_its_change_alone);
@@ -377,7 +373,7 @@ crud_test!(a_type_the_branch_changed_is_its_change_alone);
 /// and takes its types from the rows the rule keeps: a type neither
 /// changed rolls up, and one the branch changed rolls up as the branch's.
 async fn a_type_the_branch_changed_rolls_up_alone_past_300(sync: &SyncedRepo, tmp: &TempDir) {
-    use unfurl_git_sync::{canonical_facet_key, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetPath, FacetSpec};
     let write = async |on: &SyncedRepo, path: &str, key: &str, json: serde_json::Value| {
         on.upsert_record(Some("cloudmap.yaml"), path, key, json, None, false)
             .await
@@ -416,13 +412,15 @@ async fn a_type_the_branch_changed_rolls_up_alone_past_300(sync: &SyncedRepo, tm
     let spec = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     // the fixture's artifacts count under their own types
     let mut groups: Vec<(String, i64)> = rows
         .groups
         .iter()
-        .map(|(v, n)| (canonical_facet_key(v), *n))
+        .map(common::group_count)
         .filter(|(g, _)| g.starts_with("test."))
         .collect();
     groups.sort();
@@ -501,6 +499,8 @@ async fn a_read_of_one_worktree_is_its_own_view(sync: &SyncedRepo, tmp: &TempDir
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facet = async |query: &RecordQuery| {
         let found = sync.facet_records(query, &spec).await.expect("facet");
@@ -508,7 +508,12 @@ async fn a_read_of_one_worktree_is_its_own_view(sync: &SyncedRepo, tmp: &TempDir
     };
     let (total, groups) = facet(&own).await;
     assert_eq!(facet(&named).await, (total, groups.clone()));
-    assert!(!groups.iter().any(|(v, _)| v == "dashboard"), "{groups:?}");
+    assert!(
+        !groups
+            .iter()
+            .any(|row| row.group == Some("dashboard".into())),
+        "{groups:?}"
+    );
 }
 crud_test!(a_read_of_one_worktree_is_its_own_view);
 
@@ -534,6 +539,8 @@ async fn a_filter_on_the_stale_copy_finds_nothing(sync: &SyncedRepo, tmp: &TempD
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facet = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!((facet.total, facet.groups.len()), (0, 0));
@@ -570,6 +577,8 @@ async fn a_moved_copy_main_edited_is_left_out(sync: &SyncedRepo, tmp: &TempDir) 
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facet = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!((facet.total, facet.groups.len()), (0, 0));
@@ -665,7 +674,7 @@ crud_test!(a_conflict_on_main_comes_back_with_its_edit);
 /// change alone, in a find and a facet, and every other comes back from
 /// both.
 async fn a_read_of_many_places_is_resolved_whole(sync: &SyncedRepo, tmp: &TempDir) {
-    use unfurl_git_sync::{canonical_facet_key, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetPath, FacetSpec};
     let key = |i: usize| format!("git://example.com/r{i:03}.git");
     let write = async |on: &SyncedRepo, i: usize, name: &str| {
         let json = serde_json::json!({"name": name});
@@ -718,13 +727,12 @@ async fn a_read_of_many_places_is_resolved_whole(sync: &SyncedRepo, tmp: &TempDi
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facet = sync.facet_records(&query, &spec).await.expect("facet");
-    let groups: std::collections::BTreeMap<String, i64> = facet
-        .groups
-        .iter()
-        .map(|(v, n)| (canonical_facet_key(v), *n))
-        .collect();
+    let groups: std::collections::BTreeMap<String, i64> =
+        facet.groups.iter().map(common::group_count).collect();
     assert_eq!(
         (groups.get("branch"), groups.get("main")),
         (Some(&10), Some(&10))
@@ -946,6 +954,8 @@ async fn separate_repositories_are_each_their_own_view(sync: &SyncedRepo, _tmp: 
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let one = sync.facet_records(&own, &spec).await.expect("facet");
     let across = sync.facet_records(&both, &spec).await.expect("facet");
@@ -981,6 +991,8 @@ async fn separate_repositories_are_each_their_own_view(sync: &SyncedRepo, _tmp: 
     let spec = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let one = sync
         .facet_records(&typed(&own), &spec)
@@ -992,7 +1004,9 @@ async fn separate_repositories_are_each_their_own_view(sync: &SyncedRepo, _tmp: 
         .expect("facet");
     let base = serde_json::json!("Base");
     assert!(
-        one.groups.iter().any(|(g, n)| *g == base && *n == 2),
+        one.groups
+            .iter()
+            .any(|row| row.group.as_ref() == Some(&base) && row.count == 2),
         "Derived rolls up to Base: {:?}",
         one.groups
     );

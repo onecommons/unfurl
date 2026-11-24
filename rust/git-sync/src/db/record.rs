@@ -4,7 +4,7 @@
 //! return [`crate::model`] types.
 
 use crate::commit::CommitId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 
 use crate::db::store::{Filter, Scope, Store};
@@ -1061,6 +1061,13 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         }
         *idx += 1;
     }
+    if query.path_keys.is_some() {
+        // the pairs bound as one JSON array, which no parameter limit caps
+        sql.push_str(&format!(
+            " AND (r.path, r.key) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?{idx}))"
+        ));
+        *idx += 1;
+    }
     if let Some(ts) = type_names {
         // `json_each` over the record's `type` typeRef map yields one
         // row per declared type name (`key` column). Missing or
@@ -1209,6 +1216,10 @@ fn add_filter_args_sqlite<'q>(
     }
     if let Some(k) = &query.key {
         args.add(k.as_str()).map_err(arg_err)?;
+    }
+    if let Some(pairs) = &query.path_keys {
+        args.add(serde_json::to_string(pairs).map_err(|e| Error::Other(e.to_string()))?)
+            .map_err(arg_err)?;
     }
     if let Some(ts) = query.effective_type_names() {
         for t in ts {
@@ -1430,6 +1441,13 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         }
         *idx += 1;
     }
+    if query.path_keys.is_some() {
+        sql.push_str(&format!(
+            " AND (r.path, r.key) IN (SELECT * FROM unnest(${idx}::text[], ${}::text[]))",
+            *idx + 1
+        ));
+        *idx += 2;
+    }
     if query.effective_type_names().is_some() {
         // `?|` (jsonb key-exists-any) is served by the GIN expression
         // index over `(json -> 'type')`; see the migrations. (`?` here
@@ -1527,6 +1545,12 @@ fn add_filter_args_pg(args: &mut sqlx::postgres::PgArguments, query: &RecordQuer
     }
     if let Some(k) = &query.key {
         args.add(k.as_str()).map_err(arg_err)?;
+    }
+    if let Some(pairs) = &query.path_keys {
+        let (paths, keys): (Vec<&str>, Vec<&str>) =
+            pairs.iter().map(|(p, k)| (p.as_str(), k.as_str())).unzip();
+        args.add(paths).map_err(arg_err)?;
+        args.add(keys).map_err(arg_err)?;
     }
     if let Some(ts) = query.effective_type_names() {
         args.add(ts).map_err(arg_err)?;
@@ -1836,10 +1860,12 @@ fn parse_facet_value(text: &str) -> Result<serde_json::Value> {
 /// string -- the `type` typeRef-map convention), a container element
 /// verbatim, `true` / `false` / `null` by name (sqlite otherwise
 /// renders them as 1 / 0 / NULL, colliding with the numbers 1 and 0),
-/// and any other scalar through `json_quote`.
+/// and any other scalar through `json_quote`. A row [`FacetSpec::missing`]'s
+/// `LEFT JOIN` made up for a record without a value is SQL NULL.
 fn facet_value_sqlite(alias: &str) -> String {
     format!(
-        "CASE WHEN typeof({alias}.key) = 'text' THEN json_quote({alias}.key) \
+        "CASE WHEN {alias}.type IS NULL THEN NULL \
+         WHEN typeof({alias}.key) = 'text' THEN json_quote({alias}.key) \
          WHEN {alias}.type IN ('object','array') THEN {alias}.value \
          WHEN {alias}.type IN ('true','false','null') THEN {alias}.type \
          ELSE json_quote({alias}.value) END"
@@ -1906,7 +1932,7 @@ async fn facet_sqlite(
             .await?;
         across_tables(&mut tx, covered, candidates, spec, query).await?;
     } else {
-        sqlx::query_with(&facet_rows_table(&sql), args)
+        sqlx::query_with(&facet_rows_table(false, &sql), args)
             .execute(&mut *tx)
             .await?;
         if let Some(covered) = covered.as_ref().filter(|_| rolls_up(spec)) {
@@ -1915,11 +1941,7 @@ async fn facet_sqlite(
     }
     let (total,): (i64,) = sqlx::query_as(FACET_TOTAL).fetch_one(&mut *tx).await?;
 
-    let groups = facet_aggregate_sqlite(&mut tx, worktree_id, query, spec, &[])
-        .await?
-        .into_iter()
-        .map(|row| (row.group, row.count))
-        .collect();
+    let groups = facet_aggregate_sqlite(&mut tx, worktree_id, query, spec, &[]).await?;
     let mut columns = Vec::with_capacity(spec.columns.len());
     for members in &spec.columns {
         columns.push(facet_aggregate_sqlite(&mut tx, worktree_id, query, spec, members).await?);
@@ -2017,7 +2039,7 @@ async fn across_tables<DB: AcrossReads>(
         Some(kept.types)
     } else {
         let kept = covered.kept(tx, candidates, &file).await?;
-        let rows = facet_rows_table("SELECT id, path, key FROM record WHERE {ids}");
+        let rows = facet_rows_table(DB::POSTGRES, "SELECT id, path, key FROM record WHERE {ids}");
         DB::exec_ids(tx, &rows, &kept).await?;
         None
     };
@@ -2050,11 +2072,18 @@ const FACET_TYPES_TABLE: &str =
 /// Make the temporary table `facet_rows` from [`facet_rows_sql`]: each
 /// row's id, and `k` numbering its `(path, key)`, which its copies in other
 /// files, worktrees or repositories share. A row many worktrees' views
-/// share is checked in each, but counted from once.
-fn facet_rows_table(rows: &str) -> String {
+/// share is checked in each, but counted from once. `k` follows the
+/// byte-wise order [`find`] pages in, which a sample takes its first
+/// records by.
+fn facet_rows_table(pg: bool, rows: &str) -> String {
+    let order = if pg {
+        "path COLLATE \"C\", key COLLATE \"C\""
+    } else {
+        "path, key"
+    };
     format!(
         "CREATE TEMP TABLE facet_rows AS \
-         SELECT id, DENSE_RANK() OVER (ORDER BY path, key) AS k FROM ({rows}) t"
+         SELECT id, DENSE_RANK() OVER (ORDER BY {order}) AS k FROM ({rows}) t"
     )
 }
 
@@ -2076,7 +2105,7 @@ async fn filtered_rows_sqlite(
     args.add(format!("[{}]", crate::db::id_list(&kept)))
         .map_err(arg_err)?;
     add_filter_args_sqlite(&mut args, query)?;
-    sqlx::query_with(&facet_rows_table(&rows), args)
+    sqlx::query_with(&facet_rows_table(false, &rows), args)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -2097,7 +2126,7 @@ async fn filtered_rows_pg(
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(kept).map_err(arg_err)?;
     add_filter_args_pg(&mut args, query)?;
-    sqlx::query_with(&facet_rows_table(&rows), args)
+    sqlx::query_with(&facet_rows_table(true, &rows), args)
         .persistent(false)
         .execute(&mut **tx)
         .await?;
@@ -2117,7 +2146,16 @@ const FACET_TOTAL: &str = "SELECT COUNT(DISTINCT k) FROM facet_rows";
 /// itself. A record reaching a cell through several values (duplicate array
 /// elements, diamond rollup paths) counts once: `DISTINCT` then `COUNT(*)`,
 /// which can hash where `COUNT(DISTINCT r.id)` sorts every row.
-fn facet_cells_sql(group_rollup: bool, members: &[FacetPath], extracted: &str) -> String {
+///
+/// With `sample`, a row per cell's record among its first `sample` by `k`
+/// instead, with the cell's count, the record's rank, path and key, ranks
+/// in order: [`column_rows`] folds them back into cells.
+fn facet_cells_sql(
+    group_rollup: bool,
+    members: &[FacetPath],
+    extracted: &str,
+    sample: Option<usize>,
+) -> String {
     let group_out = if group_rollup {
         "COALESCE(mg.anc, f.g)"
     } else {
@@ -2146,7 +2184,19 @@ fn facet_cells_sql(group_rollup: bool, members: &[FacetPath], extracted: &str) -
         }
     }
     let cols: String = (0..members.len()).map(|i| format!(", v{i}")).collect();
-    format!("SELECT g0{cols}, COUNT(*) AS n FROM ({cells}) d GROUP BY g0{cols}")
+    let Some(sample) = sample else {
+        return format!("SELECT g0{cols}, COUNT(*) AS n FROM ({cells}) d GROUP BY g0{cols}");
+    };
+    let sample = i64::try_from(sample).unwrap_or(i64::MAX);
+    let picked: String = (0..members.len()).map(|i| format!(", s.v{i}")).collect();
+    // DISTINCT: the copies of a record that share its `k` give one row
+    format!(
+        "SELECT DISTINCT s.g0{picked}, s.n, s.rn, r.path, r.key FROM (\
+         SELECT g0{cols}, k, COUNT(*) OVER w AS n, ROW_NUMBER() OVER (w ORDER BY k) AS rn \
+         FROM ({cells}) d WINDOW w AS (PARTITION BY g0{cols})) s \
+         JOIN facet_rows fr ON fr.k = s.k JOIN record r ON r.id = fr.id \
+         WHERE s.rn <= {sample} ORDER BY s.rn"
+    )
 }
 
 /// One sqlite facet aggregation over the group path plus `members`
@@ -2212,11 +2262,18 @@ async fn facet_aggregate_sqlite(
         ));
     }
     extracted.push_str(FACET_ROWS);
-    extracted.push_str(&format!(" JOIN json_each({}) jg", sources[0]));
+    // a LEFT JOIN keeps a record without a value, as one NULL row
+    let join = if spec.missing { "LEFT JOIN" } else { "JOIN" };
+    extracted.push_str(&format!(" {join} json_each({}) jg", sources[0]));
     for (i, source) in sources[1..].iter().enumerate() {
-        extracted.push_str(&format!(" JOIN json_each({source}) j{i}"));
+        extracted.push_str(&format!(" {join} json_each({source}) j{i}"));
     }
-    sql.push_str(&facet_cells_sql(group.rollup, members, &extracted));
+    sql.push_str(&facet_cells_sql(
+        group.rollup,
+        members,
+        &extracted,
+        spec.sample,
+    ));
 
     let mut args = sqlx::sqlite::SqliteArguments::default();
     if scoped {
@@ -2232,31 +2289,52 @@ async fn facet_aggregate_sqlite(
         args.add(query.file_path.as_deref()).map_err(arg_err)?;
     }
     let rows = sqlx::query_with(&sql, args).fetch_all(&mut *conn).await?;
-    column_rows(rows, members.len())
+    column_rows(rows, members.len(), spec.sample.is_some())
 }
 
 /// A facet aggregate's `rows`: the group's value as text, each of
-/// `members` values', and the count.
-fn column_rows<R: sqlx::Row>(rows: Vec<R>, members: usize) -> Result<Vec<FacetColumnRow>>
+/// `members` values', and the count, NULL text for no value; with
+/// `sampled`, one row per sampled record, which adds its rank, path and
+/// key, folded into its cell's [`FacetColumnRow::sample`] in rank order.
+fn column_rows<R: sqlx::Row>(
+    rows: Vec<R>,
+    members: usize,
+    sampled: bool,
+) -> Result<Vec<FacetColumnRow>>
 where
     for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     usize: sqlx::ColumnIndex<R>,
 {
-    let mut out = Vec::with_capacity(rows.len());
+    let mut out: Vec<FacetColumnRow> = Vec::new();
+    let mut cells: HashMap<Vec<Option<String>>, usize> = HashMap::new();
     for row in rows {
-        let group_text: String = row.try_get(0)?;
-        let mut member_values = Vec::with_capacity(members);
-        for i in 0..members {
-            let text: String = row.try_get(i + 1)?;
-            member_values.push(parse_facet_value(&text)?);
+        let texts = (0..=members)
+            .map(|i| row.try_get::<Option<String>, _>(i))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let at = match cells.get(&texts) {
+            Some(&at) => at,
+            None => {
+                let values = texts
+                    .iter()
+                    .map(|text| text.as_deref().map(parse_facet_value).transpose())
+                    .collect::<Result<Vec<_>>>()?;
+                let mut values = values.into_iter();
+                out.push(FacetColumnRow {
+                    group: values.next().flatten(),
+                    members: values.collect(),
+                    count: row.try_get(members + 1)?,
+                    sample: Vec::new(),
+                });
+                cells.insert(texts, out.len() - 1);
+                out.len() - 1
+            }
+        };
+        if sampled {
+            out[at]
+                .sample
+                .push((row.try_get(members + 3)?, row.try_get(members + 4)?));
         }
-        let count: i64 = row.try_get(members + 1)?;
-        out.push(FacetColumnRow {
-            group: parse_facet_value(&group_text)?,
-            members: member_values,
-            count,
-        });
     }
     Ok(out)
 }
@@ -2264,17 +2342,23 @@ where
 /// The lateral expanding `value`, one path's jsonb, to its facet values as
 /// `{alias}.v` on postgres: an array's elements, an object's keys, or a
 /// scalar itself. A missing path (SQL NULL) yields no rows, dropping the
-/// record -- the same as sqlite's `json_each` returning none.
+/// record -- the same as sqlite's `json_each` returning none -- unless
+/// `missing` keeps it as one NULL row.
 #[cfg(feature = "postgres")]
-fn facet_lateral_pg(alias: &str, value: &str) -> String {
+fn facet_lateral_pg(alias: &str, value: &str, missing: bool) -> String {
+    let (join, on) = if missing {
+        ("LEFT JOIN", " ON TRUE")
+    } else {
+        ("CROSS JOIN", "")
+    };
     format!(
-        " CROSS JOIN LATERAL (\
+        " {join} LATERAL (\
          SELECT e.val::text COLLATE \"C\" AS v FROM jsonb_array_elements(\
          CASE WHEN jsonb_typeof({value}) = 'array' THEN {value} END) e(val) \
          UNION ALL SELECT to_jsonb(o.key)::text FROM jsonb_object_keys(\
          CASE WHEN jsonb_typeof({value}) = 'object' THEN {value} END) o(key) \
          UNION ALL SELECT {value}::text WHERE jsonb_typeof({value}) NOT IN ('array', 'object')\
-         ) {alias}"
+         ) {alias}{on}"
     )
 }
 
@@ -2317,7 +2401,7 @@ async fn facet_pg(
             .await?;
         across_tables(&mut tx, covered, candidates, spec, query).await?;
     } else {
-        sqlx::query_with(&facet_rows_table(&sql), args)
+        sqlx::query_with(&facet_rows_table(true, &sql), args)
             .persistent(false)
             .execute(&mut *tx)
             .await?;
@@ -2330,11 +2414,7 @@ async fn facet_pg(
         .fetch_one(&mut *tx)
         .await?;
 
-    let groups = facet_aggregate_pg(&mut tx, worktree_id, query, spec, &[])
-        .await?
-        .into_iter()
-        .map(|row| (row.group, row.count))
-        .collect();
+    let groups = facet_aggregate_pg(&mut tx, worktree_id, query, spec, &[]).await?;
     let mut columns = Vec::with_capacity(spec.columns.len());
     for members in &spec.columns {
         columns.push(facet_aggregate_pg(&mut tx, worktree_id, query, spec, members).await?);
@@ -2405,14 +2485,23 @@ async fn facet_aggregate_pg(
         extracted.push_str(&format!(", j{i}.v AS u{i}"));
     }
     extracted.push_str(&format!(" FROM ({fenced} OFFSET 0) x"));
-    extracted.push_str(&facet_lateral_pg("jg", "x.pg"));
+    extracted.push_str(&facet_lateral_pg("jg", "x.pg", spec.missing));
     for i in 0..members.len() {
-        extracted.push_str(&facet_lateral_pg(&format!("j{i}"), &format!("x.p{i}")));
+        extracted.push_str(&facet_lateral_pg(
+            &format!("j{i}"),
+            &format!("x.p{i}"),
+            spec.missing,
+        ));
     }
     // A fence: without it the planner joins the rollup pairs first and
     // extracts the members once per bucket instead of once per record.
     extracted.push_str(" OFFSET 0");
-    sql.push_str(&facet_cells_sql(group.rollup, members, &extracted));
+    sql.push_str(&facet_cells_sql(
+        group.rollup,
+        members,
+        &extracted,
+        spec.sample,
+    ));
 
     let mut args = sqlx::postgres::PgArguments::default();
     if scoped {
@@ -2432,7 +2521,7 @@ async fn facet_aggregate_pg(
         .persistent(false)
         .fetch_all(&mut *conn)
         .await?;
-    column_rows(rows, members.len())
+    column_rows(rows, members.len(), spec.sample.is_some())
 }
 
 /// Search records whose `key` matches one of `keys`, optionally

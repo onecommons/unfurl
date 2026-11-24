@@ -19,12 +19,13 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
-    FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry, JsonQuery, Layers,
-    QueryOp, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, WorktreeFilter,
+    FacetColumnRow, FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry,
+    JsonQuery, Layers, QueryOp, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta,
+    WorktreeFilter,
 };
 
 use crate::clone::{relative, Cloner, RequestAccess};
@@ -2411,8 +2412,8 @@ impl FacetParam {
 fn respell_kinds(rows: &mut FacetRows, group: &FacetParam, columns: &[Vec<FacetParam>]) {
     let group_is_kind = matches!(group, FacetParam::Kind);
     if group_is_kind {
-        for (value, _) in &mut rows.groups {
-            respell_kind(value);
+        for row in &mut rows.groups {
+            respell_kind(&mut row.group);
         }
     }
     for (column, members) in rows.columns.iter_mut().zip(columns) {
@@ -2430,10 +2431,293 @@ fn respell_kinds(rows: &mut FacetRows, group: &FacetParam, columns: &[Vec<FacetP
 }
 
 /// `value`, a record path such as `"/artifacts"`, as its section: `"artifacts"`.
-fn respell_kind(value: &mut Value) {
-    if let Some(section) = value.as_str().and_then(section_for_path) {
-        *value = Value::from(section);
+fn respell_kind(value: &mut Option<Value>) {
+    if let Some(section) = value
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(section_for_path)
+    {
+        *value = Some(Value::from(section));
     }
+}
+
+/// The key a facets response gives a record without a value at a path.
+const MISSING_KEY: &str = "$missing";
+
+/// The key a facets response gives `value`: [`canonical_facet_key`], or
+/// [`MISSING_KEY`] for none.
+fn facet_key(value: &Option<Value>) -> String {
+    value
+        .as_ref()
+        .map(canonical_facet_key)
+        .unwrap_or_else(|| MISSING_KEY.to_string())
+}
+
+/// The key a facets response gives a cell's member values: the one value's
+/// [`facet_key`], or the canonical JSON array of them, a member without a
+/// value standing as [`MISSING_KEY`].
+fn cell_key(members: &[Option<Value>]) -> String {
+    if let [member] = members {
+        return facet_key(member);
+    }
+    let values = members
+        .iter()
+        .map(|member| member.clone().unwrap_or_else(|| Value::from(MISSING_KEY)))
+        .collect();
+    canonical_json_text(&Value::Array(values))
+}
+
+/// `GET /cloudmap/facets`'s own parameters, parsed.
+struct FacetRequest {
+    group: FacetParam,
+    columns: Vec<Vec<FacetParam>>,
+    /// Whether a `type` path rolls up to its ancestors.
+    rollup_applied: bool,
+    /// What a sampled record is reduced to; `None` keeps it whole.
+    select: Option<Vec<SelectPath>>,
+    spec: FacetSpec,
+}
+
+impl FacetRequest {
+    fn parse(params: &unfurl_types::GetCloudmapFacetsRequestQuery) -> Result<Self, LocalError> {
+        let group = FacetParam::parse(&params.group_by)?;
+        // Each `facet=` occurrence is one column; a comma within one
+        // composes a tuple column from several member paths. Blank
+        // members and blank occurrences are dropped, like `select` does.
+        let mut columns: Vec<Vec<FacetParam>> = Vec::new();
+        for raw in params.facet.as_deref().unwrap_or_default() {
+            let members: Vec<FacetParam> = raw
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(FacetParam::parse)
+                .collect::<Result<_, _>>()?;
+            if !members.is_empty() {
+                columns.push(members);
+            }
+        }
+        let sample = match params.sample {
+            Some(n) if n < 1 => {
+                return Err(LocalError::Unprocessable(format!(
+                    "sample must be at least 1, got {n}"
+                )))
+            }
+            Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+            None => None,
+        };
+
+        // The subtypes rollup applies to every column whose path is
+        // exactly `type` — the group or any facet member — and is inert
+        // elsewhere (it defaults on, so a request without a type column
+        // must not error).
+        let subtypes = params.subtypes.unwrap_or(true);
+        let group_rollup = subtypes && group.is_type();
+        let member_rollup: Vec<Vec<bool>> = columns
+            .iter()
+            .map(|members| members.iter().map(|m| subtypes && m.is_type()).collect())
+            .collect();
+        let rollup_applied =
+            group_rollup || member_rollup.iter().any(|flags| flags.contains(&true));
+
+        let bad_path = |e: unfurl_git_sync::Error| LocalError::BadRequest(e.to_string());
+        let spec = FacetSpec {
+            group: group.facet_path(group_rollup).map_err(bad_path)?,
+            columns: columns
+                .iter()
+                .zip(&member_rollup)
+                .map(|(members, flags)| {
+                    members
+                        .iter()
+                        .zip(flags)
+                        .map(|(member, rollup)| member.facet_path(*rollup))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(bad_path)?,
+            sample,
+            missing: params.missing.unwrap_or(false),
+        };
+        Ok(Self {
+            group,
+            columns,
+            rollup_applied,
+            select: params
+                .select
+                .as_deref()
+                .map(parse_select)
+                .filter(|p| !p.is_empty()),
+            spec,
+        })
+    }
+
+    /// The response's `meta`: the request's dimensions, normalized.
+    fn meta(&self) -> Value {
+        let facets: Vec<Value> = self
+            .columns
+            .iter()
+            .map(|members| members.iter().map(|m| Value::String(m.text())).collect())
+            .collect();
+        json!({
+            "group_by": self.group.text(),
+            "facets": facets,
+            "subtypes": self.rollup_applied,
+            "missing": self.spec.missing,
+        })
+    }
+}
+
+/// A cell of a facets response, merged from the rows that spell its key:
+/// its count, and the `(path, key)` of the records sampled for it.
+#[derive(Clone, Default)]
+struct FacetCell {
+    count: i64,
+    sample: Vec<(String, String)>,
+}
+
+impl FacetCell {
+    fn add(&mut self, row: &FacetColumnRow) {
+        self.count += row.count;
+        self.sample.extend(row.sample.iter().cloned());
+    }
+}
+
+/// A group of a facets response: its own cell, and per column its cells by
+/// key.
+#[derive(Clone)]
+struct FacetGroupCells {
+    own: FacetCell,
+    columns: Vec<BTreeMap<String, FacetCell>>,
+}
+
+impl FacetGroupCells {
+    fn cells(&self) -> impl Iterator<Item = &FacetCell> {
+        std::iter::once(&self.own).chain(self.columns.iter().flat_map(BTreeMap::values))
+    }
+}
+
+/// `rows` by response key: rows whose keys collapse to one canonical
+/// spelling merge, summing their counts and joining their samples.
+fn merge_facet_rows(rows: &FacetRows, column_count: usize) -> BTreeMap<String, FacetGroupCells> {
+    let empty = || FacetGroupCells {
+        own: FacetCell::default(),
+        columns: vec![BTreeMap::new(); column_count],
+    };
+    let mut groups: BTreeMap<String, FacetGroupCells> = BTreeMap::new();
+    for row in &rows.groups {
+        groups
+            .entry(facet_key(&row.group))
+            .or_insert_with(empty)
+            .own
+            .add(row);
+    }
+    for (index, column) in rows.columns.iter().enumerate() {
+        for row in column {
+            groups
+                .entry(facet_key(&row.group))
+                .or_insert_with(empty)
+                .columns[index]
+                .entry(cell_key(&row.members))
+                .or_default()
+                .add(row);
+        }
+    }
+    groups
+}
+
+/// The records `groups`' cells sample, by `(path, key)`, rendered as `GET
+/// /cloudmap` renders them: one read of `query` for them all. A record
+/// held more than once is its first copy, as `result` shows.
+async fn sampled_records(
+    plan: &Plan<'_>,
+    mut query: RecordQuery,
+    groups: &BTreeMap<String, FacetGroupCells>,
+    select: Option<&[SelectPath]>,
+) -> Result<HashMap<(String, String), Value>, LocalError> {
+    let pairs: BTreeSet<(String, String)> = groups
+        .values()
+        .flat_map(FacetGroupCells::cells)
+        .flat_map(|cell| cell.sample.iter().cloned())
+        .collect();
+    let mut out = HashMap::new();
+    if pairs.is_empty() {
+        return Ok(out);
+    }
+    query.path_keys = Some(pairs.into_iter().collect());
+    let records = plan
+        .find(&query)
+        .await
+        .map_err(|e| read_error("find_records", e))?;
+    for record in records {
+        out.entry((record.path.clone(), record.key.clone()))
+            .or_insert_with(|| rendered(record, select));
+    }
+    Ok(out)
+}
+
+/// The first `n` of `keys`, a cell's sampled `(path, key)`s, byte-wise, as
+/// a CloudMap document of their records in `records`.
+fn sample_document(
+    keys: &[(String, String)],
+    n: usize,
+    records: &HashMap<(String, String), Value>,
+) -> Value {
+    let mut keys: Vec<&(String, String)> = keys.iter().collect();
+    keys.sort();
+    keys.dedup();
+    let mut sections: BTreeMap<&'static str, Map<String, Value>> = BTreeMap::new();
+    for at in keys.into_iter().take(n) {
+        let (Some(section), Some(record)) = (section_for_path(&at.0), records.get(at)) else {
+            continue;
+        };
+        sections
+            .entry(section)
+            .or_default()
+            .insert(at.1.clone(), record.clone());
+    }
+    Value::Object(
+        sections
+            .into_iter()
+            .map(|(section, records)| (section.to_string(), Value::Object(records)))
+            .collect(),
+    )
+}
+
+/// `groups` as a facets response's `groups`: each group's `count`, its
+/// columns' cell counts under `facets`, and with `sample`, the first
+/// records of the group under `sample` and of each cell under `samples`.
+fn render_groups(
+    groups: BTreeMap<String, FacetGroupCells>,
+    sample: Option<usize>,
+    records: &HashMap<(String, String), Value>,
+) -> Value {
+    let per_column = |group: &FacetGroupCells, cell: &dyn Fn(&FacetCell) -> Value| {
+        let columns = group
+            .columns
+            .iter()
+            .map(|cells| Value::Object(cells.iter().map(|(k, c)| (k.clone(), cell(c))).collect()));
+        Value::Array(columns.collect())
+    };
+    let mut out = Map::new();
+    for (key, group) in groups {
+        let mut entry = Map::new();
+        entry.insert("count".to_string(), json!(group.own.count));
+        let faceted = !group.columns.is_empty();
+        if faceted {
+            entry.insert(
+                "facets".to_string(),
+                per_column(&group, &|c| json!(c.count)),
+            );
+        }
+        if let Some(n) = sample {
+            let document = |c: &FacetCell| sample_document(&c.sample, n, records);
+            entry.insert("sample".to_string(), document(&group.own));
+            if faceted {
+                entry.insert("samples".to_string(), per_column(&group, &document));
+            }
+        }
+        out.insert(key, Value::Object(entry));
+    }
+    Value::Object(out)
 }
 
 /// Build the `{meta, total, groups}` body for `GET /cloudmap/facets`.
@@ -2447,132 +2731,30 @@ fn respell_kind(value: &mut Value) {
 /// spelling, summing their counts. The merge is what absorbs sqlite
 /// grouping object values by their stored key order; the sum
 /// over-counts only when one record spells the same object two ways
-/// within one array, which we accept.
+/// within one array, which we accept. With `sample`, the sampled records
+/// are read in one [`Plan::find`] after the aggregation.
 async fn build_facets_response(
     plan: &Plan<'_>,
     params: &unfurl_types::GetCloudmapFacetsRequestQuery,
 ) -> Result<Value, LocalError> {
     let selection = Selection::resolve(plan.worktrees.clone(), params.into())?;
-
-    let group = FacetParam::parse(&params.group_by)?;
-    // Each `facet=` occurrence is one column; a comma within one
-    // composes a tuple column from several member paths. Blank
-    // members and blank occurrences are dropped, like `select` does.
-    let mut columns: Vec<Vec<FacetParam>> = Vec::new();
-    for raw in params.facet.as_deref().unwrap_or_default() {
-        let members: Vec<FacetParam> = raw
-            .split(',')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(FacetParam::parse)
-            .collect::<Result<_, _>>()?;
-        if !members.is_empty() {
-            columns.push(members);
-        }
-    }
-
-    // The subtypes rollup applies to every column whose path is
-    // exactly `type` — the group or any facet member — and is inert
-    // elsewhere (it defaults on, so a request without a type column
-    // must not error).
-    let subtypes = params.subtypes.unwrap_or(true);
-    let group_rollup = subtypes && group.is_type();
-    let member_rollup: Vec<Vec<bool>> = columns
-        .iter()
-        .map(|members| {
-            members
-                .iter()
-                .map(|member| subtypes && member.is_type())
-                .collect()
-        })
-        .collect();
-    let rollup_applied = group_rollup || member_rollup.iter().any(|flags| flags.contains(&true));
-
-    let bad_path = |e: unfurl_git_sync::Error| LocalError::BadRequest(e.to_string());
-    let spec = FacetSpec {
-        group: group.facet_path(group_rollup).map_err(bad_path)?,
-        columns: columns
-            .iter()
-            .zip(&member_rollup)
-            .map(|(members, flags)| {
-                members
-                    .iter()
-                    .zip(flags)
-                    .map(|(member, rollup)| member.facet_path(*rollup))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(bad_path)?,
-    };
+    let request = FacetRequest::parse(params)?;
     let mut query = selection.into_query();
     query.file_worktree = plan.file_worktree;
     let mut rows = plan
-        .facets(&query, &spec)
+        .facets(&query, &request.spec)
         .await
         .map_err(|e| read_error("facet_records", e))?;
-    respell_kinds(&mut rows, &group, &columns);
-
-    // Canonicalize, merge, nest. BTreeMaps double as the sorted-key
-    // emission the parity tests byte-compare.
-    let column_count = columns.len();
-    let mut groups: BTreeMap<String, (i64, Vec<BTreeMap<String, i64>>)> = BTreeMap::new();
-    for (value, count) in &rows.groups {
-        let entry = groups
-            .entry(canonical_facet_key(value))
-            .or_insert_with(|| (0, vec![BTreeMap::new(); column_count]));
-        entry.0 += count;
-    }
-    for (index, column) in rows.columns.iter().enumerate() {
-        for row in column {
-            let cell_key = if row.members.len() == 1 {
-                canonical_facet_key(&row.members[0])
-            } else {
-                canonical_json_text(&Value::Array(row.members.clone()))
-            };
-            let entry = groups
-                .entry(canonical_facet_key(&row.group))
-                .or_insert_with(|| (0, vec![BTreeMap::new(); column_count]));
-            *entry.1[index].entry(cell_key).or_insert(0) += row.count;
-        }
-    }
-
-    let mut groups_map = Map::new();
-    for (group_key, (count, columns)) in groups {
-        let mut entry = Map::new();
-        entry.insert("count".to_string(), json!(count));
-        if column_count > 0 {
-            entry.insert(
-                "facets".to_string(),
-                Value::Array(
-                    columns
-                        .into_iter()
-                        .map(|cells| {
-                            Value::Object(cells.into_iter().map(|(k, n)| (k, json!(n))).collect())
-                        })
-                        .collect(),
-                ),
-            );
-        }
-        groups_map.insert(group_key, Value::Object(entry));
-    }
+    respell_kinds(&mut rows, &request.group, &request.columns);
+    let groups = merge_facet_rows(&rows, request.columns.len());
+    let records = match request.spec.sample {
+        Some(_) => sampled_records(plan, query, &groups, request.select.as_deref()).await?,
+        None => HashMap::new(),
+    };
     Ok(json!({
-        "meta": {
-            "group_by": group.text(),
-            "facets": columns
-                .iter()
-                .map(|members| {
-                    Value::Array(
-                        members
-                            .iter()
-                            .map(|member| Value::String(member.text()))
-                            .collect(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            "subtypes": rollup_applied,
-        },
+        "meta": request.meta(),
         "total": rows.total,
-        "groups": Value::Object(groups_map),
+        "groups": render_groups(groups, request.spec.sample, &records),
     }))
 }
 
@@ -2913,19 +3095,28 @@ fn records_to_document(records: Vec<Record>, select: Option<&[SelectPath]>) -> V
         let Some(section) = section_for_path(&r.path) else {
             continue;
         };
-        let commit_id = r.commit_id.map(|c| c.to_string());
-        let enriched = annotate_record(r.json, r.id, r.version, commit_id, r.deleted);
-        let entry = match select {
-            Some(paths) => project_record(&enriched, &r.key, paths),
-            None => enriched,
-        };
-        sections.entry(section).or_default().insert(r.key, entry);
+        let key = r.key.clone();
+        sections
+            .entry(section)
+            .or_default()
+            .insert(key, rendered(r, select));
     }
     let mut out = Map::new();
     for (section, entries) in sections {
         out.insert(section.to_string(), Value::Object(entries));
     }
     Value::Object(out)
+}
+
+/// `r`'s JSON as `GET /cloudmap` returns it: annotated by
+/// [`annotate_record`], then reduced by `select`.
+fn rendered(r: Record, select: Option<&[SelectPath]>) -> Value {
+    let commit_id = r.commit_id.map(|c| c.to_string());
+    let enriched = annotate_record(r.json, r.id, r.version, commit_id, r.deleted);
+    match select {
+        Some(paths) => project_record(&enriched, &r.key, paths),
+        None => enriched,
+    }
 }
 
 /// Splice the row's identity + OCC tokens onto its JSON payload.

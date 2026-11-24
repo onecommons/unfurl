@@ -4260,6 +4260,7 @@ def test_cloudmap_facets_group_by_topics(facet_test_client):
         "group_by": "/metadata/topics",
         "facets": [],
         "subtypes": False,  # no type column, so no rollup was applied
+        "missing": False,
     }
     # 11 fixture artifacts + 4 seeded
     assert body["total"] == 15

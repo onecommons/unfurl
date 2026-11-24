@@ -1845,7 +1845,7 @@ async fn find_records_reports_tombstones(sync: &SyncedRepo, _tmp: &TempDir) {
 /// stored key order (the documented approximation the server merges).
 async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     use std::collections::BTreeMap;
-    use unfurl_git_sync::{canonical_facet_key, FacetColumnRow, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetColumnRow, FacetPath, FacetSpec};
 
     sync.update_from_working_dir(ScanOptions::default())
         .await
@@ -1910,10 +1910,10 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     };
     // Canonicalize-and-merge, summing counts -- exact here because no
     // record spells the same value two ways.
-    fn group_counts(rows: &[(serde_json::Value, i64)]) -> BTreeMap<String, i64> {
+    fn group_counts(rows: &[FacetColumnRow]) -> BTreeMap<String, i64> {
         let mut out = BTreeMap::new();
-        for (value, n) in rows {
-            *out.entry(canonical_facet_key(value)).or_insert(0) += n;
+        for (key, n) in rows.iter().map(common::group_count) {
+            *out.entry(key).or_insert(0) += n;
         }
         out
     }
@@ -1921,8 +1921,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
         let mut out = BTreeMap::new();
         for row in rows {
             let key = (
-                canonical_facet_key(&row.group),
-                row.members.iter().map(canonical_facet_key).collect(),
+                common::facet_key(&row.group),
+                row.members.iter().map(common::facet_key).collect(),
             );
             *out.entry(key).or_insert(0) += row.count;
         }
@@ -1936,6 +1936,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["metadata", "topics"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(rows.total, 6, "every record counts toward total");
@@ -1950,6 +1952,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["type"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(
@@ -1961,12 +1965,16 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["flag"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(group_counts(&rows.groups), expect(&[("true", 1)]));
     let spec = FacetSpec {
         group: path(&["level"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(group_counts(&rows.groups), expect(&[("3", 1)]));
@@ -1976,6 +1984,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["type"], true),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(
@@ -1995,6 +2005,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["metadata", "topics"], false),
         columns: vec![vec![path(&["type"], true)]],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(group_counts(&rows.groups), expect(&[("db", 2), ("web", 2)]));
@@ -2023,6 +2035,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
             path(&["type"], false),
             path(&["metadata", "platforms"], false),
         ]],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     let cells = cell_counts(&rows.columns[0]);
@@ -2054,6 +2068,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["metadata", "topics"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&narrowed, &spec).await.expect("facet");
     assert_eq!(rows.total, 2, "only a1 and a2 match the filter");
@@ -2063,6 +2079,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: path(&["nowhere"], false),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(rows.total, 6);
@@ -2076,6 +2094,8 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
             vec![path(&["type"], true)],
             vec![FacetPath::record_path(), path(&["type"], false)],
         ],
+        sample: None,
+        missing: false,
     };
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(group_counts(&rows.groups), expect(&[("/facettest", 6)]));
@@ -2105,16 +2125,18 @@ async fn facet_records(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: FacetPath::record_path(),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let rows = sync
         .facet_records(&RecordQuery::default(), &spec)
         .await
         .expect("facet");
     assert!(rows.groups.len() > 1, "{:?}", rows.groups);
-    for (value, count) in &rows.groups {
-        let one = RecordQuery::default().path(value.as_str().expect("a path string"));
+    for (value, count) in rows.groups.iter().map(common::group_count) {
+        let one = RecordQuery::default().path(&value);
         let total = sync.facet_records(&one, &spec).await.expect("facet").total;
-        assert_eq!(*count, total, "{value}");
+        assert_eq!(count, total, "{value}");
     }
 
     // 10. `paths` keeps the records at any of its paths, in facets and
@@ -2311,6 +2333,168 @@ async fn follow_records_takes_paths(sync: &SyncedRepo, _tmp: &TempDir) {
 
 crud_test!(follow_records_takes_paths);
 crud_test!(facet_records);
+
+/// A facet row's sample is its first records in the byte-wise order
+/// `find_records` pages in; `missing` counts the records without a value
+/// at a path -- missing, `[]` or `{}` -- under `None`; `path_keys` reads
+/// several records at once.
+async fn facet_samples_and_missing(sync: &SyncedRepo, _tmp: &TempDir) {
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+    use unfurl_git_sync::{canonical_facet_key, FacetColumnRow, FacetPath, FacetSpec};
+
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    for (key, value) in [
+        ("a1", json!({"tags": ["x", "y"]})),
+        ("a2", json!({"tags": ["x"]})),
+        ("a3", json!({"tags": []})),
+        ("a4", json!({})),
+        ("a5", json!({"tags": null})),
+        ("a6", json!({"tags": {}})),
+        ("a7", json!({"tags": ["x"], "os": "linux"})),
+        // byte-wise "Zeta" comes before "alpha", which a locale puts first
+        ("alpha", json!({"tags": ["z"]})),
+        ("Zeta", json!({"tags": ["z"]})),
+    ] {
+        sync.create_record(
+            Some("cloudmap.yaml"),
+            "/sampletest",
+            key,
+            value,
+            None,
+            false,
+        )
+        .await
+        .expect("create");
+    }
+    let query = RecordQuery::default().path("/sampletest");
+    let path = |tokens: &[&str]| {
+        FacetPath::new(tokens.iter().map(|t| t.to_string()).collect(), false).expect("path")
+    };
+    let label = |value: &Option<serde_json::Value>| {
+        value
+            .as_ref()
+            .map(canonical_facet_key)
+            .unwrap_or_else(|| "<none>".to_string())
+    };
+    // each row by its group and member labels: its count and sample's keys
+    type Cells = BTreeMap<Vec<String>, (i64, Vec<String>)>;
+    let cells = |rows: &[FacetColumnRow]| -> Cells {
+        rows.iter()
+            .map(|row| {
+                let mut at = vec![label(&row.group)];
+                at.extend(row.members.iter().map(label));
+                for (path, _) in &row.sample {
+                    assert_eq!(path, "/sampletest");
+                }
+                let keys = row.sample.iter().map(|(_, key)| key.clone()).collect();
+                (at, (row.count, keys))
+            })
+            .collect()
+    };
+    let expect = |rows: &[(&[&str], i64, &[&str])]| -> Cells {
+        rows.iter()
+            .map(|(at, n, keys)| {
+                let at = at.iter().map(|s| s.to_string()).collect();
+                (at, (*n, keys.iter().map(|k| k.to_string()).collect()))
+            })
+            .collect()
+    };
+    let facet = |columns: Vec<Vec<FacetPath>>, sample: Option<usize>, missing: bool| {
+        let spec = FacetSpec {
+            group: path(&["tags"]),
+            columns,
+            sample,
+            missing,
+        };
+        let query = query.clone();
+        async move { sync.facet_records(&query, &spec).await.expect("facet") }
+    };
+
+    let rows = facet(vec![], Some(2), false).await;
+    assert_eq!(rows.total, 9);
+    assert_eq!(
+        cells(&rows.groups),
+        expect(&[
+            (&["null"], 1, &["a5"]),
+            (&["x"], 3, &["a1", "a2"]),
+            (&["y"], 1, &["a1"]),
+            (&["z"], 2, &["Zeta", "alpha"]),
+        ])
+    );
+    let rows = facet(vec![], Some(1), true).await;
+    assert_eq!(
+        cells(&rows.groups),
+        expect(&[
+            (&["<none>"], 3, &["a3"]),
+            (&["null"], 1, &["a5"]),
+            (&["x"], 3, &["a1"]),
+            (&["y"], 1, &["a1"]),
+            (&["z"], 2, &["Zeta"]),
+        ]),
+        "missing: a missing path, [] and {{}}, but not null"
+    );
+    let rows = facet(vec![vec![path(&["os"])]], Some(1), true).await;
+    assert_eq!(
+        cells(&rows.columns[0]),
+        expect(&[
+            (&["<none>", "<none>"], 3, &["a3"]),
+            (&["null", "<none>"], 1, &["a5"]),
+            (&["x", "<none>"], 2, &["a1"]),
+            (&["x", "linux"], 1, &["a7"]),
+            (&["y", "<none>"], 1, &["a1"]),
+            (&["z", "<none>"], 2, &["Zeta"]),
+        ])
+    );
+    // without `sample`, counts alone; without `missing`, a record missing
+    // a member is left out of the column
+    let both = || vec![vec![path(&["tags"]), path(&["os"])]];
+    let rows = facet(both(), None, false).await;
+    assert_eq!(
+        cells(&rows.columns[0]),
+        expect(&[(&["x", "x", "linux"], 1, &[])])
+    );
+    let rows = facet(both(), None, true).await;
+    assert_eq!(
+        cells(&rows.columns[0])
+            .into_iter()
+            .filter(|(at, _)| at[0] == "x")
+            .collect::<Cells>(),
+        expect(&[
+            (&["x", "x", "<none>"], 2, &[]),
+            (&["x", "x", "linux"], 1, &[]),
+            (&["x", "y", "<none>"], 1, &[]),
+        ])
+    );
+
+    let found = |pairs: &[(&str, &str)]| {
+        let query = RecordQuery::default()
+            .path_keys(pairs.iter().map(|(p, k)| (p.to_string(), k.to_string())));
+        async move {
+            sync.find_records(&query)
+                .await
+                .expect("find")
+                .into_iter()
+                .map(|r| r.key)
+                .collect::<BTreeSet<_>>()
+        }
+    };
+    assert_eq!(
+        found(&[
+            ("/sampletest", "a1"),
+            ("/sampletest", "a4"),
+            ("/sampletest", "nope"),
+            ("/other", "a2"),
+        ])
+        .await,
+        BTreeSet::from(["a1".to_string(), "a4".to_string()])
+    );
+    assert!(found(&[]).await.is_empty(), "no pairs, no records");
+}
+
+crud_test!(facet_samples_and_missing);
 async fn find_records_json_query(sync: &SyncedRepo, _tmp: &TempDir) {
     // A `JsonQuery` is pushed into the SQL WHERE clause. The same predicate has
     // to mean the same thing on both backends, which is what running this test
@@ -2749,6 +2933,8 @@ async fn find_records_not_equals_and_any(sync: &SyncedRepo, _tmp: &TempDir) {
     let spec = FacetSpec {
         group: FacetPath::new(tags(), false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let query = RecordQuery::default()
         .json_queries([in_grid(), ne(json!([]))])
@@ -3882,7 +4068,7 @@ crud_test!(a_write_of_a_key_in_two_files_names_one);
 /// copies hold.
 async fn facets_count_a_key_in_two_files_once(sync: &SyncedRepo, _tmp: &TempDir) {
     use std::collections::BTreeMap;
-    use unfurl_git_sync::{canonical_facet_key, FacetPath, FacetSpec};
+    use unfurl_git_sync::{FacetPath, FacetSpec};
     sync.update_from_working_dir(ScanOptions::default())
         .await
         .expect("update");
@@ -3891,6 +4077,8 @@ async fn facets_count_a_key_in_two_files_once(sync: &SyncedRepo, _tmp: &TempDir)
     let spec = FacetSpec {
         group: path("tier"),
         columns: vec![vec![path("tier")]],
+        sample: None,
+        missing: false,
     };
     let scanned = sync.facet_records(&query, &spec).await.expect("facet");
     for (file, key, tier) in [
@@ -3913,20 +4101,13 @@ async fn facets_count_a_key_in_two_files_once(sync: &SyncedRepo, _tmp: &TempDir)
     }
     let rows = sync.facet_records(&query, &spec).await.expect("facet");
     assert_eq!(rows.total, scanned.total + 3, "three keys, five rows");
-    let groups: BTreeMap<String, i64> = rows
-        .groups
-        .iter()
-        .map(|(v, n)| (canonical_facet_key(v), *n))
-        .collect();
+    let groups: BTreeMap<String, i64> = rows.groups.iter().map(common::group_count).collect();
     let expected: BTreeMap<String, i64> = [("bronze", 1), ("gold", 2), ("silver", 1)]
         .into_iter()
         .map(|(k, n)| (k.to_string(), n))
         .collect();
     assert_eq!(groups, expected);
-    let cells: BTreeMap<String, i64> = rows.columns[0]
-        .iter()
-        .map(|row| (canonical_facet_key(&row.group), row.count))
-        .collect();
+    let cells: BTreeMap<String, i64> = rows.columns[0].iter().map(common::group_count).collect();
     assert_eq!(cells, expected, "a column's cells count keys too");
 }
 crud_test!(facets_count_a_key_in_two_files_once);
@@ -4012,6 +4193,8 @@ fn by_name() -> unfurl_git_sync::FacetSpec {
         group: unfurl_git_sync::FacetPath::new(vec!["name".to_string()], false)
             .expect("facet path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     }
 }
 

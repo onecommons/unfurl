@@ -3926,6 +3926,92 @@ async fn post_keeps_every_form_of_a_typed_url_entry() {
     assert_eq!(body["result"]["artifacts"][key]["references"], references);
 }
 
+/// `GET {path}?{query}`'s JSON body, which has to answer 200.
+async fn get_ok(cm: &CloudMapState, path: &str, query: &[(&str, &str)]) -> Value {
+    let encoded: Vec<String> = query
+        .iter()
+        .map(|(name, value)| format!("{name}={}", urlencoding::encode(value)))
+        .collect();
+    let app = router(make_state(cm.clone()));
+    let (status, body) = get_json(app, &format!("{path}?{}", encoded.join("&"))).await;
+    assert_eq!(status, StatusCode::OK, "{path} {query:?}: {body}");
+    body
+}
+
+/// A facet's samples are the first records `GET /cloudmap` pages for the
+/// same selection, and `missing` counts those `!` selects under `$missing`.
+#[tokio::test]
+async fn facets_sample_the_first_records_and_count_the_missing() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let select = ("select", "$key,/metadata/title");
+    let page = |filter: &'static str| {
+        let cm = cm.clone();
+        async move {
+            let mut query = vec![("kind", "repositories"), select];
+            if !filter.is_empty() {
+                query.push(("filter", filter));
+            }
+            get_ok(&cm, "/cloudmap", &query).await["result"].clone()
+        }
+    };
+    let facets = |extra: &'static [(&'static str, &'static str)]| {
+        let cm = cm.clone();
+        async move {
+            let mut query = vec![("group_by", "$kind"), ("facet", "/metadata/topics"), select];
+            query.extend_from_slice(extra);
+            get_ok(&cm, "/cloudmap/facets", &query).await
+        }
+    };
+    let first = |doc: &Value, n: usize| {
+        let records = doc["repositories"].as_object().expect("repositories");
+        let first: serde_json::Map<String, Value> = records
+            .iter()
+            .take(n)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        serde_json::json!({ "repositories": first })
+    };
+
+    let body = facets(&[("sample", "2"), ("missing", "true")]).await;
+    assert_eq!(body["meta"]["missing"], Value::Bool(true));
+    let repos = &body["groups"]["repositories"];
+    assert_eq!(repos["sample"], first(&page("").await, 2));
+    let without = page("!/metadata/topics").await;
+    let count = without["repositories"].as_object().expect("records").len();
+    assert_eq!(
+        repos["facets"][0],
+        serde_json::json!({"$missing": count, "documentation": 1, "library": 1})
+    );
+    assert_eq!(repos["samples"][0]["$missing"], first(&without, 2));
+    assert_eq!(
+        repos["samples"][0]["library"],
+        page("/metadata/topics=library").await
+    );
+
+    let body = facets(&[]).await;
+    assert_eq!(body["meta"]["missing"], Value::Bool(false));
+    assert!(body["groups"]["repositories"]["facets"][0]
+        .get("$missing")
+        .is_none());
+    assert!(body["groups"]["repositories"].get("sample").is_none());
+
+    let body = facets(&[("facet", "/metadata/topics,/private"), ("missing", "true")]).await;
+    assert_eq!(
+        body["groups"]["repositories"]["facets"][1]["[\"$missing\",true]"],
+        serde_json::json!(1)
+    );
+
+    for bad in ["0", "-1"] {
+        let app = router(make_state(cm.clone()));
+        let (status, _) = get_json(
+            app,
+            &format!("/cloudmap/facets?group_by=$kind&sample={bad}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "sample={bad}");
+    }
+}
+
 #[tokio::test]
 async fn facets_group_by_kind() {
     let (cm, _tmp) = open_cloudmap_state().await;
@@ -3938,7 +4024,12 @@ async fn facets_group_by_kind() {
     assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(
         body["meta"],
-        serde_json::json!({"group_by": "$kind", "facets": [["/type"]], "subtypes": true})
+        serde_json::json!({
+            "group_by": "$kind",
+            "facets": [["/type"]],
+            "subtypes": true,
+            "missing": false,
+        })
     );
     let groups = body["groups"].as_object().expect("groups object");
     assert!(groups.contains_key("artifacts"), "{groups:?}");

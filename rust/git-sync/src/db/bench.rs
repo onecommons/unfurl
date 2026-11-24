@@ -253,6 +253,8 @@ async fn reads(db: &Db, cursor: i64) {
     let by_group = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("facet path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     bench(db, "5. facet group counts by type, rolled up", || {
         record::facet(db, MAIN, &everything, &by_group)
@@ -265,6 +267,8 @@ async fn reads(db: &Db, cursor: i64) {
             FacetPath::new(vec!["metadata".into(), "tier".into()], false).expect("facet path"),
             FacetPath::new(vec!["tags".into()], false).expect("facet path"),
         ]],
+        sample: None,
+        missing: false,
     };
     bench(db, "6. facet column: type x metadata.tier x tags", || {
         record::facet(db, MAIN, &everything, &by_column)
@@ -559,6 +563,8 @@ async fn owned_reads<DB: Store>(pool: &sqlx::Pool<DB>, db: &Db, cursor: i64) {
     let by_group = FacetSpec {
         group: FacetPath::new(vec!["type".into()], true).expect("facet path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let everything =
         crate::layers::over(MAIN, FORK, &RecordQuery::default()).expect("a layered query");

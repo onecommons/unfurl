@@ -156,7 +156,9 @@ pub struct CloudMapAnalyzeResponseAnalyzedRecord {
     pub url: String,
 }
 #[serde_with::skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[derive(
+    Debug, Clone, PartialEq, Serialize, Deserialize, validator::Validate, oas3_gen_support::Default,
+)]
 #[serde(default)]
 pub struct CloudMapDocument {
     #[serde(rename = "apiVersion")]
@@ -170,6 +172,7 @@ pub struct CloudMapDocument {
     #[default("CloudMap".to_string())]
     pub kind: String,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
+    #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
     /// Git repositories. Keys are URLs that start with git://
     pub repositories: Option<std::collections::HashMap<String, CloudmapRepository>>,
@@ -1436,6 +1439,11 @@ pub struct FacetsResultFacetGroup {
     pub count: i64,
     /// Omitted when the request had no ``facet`` parameters. Aligned by index with ``meta.facets``: the i-th map is the i-th column's breakdown for this group, mapping facet value to distinct-record count -- present for every requested column, even when empty. Composite-column keys are the canonical JSON array of the member values in path order. Counts need not sum to ``count``: a record carrying several values is counted under each, and a record with none contributes to ``count`` only.
     pub facets: Option<Vec<std::collections::HashMap<String, i64>>>,
+    /// Present with ``sample``: the group's first records, shaped as ``/cloudmap``'s ``result``.
+    #[validate(nested)]
+    pub sample: Option<CloudMapDocument>,
+    /// Present with ``sample`` and ``facet``. Aligned by index with ``facets``: the i-th map takes each of the i-th column's values to its first records, shaped as ``/cloudmap``'s ``result``.
+    pub samples: Option<Vec<std::collections::HashMap<String, CloudMapDocument>>>,
 }
 /// Names the dimensions of a ``/cloudmap/facets`` result, echoing
 /// the request parameters that produced it in normalized form.
@@ -1447,6 +1455,9 @@ pub struct FacetsResultFacetsMeta {
     pub facets: Option<Vec<Vec<String>>>,
     /// Normalized JSON Pointer of the grouping path, or ``$kind`` -- what the keys of ``groups`` are values of.
     pub group_by: String,
+    /// The request's ``missing``.
+    #[default(Some(false))]
+    pub missing: Option<bool>,
     /// True when subtype-closure rollup was actually applied: a ``type`` column was present and ``subtypes`` was not disabled. Group and facet buckets then overlap up the type hierarchy instead of partitioning the records.
     #[default(Some(false))]
     pub subtypes: Option<bool>,
@@ -1517,6 +1528,13 @@ pub struct GetCloudmapFacetsRequestQuery {
     /// When true (the default), a column whose path is exactly ``type`` also counts each record under every ancestor of its declared types, per the ``types`` section's ``extends`` graph -- so a base type's bucket includes its subtypes' records, mirroring what the ``type`` selection parameter would match. Buckets then overlap and do not sum to the record count. Pass false to count exact declared names only. Has no effect on other paths.
     #[default(Some(true))]
     pub subtypes: Option<bool>,
+    /// Also return, beside each count, the first this many records behind it, in ``/cloudmap``'s paging order: a group's under its ``sample``, a facet value's under ``samples``. Each is shaped as ``/cloudmap``'s ``result`` is and reduced by ``select``. A record under several values is in each one's sample.
+    pub sample: Option<i64>,
+    /// As ``/cloudmap``'s ``select``: comma-separated JSON Pointer paths, or ``$key``, that each sampled record is reduced to. Ignored without ``sample``.
+    pub select: Option<String>,
+    /// Count a record with no value at ``group_by`` or at a facet path -- the path doesn't resolve, or holds an empty array or object -- under the key ``$missing`` instead of leaving it out. A ``null`` is a value. In a composite column, a member without a value is ``"$missing"`` at its position.
+    #[default(Some(false))]
+    pub missing: Option<bool>,
 }
 /// Response types for GetCloudmapFacetsResponse
 #[derive(Debug, Clone)]

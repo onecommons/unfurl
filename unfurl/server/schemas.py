@@ -521,6 +521,36 @@ class FacetsQuery(CloudMapSelectionQuery):
             "names only. Has no effect on other paths."
         ),
     )
+    sample: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Also return, beside each count, the first this many records "
+            "behind it, in ``/cloudmap``'s paging order: a group's under "
+            "its ``sample``, a facet value's under ``samples``. Each is "
+            "shaped as ``/cloudmap``'s ``result`` is and reduced by "
+            "``select``. A record under several values is in each one's "
+            "sample."
+        ),
+    )
+    select: Optional[str] = Field(
+        default=None,
+        description=(
+            "As ``/cloudmap``'s ``select``: comma-separated JSON Pointer "
+            "paths, or ``$key``, that each sampled record is reduced to. "
+            "Ignored without ``sample``."
+        ),
+    )
+    missing: bool = Field(
+        default=False,
+        description=(
+            "Count a record with no value at ``group_by`` or at a facet "
+            "path -- the path doesn't resolve, or holds an empty array "
+            "or object -- under the key ``$missing`` instead of leaving it "
+            "out. A ``null`` is a value. In a composite column, a member "
+            'without a value is ``"$missing"`` at its position.'
+        ),
+    )
 
     @field_validator("facet", mode="before")
     @classmethod
@@ -563,6 +593,10 @@ class FacetsMeta(BaseModel):
             "hierarchy instead of partitioning the records."
         ),
     )
+    missing: bool = Field(
+        default=False,
+        description="The request's ``missing``.",
+    )
 
 
 class FacetGroup(BaseModel):
@@ -588,6 +622,22 @@ class FacetGroup(BaseModel):
             "order. Counts need not sum to ``count``: a record carrying "
             "several values is counted under each, and a record with "
             "none contributes to ``count`` only."
+        ),
+    )
+    sample: Optional["CloudMapDocument"] = Field(
+        default=None,
+        description=(
+            "Present with ``sample``: the group's first records, shaped "
+            "as ``/cloudmap``'s ``result``."
+        ),
+    )
+    samples: Optional[List[Dict[str, "CloudMapDocument"]]] = Field(
+        default=None,
+        description=(
+            "Present with ``sample`` and ``facet``. Aligned by index with "
+            "``facets``: the i-th map takes each of the i-th column's "
+            "values to its first records, shaped as ``/cloudmap``'s "
+            "``result``."
         ),
     )
 
@@ -1275,7 +1325,19 @@ def hoist_cloudmap_definitions(spec: Dict[str, Any]) -> Dict[str, Any]:
     """
     components = spec.setdefault("components", {})
     schemas = components.setdefault("schemas", {})
-    has_doc = "CloudMapDocument" in schemas
+    # APIFlask names the stub a nested model reaches
+    # ``<Model>.CloudMapDocument``; each becomes the one built below
+    nested = {
+        name: "CloudMapDocument"
+        for name in schemas
+        if name.endswith(".CloudMapDocument")
+    }
+    for name in nested:
+        del schemas[name]
+    for name, schema in schemas.items():
+        if nested:
+            schemas[name] = _renamed_refs(schema, nested)
+    has_doc = "CloudMapDocument" in schemas or bool(nested)
     has_result = "CloudMapResult" in schemas
     has_post = "PostCloudmapRequest" in schemas
     if not (has_doc or has_result or has_post):

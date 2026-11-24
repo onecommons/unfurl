@@ -769,6 +769,10 @@ def _facet_path_text(path: FacetPath) -> str:
     return "$kind" if path is None else _pointer_text(path)
 
 
+_MISSING_KEY = "$missing"
+"""The facet key of a record without a value at a path, with ``missing``."""
+
+
 def _path_values(section: str, record: Any, path: FacetPath) -> List[Any]:
     """:func:`_facet_values` at ``path``, or ``[section]`` for ``$kind``."""
     return [section] if path is None else _facet_values(record, path)
@@ -917,14 +921,20 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     total = 0
     group_ids: Dict[str, Set[Tuple[str, str]]] = {}
     facet_ids: Dict[str, List[Dict[str, Set[Tuple[str, str]]]]] = {}
+    # the selected records, for their samples
+    records: Dict[Tuple[str, str], Any] = {}
+    # what a path without a value yields: `$missing`, or nothing
+    no_value = [_MISSING_KEY] if query.missing else []
 
     for section_name, record_key, record in _selected_records(doc, query.kind, matcher):
         rid = (section_name, record_key)
         total += 1
+        if query.sample:
+            records[rid] = record
         group_values = _path_values(section_name, record, group_path)
         if group_rollup:
             group_values = _expand_types(group_values)
-        group_keys = {_canonical_facet_key(v) for v in group_values}
+        group_keys = {_canonical_facet_key(v) for v in group_values or no_value}
         if not group_keys:
             continue
         for gkey in group_keys:
@@ -938,6 +948,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
                 values = _path_values(section_name, record, path)
                 if rollup:
                     values = _expand_types(values)
+                values = values or no_value
                 if not values:
                     # a record missing any member path is absent from
                     # this column
@@ -966,6 +977,20 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
                 for cell_key in cell_keys:
                     cells.setdefault(cell_key, set()).add(rid)
 
+    select = _parse_select(query.select) if query.select else []
+
+    def sample(rids: Set[Tuple[str, str]]) -> Dict[str, Dict[str, Any]]:
+        """The first ``query.sample`` of ``rids`` in ``/cloudmap``'s paging
+        order, as a CloudMap document reduced by ``select``."""
+        first = sorted(rids, key=lambda rid: ("/" + rid[0], rid[1]))
+        found: Dict[str, Dict[str, Any]] = {}
+        for section_name, key in first[: query.sample]:
+            record = records[(section_name, key)]
+            found.setdefault(section_name, {})[key] = (
+                _project_record(record, key, select) if select else record
+            )
+        return found
+
     groups_body: Dict[str, Any] = {}
     for gkey in sorted(group_ids):
         entry: Dict[str, Any] = {"count": len(group_ids[gkey])}
@@ -974,6 +999,13 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
                 {ck: len(ids) for ck, ids in sorted(cells.items())}
                 for cells in facet_ids[gkey]
             ]
+        if query.sample:
+            entry["sample"] = sample(group_ids[gkey])
+            if columns:
+                entry["samples"] = [
+                    {ck: sample(ids) for ck, ids in sorted(cells.items())}
+                    for cells in facet_ids[gkey]
+                ]
         groups_body[gkey] = entry
     body = {
         "meta": {
@@ -982,6 +1014,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
                 [_facet_path_text(member) for member in members] for members in columns
             ],
             "subtypes": rollup_applied,
+            "missing": query.missing,
         },
         "total": total,
         "groups": groups_body,

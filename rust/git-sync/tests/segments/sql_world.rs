@@ -784,8 +784,7 @@ impl SqlWorld {
         };
         let spec = FacetSpec {
             group: FacetPath::new(vec!["v".to_string()], false).unwrap(),
-            columns: vec![],
-        };
+            columns: vec![], sample: None, missing: false, };
         // the read whole, paged and as a facet's total, `how` it reads rows
         let reads = |how: &str| {
             let sql = live(self.rt.block_on(repo.find_records(&query)).unwrap());

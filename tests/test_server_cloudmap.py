@@ -766,6 +766,7 @@ def test_server_cloudmap(server_env):
                 "group_by": "/type",
                 "facets": [],
                 "subtypes": True,
+                "missing": False,
             }
             for type_name, entry in body["groups"].items():
                 sel = requests.get(
@@ -867,6 +868,7 @@ def test_server_cloudmap(server_env):
                 "group_by": "$kind",
                 "facets": [["/type"]],
                 "subtypes": True,
+                "missing": False,
             }
             assert {"artifacts", "repositories"} <= set(body["groups"]), body
             for kind, entry in body["groups"].items():
@@ -934,6 +936,59 @@ def test_server_cloudmap(server_env):
             assert res.json()["total"] == len(everything) - 1
             res = requests.get(facets_url, params={"group_by": "$kind", "any": "/a=[1"})
             assert res.status_code == 400, res.text
+
+            # `sample` and `missing`: each count's first records are the
+            # first page `/cloudmap` returns for the same records, and
+            # `$missing` holds the records `!` selects
+            def page(**params):
+                res = requests.get(
+                    cloudmap_url,
+                    params={**params, **scoped, "select": "$key,/metadata/title"},
+                )
+                assert res.status_code == 200, res.text
+                return res.json()["result"]
+
+            def facets(**params):
+                res = requests.get(
+                    facets_url,
+                    params={
+                        "group_by": "$kind",
+                        "facet": "/metadata/topics",
+                        "select": "$key,/metadata/title",
+                        **scoped,
+                        **params,
+                    },
+                )
+                assert res.status_code == 200, res.text
+                return res.json()
+
+            body = facets(sample=2, missing="true")
+            assert body["meta"]["missing"] is True
+            repos = body["groups"]["repositories"]
+            assert repos["sample"] == page(kind="repositories", limit=2)
+            without = page(kind="repositories", filter="!/metadata/topics")
+            assert repos["facets"][0] == {
+                "$missing": len(without["repositories"]),
+                "documentation": 1,
+                "library": 1,
+            }
+            first_two = dict(list(without["repositories"].items())[:2])
+            assert repos["samples"][0]["$missing"] == {"repositories": first_two}
+            assert repos["samples"][0]["library"] == page(
+                kind="repositories", filter="/metadata/topics=library"
+            )
+            # off by default; without `sample`, no samples
+            body = facets()
+            assert body["meta"]["missing"] is False
+            assert "$missing" not in body["groups"]["repositories"]["facets"][0]
+            assert "sample" not in body["groups"]["repositories"]
+            # a composite member without a value is "$missing" in its place
+            body = facets(facet="/metadata/topics,/private", missing="true")
+            cells = body["groups"]["repositories"]["facets"][0]
+            assert cells['["$missing",true]'] == 1, cells
+            for bad in ("0", "-1"):
+                res = requests.get(facets_url, params={"group_by": "$kind", "sample": bad})
+                assert res.status_code == 422, res.text
 
             # ----- POST /cloudmap end-to-end -----
             cloudmap_path = os.path.abspath("cloudmap.yaml")

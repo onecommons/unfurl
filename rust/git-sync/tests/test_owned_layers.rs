@@ -276,6 +276,8 @@ async fn an_outside_commit_under_the_prefix_is_stale(sync: &SyncedRepo, tmp: &Te
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     stale(layers.facet_records(&RecordQuery::default(), &spec).await);
     stale(layers.list_changes(None, false).await);
@@ -351,6 +353,8 @@ async fn a_facet_counts_a_record_held_twice_once(sync: &SyncedRepo, tmp: &TempDi
     let spec = FacetSpec {
         group: FacetPath::new(vec!["tier".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facets = over(sync, &branch)
         .facet_records(&RecordQuery::default().path(SECTION), &spec)
@@ -359,8 +363,8 @@ async fn a_facet_counts_a_record_held_twice_once(sync: &SyncedRepo, tmp: &TempDi
     let gold = facets
         .groups
         .iter()
-        .find(|(v, _)| v == &serde_json::json!("gold"))
-        .map(|(_, n)| *n);
+        .find(|row| row.group == Some(serde_json::json!("gold")))
+        .map(|row| row.count);
     assert_eq!(gold, Some(1), "{facets:?}");
 }
 crud_test!(a_facet_counts_a_record_held_twice_once);
@@ -552,6 +556,8 @@ async fn a_facet_counts_the_rows_beside_the_stack(sync: &SyncedRepo, tmp: &TempD
     let spec = FacetSpec {
         group: FacetPath::new(vec!["tier".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let q = RecordQuery::default()
         .path(SECTION)
@@ -563,8 +569,8 @@ async fn a_facet_counts_the_rows_beside_the_stack(sync: &SyncedRepo, tmp: &TempD
     let gold = facets
         .groups
         .iter()
-        .find(|(v, _)| v == &serde_json::json!("gold"))
-        .map(|(_, n)| *n);
+        .find(|row| row.group == Some(serde_json::json!("gold")))
+        .map(|row| row.count);
     assert_eq!(gold, Some(3), "{facets:?}");
 }
 crud_test!(a_facet_counts_the_rows_beside_the_stack);
@@ -606,6 +612,8 @@ async fn what_the_stack_cant_read_beside_it_is_refused(sync: &SyncedRepo, tmp: &
     let spec = FacetSpec {
         group: FacetPath::new(vec!["name".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let two = by_id(&[elsewhere.worktree_id(), cousin.worktree_id]);
     let facets = layers.facet_records(&q.clone().worktrees(two), &spec).await;
@@ -742,13 +750,15 @@ async fn gold(layers: &Layers, q: &RecordQuery) -> Option<i64> {
     let spec = FacetSpec {
         group: FacetPath::new(vec!["tier".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let facets = layers.facet_records(q, &spec).await.expect("facet");
     facets
         .groups
         .iter()
-        .find(|(v, _)| v == &serde_json::json!("gold"))
-        .map(|(_, n)| *n)
+        .find(|row| row.group == Some(serde_json::json!("gold")))
+        .map(|row| row.count)
 }
 
 /// A facet across one family's worktrees, git's rule resolving them, counts
@@ -783,14 +793,16 @@ fn a_facet_by_the_rule_counts_what_a_file_filter_for_one_worktree_passes() {
     let spec = FacetSpec {
         group: FacetPath::new(vec!["tier".into()], false).expect("path"),
         columns: vec![],
+        sample: None,
+        missing: false,
     };
     let count = || {
         let facets = rt.block_on(sync.facet_records(&q, &spec)).expect("facet");
         let gold = facets
             .groups
             .iter()
-            .find(|(v, _)| v == &serde_json::json!("gold"))
-            .map(|(_, n)| *n);
+            .find(|row| row.group == Some(serde_json::json!("gold")))
+            .map(|row| row.count);
         (gold, facets.total)
     };
     let by_place = count();

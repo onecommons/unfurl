@@ -1805,6 +1805,37 @@
             "default": null,
             "description": "Omitted when the request had no ``facet`` parameters. Aligned by index with ``meta.facets``: the i-th map is the i-th column's breakdown for this group, mapping facet value to distinct-record count -- present for every requested column, even when empty. Composite-column keys are the canonical JSON array of the member values in path order. Counts need not sum to ``count``: a record carrying several values is counted under each, and a record with none contributes to ``count`` only.",
             "title": "Facets"
+          },
+          "sample": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudMapDocument"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Present with ``sample``: the group's first records, shaped as ``/cloudmap``'s ``result``."
+          },
+          "samples": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/CloudMapDocument"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Present with ``sample`` and ``facet``. Aligned by index with ``facets``: the i-th map takes each of the i-th column's values to its first records, shaped as ``/cloudmap``'s ``result``.",
+            "title": "Samples"
           }
         },
         "required": [
@@ -1831,6 +1862,12 @@
             "description": "Normalized JSON Pointer of the grouping path, or ``$kind`` -- what the keys of ``groups`` are values of.",
             "title": "Group By",
             "type": "string"
+          },
+          "missing": {
+            "default": false,
+            "description": "The request's ``missing``.",
+            "title": "Missing",
+            "type": "boolean"
           },
           "subtypes": {
             "default": false,
@@ -4602,6 +4639,54 @@
               "default": true,
               "description": "When true (the default), a column whose path is exactly ``type`` also counts each record under every ancestor of its declared types, per the ``types`` section's ``extends`` graph -- so a base type's bucket includes its subtypes' records, mirroring what the ``type`` selection parameter would match. Buckets then overlap and do not sum to the record count. Pass false to count exact declared names only. Has no effect on other paths.",
               "title": "Subtypes",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sample",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Also return, beside each count, the first this many records behind it, in ``/cloudmap``'s paging order: a group's under its ``sample``, a facet value's under ``samples``. Each is shaped as ``/cloudmap``'s ``result`` is and reduced by ``select``. A record under several values is in each one's sample.",
+              "title": "Sample"
+            }
+          },
+          {
+            "in": "query",
+            "name": "select",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "As ``/cloudmap``'s ``select``: comma-separated JSON Pointer paths, or ``$key``, that each sampled record is reduced to. Ignored without ``sample``.",
+              "title": "Select"
+            }
+          },
+          {
+            "in": "query",
+            "name": "missing",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Count a record with no value at ``group_by`` or at a facet path -- the path doesn't resolve, or holds an empty array or object -- under the key ``$missing`` instead of leaving it out. A ``null`` is a value. In a composite column, a member without a value is ``\"$missing\"`` at its position.",
+              "title": "Missing",
               "type": "boolean"
             }
           }

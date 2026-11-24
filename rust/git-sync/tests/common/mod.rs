@@ -362,3 +362,14 @@ pub fn upsert_op(key: &str) -> BatchOp {
         resolve: false,
     }
 }
+
+/// A facet value as a response keys it. Panics on `None`, which only a
+/// [`unfurl_git_sync::FacetSpec::missing`] facet yields.
+pub fn facet_key(value: &Option<serde_json::Value>) -> String {
+    unfurl_git_sync::canonical_facet_key(value.as_ref().expect("a facet value"))
+}
+
+/// A facet row's group, as [`facet_key`] keys it, and its count.
+pub fn group_count(row: &unfurl_git_sync::FacetColumnRow) -> (String, i64) {
+    (facet_key(&row.group), row.count)
+}
