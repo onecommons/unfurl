@@ -151,9 +151,10 @@ if UNFURL_TEST_REDIS_URL:
     # e.g. "unix:///home/user/gdk/redis/redis.socket?db=2" or redis://[[username]:[password]]@127.0.0.1:6379/0
     os.environ["CACHE_TYPE"] = "RedisCache"
     os.environ["CACHE_REDIS_URL"] = UNFURL_TEST_REDIS_URL
-    # the worker too: each server clears its prefix when it starts
+    # the env and worker too: each server clears its prefix when it starts
     os.environ["CACHE_KEY_PREFIX"] = (
-        f"test{os.getenv('PYTEST_XDIST_WORKER', '')}{int(time.time())}::"
+        f"test{os.getenv('UNFURL_TEST_PORT_BASE', '')}"
+        f"{os.getenv('PYTEST_XDIST_WORKER', '')}{int(time.time())}::"
     )
     # time out in 2 minutes so we don't fill up the cache with cruft:
     os.environ["CACHE_DEFAULT_TIMEOUT"] = "120"
@@ -225,9 +226,11 @@ def _free_port_pair(port: int) -> int:
     return port
 
 
-# pytest-xdist workers run the test files in parallel: each gets its own ports
+# pytest-xdist workers run the test files in parallel: each gets its own
+# ports, from a base that tox.ini sets apart for each env
 _worker = int(os.getenv("PYTEST_XDIST_WORKER", "gw0")[2:] or 0)
-_static_server_port = _free_port_pair(8090 + 200 * _worker)
+_port_base = int(os.getenv("UNFURL_TEST_PORT_BASE") or 8090)
+_static_server_port = _free_port_pair(_port_base + 200 * _worker)
 _server_port = _static_server_port + 1
 CLOUD_TEST_SERVER = "https://unfurl.cloud"
 
