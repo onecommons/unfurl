@@ -4889,6 +4889,32 @@ def test_a_walk_names_a_record_by_its_own_key() -> None:
     }
 
 
+def test_a_follow_walk_doesnt_return_its_root() -> None:
+    """A walk from another spelling of a repository's url doesn't return the
+    repository it started from, only what that leads to."""
+    from unfurl.reporting import CollectVisitor, walk_cloudmap_graph_from
+
+    lib = "git://example.com/org/lib.git"
+    package = lib + "#:pkg.yaml"
+    db = CloudMapDB(
+        "",
+        contents={
+            **CloudMapDB.make_empty_cloudmap(),
+            "repositories": {
+                lib: {"path": "org/lib", "name": "lib", "contains": {"pkg.yaml": None}}
+            },
+            "artifacts": {package: {}},
+        },
+        validate=False,
+    )
+    root = ("", "https://example.com/org/lib")
+    visitor = CollectVisitor({root}, limit=10)
+    walk_cloudmap_graph_from(db, visitor, [root])
+    assert {section: list(records) for section, records in visitor.result.items()} == {
+        "artifacts": [package]
+    }
+
+
 def test_a_follow_walk_goes_through_an_invented_artifact() -> None:
     """A typed reference the cloudmap holds no record at is an artifact in
     the graph. A follow walk doesn't return it, but reaches its repository

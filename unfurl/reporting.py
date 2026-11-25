@@ -556,6 +556,10 @@ class CloudMapGraphVisitor:
     def not_found(self, url: str) -> None:
         """Called when a start_url is not found in the db."""
 
+    def root(self, kind: str, key: str) -> None:
+        """Called with each record a walk from given records starts from, by
+        its own key, before the walk visits any."""
+
 
 def _merge_typerefs(
     record: "CloudMapRecord", type_refs: Optional[TypeRefs] = None
@@ -746,6 +750,9 @@ class CloudMapGraphWalker:
             if self.paths is None
             else set()
         )
+        for _, found in starts:
+            for kind, record in found:
+                self.visitor.root(kind, self._record_key(record))
         for url, found in starts:
             if not found:
                 self.visitor.not_found(url)
@@ -1364,13 +1371,18 @@ class CollectVisitor(CloudMapGraphVisitor):
         limit: int,
         exclude: Optional[Set[int]] = None,
     ) -> None:
-        self.roots = roots
+        self.roots = set(roots)
         self.limit = limit
         self.exclude = exclude or set()
         self.result: Dict[str, Dict[str, Any]] = {}
         self._seen: set = set()
         # whether the limit left out a record the walk would have collected
         self.truncated = False
+
+    def root(self, kind: str, key: str) -> None:
+        # a root the caller named by another spelling is still a root
+        section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
+        self.roots.add((section_name, key))
 
     def visit_record(
         self,
