@@ -4210,6 +4210,22 @@ async fn negations_quoting_and_any_select_records() {
         pick(&cm, &[("filter", "!/metadata/topics")]).await,
         without(&std)
     );
+    // a leading `!` negates any term
+    assert_eq!(
+        pick(&cm, &[("filter", "!/private=true")]).await,
+        without(&dash)
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &[(
+                "filter",
+                "!/metadata/homepage_url^=https://unfurl.cloud/feb20a"
+            )]
+        )
+        .await,
+        without(&dash)
+    );
 
     // a quoted path or value is a JSON string
     assert_eq!(
@@ -4264,7 +4280,7 @@ async fn negations_quoting_and_any_select_records() {
     );
 
     for bad in [
-        ("filter", "!/private=true"),
+        ("filter", "!/private!=true"),
         ("filter", "/private=\"x\"y"),
         ("filter", "/metadata/title=\"C:\\dir\""),
         ("filter", "\"/private\"x"),
@@ -4274,6 +4290,106 @@ async fn negations_quoting_and_any_select_records() {
     ] {
         assert_eq!(
             selected(&cm, &[bad]).await,
+            Err(StatusCode::BAD_REQUEST),
+            "{bad:?}"
+        );
+    }
+}
+
+/// `<:` and `:>` match a value that is one of their type names, or a
+/// subtype or a supertype of one, by the `/types` records' `extends`.
+#[tokio::test]
+async fn type_operators_select_by_the_type_tree() {
+    let (cm, _tmp) = open_cloudmap_state().await;
+    let types = |names: &[&str]| -> BTreeSet<(String, String)> {
+        names
+            .iter()
+            .map(|name| ("types".to_string(), name.to_string()))
+            .collect()
+    };
+    let aws = "unfurl.relationships.ConnectsTo.AWSAccount";
+    let gcp = "unfurl.relationships.ConnectsTo.GoogleCloudProject";
+    let odoo = "Odoo@unfurl.cloud/onecommons/blueprints/odoo";
+    let in_types = |filter: &'static str| [("kind", "types"), ("filter", filter)];
+
+    assert_eq!(
+        pick(
+            &cm,
+            &in_types("/name<:unfurl.relationships.ConnectsTo.CloudAccount")
+        )
+        .await,
+        types(&[aws, gcp]),
+        "subtypes"
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &in_types("/name:>unfurl.relationships.ConnectsTo.AWSAccount")
+        )
+        .await,
+        types(&[aws]),
+        "supertypes"
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &in_types("/extends:>unfurl.relationships.ConnectsTo.AWSAccount")
+        )
+        .await,
+        types(&[aws, gcp]),
+        "an array's elements, CloudAccount among AWSAccount's supertypes"
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &in_types("!/name<:unfurl.relationships.ConnectsTo.CloudAccount")
+        )
+        .await,
+        types(&[odoo]),
+        "negated"
+    );
+    assert_eq!(
+        pick(
+            &cm,
+            &in_types(
+                "\"/name\"<:[\"tosca.nodes.Root\",\"unfurl.relationships.ConnectsTo.AWSAccount\"]"
+            )
+        )
+        .await,
+        types(&[aws, odoo]),
+        "a quoted path, and a list of names"
+    );
+    assert_eq!(
+        pick(&cm, &in_types("/name<:Nowhere")).await,
+        types(&[]),
+        "a name without a record is itself"
+    );
+    let typed = pick(&cm, &[("filter", "/type<:tosca.nodes.Root")]).await;
+    assert_eq!(
+        typed,
+        pick(&cm, &[("type", "tosca.nodes.Root")]).await,
+        "an object's keys: `type<:` is `type=`"
+    );
+    assert!(!typed.is_empty());
+    assert_eq!(
+        pick(
+            &cm,
+            &[
+                ("kind", "types"),
+                (
+                    "any",
+                    "/name<:Nowhere,/name:>Odoo@unfurl.cloud/onecommons/blueprints/odoo"
+                )
+            ]
+        )
+        .await,
+        types(&[odoo]),
+        "in `any`"
+    );
+
+    for bad in ["/name<:[]", "/name<:[1]", "/name:>[\"a\"]x"] {
+        assert_eq!(
+            selected(&cm, &[("filter", bad)]).await,
             Err(StatusCode::BAD_REQUEST),
             "{bad:?}"
         );

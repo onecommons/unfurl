@@ -37,6 +37,7 @@ from . import CloudMapDB
 from .db import (
     CloudMapStore,
     _record_matcher,
+    _uses_types,
     extends_children,
     record_of,
     subtype_closure,
@@ -948,8 +949,8 @@ class CloudMapProxy(CloudMapStore):
         # checks the arguments before any request
         matcher = _record_matcher({}, (), filter, exists, text, any)
         types = [name for name in types if name]
-        if types:
-            # the subtypes come from every `extends` edge
+        if types or _uses_types(filter, any):
+            # the subtypes and supertypes come from every `extends` edge
             self._ensure_section("types")
             matcher = _record_matcher(
                 self._cache.types, types, filter, exists, text, any

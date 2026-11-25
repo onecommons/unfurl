@@ -383,8 +383,11 @@ def cloudmap(
     metavar="EXPR",
     help="Only records whose value at a JSON Pointer path matches: PATH=VALUE "
     "(equals the value, or is an array containing it), PATH!=VALUE (doesn't), "
-    "PATH^=PREFIX (a string starting with it), PATH (the path exists) or !PATH "
-    "(it doesn't). Quote a path or value as a JSON string to include = or ,. "
+    "PATH^=PREFIX (a string starting with it), PATH<:TYPE (a string, array "
+    "element or object key that is the type or a subtype), PATH:>TYPE (the "
+    "type or a supertype), or PATH (the path exists). A leading ! negates the "
+    "expression. Quote a path or value as a JSON string to include = or ,, "
+    "and quote the expression for the shell: --filter '/type<:tosca.nodes.Compute'. "
     "Repeatable.",
 )
 @click.option(

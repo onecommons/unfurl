@@ -172,11 +172,24 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
         assert _found(db, any=["!/metadata/topics,/metadata/topics=[]"]) == (
             _found(db) - {STD}
         )
+        # `<:` and `:>` walk the types' `extends`
+        accounts = {
+            ("types", "unfurl.relationships.ConnectsTo.AWSAccount"),
+            ("types", "unfurl.relationships.ConnectsTo.GoogleCloudProject"),
+        }
+        cloud_account = "unfurl.relationships.ConnectsTo.CloudAccount"
+        assert _found(db, kind="types", filter=[f"/name<:{cloud_account}"]) == accounts
+        assert _found(
+            db, kind="types", filter=["/extends:>unfurl.relationships.ConnectsTo.AWSAccount"]
+        ) == accounts
+        assert _found(db, filter=[f"!/name<:{cloud_account}"]) == _found(db) - accounts
         for bad in (
             {"text": "ab"},
             {"kind": "nosuch"},
             {"filter": ["/metadata//title=x"]},
             {"any": ["/private=[1,"]},
+            {"filter": ["/name<:[]"]},
+            {"filter": ["!/private!=true"]},
         ):
             with pytest.raises(ValueError):
                 db.search(**bad)

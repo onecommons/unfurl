@@ -684,6 +684,11 @@ def test_server_cloudmap(server_env):
             assert selected([("filter", "/metadata/topics!=[]")]) == everything
             assert selected([("filter", "/private!=true")]) == everything - {dash}
             assert selected([("filter", "!/metadata/topics")]) == everything - {std}
+            # a leading `!` negates any term
+            assert selected([("filter", "!/private=true")]) == everything - {dash}
+            assert selected(
+                [("filter", "!/metadata/homepage_url^=https://unfurl.cloud/feb20a")]
+            ) == (everything - {dash})
             present = selected([("filter", "/contains")])
             assert present and selected([("filter", "!/contains")]) == (
                 everything - present
@@ -721,7 +726,7 @@ def test_server_cloudmap(server_env):
             assert selected([("any", " , ")]) == everything, "blank terms drop"
 
             for name, bad in [
-                ("filter", "!/private=true"),
+                ("filter", "!/private!=true"),
                 ("filter", '/private="x"y'),
                 ("filter", '/metadata/title="C:\\dir"'),
                 ("filter", '"/private"x'),
@@ -1858,6 +1863,116 @@ def test_cloudmap_proxy_round_trip(server_env):
             fetched = proxy2.get_artifact(new.url)
             assert fetched is not None
             assert fetched.url == new.url
+        finally:
+            _terminate_process(p)
+
+
+@pytest.mark.parametrize("server_env", server_env)
+def test_type_operators_select_what_the_gui_requirement_rule_does(server_env):
+    """`:>` over a type's implementation requirements selects the types the
+    GUI's ``meetsImplementationRequirements`` accepts in an environment, on
+    every server variant, through CloudMapProxy and in CloudMapDB, using the
+    GUI's own types (``type_requirements_cloudmap.yaml``)."""
+    from pathlib import Path
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.cloudmap.proxy import CloudMapProxy
+
+    is_rust = "rust" in server_env
+    fixture = Path(__file__).parent / "fixtures" / "type_requirements_cloudmap.yaml"
+    types = yaml.safe_load(fixture.read_text())["types"]
+    requirements = "/dependencies/implementation_requirements"
+
+    def required(name):
+        return (types[name].get("dependencies") or {}).get(
+            "implementation_requirements"
+        ) or {}
+
+    def gui_rule(connections):
+        # oc-pages' hasMatchingConnection: a connection type's `extends`
+        # names the requirement; a type without a record is only itself
+        reach = [types.get(c, {}).get("extends") or [c] for c in connections]
+        return {
+            name
+            for name in types
+            if all(any(req in r for r in reach) for req in required(name))
+        }
+
+    without_requirements = {name for name in types if not required(name)}
+    environments = [
+        (["unfurl.relationships.ConnectsTo.AWSAccount"], 26),
+        (["unfurl.relationships.ConnectsTo.GoogleCloudProject"], 26),
+        # no record: the name is itself only
+        (["unfurl.relationships.ConnectsTo.ComputeMachines"], 16),
+        (
+            [
+                "unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types"
+            ],
+            12,
+        ),
+        (["ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute"], 19),
+        (
+            [
+                "unfurl.relationships.ConnectsTo.AWSAccount",
+                "unfurl.relationships.ConnectsTo.GoogleCloudProject",
+            ],
+            36,
+        ),
+    ]
+    cloud_account = "unfurl.relationships.ConnectsTo.CloudAccount"
+    cloud_accounts = {
+        name for name, t in types.items() if cloud_account in (t.get("extends") or [])
+    }
+    assert len(cloud_accounts) == 6
+
+    runner = CliRunner()
+    port = _next_port()
+    with runner.isolated_filesystem() as tmpdir:
+        cloudmap_path = os.path.abspath("cloudmap.yaml")
+        with open(cloudmap_path, "w") as f:
+            f.write(fixture.read_text())
+        repo = GitRepo(Repo.init("."))
+        repo.add_all(os.path.abspath("."))
+        repo.commit_files([cloudmap_path], "Add cloudmap")
+
+        extra_env = _env_for(server_env, "cloudmap-types")
+        if is_rust:
+            extra_env["UNFURL_CLOUDMAP_REPO"] = os.path.abspath(".")
+            extra_env["UNFURL_CLOUDMAP_DB_URL"] = _cloudmap_db_url()
+
+        ctx = get_context("spawn")
+        error_queue = ctx.Queue()
+        p = ctx.Process(
+            target=serve_server,
+            args=(HOST, port, None, ".", f"{tmpdir}", {"home": ""}),
+            kwargs={"error_queue": error_queue, "extra_env": extra_env},
+        )
+        p._error_queue = error_queue
+        try:
+            start_server_process(p, port, is_rust=is_rust)
+            base_url = f"http://{HOST}:{port}"
+
+            def selected(**params):
+                res = requests.get(f"{base_url}/cloudmap", params=params)
+                assert res.status_code == 200, res.text
+                return set(res.json()["result"].get("types", {}))
+
+            local = CloudMapDB(cloudmap_path)
+            proxy = CloudMapProxy(base_url)
+            for connections, count in environments:
+                expected = gui_rule(connections)
+                assert len(expected) == count, connections
+                usable = f"!{requirements},{requirements}:>{json.dumps(connections)}"
+                assert selected(kind="types", any=usable) == expected, connections
+                for store in (local, proxy):
+                    found = {r.key for r in store.search(kind="types", any=[usable])}
+                    assert found == expected, (type(store).__name__, connections)
+                # negated: no requirement is met, or there's none
+                met = expected - without_requirements
+                unmet = f"!{requirements}:>{json.dumps(connections)}"
+                assert selected(kind="types", filter=unmet) == set(types) - met
+
+            subtypes = selected(kind="types", filter=f"/name<:{cloud_account}")
+            assert subtypes == cloud_accounts
         finally:
             _terminate_process(p)
 

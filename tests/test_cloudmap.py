@@ -7,7 +7,7 @@ import difflib
 import io
 from pprint import pformat
 import re
-from typing import Any, Callable, Dict, Iterator, List, Protocol, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Protocol, Sequence, Set, Tuple
 import traceback
 import click
 from click.testing import CliRunner
@@ -2727,6 +2727,56 @@ def test_a_text_matches_the_key_and_data_keys() -> None:
         matcher = _record_matcher({}, (), (), text=text)
         assert matcher is not None
         assert matcher(key, record) == (text in found), text
+
+
+def test_a_type_term_matches_as_git_sync_does() -> None:
+    """``<:`` and ``:>`` match a string, an array element or an object key at
+    the path that is one of the names or, through ``extends``, a subtype or a
+    supertype of one: git-sync's ``find_records_by_type_closure`` cases."""
+    from unfurl.cloudmap.db import _record_matcher
+
+    types: Dict[str, Any] = {
+        "Top": {"extends": ["Top"]},
+        "Mid": {"extends": ["Mid", "Top"]},
+        # not flattened: Leaf reaches Top through Mid
+        "Leaf": {"extends": ["Leaf", "Mid"]},
+        "Cyc1": {"extends": ["Cyc2"]},
+        "Cyc2": {"extends": ["Cyc1"]},
+    }
+    things: Dict[str, Any] = {
+        "string": {"type": {"Leaf": {}}, "reqs": "Mid"},
+        "array": {"reqs": ["Leaf", 3]},
+        "object": {"reqs": {"Top": None}},
+        "nested": {"reqs": [{"Mid": 1}]},
+        "number": {"reqs": 5},
+        "missing": {},
+        "unknown": {"reqs": {"Nowhere": None}},
+        "cycle": {"reqs": "Cyc1"},
+        "scalar": "Mid",
+    }
+
+    def found(filters: Sequence[str] = (), any: Sequence[str] = ()) -> Set[str]:
+        matcher = _record_matcher(types, (), filters, any_exprs=any)
+        assert matcher is not None
+        return {key for key, record in things.items() if matcher(key, record)}
+
+    cases = [
+        ("/reqs<:Mid", {"string", "array"}),
+        ("/reqs<:Top", {"string", "array", "object"}),
+        ("/reqs:>Mid", {"string", "object"}),
+        ("/reqs:>Leaf", {"string", "array", "object"}),
+        ("/reqs:>Nowhere", {"unknown"}),
+        ("/reqs<:Cyc2", {"cycle"}),
+        ("/reqs:>Cyc1", {"cycle"}),
+        ('/reqs<:["Leaf","Nowhere"]', {"array", "unknown"}),
+    ]
+    for expr, expected in cases:
+        assert found([expr]) == expected, expr
+        assert found(["!" + expr]) == set(things) - expected, expr
+    assert found(any=["/reqs:>Mid"]) == {"string", "object"}
+    for bad in ("/reqs<:[]", "/reqs<:[1]", '/reqs:>["Top"]x', "!/reqs!=Top"):
+        with pytest.raises(ValueError):
+            _record_matcher(types, (), [bad])
 
 
 def test_search_finds_a_record_by_its_key(tmp_path: Path) -> None:

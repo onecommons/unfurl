@@ -24,7 +24,7 @@ use std::sync::Arc;
 use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
     FacetColumnRow, FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry,
-    JsonQuery, Layers, QueryOp, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta,
+    JsonQuery, Layers, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, TypeClosure,
     WorktreeFilter,
 };
 
@@ -2830,12 +2830,8 @@ impl<'a> TermReader<'a> {
     }
 
     /// The operator following a quoted path, or `None` at the term's end.
-    fn operator(&mut self) -> Result<Option<QueryOp>, String> {
-        for (spelling, op) in [
-            ("=", QueryOp::Equals),
-            ("^=", QueryOp::StartsWith),
-            ("!=", QueryOp::NotEquals),
-        ] {
+    fn operator(&mut self) -> Result<Option<TermOp>, String> {
+        for (spelling, op) in OPERATORS {
             if self.rest().starts_with(spelling) {
                 self.pos += spelling.len();
                 return Ok(Some(op));
@@ -2845,48 +2841,63 @@ impl<'a> TermReader<'a> {
         Ok(None)
     }
 
+    /// A bare path, which ends at the term's first `=`, `<:` or `:>`, and
+    /// the operator there.
+    fn bare_path(&mut self) -> (&'a str, Option<TermOp>) {
+        let rest = self.rest();
+        let end = match self.in_any {
+            true => rest.find(',').unwrap_or(rest.len()),
+            false => rest.len(),
+        };
+        let term = &rest[..end];
+        let first = [("=", TermOp::Equals), OPERATORS[3], OPERATORS[4]]
+            .into_iter()
+            .filter_map(|(spelling, op)| term.find(spelling).map(|at| (at, spelling, op)))
+            .min_by_key(|(at, _, _)| *at);
+        let Some((at, spelling, op)) = first else {
+            self.pos += end;
+            return (term, None);
+        };
+        self.pos += at + spelling.len();
+        let path = &term[..at];
+        // "^=" and "!=": the operator's first character ends the bare path
+        match (op, path.strip_suffix('^'), path.strip_suffix('!')) {
+            (TermOp::Equals, Some(head), _) => (head, Some(TermOp::StartsWith)),
+            (TermOp::Equals, _, Some(head)) => (head, Some(TermOp::NotEquals)),
+            _ => (path, Some(op)),
+        }
+    }
+
     /// The path, as JSON Pointer text, and the operator after it.
-    fn path(&mut self) -> Result<(String, Option<QueryOp>), String> {
+    fn path(&mut self) -> Result<(String, Option<TermOp>), String> {
         if self.rest().starts_with('"') {
             let Value::String(pointer) = self.json("path")? else {
                 return Err("a quoted path has to be a string".to_string());
             };
             return Ok((pointer, self.operator()?));
         }
-        let path = self.take(&['=']);
-        if self.at_end() {
-            return Ok((path.to_string(), None));
-        }
-        self.pos += 1;
-        // "^=" and "!=": the operator's first character ends the bare path
-        let (path, op) = if let Some(head) = path.strip_suffix('^') {
-            (head, QueryOp::StartsWith)
-        } else if let Some(head) = path.strip_suffix('!') {
-            (head, QueryOp::NotEquals)
-        } else {
-            (path, QueryOp::Equals)
-        };
-        Ok((path.to_string(), Some(op)))
+        let (path, op) = self.bare_path();
+        Ok((path.to_string(), op))
     }
 
     /// The value after the operator `op`.
-    fn value(&mut self, op: QueryOp) -> Result<Value, String> {
+    fn value(&mut self, op: TermOp) -> Result<Value, String> {
         let rest = self.rest();
-        if rest.starts_with('"') || (op != QueryOp::StartsWith && rest.starts_with('[')) {
+        if rest.starts_with('"') || (op != TermOp::StartsWith && rest.starts_with('[')) {
             let value = self.json("value")?;
             self.end_term("the value")?;
             return Ok(value);
         }
         let raw = self.take(&[]);
-        // a prefix is textual, so a bare one is never read as JSON
-        if op == QueryOp::StartsWith {
-            Ok(Value::String(raw.to_string()))
-        } else {
-            parse_json_literal(raw)
+        // a prefix or a type name is textual, so a bare one is never read as JSON
+        match op {
+            TermOp::StartsWith | TermOp::Types(_) => Ok(Value::String(raw.to_string())),
+            _ => parse_json_literal(raw),
         }
     }
 
-    /// The term starting here; the reader stops at its end.
+    /// The term starting here; the reader stops at its end. A leading `!`
+    /// negates it.
     fn term(&mut self) -> Result<JsonQuery, String> {
         self.skip_space();
         let negated = self.rest().starts_with('!');
@@ -2895,32 +2906,77 @@ impl<'a> TermReader<'a> {
         }
         let (path, op) = self.path()?;
         let tokens = pointer_segments(&path)?;
-        let query = match (op, negated) {
-            (None, false) => JsonQuery::exists(tokens),
-            (None, true) => JsonQuery::missing(tokens),
-            (Some(_), true) => {
-                return Err("a leading `!` only negates a bare path; compare with `!=`".to_string())
+        let query = match op {
+            None => JsonQuery::exists(tokens).map_err(|e| e.to_string())?,
+            Some(TermOp::NotEquals) if negated => {
+                return Err("a leading `!` can't negate `!=`; compare with `=`".to_string())
             }
-            (Some(op), false) => match (op, self.value(op)?) {
-                (QueryOp::StartsWith, Value::String(prefix)) => {
-                    JsonQuery::starts_with(tokens, prefix)
-                }
-                (QueryOp::NotEquals, value) => JsonQuery::not_equals(tokens, value),
-                (_, value) => JsonQuery::new(tokens, value),
-            },
+            Some(op) => term_query(tokens, op, self.value(op)?)?,
         };
-        query.map_err(|e| e.to_string())
+        Ok(if negated { query.negate() } else { query })
     }
 }
 
-/// Parse a `filter` param: one term, `[!]<path>` or `<path><op><value>`,
+/// A `filter` term's operator, as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermOp {
+    Equals,
+    StartsWith,
+    NotEquals,
+    /// `<:` or `:>`: a value is one of the names, or a subtype or a
+    /// supertype of one.
+    Types(TypeClosure),
+}
+
+/// Each operator's spelling.
+const OPERATORS: [(&str, TermOp); 5] = [
+    ("=", TermOp::Equals),
+    ("^=", TermOp::StartsWith),
+    ("!=", TermOp::NotEquals),
+    ("<:", TermOp::Types(TypeClosure::Subtypes)),
+    (":>", TermOp::Types(TypeClosure::Supertypes)),
+];
+
+/// The query a term's path, operator and value make.
+fn term_query(tokens: Vec<String>, op: TermOp, value: Value) -> Result<JsonQuery, String> {
+    let query = match (op, value) {
+        (TermOp::StartsWith, Value::String(prefix)) => JsonQuery::starts_with(tokens, prefix),
+        (TermOp::NotEquals, value) => JsonQuery::not_equals(tokens, value),
+        (TermOp::Types(direction), value) => {
+            JsonQuery::one_of(tokens, type_names(value)?, Some(direction))
+        }
+        (_, value) => JsonQuery::new(tokens, value),
+    };
+    query.map_err(|e| e.to_string())
+}
+
+/// The names a `<:` or `:>` term's value holds: a string, or a non-empty
+/// array of strings.
+fn type_names(value: Value) -> Result<Vec<String>, String> {
+    match value {
+        Value::String(name) => Ok(vec![name]),
+        Value::Array(names) if names.is_empty() => {
+            Err("a list of type names needs at least one".to_string())
+        }
+        Value::Array(names) => names
+            .into_iter()
+            .map(|name| match name {
+                Value::String(name) => Ok(name),
+                other => Err(format!("type name {other} isn't a string")),
+            })
+            .collect(),
+        other => Err(format!("type name {other} isn't a string")),
+    }
+}
+
+/// Parse a `filter` param: one term, `[!]<path>` or `[!]<path><op><value>`,
 /// where the path is a JSON Pointer, bare or in double quotes, and `<op>` is
-/// `=`, `!=` or `^=`.
+/// `=`, `!=`, `^=`, `<:` or `:>`. A leading `!` negates the term.
 ///
 /// Ports `_parse_json_filter` in `unfurl/cloudmap/db.py`. A quoted path or
 /// value is a JSON string; a value starting with `[` is a JSON array,
-/// matched exactly. A bare path runs to the first `=`, and a bare value to
-/// the end.
+/// matched exactly, or for `<:` and `:>`, a list of type names. A bare path
+/// runs to the first `=`, `<:` or `:>`, and a bare value to the end.
 fn parse_json_filter(expr: &str) -> Result<JsonQuery, LocalError> {
     TermReader::new(expr, false)
         .term()

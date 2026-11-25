@@ -1,0 +1,587 @@
+# The types of unfurl-gui's e2e cloudmap (testing-shared/fixtures/cloudmap.yaml,
+# unfurl-gui 3b9d8fc9): every type with an implementation requirement, every
+# connection type and four others, cut to the fields the requirement rule reads.
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+types:
+  AMIBootImage@unfurl.cloud/onecommons/std:aws/compute:
+    name: AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
+    - BootImage@unfurl.cloud/onecommons/std:generic_types
+    - Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - unfurl.capabilities.Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Root
+    - tosca.capabilities.Node
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  APIServiceApp@unfurl.cloud/onecommons/std:generic_types:
+    name: APIServiceApp@unfurl.cloud/onecommons/std:generic_types
+    kind: component
+    extends:
+    - APIServiceApp@unfurl.cloud/onecommons/std:generic_types
+    - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    - App@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+  AWSMetadata@unfurl.cloud/onecommons/std:aws/compute:
+    name: AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  AWSRedis@unfurl.cloud/onecommons/std:aws/db:
+    name: AWSRedis@unfurl.cloud/onecommons/std:aws/db
+    kind: component
+    extends:
+    - AWSRedis@unfurl.cloud/onecommons/std:aws/db
+    - Redis@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - unfurl.nodes.AWSResource
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s:
+    name: AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
+    kind: component
+    extends:
+    - AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
+    - unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    - unfurl.nodes.K8sRawResource@unfurl:tosca_plugins/k8s
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+  AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s:
+    name: AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
+    kind: component
+    extends:
+    - AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
+    - AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
+    - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+  AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s:
+    name: AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
+    kind: component
+    extends:
+    - AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
+    - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+  AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db:
+    name: AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
+    kind: component
+    extends:
+    - AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
+    - MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    - SqlDB@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - AWSRDS@unfurl.cloud/onecommons/std:aws/db
+    - unfurl.nodes.AWSResource
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db:
+    name: AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
+    kind: component
+    extends:
+    - AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
+    - MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    - SqlDB@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - AWSRDS@unfurl.cloud/onecommons/std:aws/db
+    - unfurl.nodes.AWSResource
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db:
+    name: AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
+    kind: component
+    extends:
+    - AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
+    - PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    - SqlDB@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - AWSRDS@unfurl.cloud/onecommons/std:aws/db
+    - unfurl.nodes.AWSResource
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  AzureBootImage@unfurl.cloud/onecommons/std:azure/compute:
+    name: AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
+    kind: component
+    extends:
+    - AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
+    - BootImage@unfurl.cloud/onecommons/std:generic_types
+    - Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - unfurl.capabilities.Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Root
+    - tosca.capabilities.Node
+    dependencies:
+      implementation_requirements:
+        ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute: null
+  AzureCompute@unfurl.cloud/onecommons/std:azure/compute:
+    name: AzureCompute@unfurl.cloud/onecommons/std:azure/compute
+    kind: component
+    extends:
+    - AzureCompute@unfurl.cloud/onecommons/std:azure/compute
+    - Compute@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute: null
+  AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute:
+    name: AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
+    kind: component
+    extends:
+    - AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
+    - FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute: null
+  ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
+    name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
+    kind: component
+    extends:
+    - ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
+    - unfurl.relationships.ConnectsTo.Azure
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+    - unfurl.relationships.ConnectsTo.ObjectStorage
+    - ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
+  ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
+    name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
+    kind: component
+    extends:
+    - ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
+    - unfurl.relationships.ConnectsTo.Azure
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+    - unfurl.relationships.ConnectsTo.ObjectStorage
+  ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute:
+    name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
+    kind: component
+    extends:
+    - ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
+    - unfurl.relationships.ConnectsTo.DigitalOcean
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+    - unfurl.relationships.ConnectsTo.ObjectStorage
+    - ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
+  ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types:
+    name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
+    kind: component
+    extends:
+    - ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
+    - unfurl.relationships.ConnectsTo.DigitalOcean
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+    - unfurl.relationships.ConnectsTo.ObjectStorage
+  DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute:
+    name: DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
+    kind: component
+    extends:
+    - DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
+    - Compute@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.DigitalOcean: null
+  EBSVolume@unfurl.cloud/onecommons/std:aws/compute:
+    name: EBSVolume@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - EBSVolume@unfurl.cloud/onecommons/std:aws/compute
+    - Volume@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.BlockStorage
+    - tosca.nodes.Storage.BlockStorage
+    - tosca.nodes.Abstract.Storage
+    - tosca.nodes.Root
+    - unfurl.nodes.AWSResource
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - AwsVolume@unfurl.cloud/onecommons/unfurl-types
+    - tosca.capabilities.Attachment
+    - tosca.capabilities.Root
+    - tosca.capabilities.Node
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute:
+    name: EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
+    - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    - tosca.relationships.AttachesTo
+    - tosca.relationships.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  EC2Compute@unfurl.cloud/onecommons/std:aws/compute:
+    name: EC2Compute@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - EC2Compute@unfurl.cloud/onecommons/std:aws/compute
+    - Compute@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute:
+    name: EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
+    kind: component
+    extends:
+    - EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
+    - FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.AWSAccount: null
+  GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
+    - BootImage@unfurl.cloud/onecommons/std:generic_types
+    - Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - unfurl.capabilities.Configuration@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Root
+    - tosca.capabilities.Node
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
+    - FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
+    - Compute@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
+    - Volume@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.BlockStorage
+    - tosca.nodes.Storage.BlockStorage
+    - tosca.nodes.Abstract.Storage
+    - tosca.nodes.Root
+    - unfurl.nodes.GoogleCloudObject@unfurl:tosca_plugins/googlecloud
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - GoogleVolume@unfurl.cloud/onecommons/unfurl-types
+    - tosca.capabilities.Attachment
+    - tosca.capabilities.Root
+    - tosca.capabilities.Node
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute:
+    name: GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
+    - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    - tosca.relationships.AttachesTo
+    - tosca.relationships.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GoogleRedis@unfurl.cloud/onecommons/std:gcp/db:
+    name: GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
+    kind: component
+    extends:
+    - GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
+    - Redis@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - unfurl.nodes.GoogleCloudObject@unfurl:tosca_plugins/googlecloud
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db:
+    name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
+    kind: component
+    extends:
+    - GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
+    - MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    - SqlDB@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - GoogleSQLStorage@unfurl.cloud/onecommons/std:gcp/db
+    - unfurl.nodes.GoogleCloudObject@unfurl:tosca_plugins/googlecloud
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db:
+    name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
+    kind: component
+    extends:
+    - GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
+    - PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    - SqlDB@unfurl.cloud/onecommons/std:generic_types
+    - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - GoogleSQLStorage@unfurl.cloud/onecommons/std:gcp/db
+    - unfurl.nodes.GoogleCloudObject@unfurl:tosca_plugins/googlecloud
+    - unfurl.nodes.CloudObject
+    - unfurl.nodes.Installer.Terraform@unfurl:tosca_plugins/artifacts
+    - unfurl.nodes.Installer
+    - Service@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    - unfurl.capabilities.Installer
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
+    name: HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    kind: component
+    extends:
+    - HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - HTTPSProxyContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.ComputeMachines: null
+  NGINX@unfurl.cloud/onecommons/blueprints/nginx:
+    name: NGINX@unfurl.cloud/onecommons/blueprints/nginx
+    kind: component
+    extends:
+    - NGINX@unfurl.cloud/onecommons/blueprints/nginx
+    - unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - DockerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.ComputeMachines: null
+  PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
+    name: PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    kind: component
+    extends:
+    - PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - PrivateContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.ComputeMachines: null
+  PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
+    name: PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    kind: component
+    extends:
+    - PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - PrivateContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s: null
+  PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
+    name: PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    kind: component
+    extends:
+    - PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - PublicContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.ComputeMachines: null
+  PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
+    name: PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    kind: component
+    extends:
+    - PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    - ContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - ServiceHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.nodes.Root
+    - HTTPSProxyContainerHost@unfurl.cloud/onecommons/std:generic_types
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s: null
+  UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute:
+    name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
+    kind: component
+    extends:
+    - UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
+    - tosca.nodes.Root
+    - tosca.capabilities.Node
+    - tosca.capabilities.Root
+    dependencies:
+      implementation_requirements:
+        unfurl.relationships.ConnectsTo.GoogleCloudProject: null
+  unfurl.relationships.ConnectsTo.AWSAccount:
+    name: unfurl.relationships.ConnectsTo.AWSAccount
+    kind: component
+    extends:
+    - unfurl.relationships.ConnectsTo.AWSAccount
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+    - unfurl.relationships.ConnectsTo.ObjectStorage
+  unfurl.relationships.ConnectsTo.GoogleCloudProject:
+    name: unfurl.relationships.ConnectsTo.GoogleCloudProject
+    kind: component
+    extends:
+    - unfurl.relationships.ConnectsTo.GoogleCloudProject
+    - unfurl.relationships.ConnectsTo.CloudAccount
+    - unfurl.relationships.ConnectsTo.ComputeMachines
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+  unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
+    name: unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
+    kind: component
+    extends:
+    - unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root
+  unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s:
+    name: unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s
+    kind: component
+    extends:
+    - unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s
+    - tosca.relationships.ConnectsTo
+    - tosca.relationships.Root

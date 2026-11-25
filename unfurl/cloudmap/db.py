@@ -127,6 +127,27 @@ def extends_children(
     terminates.
     """
     children: Dict[str, List[str]] = {}
+    for name, parent in _extends_edges(types):
+        children.setdefault(parent, []).append(name)
+    return children
+
+
+def extends_parents(
+    types: Mapping[str, Union[CloudType, Mapping[str, object]]],
+) -> Dict[str, List[str]]:
+    """The ``extends`` edges of a ``types`` section: type -> its parents, as
+    :func:`extends_children` reads them."""
+    parents: Dict[str, List[str]] = {}
+    for name, parent in _extends_edges(types):
+        parents.setdefault(name, []).append(parent)
+    return parents
+
+
+def _extends_edges(
+    types: Mapping[str, Union[CloudType, Mapping[str, object]]],
+) -> Iterator[Tuple[str, str]]:
+    """Each ``(type, parent)`` in a ``types`` section's ``extends`` lists, but
+    a type naming itself."""
     for name, record in types.items():
         if isinstance(record, CloudType):
             parents: Sequence[str] = record.extends
@@ -137,8 +158,7 @@ def extends_children(
             parents = [p for p in raw if isinstance(p, str)]
         for parent in parents:
             if parent != name:
-                children.setdefault(parent, []).append(name)
-    return children
+                yield name, parent
 
 
 def subtype_closure(children: Mapping[str, Sequence[str]], type_name: str) -> Set[str]:
@@ -149,13 +169,25 @@ def subtype_closure(children: Mapping[str, Sequence[str]], type_name: str) -> Se
     matches only itself, which is what keeps a type filter working against
     a document with no ``types`` section.
     """
-    names = {type_name}
-    queue = [type_name]
+    return _reachable(children, type_name)
+
+
+def supertype_closure(parents: Mapping[str, Sequence[str]], type_name: str) -> Set[str]:
+    """``type_name`` plus every type it (transitively) extends, ``parents``
+    being the adjacency from :func:`extends_parents`. An unknown name is
+    itself only."""
+    return _reachable(parents, type_name)
+
+
+def _reachable(adjacency: Mapping[str, Sequence[str]], start: str) -> Set[str]:
+    """``start`` and every name ``adjacency`` leads to from it."""
+    names = {start}
+    queue = [start]
     while queue:
-        for kid in children.get(queue.pop(), ()):
-            if kid not in names:
-                names.add(kid)
-                queue.append(kid)
+        for name in adjacency.get(queue.pop(), ()):
+            if name not in names:
+                names.add(name)
+                queue.append(name)
     return names
 
 
@@ -186,11 +218,35 @@ def _pointer_tokens(path: str) -> List[str]:
 
 FilterTerm = Tuple[List[str], Any, str]
 """A parsed ``filter`` term: the path's reference tokens, the value, and the
-operator, one of ``"eq"``, ``"ne"``, ``"prefix"``, ``"exists"`` and
-``"missing"``."""
+operator, one of ``"eq"``, ``"ne"``, ``"prefix"``, ``"not-prefix"``,
+``"exists"``, ``"missing"``, ``"in"`` and ``"not-in"``. As parsed, a ``<:`` or
+``:>`` term is ``"subtypes"`` or ``"supertypes"``, or with ``not-`` before
+it, with a list of type names; :func:`_record_matcher` expands it to ``"in"``
+or ``"not-in"`` and a set of names."""
 
-_NEGATIONS = {"ne": "eq", "missing": "exists"}
+_NEGATIONS = {
+    "ne": "eq",
+    "missing": "exists",
+    "not-prefix": "prefix",
+    "not-in": "in",
+    "not-subtypes": "subtypes",
+    "not-supertypes": "supertypes",
+}
 """Each operator that is the opposite of another, and that other."""
+
+_OPPOSITES = {**_NEGATIONS, **{op: neg for neg, op in _NEGATIONS.items()}}
+
+_TYPE_OPS = ("subtypes", "supertypes", "not-subtypes", "not-supertypes")
+"""The operators of a ``<:`` or ``:>`` term before it's expanded."""
+
+_OPERATORS = (
+    ("=", "eq"),
+    ("^=", "prefix"),
+    ("!=", "ne"),
+    ("<:", "subtypes"),
+    (":>", "supertypes"),
+)
+"""Each operator's spelling and name."""
 
 _JSON_DECODER = json.JSONDecoder()
 
@@ -287,7 +343,7 @@ class _TermReader:
 
     def operator(self) -> Optional[str]:
         """The operator following a quoted path, or ``None`` at the term's end."""
-        for spelling, op in (("=", "eq"), ("^=", "prefix"), ("!=", "ne")):
+        for spelling, op in _OPERATORS:
             if self.text.startswith(spelling, self.pos):
                 self.pos += len(spelling)
                 return op
@@ -299,15 +355,32 @@ class _TermReader:
         if self.text.startswith('"', self.pos):
             pointer = self.json("path")
             return pointer, self.operator()
-        path = self.take("=")
-        if self.at_end():
-            return path, None
-        self.pos += 1
+        return self.bare_path()
+
+    def bare_path(self) -> Tuple[str, Optional[str]]:
+        """A bare path, which ends at the term's first ``=``, ``<:`` or
+        ``:>``, and the operator there."""
+        end = len(self.text)
+        if self.in_any and "," in self.text[self.pos :]:
+            end = self.text.index(",", self.pos)
+        term = self.text[self.pos : end]
+        found = [
+            (term.find(spelling), spelling, op)
+            for spelling, op in (("=", "eq"), ("<:", "subtypes"), (":>", "supertypes"))
+            if spelling in term
+        ]
+        if not found:
+            self.pos = end
+            return term, None
+        at, spelling, op = min(found)
+        self.pos += at + len(spelling)
+        path = term[:at]
         # "^=" and "!=": the operator's first character ends the bare path
-        for suffix, op in (("^", "prefix"), ("!", "ne")):
-            if path.endswith(suffix):
-                return path[: -len(suffix)], op
-        return path, "eq"
+        if op == "eq":
+            for suffix, suffixed in (("^", "prefix"), ("!", "ne")):
+                if path.endswith(suffix):
+                    return path[: -len(suffix)], suffixed
+        return path, op
 
     def value(self, op: str) -> Any:
         """The value after the operator ``op``."""
@@ -318,8 +391,8 @@ class _TermReader:
             self.end_term("the value")
             return value
         raw = self.take("")
-        # a prefix is textual, so a bare one is never read as JSON
-        return raw if op == "prefix" else _json_literal(raw)
+        # a prefix or a type name is textual, so a bare one is never read as JSON
+        return raw if op in ("prefix", "subtypes", "supertypes") else _json_literal(raw)
 
     def term(self) -> FilterTerm:
         """The term starting here; the reader stops at its end."""
@@ -331,21 +404,42 @@ class _TermReader:
         tokens = _query_tokens(path)
         if op is None:
             return tokens, None, "missing" if negated else "exists"
-        if negated:
-            raise ValueError(
-                "a leading `!` only negates a bare path; compare with `!=`"
-            )
-        return tokens, self.value(op), op
+        if negated and op == "ne":
+            raise ValueError("a leading `!` can't negate `!=`; compare with `=`")
+        value = self.value(op)
+        if op in ("subtypes", "supertypes"):
+            value = _type_names(value)
+        return tokens, value, _OPPOSITES[op] if negated else op
+
+
+def _type_names(value: Any) -> List[str]:
+    """The names a ``<:`` or ``:>`` term's value holds: a string, or a
+    non-empty list of strings.
+
+    Raises:
+        ValueError: For anything else.
+    """
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and not value:
+        raise ValueError("a list of type names needs at least one")
+    names = value if isinstance(value, list) else [value]
+    for name in names:
+        if not isinstance(name, str):
+            raise ValueError(f"type name {json.dumps(name)} isn't a string")
+    return names
 
 
 def _parse_json_filter(expr: str) -> FilterTerm:
     """Parse a ``filter`` parameter: one term, ``[!]<path>`` or
-    ``<path><op><value>``, where the path is a JSON Pointer, bare or in
-    double quotes, and ``<op>`` is ``=``, ``!=`` or ``^=``.
+    ``[!]<path><op><value>``, where the path is a JSON Pointer, bare or in
+    double quotes, and ``<op>`` is ``=``, ``!=``, ``^=``, ``<:`` or ``:>``. A
+    leading ``!`` negates the term.
 
     A quoted path or value is a JSON string; a value starting with ``[`` is a
-    JSON array, matched exactly. A bare path runs to the first ``=``, and a
-    bare value to the end.
+    JSON array, matched exactly, or for ``<:`` and ``:>``, a list of type
+    names. A bare path runs to the first ``=``, ``<:`` or ``:>``, and a bare
+    value to the end.
 
     Raises:
         ValueError: If the term doesn't parse; the endpoints answer 400.
@@ -392,9 +486,17 @@ def _json_filter_matches(
     just has to resolve. ``"ne"`` and ``"missing"`` are the opposites of
     ``"eq"`` and ``"exists"``. A member of an object is addressed by putting
     its key in the path, not by searching the object's values -- postgres
-    can't serve that from a GIN index. A path that doesn't resolve never
-    matches ``"eq"``, ``"prefix"`` or ``"exists"``.
+    can't serve that from a GIN index. With ``op="in"``, ``value`` is a set of
+    names, and one of the strings a facet on the path counts (the string, an
+    array's elements, an object's keys) has to be in it. A path that doesn't
+    resolve never matches ``"eq"``, ``"prefix"``, ``"exists"`` or ``"in"``.
+
+    Raises:
+        ValueError: For a ``<:`` or ``:>`` term :func:`_record_matcher` hasn't
+            expanded.
     """
+    if op in _TYPE_OPS:
+        raise ValueError(f"the type names of {op} {value!r} aren't expanded")
     if op in _NEGATIONS:
         return not _json_filter_matches(record, tokens, value, _NEGATIONS[op])
     current: Any = record
@@ -402,6 +504,9 @@ def _json_filter_matches(
         if not isinstance(current, dict) or token not in current:
             return False
         current = current[token]
+    if op == "in":
+        values = current if isinstance(current, (list, dict)) else [current]
+        return any(isinstance(v, str) and v in value for v in values)
     if op == "exists":
         # the walk above resolved, so the path is there -- a null or an empty
         # container counts, only a missing path doesn't
@@ -505,7 +610,8 @@ def _record_matcher(
     ``exists_paths`` is a path that has to exist in the record, and ``text``,
     if given, has to be in its text (:func:`_record_has_text`). Each of ``any_exprs``
     is an ``any`` parameter, whose terms OR together; the parameters AND
-    with each other and the rest. Returns ``None`` when nothing filters,
+    with each other and the rest. A ``<:`` or ``:>`` term's names expand
+    through ``types`` once, here. Returns ``None`` when nothing filters,
     which callers can use to keep their unfiltered fast paths.
 
     Raises:
@@ -531,6 +637,9 @@ def _record_matcher(
     groups = [terms for terms in map(_parse_any, any_exprs) if terms]
     if declared is None and not json_filters and not groups and search is None:
         return None
+    expand = _TypeExpander(types)
+    json_filters = [expand(term) for term in json_filters]
+    groups = [[expand(term) for term in terms] for terms in groups]
 
     def _matches(key: str, record: Any) -> bool:
         if declared is not None and not _declares_type(record, declared):
@@ -545,6 +654,37 @@ def _record_matcher(
         )
 
     return _matches
+
+
+class _TypeExpander:
+    """Expands a ``<:`` or ``:>`` term's names through ``types``' ``extends``
+    edges, which it reads the first time a term needs them."""
+
+    def __init__(
+        self, types: Mapping[str, Union[CloudType, Mapping[str, object]]]
+    ) -> None:
+        self.types = types
+        self.adjacency: Dict[str, Dict[str, List[str]]] = {}
+
+    def __call__(self, term: FilterTerm) -> FilterTerm:
+        tokens, names, op = term
+        if op not in _TYPE_OPS:
+            return term
+        direction = _NEGATIONS.get(op, op)
+        if direction not in self.adjacency:
+            edges = extends_children if direction == "subtypes" else extends_parents
+            self.adjacency[direction] = edges(self.types)
+        adjacency = self.adjacency[direction]
+        expanded = set().union(*(_reachable(adjacency, name) for name in names))
+        return tokens, frozenset(expanded), "in" if op == direction else "not-in"
+
+
+def _uses_types(filter_exprs: Sequence[str], any_exprs: Sequence[str]) -> bool:
+    """Whether a ``filter`` or ``any`` expression has a ``<:`` or ``:>`` term,
+    which needs the ``types`` section to expand."""
+    terms = [_parse_json_filter(expr) for expr in filter_exprs if expr.strip()]
+    terms += [term for expr in any_exprs for term in _parse_any(expr)]
+    return any(op in _TYPE_OPS for _, _, op in terms)
 
 
 class CloudMapStore(CloudMapWriter):
