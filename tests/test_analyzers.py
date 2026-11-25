@@ -187,11 +187,15 @@ class TestEnsembleInstantiation:
     """UnfurlAnalyzer._create_ensemble_instantiation_and_service() pulls the
     ensemble's last-job status/summary/time into the Instantiation."""
 
-    def _make_manifest(self, last_job):
+    def _make_manifest(self, last_job, provider=None):
         manifest = MagicMock()
         manifest.repositories.get.return_value = None  # no "spec" repo
         manifest.lastJob = last_job
         manifest.uri = "https://example.com/ensemble"
+        if provider:
+            manifest.tosca.topology.primary_provider.global_type = provider
+        else:
+            manifest.tosca.topology.primary_provider = None
         return manifest
 
     def _run(self, last_job):
@@ -199,10 +203,10 @@ class TestEnsembleInstantiation:
         assert len(insts) == 1
         return insts[0]
 
-    def _added(self, last_job, deployment_url=None):
+    def _added(self, last_job, deployment_url=None, provider=None):
         """The records the analyzer adds for an ensemble with ``last_job``."""
         analyzer = UnfurlAnalyzer(".", "ensemble.yaml")
-        manifest = self._make_manifest(last_job)
+        manifest = self._make_manifest(last_job, provider)
         repo_info = MagicMock()
         repo_info.get_current_commit.return_value = "abc123"
         directory = MagicMock()
@@ -269,6 +273,27 @@ class TestEnsembleInstantiation:
         (inst,) = [r for r in added if isinstance(r, Instantiation)]
         assert service.type.types == {"test.Type": {"status": "failed"}}
         assert inst.instantiated == {("the_app", url): None}
+
+    def test_no_url_output_records_no_service(self):
+        """The ensemble's uri (``https://example.com/ensemble`` here) is the
+        git url of its file, nothing to connect to: only a url output makes a
+        Service."""
+        added = self._added(None)
+        assert not [r for r in added if isinstance(r, Service)]
+        (inst,) = [r for r in added if isinstance(r, Instantiation)]
+        assert inst.instantiated == {}
+
+    def test_the_instantiation_names_its_environment_s_cloud(self):
+        """The environment's primary provider is the cloud the deployment
+        runs in, recorded as a type's providers are; without one the
+        deployment is self-hosted and records none."""
+        provider = "unfurl.relationships.ConnectsTo.AWSAccount"
+        (inst,) = [
+            r for r in self._added(None, provider=provider) if isinstance(r, Instantiation)
+        ]
+        assert inst.inputs == {("implementation_requirements", provider): None}
+        assert inst.asdict()["inputs"] == {"implementation_requirements": {provider: None}}
+        assert self._run(None).inputs == {}
 
     def test_no_lastjob_leaves_status_unset(self):
         inst = self._run(None)

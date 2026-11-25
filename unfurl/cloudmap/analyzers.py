@@ -445,6 +445,10 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         )
 
         deploy_status = self._apply_lastjob(manifest, instantiation)
+        provider = _primary_provider(manifest)
+        if provider:
+            # the cloud it runs in, recorded as a type's providers are
+            instantiation.inputs[(IMPLEMENTATION_REQUIREMENTS_LABEL, provider)] = None
 
         if spec_repo_view:
             blueprint_path = get_blueprint_path(manifest)
@@ -459,12 +463,9 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             instantiation.source_ref = spec_repo_view.revision_tag
             instantiation.source_revision = spec_repo_view.get_current_commit()
 
-        # Get deployment URL from manifest
+        # A Service only for a deployment with a url output: the ensemble's own
+        # uri is the git url of its file, which nothing can connect to
         deployment_url = get_deployment_url(manifest, None)
-        if not deployment_url:
-            deployment_url = manifest.uri
-
-        # Create Service if we have a deployment URL
         # XXX add connections
         if deployment_url:
             service = Service(
@@ -577,6 +578,16 @@ def _repository_def(
     if revision:
         repo_def["revision"] = revision
     return repo_def
+
+
+def _primary_provider(manifest: YamlManifest) -> str:
+    """The type of the environment's primary provider: the cloud the ensemble
+    deploys into, or "" for one with none (its default provider is
+    ComputeMachines: self-hosted)."""
+    topology = manifest.tosca.topology if manifest.tosca else None
+    provider = topology.primary_provider if topology else None
+    name = getattr(provider, "global_type", None)
+    return name if isinstance(name, str) else ""
 
 
 def ensemble_from_instantiation(
