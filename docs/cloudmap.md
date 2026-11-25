@@ -111,6 +111,71 @@ It works on the local clone of the cloud map's repository, which it first fast-f
 
 To keep a record, delete its `dependent` mark. Any change Unfurl writes to the record outside analysis also clears the mark.
 
+### Search a cloud map
+
+The {cli}`unfurl search<unfurl-search>` command prints the records that match every option given. `--kind` limits it to one section, and `--type` to records of a type or of any type that extends it. `--filter` tests a value at a JSON Pointer path, and each `--any` takes a comma-separated list of filters, at least one of which has to match. By default each record is printed with what it references; `--output json` or `--output yaml` prints the records themselves. The search reads the cloud map you name (default `cloudmap`), on its server if it has one.
+
+The searches below are the ones Unfurl Cloud's interface makes.
+
+Two filter operators compare type names through the types' `extends`: `PATH<:TYPE` matches a value that is `TYPE` or one of its subtypes, and `PATH:>TYPE` one that is `TYPE` or one of its supertypes. `TYPE` can be a JSON array of names, meaning any of them. `--type` doesn't apply to the `types` section, whose records have no `type`: there, `/name<:TYPE` selects a type and the types that extend it.
+
+**Types that can fill a requirement.** Types that extend the requirement's type, are deployable, and either need no provider or need one the environment's connections provide. List the environment's connection types, by their full names, after `:>`. For an environment with no connections, use `unfurl.relationships.ConnectsTo.ComputeMachines`. In an environment with an AWS account:
+
+```
+$ unfurl search --kind types --filter '/name<:PostgresDB@unfurl.cloud/onecommons/std:generic_types' \
+    --filter /unfurl.tosca.metadata/deployable=true \
+    --any '!/dependencies/implementation_requirements,/dependencies/implementation_requirements:>["unfurl.relationships.ConnectsTo.AWSAccount"]'
+Type AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
+└── extends
+    └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+Type PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
+└── extends
+    └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+```
+
+Google Cloud SQL's PostgreSQL type isn't listed: it needs a Google Cloud project.
+
+**Services to connect a requirement to.** The services of the requirement's type or a subtype, each printed with the deployment that created it (its `instantiated_by`):
+
+```
+$ unfurl search --kind services --type 'unfurl.nodes.WebApp@unfurl.cloud/onecommons/std:generic_types'
+Service https://discourse.example.com
+│       (DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse)
+└── instantiated_by
+    ├── Instantiation git://unfurl.cloud/cy-connect/dashboard.git#:environments/
+    │   │             (cloudmap.artifacts.unfurl.Ensemble)
+...
+```
+
+**A blueprint's deployments.** First the `source` of the blueprint's root type, the service template it's defined in:
+
+```
+unfurl search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' --output yaml
+```
+
+Then the ensembles deployed from that service template:
+
+```
+$ unfurl search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble \
+    --filter '/source="git://unfurl.cloud/onecommons/blueprints/discourse.git#:ensemble-template.yaml%23spec/service_template"'
+Instantiation git://unfurl.cloud/cy-connect/dashboard.git#:environments/aws/onec
+│             (cloudmap.artifacts.unfurl.Ensemble)
+├── source
+│   └── Artifact git://unfurl.cloud/onecommons/blueprints/discourse.git#:ensembl
+│       │        Discourse (cloudmap.artifacts.tosca.ServiceTemplate v0.1)
+...
+```
+
+To chain the two, take the `source` from the first search's JSON with `jq`; without `-r`, it prints the value as a JSON string, which `--filter` reads as quoted:
+
+```
+SOURCE=$(unfurl search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' \
+           --output json | jq '.types[].source')
+unfurl search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble --filter "/source=$SOURCE"
+```
+
+Each one's key is the URL of its `ensemble.yaml`, which names the project and the path it was deployed to. Its `instantiated` lists the services it runs, at their public URLs, and its `inputs` name the cloud it runs in under `implementation_requirements`. A deployment without a URL output has no service.
+
 ## Configuration
 
 You can configure the cloud map location and repository hosts used for synchronize in the environments section of `unfurl.yaml`.  This configuration sample illustrates the available options. A relative path in a cloud map's repository configuration (a `url` that is a file path or a `file:` url, also when the `url` comes from the environment's `repositories`, `clone_root`, `local_cloudmap` and `db_dir`), or in a `local` host's `clone_root`, is relative to the project's root, the directory holding `unfurl.yaml`, and `~` is expanded:
