@@ -5101,18 +5101,18 @@ types:
           - kind
           - metadata/title
           - name
-          - unfurl.tosca.metadata/deployable
-          - unfurl.tosca.metadata/implementations
-          - unfurl.tosca.metadata/operations
           git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml:
           - extends
           - source
+          - unfurl.tosca.metadata/deployable
+          - unfurl.tosca.metadata/implementations
+          - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   PostgresDB@unfurl.cloud/onecommons/unfurl-types:
     name: PostgresDB@unfurl.cloud/onecommons/unfurl-types
     kind: component

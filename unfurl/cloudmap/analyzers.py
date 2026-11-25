@@ -245,15 +245,20 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                     or node.topology.find_type(name)
                     for name in dependencies.values()
                 )
-                # a type is this package's when its template defines it; an
-                # ensemble's root usually comes from its blueprint's package
+                # a type is this package's when its template defines it. A
+                # deployment's ensemble names its blueprint's types in that
+                # package's namespace but at the version it pinned, so it owns
+                # none: two owners would take the record from each other on
+                # every sync.
                 package = _template_package(types.custom_defs)
+                deployment = self.artifact_type == EntitySchema.Ensemble
                 owned_defs: List[StatefulEntityType] = []
                 other_defs: List[StatefulEntityType] = []
                 for type_def in (root_def, *found):
                     if type_def is None:
                         continue
-                    if _type_package(types.get_typename(type_def)) == package:
+                    owned = _type_package(types.get_typename(type_def)) == package
+                    if owned and not deployment:
                         owned_defs.append(type_def)
                     else:
                         other_defs.append(type_def)

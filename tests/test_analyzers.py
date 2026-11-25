@@ -5968,6 +5968,54 @@ def _analyze_blueprint(tmp_path, template, remote, thumbnail_url=""):
     return cm.directory.store
 
 
+def test_a_deployment_never_takes_its_blueprint_s_types(tmp_path, monkeypatch):
+    """A deployment's ensemble names its blueprint's types at the version it
+    pinned. The blueprint's analysis owns their records in either order, so
+    analyzing the deployment again changes nothing, as a second sync must."""
+    from unfurl.tosca_plugins.cloudmap_defs import RepositoryMetadata, TOSCA_METADATA_EXTENSION
+
+    import git
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    checkout = tmp_path / "myapp"
+    checkout.mkdir()
+    (checkout / "ensemble-template.yaml").write_text(_BLUEPRINT)
+    pinned = _BLUEPRINT.replace(
+        "derived_from: tosca.nodes.Root", "derived_from: tosca.nodes.SoftwareComponent"
+    )
+    assert pinned != _BLUEPRINT
+    (checkout / "ensemble.yaml").write_text(pinned)
+    repo = git.Repo.init(checkout)
+    repo.create_remote("origin", "https://example.com/org/myapp.git")
+    repo.index.add(["ensemble-template.yaml", "ensemble.yaml"])
+    repo.index.commit("blueprint and deployment")
+    working = MagicMock()
+    working.working_dir = str(checkout)
+    url = "git://example.com/org/myapp.git"
+    name = "MyApp@example.com/org/myapp"
+
+    def analyze(cm, file):
+        with cm.directory.context._tracking_provenance(url, new_analysis=True):
+            cm.directory.analyze(
+                Repository(url=url, path="org/myapp", metadata=RepositoryMetadata()),
+                working,
+                [file],
+            )
+        return cm.directory.store.types[name].asdict()
+
+    deployment_first = _stub_cloudmap(tmp_path / "a", {})
+    stub = analyze(deployment_first, "ensemble.yaml")
+    assert TOSCA_METADATA_EXTENSION not in stub
+    assert "tosca.nodes.SoftwareComponent" in stub["extends"]
+    blueprint_first = _stub_cloudmap(tmp_path / "b", {})
+    for cm in (deployment_first, blueprint_first):
+        owned = analyze(cm, "ensemble-template.yaml")
+        assert "tosca.nodes.SoftwareComponent" not in owned["extends"], owned["extends"]
+        assert owned["source"].endswith("#:ensemble-template.yaml%23spec/service_template")
+        assert TOSCA_METADATA_EXTENSION in owned
+        assert analyze(cm, "ensemble.yaml") == owned
+
+
 def test_a_mirrored_blueprint_owns_its_root_type(tmp_path, monkeypatch):
     """A checkout from a mirror names its types for the mirror's host
     (``MyApp@gitlab.com/...``) while the repository is recorded under another;
