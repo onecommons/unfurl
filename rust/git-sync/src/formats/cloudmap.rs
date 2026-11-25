@@ -108,6 +108,71 @@ impl CloudMapFormat {
         }
         entries.0
     }
+
+    /// The records `record`'s `versions` hold, each a copy of `record` at
+    /// its version's URL, as `VersionedRecord._load_versions` in
+    /// `unfurl/tosca_plugins/cloudmap_defs.py` builds them: the version's
+    /// fields over `record`'s extension properties, with `record`'s `type`
+    /// where the version has none.
+    pub fn version_records(record: &Record) -> Vec<Record> {
+        let Some(section) = Self::record_section(record).filter(|s| VERSIONED.contains(s)) else {
+            return Vec::new();
+        };
+        let Some(versions) = record.json.get("versions").and_then(|v| v.as_object()) else {
+            return Vec::new();
+        };
+        let extensions = extension_properties(section, &record.json);
+        let versioned = |(version, value): (&String, &serde_json::Value)| {
+            let mut json = extensions.clone();
+            json.extend(value.as_object()?.clone());
+            if let Some(types) = record
+                .json
+                .get("type")
+                .filter(|_| !json.contains_key("type"))
+            {
+                json.insert("type".to_string(), types.clone());
+            }
+            Some(Record {
+                key: join_resource_url(&record.key, version),
+                json: serde_json::Value::Object(json),
+                ..record.clone()
+            })
+        };
+        versions.iter().filter_map(versioned).collect()
+    }
+
+    /// The types `record`'s own `type` declares, in a section whose `type`
+    /// is a type reference.
+    pub fn record_types(record: &Record) -> Vec<NamedType> {
+        match Self::record_section(record) {
+            Some(section) if VERSIONED.contains(&section) => {
+                record.json.get("type").map(named_types).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The sections of python's `VersionedRecord`s: each record's `versions`
+/// are records of their own, and its `type` is a type reference.
+const VERSIONED: &[&str] = &["artifacts", "components", "instantiations", "services"];
+
+/// The properties of a record of `section` that its schema doesn't declare
+/// but its extension pattern allows, as python keeps them in `extensions`.
+fn extension_properties(
+    section: &str,
+    json: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let Some((_, pattern)) = EXTENSION_PATTERNS.iter().find(|(s, _)| *s == section) else {
+        return serde_json::Map::new();
+    };
+    let fields = CloudMapFormat.field_order(section);
+    json.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !fields.contains(&name.as_str()) && pattern.find(name).is_some())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 /// One entry under a relationship of a record, as the cloudmap graph shows it.
@@ -2566,6 +2631,58 @@ mod tests {
                 url("git://example.com/org/app.git", &[])
             )]
         );
+    }
+
+    #[test]
+    fn a_version_is_a_record_with_its_parents_type() {
+        let parent = graph_record(
+            "/artifacts",
+            "pkg:npm/lib",
+            json!({
+                "type": {"cloudmap.artifacts.unfurl.Package": null},
+                "org.example.note": "kept",
+                "versions": {
+                    "@1.0": {"references": {"https://example.com/nowhere": null}},
+                    "@2.0": {"type": {"cloudmap.artifacts.Other": null}},
+                    "@3.0": null,
+                },
+            }),
+        );
+        let versions = CloudMapFormat::version_records(&parent);
+        let keys: Vec<&str> = versions.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["pkg:npm/lib@1.0", "pkg:npm/lib@2.0"]);
+        assert_eq!(
+            versions[0].json,
+            json!({
+                "org.example.note": "kept",
+                "references": {"https://example.com/nowhere": null},
+                "type": {"cloudmap.artifacts.unfurl.Package": null},
+            })
+        );
+        // a version fits its section's type, so it has entries of its own
+        assert_eq!(
+            CloudMapFormat::graph_entries(&versions[0])[0],
+            entry("references", url("https://example.com/nowhere", &[]))
+        );
+        let names = |record: &Record| -> Vec<String> {
+            CloudMapFormat::record_types(record)
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        assert_eq!(names(&versions[1]), ["cloudmap.artifacts.Other"]);
+
+        // repositories and types have neither versions as records nor a
+        // type reference
+        let repository = graph_record(
+            "/repositories",
+            "git://example.com/org/lib.git",
+            json!({"type": {"T": null}, "versions": {"v1": {}}}),
+        );
+        assert!(CloudMapFormat::version_records(&repository).is_empty());
+        assert!(names(&repository).is_empty());
+        let shorthand = graph_record("/services", "https://x", json!({"type": "App"}));
+        assert_eq!(names(&shorthand), ["App"]);
     }
 
     #[test]

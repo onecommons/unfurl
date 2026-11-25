@@ -154,12 +154,82 @@ pub fn normalize_git_url_hard(url: &str) -> String {
     normalize_parsed(url)
 }
 
-/// The `hard = 3` body of python's `normalize_git_url`, followed by its
-/// scheme and fragment strip. Split out because the scp branch above
-/// re-enters it after rewriting the URL.
-fn normalize_parsed(url: &str) -> String {
-    // Mirrors `urlparse`: a scheme is `alpha *( alnum / "+" / "-" / "." )`
-    // followed by ":", and a netloc exists only when "//" follows it.
+/// The `git://` URL of the repository `url` names: a port of
+/// `get_repository_url` in `unfurl/tosca_plugins/cloudmap_defs.py`, over
+/// `normalize_git_url(url)` in `unfurl/repo.py`. Unlike
+/// [`normalize_git_url_hard`], it keeps the host's case, a trailing `/` and
+/// `.git`, as cloudmap repository keys do. `None` for a local path, which
+/// python makes absolute against its own filesystem.
+///
+/// ```
+/// use unfurl_git_sync::git::repository_url;
+/// let key = "git://unfurl.cloud/onecommons/std.git";
+/// assert_eq!(repository_url("https://user@unfurl.cloud/onecommons/std.git").as_deref(), Some(key));
+/// assert_eq!(repository_url("git@unfurl.cloud:onecommons/std.git").as_deref(), Some(key));
+/// ```
+pub fn repository_url(url: &str) -> Option<String> {
+    if let Some(rest) = url.strip_prefix("git-local://") {
+        let netloc = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let netloc = netloc.split(':').next().unwrap_or("");
+        return Some(format!("git://{}", without_userinfo(netloc)));
+    }
+    let scp;
+    let url = match url.contains("://") {
+        true => url,
+        false if url.starts_with(['/', '~']) || url.starts_with("file:") => return None,
+        // scp-style `user@host:path`
+        false if url.contains('@') => {
+            scp = format!("ssh://{}", url.replacen(':', "/", 1));
+            &scp
+        }
+        false => url,
+    };
+    let parts = url_parts(url);
+    let scheme = parts.scheme.unwrap_or_default().to_ascii_lowercase();
+    let mut path = parts.path;
+    if USES_PARAMS.contains(&scheme.as_str()) {
+        path = without_params(path);
+    }
+    if scheme.contains('+') {
+        // a VCS location url's `@revision`
+        path = path.split('@').next().unwrap_or(path);
+    }
+    Some(format!(
+        "git://{}{path}",
+        without_userinfo(parts.netloc.unwrap_or_default())
+    ))
+}
+
+/// The schemes whose urls `urlparse` takes `;params` from, as python's
+/// `urllib.parse.uses_params` lists them.
+const USES_PARAMS: &[&str] = &[
+    "", "ftp", "hdl", "prospero", "http", "imap", "https", "shttp", "rtsp", "rtsps", "rtspu",
+    "sip", "sips", "mms", "sftp", "tel",
+];
+
+/// `netloc` without its `user[:password]@`.
+fn without_userinfo(netloc: &str) -> &str {
+    netloc.rsplit_once('@').map_or(netloc, |(_, host)| host)
+}
+
+/// `path` without the `;params` of its last segment.
+fn without_params(path: &str) -> &str {
+    let last = path.rfind('/').unwrap_or(0);
+    path[last..].find(';').map_or(path, |i| &path[..last + i])
+}
+
+/// A url split as `urlparse` splits it, its fragment dropped.
+struct UrlParts<'a> {
+    scheme: Option<&'a str>,
+    netloc: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+}
+
+/// `url` split as `urlparse` splits it: a scheme is
+/// `alpha *( alnum / "+" / "-" / "." )` followed by ":", and a netloc
+/// exists only when "//" follows it.
+fn url_parts(url: &str) -> UrlParts<'_> {
     let (scheme, rest) = match url.find(':') {
         Some(i)
             if i > 0
@@ -179,9 +249,26 @@ fn normalize_parsed(url: &str) -> String {
         }
         None => (None, rest),
     };
-
     let (before_frag, _) = split_once_at(remainder, '#');
     let (path, query) = split_once_at(before_frag, '?');
+    UrlParts {
+        scheme,
+        netloc,
+        path,
+        query,
+    }
+}
+
+/// The `hard = 3` body of python's `normalize_git_url`, followed by its
+/// scheme and fragment strip. Split out because the scp branch above
+/// re-enters it after rewriting the URL.
+fn normalize_parsed(url: &str) -> String {
+    let UrlParts {
+        scheme,
+        netloc,
+        path,
+        query,
+    } = url_parts(url);
 
     // Drop a trailing "/" then a ".git", in that order — `a/b.git/`
     // normalizes the same as `a/b.git`.
@@ -1425,6 +1512,42 @@ mod normalize_tests {
     fn absolute_paths_are_resolved_textually() {
         assert_eq!(n("/tmp/a/../b"), "/tmp/b");
         assert_eq!(n("/tmp//a/./b/"), "/tmp/a/b");
+    }
+
+    /// Cases of `get_repository_url` in
+    /// `unfurl/tosca_plugins/cloudmap_defs.py`, which keeps a repository
+    /// key's spelling apart from its scheme and credentials.
+    #[test]
+    fn a_repository_url_keeps_the_keys_spelling() {
+        use super::repository_url;
+        for (url, expected) in [
+            (
+                "https://user:pw@Example.COM/Org/Repo.git/",
+                Some("git://Example.COM/Org/Repo.git/"),
+            ),
+            ("git@host:org/repo.git", Some("git://host/org/repo.git")),
+            (
+                "git+https://host/org/repo.git@v1.2",
+                Some("git://host/org/repo.git"),
+            ),
+            (
+                "https://host/org/repo;p?q#frag",
+                Some("git://host/org/repo"),
+            ),
+            ("ssh://host/org/repo;p", Some("git://host/org/repo;p")),
+            (
+                "git://host/org/repo.git#v1:dir",
+                Some("git://host/org/repo.git"),
+            ),
+            ("git-local://u@abc123:name/x#r:p", Some("git://abc123")),
+            ("App@example.com/org/app", Some("git://example.com/org/app")),
+            ("pkg:npm/lib", Some("git://npm/lib")),
+            ("/srv/repo", None),
+            ("~/repo", None),
+            ("file:repo", None),
+        ] {
+            assert_eq!(repository_url(url).as_deref(), expected, "{url}");
+        }
     }
 }
 
