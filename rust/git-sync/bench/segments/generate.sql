@@ -52,18 +52,30 @@ $$;
 CREATE FUNCTION pg_temp.pct(t text) RETURNS int
 LANGUAGE sql IMMUTABLE AS $$ SELECT abs(hashtext(t)) % 100 $$;
 
--- One record's JSON, about 1.4 KB like the dev cloudmap's: a `type`
--- typeRef map, facetable tags and metadata, and a description.
+-- One record's JSON, about 1.7 KB like the dev cloudmap's: a `type`
+-- typeRef map, facetable tags and metadata, a description, and the keys
+-- that are data, as analysis writes them: a provider, a typed reference
+-- and the repository it was analysed from.
 CREATE FUNCTION pg_temp.rec_json(i int, rev text, ntypes int) RETURNS jsonb
 LANGUAGE sql IMMUTABLE AS $$
     SELECT jsonb_build_object(
         'name', 'record ' || i,
         'type', jsonb_build_object('T' || (1 + i % ntypes), NULL),
         'tags', jsonb_build_array('tag' || (i % 50), 'tag' || (i % 7 + 50)),
+        'dependencies', jsonb_build_object('implementation_requirements', jsonb_build_object(
+            'unfurl.relationships.ConnectsTo.Cloud' || (i % 4) || '@unfurl.cloud/onecommons/std',
+            NULL)),
+        'references', jsonb_build_object(
+            'git://unfurl.cloud/org' || (i % 100) || '/p' || (i % 300) || '.git#:pkg.yaml',
+            jsonb_build_object('cloudmap.artifacts.unfurl.Package',
+                               jsonb_build_object('version', '1.' || (i % 9)))),
         'metadata', jsonb_build_object(
             'owner', 'team' || (i % 20),
             'tier', i % 3,
-            'homepage_url', 'https://unfurl.cloud/org' || (i % 100) || '/p' || i),
+            'homepage_url', 'https://unfurl.cloud/org' || (i % 100) || '/p' || i,
+            'discovery', jsonb_build_object('sources', jsonb_build_object(
+                'git://unfurl.cloud/org' || (i % 100) || '/repo.git',
+                jsonb_build_object('cloudmap.artifacts.CloudMapAnalyzer', NULL)))),
         'revision', rev,
         'description', (SELECT string_agg(md5(i || ':' || rev || ':' || n), '')
                         FROM generate_series(1, 36) n))
