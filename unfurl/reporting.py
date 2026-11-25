@@ -769,8 +769,12 @@ class CloudMapGraphWalker:
     def _find_all_records(
         self, url: str, type_refs: Optional[TypeRefs] = None
     ) -> List[Tuple[str, Any]]:
+        from .cloudmap.db import CloudMapDB
+
         results: List[Tuple[str, Any]] = []
         cloud_type = self.view.get_type(url)
+        # the key a JSON pointer or pseudo-URL names, whose "#" is its own
+        _, repository_key, _ = CloudMapDB._normalize_url(url, "repositories")
         for kind, getter in (
             ("Instantiation", self.view.get_instantiation),
             ("Artifact", self.view.get_artifact),
@@ -778,7 +782,9 @@ class CloudMapGraphWalker:
             ("Service", self.view.get_service),
             ("Repository", self.view.get_repository),
         ):
-            if kind == "Repository" and ("#" in url or cloud_type is not None):
+            if kind == "Repository" and (
+                "#" in repository_key or cloud_type is not None
+            ):
                 # get_repository() normalizes git urls, so it would match an
                 # artifact's url (it has a # fragment) or a type's name
                 # ("Name@host/path") to the repository they're in

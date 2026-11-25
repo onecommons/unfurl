@@ -63,6 +63,10 @@
               ]
             },
             {
+              "url": "git://example.com/org/app.git",
+              "kind": "Repository"
+            },
+            {
               "url": "pkg:npm/lib",
               "kind": "Artifact",
               "type_refs": [

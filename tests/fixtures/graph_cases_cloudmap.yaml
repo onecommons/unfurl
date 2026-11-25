@@ -27,6 +27,7 @@ artifacts:
       https://example.com/org/lib:
       # a JSON pointer and a pseudo-URL to records in this cloudmap
       "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml":
+      "#/repositories/git:~1~1example.com~1org~1app.git":
       "artifact:[pkg:npm/lib]":
       # a version of a record
       pkg:npm/lib@1.0:

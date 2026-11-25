@@ -248,8 +248,10 @@ impl Index {
         let mut found = Vec::new();
         for (path, _, _) in SECTIONS {
             // a url with a fragment is a file's, and a type's name parses as
-            // a git url; neither names a repository
-            if path == "/repositories" && (url.contains('#') || self.type_at(url, from).is_some()) {
+            // a git url; neither names a repository. A JSON pointer's own "#"
+            // isn't a fragment.
+            let file = record_reference(url, "repositories").key.contains('#');
+            if path == "/repositories" && (file || self.type_at(url, from).is_some()) {
                 continue;
             }
             let keys = candidate_keys(url, path);

@@ -5319,8 +5319,9 @@ async fn depth_bounds_a_walk() {
 
 #[tokio::test]
 async fn limit_cuts_a_level_at_a_url() {
-    // the root's references in byte order: a JSON pointer to lib's package,
-    // then App's name, then Db's, which would pass the limit of 2
+    // the root's references in byte order: JSON pointers to lib's package
+    // and to the app repository, then App's name, which would pass the
+    // limit of 2
     let (status, body) = get_graph(GRAPH_CASES, &graph_query(CASES_TEMPLATE, "&limit=2")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["truncated"], Value::Bool(true), "{body}");
@@ -5331,7 +5332,7 @@ async fn limit_cuts_a_level_at_a_url() {
         [
             node("Artifacts", CASES_TEMPLATE),
             node("Artifacts", "git://example.com/org/lib.git#:pkg.yaml"),
-            node("Types", "App@example.com/org/app"),
+            node("Repositories", "git://example.com/org/app.git"),
         ]
     );
     let mut kinds: Vec<(String, String)> = node_references(&body, "Artifacts", CASES_TEMPLATE)
@@ -5347,7 +5348,7 @@ async fn limit_cuts_a_level_at_a_url() {
     assert_eq!(
         kinds,
         [
-            node("App@example.com/org/app", "Type"),
+            node("git://example.com/org/app.git", "Repository"),
             node("git://example.com/org/lib.git#:pkg.yaml", "Artifact"),
         ]
     );
