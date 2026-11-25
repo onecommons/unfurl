@@ -163,7 +163,7 @@ def test_server_cloudmap(server_env):
             res = requests.get(
                 cloudmap_url,
                 params={
-                    "type": "SoftwareService@unfurl.cloud/onecommons/std:generic_types"
+                    "type": "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types"
                 },
             )
             assert res.status_code == 200, res.text
@@ -214,6 +214,7 @@ def test_server_cloudmap(server_env):
             from_instantiation = {"kind": "instantiations", "follow": 10}
             odoo = "git://unfurl.cloud/onecommons/blueprints/odoo.git"
             connects_to = [
+                "PostgresDB@unfurl.cloud/onecommons/unfurl-types",
                 "unfurl.relationships.ConnectsTo.AWSAccount",
                 "unfurl.relationships.ConnectsTo.GoogleCloudProject",
             ]
@@ -673,6 +674,9 @@ def test_server_cloudmap(server_env):
             everything = selected([])
             std = ("repositories", std_repo)
             dash = ("repositories", dashboard)
+            # std and the types with a category
+            topics = selected([("filter", "/metadata/topics")])
+            assert std in topics and len(topics) > 1
             # `!=` and `!` select exactly what `=` and the bare path don't,
             # the records without the path included
             assert selected([("filter", "/metadata/topics!=documentation")]) == (
@@ -683,7 +687,7 @@ def test_server_cloudmap(server_env):
             ) == (everything - {std})
             assert selected([("filter", "/metadata/topics!=[]")]) == everything
             assert selected([("filter", "/private!=true")]) == everything - {dash}
-            assert selected([("filter", "!/metadata/topics")]) == everything - {std}
+            assert selected([("filter", "!/metadata/topics")]) == everything - topics
             # a leading `!` negates any term
             assert selected([("filter", "!/private=true")]) == everything - {dash}
             assert selected(
@@ -721,7 +725,7 @@ def test_server_cloudmap(server_env):
                 [("any", '/metadata/topics=["documentation","library"], /private=true')]
             ) == {std, dash}
             assert selected([("any", "!/metadata/topics,/metadata/topics=[]")]) == (
-                everything - {std}
+                everything - topics
             )
             assert selected([("any", " , ")]) == everything, "blank terms drop"
 
@@ -994,7 +998,7 @@ def test_server_cloudmap(server_env):
                 params={"group_by": "$kind", "filter": "!/metadata/topics", **scoped},
             )
             assert res.status_code == 200, res.text
-            assert res.json()["total"] == len(everything) - 1
+            assert res.json()["total"] == len(everything - topics)
             res = requests.get(facets_url, params={"group_by": "$kind", "any": "/a=[1"})
             assert res.status_code == 400, res.text
 
@@ -1778,8 +1782,8 @@ def test_cloudmap_proxy_round_trip(server_env):
                     "text": "unfurl",
                     "filter": ["/metadata/topics=documentation"],
                 },
-                {"types": ["SoftwareService@unfurl.cloud/onecommons/std:generic_types"]},
-                {"types": ["SoftwareService@unfurl.cloud/onecommons/std:generic_types", "cloudmap.artifacts.GitLabPipeline"]},
+                {"types": ["unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types"]},
+                {"types": ["unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types", "cloudmap.artifacts.GitLabPipeline"]},
                 {"kind": "repositories", "exists": ["/metadata/topics"]},
                 {"any": ["/private=true,/metadata/topics=library"]},
                 {"kind": "repositories", "filter": ["!/metadata/topics"]},

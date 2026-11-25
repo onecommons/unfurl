@@ -205,6 +205,15 @@
       }
     },
     "Types": {
+      "PostgresDB@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "PostgresDB@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "SqlDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
       "unfurl.relationships.ConnectsTo.AWSAccount": {
         "kind": "Type",
         "url": "unfurl.relationships.ConnectsTo.AWSAccount",
@@ -228,7 +237,21 @@
         "url": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
         "rels": {
           "extends": [
-            "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types"
+            "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.ServiceTemplate",
+                  "constraints": {
+                    "version": 0.1
+                  }
+                }
+              ]
+            }
           ]
         }
       }

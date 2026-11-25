@@ -153,12 +153,12 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
         assert _found(db, kind="repositories", exists=["/metadata/topics"]) == {STD}
         assert _found(db, kind="artifacts", exists=["/metadata/topics"]) == set()
         # a subtype's record
-        assert _found(db, types=["SoftwareService@unfurl.cloud/onecommons/std:generic_types"]) == {
+        assert _found(db, types=["unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types"]) == {
             ("services", "https://example.com/oodo")
         }
         # any one of the types
         assert _found(
-            db, types=["SoftwareService@unfurl.cloud/onecommons/std:generic_types", "cloudmap.artifacts.GitLabPipeline"]
+            db, types=["unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types", "cloudmap.artifacts.GitLabPipeline"]
         ) == {("services", "https://example.com/oodo")} | _found(
             db, types=["cloudmap.artifacts.GitLabPipeline"]
         )
@@ -168,20 +168,22 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
         either = ["/private=true,/metadata/topics=library"]
         assert _found(db, any=either) == {STD, DASHBOARD_REPO}
         assert _found(db, any=either, filter=["/private!=true"]) == {STD}
-        assert _found(db, filter=["!/metadata/topics"]) == _found(db) - {STD}
+        # std and the types with a category
+        topics = _found(db, exists=["/metadata/topics"])
+        assert STD in topics and len(topics) > 1
+        assert _found(db, filter=["!/metadata/topics"]) == _found(db) - topics
         assert _found(db, any=["!/metadata/topics,/metadata/topics=[]"]) == (
-            _found(db) - {STD}
+            _found(db) - topics
         )
-        # `<:` and `:>` walk the types' `extends`
-        accounts = {
-            ("types", "unfurl.relationships.ConnectsTo.AWSAccount"),
-            ("types", "unfurl.relationships.ConnectsTo.GoogleCloudProject"),
-        }
+        # `<:` and `:>` walk the types' `extends`, which the fixture flattens
+        extends = {name: set(t.extends) for name, t in db.types.items()}
         cloud_account = "unfurl.relationships.ConnectsTo.CloudAccount"
+        aws = "unfurl.relationships.ConnectsTo.AWSAccount"
+        accounts = {("types", n) for n, e in extends.items() if cloud_account in e}
+        assert ("types", aws) in accounts and len(accounts) > 1
         assert _found(db, kind="types", filter=[f"/name<:{cloud_account}"]) == accounts
-        assert _found(
-            db, kind="types", filter=["/extends:>unfurl.relationships.ConnectsTo.AWSAccount"]
-        ) == accounts
+        above_aws = {("types", n) for n, e in extends.items() if e & extends[aws]}
+        assert _found(db, kind="types", filter=[f"/extends:>{aws}"]) == above_aws
         assert _found(db, filter=[f"!/name<:{cloud_account}"]) == _found(db) - accounts
         for bad in (
             {"text": "ab"},

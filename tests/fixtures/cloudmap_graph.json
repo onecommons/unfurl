@@ -461,12 +461,25 @@
                   "type": "cloudmap.artifacts.oci.Image"
                 }
               ]
+            },
+            {
+              "type": "unfurl.relationships.ConnectsTo.AWSAccount",
+              "label": "implementation_requirements"
             }
           ]
         }
       }
     },
     "Types": {
+      "PostgresDB@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "PostgresDB@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "SqlDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
       "unfurl.relationships.ConnectsTo.AWSAccount": {
         "kind": "Type",
         "url": "unfurl.relationships.ConnectsTo.AWSAccount",
@@ -490,7 +503,1209 @@
         "url": "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
         "rels": {
           "extends": [
-            "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types"
+            "unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.ServiceTemplate",
+                  "constraints": {
+                    "version": 0.1
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "AMIBootImage@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "AMIBootImage@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "APIServiceApp@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "APIServiceApp@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "_ContainerAppBase@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AWSMetadata@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "AWSMetadata@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "AWSRedis@unfurl.cloud/onecommons/std:aws/db": {
+        "kind": "Type",
+        "url": "AWSRedis@unfurl.cloud/onecommons/std:aws/db",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AWSRedis@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AWSRedis@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s"
+          ]
+        }
+      },
+      "AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s"
+          ]
+        }
+      },
+      "AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "AcmeCertSolver@unfurl.cloud/onecommons/std:k8s"
+          ]
+        }
+      },
+      "AtlasService@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "AtlasService@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "MongoDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AtlasService@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AtlasService@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MongoDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db": {
+        "kind": "Type",
+        "url": "AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db": {
+        "kind": "Type",
+        "url": "AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db": {
+        "kind": "Type",
+        "url": "AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AwsVolume@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AwsVolume@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.BlockStorage"
+          ]
+        }
+      },
+      "AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.AttachesTo"
+          ]
+        }
+      },
+      "AzureBootImage@unfurl.cloud/onecommons/std:azure/compute": {
+        "kind": "Type",
+        "url": "AzureBootImage@unfurl.cloud/onecommons/std:azure/compute",
+        "rels": {
+          "extends": [
+            "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AzureCompute@unfurl.cloud/onecommons/std:azure/compute": {
+        "kind": "Type",
+        "url": "AzureCompute@unfurl.cloud/onecommons/std:azure/compute",
+        "rels": {
+          "extends": [
+            "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "AzureDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "AzureDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "AzureDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "AzureDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute": {
+        "kind": "Type",
+        "url": "AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute",
+        "rels": {
+          "extends": [
+            "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute": {
+        "kind": "Type",
+        "url": "ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute",
+        "rels": {
+          "extends": [
+            "unfurl.relationships.ConnectsTo.Azure"
+          ]
+        }
+      },
+      "ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.relationships.ConnectsTo.Azure"
+          ]
+        }
+      },
+      "ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute": {
+        "kind": "Type",
+        "url": "ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute",
+        "rels": {
+          "extends": [
+            "unfurl.relationships.ConnectsTo.DigitalOcean"
+          ]
+        }
+      },
+      "ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.relationships.ConnectsTo.DigitalOcean"
+          ]
+        }
+      },
+      "ContainerApp@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "ContainerApp@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "_ContainerAppBase@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute": {
+        "kind": "Type",
+        "url": "DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute",
+        "rels": {
+          "extends": [
+            "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "EBSVolume@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "EBSVolume@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "Volume@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "EC2Compute@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "EC2Compute@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute": {
+        "kind": "Type",
+        "url": "EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute",
+        "rels": {
+          "extends": [
+            "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "ExternalDNS@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "ExternalDNS@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm"
+          ]
+        }
+      },
+      "GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources": {
+        "kind": "Type",
+        "url": "GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources",
+        "rels": {
+          "extends": [
+            "ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GenericContainerService@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "GenericContainerService@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "ContainerService@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GenericContainerService@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GenericContainerService@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GenericRedis@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "GenericRedis@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GenericRedis@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GenericRedis@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "SMTPServer@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "SMTPServer@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources": {
+        "kind": "Type",
+        "url": "GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources",
+        "rels": {
+          "extends": [
+            "MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources"
+          ]
+        }
+      },
+      "GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s"
+          ]
+        }
+      },
+      "GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "Volume@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GoogleRedis@unfurl.cloud/onecommons/std:gcp/db": {
+        "kind": "Type",
+        "url": "GoogleRedis@unfurl.cloud/onecommons/std:gcp/db",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GoogleRedis@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleRedis@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db": {
+        "kind": "Type",
+        "url": "GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db": {
+        "kind": "Type",
+        "url": "GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "GoogleVolume@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleVolume@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.BlockStorage"
+          ]
+        }
+      },
+      "GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.AttachesTo"
+          ]
+        }
+      },
+      "HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "KubernetesIngressController@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "KubernetesIngressController@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "LocalContainerHost@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "LocalContainerHost@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Container.Application.Docker"
+          ]
+        }
+      },
+      "LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources": {
+        "kind": "Type",
+        "url": "LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources",
+        "rels": {
+          "extends": [
+            "__LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources"
+          ]
+        }
+      },
+      "LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "__LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "MariaDBInstance@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "MariaDBInstance@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "MariaDBInstance@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "MariaDBInstance@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "MongoDBInstance@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "MongoDBInstance@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "MongoDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "MongoDBInstance@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "MongoDBInstance@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MongoDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "WebApp@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "K8sContainerHost@unfurl.cloud/onecommons/std:k8s"
+          ]
+        }
+      },
+      "PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "K8sContainerHost@unfurl.cloud/onecommons/std:k8s"
+          ]
+        }
+      },
+      "RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "RedisInstance@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "RedisInstance@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "RedisInstance@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "RedisInstance@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "Route53DNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "Route53DNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "Route53DNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "Route53DNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "SQLWebApp@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "SQLWebApp@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "WebApp@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "SendGrid@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "SendGrid@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "SMTPServer@unfurl.cloud/onecommons/std:generic_types"
+          ]
+        }
+      },
+      "SendGrid@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "SendGrid@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "SMTPServer@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services"
+          ]
+        }
+      },
+      "UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s"
+          ]
+        }
+      },
+      "UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources": {
+        "kind": "Type",
+        "url": "UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources",
+        "rels": {
+          "extends": [
+            "MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources"
+          ]
+        }
+      },
+      "UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute": {
+        "kind": "Type",
+        "url": "UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services": {
+        "kind": "Type",
+        "url": "UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ]
+        }
+      },
+      "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.AttachesTo"
+          ]
+        }
+      },
+      "unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.nodes.Root"
+          ]
+        }
+      },
+      "unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.CloudAccount"
+          ]
+        }
+      },
+      "unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
+      "unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.Root"
+          ]
+        }
+      },
+      "unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.Root"
+          ]
+        }
+      },
+      "unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.ConnectsTo"
+          ]
+        }
+      },
+      "unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "tosca.relationships.Root"
           ]
         }
       }

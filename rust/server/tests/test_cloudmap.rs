@@ -1579,6 +1579,7 @@ async fn rels_paths_take_a_relationship_per_hop() {
     dependencies.insert(
         "types".to_string(),
         BTreeSet::from([
+            "PostgresDB@unfurl.cloud/onecommons/unfurl-types".to_string(),
             "unfurl.relationships.ConnectsTo.AWSAccount".to_string(),
             "unfurl.relationships.ConnectsTo.GoogleCloudProject".to_string(),
         ]),

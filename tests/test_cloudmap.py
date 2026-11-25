@@ -2598,8 +2598,11 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
             [("artifacts", _ODOO_ENSEMBLE), ("artifacts", _ODOO_TEMPLATE)],
         ),
         (
-            ["--exists", "/metadata/topics"],
-            [("repositories", "git://unfurl.cloud/onecommons/std.git")],
+            ["--exists", "/metadata/spdx_licenses"],
+            [
+                ("repositories", "git://unfurl.cloud/onecommons/std.git"),
+                ("repositories", "git://unfurl.cloud/onecommons/unfurl-types.git"),
+            ],
         ),
         (
             ["--kind", "artifacts", "--text", "odoo"],
@@ -3476,6 +3479,7 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
     # what that contains without being returned itself
     expected = sorted([
         "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
+        "PostgresDB@unfurl.cloud/onecommons/unfurl-types",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
         "git://unfurl.cloud/onecommons/unfurl-types.git",
@@ -4011,6 +4015,8 @@ CloudMap
 │   │       │   │       │       │        (cloudmap.artifacts.oci.Image)
 │   │       │   │       ├── dependencies
 │   │       │   │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
+│   │       │   │       │   │   └── extends
+│   │       │   │       │   │       └── SqlDB@unfurl.cloud/onecommons/unfurl-types
 │   │       │   │       │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │   │       │   │       │   │   └── extends
 │   │       │   │       │   │       └── unfurl.relationships.ConnectsTo.CloudAccount
@@ -4019,8 +4025,11 @@ CloudMap
 │   │       │   │       │           └── unfurl.relationships.ConnectsTo.CloudAccount
 │   │       │   │       ├── instantiates
 │   │       │   │       │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-│   │       │   │       │       └── extends
-│   │       │   │       │           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│   │       │   │       │       ├── extends
+│   │       │   │       │       │   └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types
+│   │       │   │       │       └── source
+│   │       │   │       │           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+│   │       │   │       │               │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1) [seen]
 │   │       │   │       └── repository
 │   │       │   │           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
 │   │       │   │               └── contains
@@ -4058,8 +4067,9 @@ CloudMap
 │   │       │   └── inputs
 │   │       │       ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
 │   │       │       │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
-│   │       │       └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │       │           │        (cloudmap.artifacts.oci.Image) [seen]
+│   │       │       ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   │       │       │   │        (cloudmap.artifacts.oci.Image) [seen]
+│   │       │       └── implementation_requirements: unfurl.relationships.ConnectsTo.AWSAccount
 │   │       └── Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
 │   │           │        Odoo (cloudmap.artifacts.unfurl.Ensemble) [seen]
 │   ├── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git [seen]
@@ -4095,9 +4105,406 @@ CloudMap
 │   └── Service https://example.com/oodo
 │       │       (Odoo@unfurl.cloud/onecommons/blueprints/odoo) [seen]
 └── Types
+    ├── Type AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    ├── Type APIServiceApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type AWSRedis@unfurl.cloud/onecommons/std:aws/db
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AWSRedis@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    ├── Type AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
+    ├── Type AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
+    ├── Type AtlasService@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AtlasService@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AwsVolume@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.BlockStorage
+    ├── Type AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.relationships.AttachesTo
+    ├── Type AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
+    │   └── extends
+    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AzureCompute@unfurl.cloud/onecommons/std:azure/compute
+    │   └── extends
+    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    ├── Type AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
+    │   └── extends
+    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    ├── Type CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
+    │   └── extends
+    │       └── unfurl.relationships.ConnectsTo.Azure
+    ├── Type ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.relationships.ConnectsTo.Azure
+    ├── Type ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
+    │   └── extends
+    │       └── unfurl.relationships.ConnectsTo.DigitalOcean
+    ├── Type ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.relationships.ConnectsTo.DigitalOcean
+    ├── Type ContainerApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    ├── Type DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
+    │   └── extends
+    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    ├── Type DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type EBSVolume@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── Volume@unfurl.cloud/onecommons/std:generic_types
+    ├── Type EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    ├── Type EC2Compute@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    ├── Type EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
+    │   └── extends
+    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    ├── Type ExternalDNS@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm
+    ├── Type GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
+    │   └── extends
+    │       └── ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GenericContainerService@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── ContainerService@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GenericContainerService@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GenericRedis@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GenericRedis@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── extends
+    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    ├── Type GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
+    ├── Type GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── Volume@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GoogleRedis@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type GoogleVolume@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.BlockStorage
+    ├── Type GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.relationships.AttachesTo
+    ├── Type HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    ├── Type KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── tosca.nodes.Container.Application.Docker
+    ├── Type LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── extends
+    │       └── __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
+    ├── Type LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── WebApp@unfurl.cloud/onecommons/std:generic_types
     ├── Type Odoo@unfurl.cloud/onecommons/blueprints/odoo [seen]
+    ├── Type PostgresDB@unfurl.cloud/onecommons/unfurl-types [seen]
+    ├── Type PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    ├── Type PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    ├── Type PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    ├── Type PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    ├── Type PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    ├── Type PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   └── extends
+    │       └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    ├── Type RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type RedisInstance@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    ├── Type RedisInstance@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    ├── Type Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type SQLWebApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── WebApp@unfurl.cloud/onecommons/std:generic_types
+    ├── Type SendGrid@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    ├── Type SendGrid@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    ├── Type UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
+    ├── Type UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
+    ├── Type UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    ├── Type UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── extends
+    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    ├── Type UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── extends
+    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    ├── Type VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── tosca.relationships.AttachesTo
+    ├── Type unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.nodes.Root
+    ├── Type unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.CloudAccount
+    ├── Type unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
+    │   └── extends
+    │       └── tosca.relationships.Root
+    ├── Type unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.relationships.Root
     ├── Type unfurl.relationships.ConnectsTo.AWSAccount [seen]
-    └── Type unfurl.relationships.ConnectsTo.GoogleCloudProject [seen]
+    ├── Type unfurl.relationships.ConnectsTo.GoogleCloudProject [seen]
+    ├── Type unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── tosca.relationships.ConnectsTo
+    └── Type unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
+        └── extends
+            └── tosca.relationships.Root
 """
 
 expected_artifact_graph = """\
@@ -4121,6 +4528,8 @@ Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.ya
 │       │        (cloudmap.artifacts.oci.Image)
 ├── dependencies
 │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
+│   │   └── extends
+│   │       └── SqlDB@unfurl.cloud/onecommons/unfurl-types
 │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │   │   └── extends
 │   │       └── unfurl.relationships.ConnectsTo.CloudAccount
@@ -4129,8 +4538,11 @@ Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.ya
 │           └── unfurl.relationships.ConnectsTo.CloudAccount
 ├── instantiates
 │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-│       └── extends
-│           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│       ├── extends
+│       │   └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types
+│       └── source
+│           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+│               │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1) [seen]
 └── repository
     └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
         └── contains
@@ -4171,6 +4583,8 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 │       │       │        (cloudmap.artifacts.oci.Image)
 │       ├── dependencies
 │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
+│       │   │   └── extends
+│       │   │       └── SqlDB@unfurl.cloud/onecommons/unfurl-types
 │       │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │       │   │   └── extends
 │       │   │       └── unfurl.relationships.ConnectsTo.CloudAccount
@@ -4179,8 +4593,11 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 │       │           └── unfurl.relationships.ConnectsTo.CloudAccount
 │       ├── instantiates
 │       │   └── the_app: Odoo@unfurl.cloud/onecommons/blueprints/odoo
-│       │       └── extends
-│       │           └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/std:generic_types
+│       │       ├── extends
+│       │       │   └── unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types
+│       │       └── source
+│       │           └── Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
+│       │               │        Odoo (cloudmap.artifacts.tosca.ServiceTemplate v0.1) [seen]
 │       └── repository
 │           └── Repository git://unfurl.cloud/onecommons/blueprints/odoo.git
 │               └── contains
@@ -4220,8 +4637,9 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
     │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
     │                   └── repository
     │                       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
-    └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-        │        (cloudmap.artifacts.oci.Image) [seen]
+    ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+    │   │        (cloudmap.artifacts.oci.Image) [seen]
+    └── implementation_requirements: unfurl.relationships.ConnectsTo.AWSAccount
 Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
 │        Odoo (cloudmap.artifacts.unfurl.Ensemble v0.1)
 ├── references
