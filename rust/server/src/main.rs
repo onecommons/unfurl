@@ -244,7 +244,7 @@ async fn open_cloudmap(
     )
     .await
     {
-        Ok(Some(cm)) => Some(cm),
+        Ok(Some(cm)) => Some(cm.with_cloud_server(&config.cloud_server)),
         Ok(None) => std::process::exit(1),
         Err(e) => {
             tracing::error!(
@@ -324,6 +324,7 @@ async fn open_clones(
     // the first `--default-cloudmap` takes submissions
     Some(
         served
+            .with_cloud_server(&config.cloud_server)
             .with_cloner(cloner)
             .with_submissions(defaults.first()),
     )

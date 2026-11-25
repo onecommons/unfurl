@@ -6,6 +6,9 @@ use clap::Parser;
 use http::HeaderValue;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
+/// `--cloud-server`'s default.
+pub const DEFAULT_CLOUD_SERVER: &str = "https://unfurl.cloud";
+
 /// Rust HTTP proxy server for unfurl.
 ///
 /// Sits in front of the Python (waitress) backend, adding Redis cache
@@ -264,7 +267,7 @@ pub struct Config {
     #[arg(
         long,
         env = "UNFURL_CLOUD_SERVER",
-        default_value = "https://unfurl.cloud"
+        default_value = DEFAULT_CLOUD_SERVER
     )]
     pub cloud_server: String,
 

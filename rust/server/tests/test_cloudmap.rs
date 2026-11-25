@@ -4875,6 +4875,33 @@ async fn a_project_not_served_is_left_to_python() {
     assert_eq!(status, StatusCode::OK, "the project served still reads");
 }
 
+/// A project whose path ends a served checkout's is another project:
+/// `sub/proj` isn't `org/sub/proj`, so its writes are python's, not that
+/// checkout's.
+#[tokio::test]
+async fn a_write_never_goes_to_a_checkout_whose_path_ends_with_its_project() {
+    let db = TestDb::new(true).await;
+    let (nested, _tmp) = checkout("org/sub/proj", "main", &db).await;
+    let cm = CloudMapState::serving(vec![CloudMapState::from_synced(nested.clone())], None)
+        .await
+        .expect("serving")
+        .expect("checkouts");
+    let app = || router(make_strict_state(cm.clone()));
+    let key = "git://unfurl.cloud/onecommons/written.git";
+    let write = || serde_json::json!({"repositories": {key: {"name": "written"}}});
+    for project in ["sub/proj", "proj"] {
+        let (status, _) = post_json_as(app(), write(), Some(project)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{project}");
+        let written = nested
+            .get_record("cloudmap.yaml", "/repositories", key)
+            .await
+            .expect("get");
+        assert!(written.is_none(), "{project} wrote to org/sub/proj");
+    }
+    let (status, body) = post_json_as(app(), write(), Some("org/sub/proj")).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+}
+
 /// A write that commits waits for its checkout's git lock, held as python
 /// holds it while it pulls or writes in the clone, and commits once it's
 /// released; it lets the lock go after. Needs `UNFURL_TEST_REDIS_URL`.

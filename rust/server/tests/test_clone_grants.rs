@@ -399,7 +399,8 @@ async fn a_request_with_credentials_brings_up_a_private_project() {
     )
     .await
     .expect("serve")
-    .expect("served");
+    .expect("served")
+    .with_cloud_server(&world.server.base);
     let grants = std::sync::Arc::new(world.grants().await);
     let cloner = unfurl_server::clone::Cloner::new(
         cm.synced().db().clone(),
@@ -498,7 +499,8 @@ impl World {
         )
         .await
         .expect("serve")
-        .expect("served");
+        .expect("served")
+        .with_cloud_server(&self.server.base);
         let settings = unfurl_server::fresh::Settings {
             timeout: 0,
             cache_key_prefix: "test:".into(),
@@ -1035,6 +1037,7 @@ async fn a_submissions_credentials_push_nothing() {
     .await
     .expect("serve")
     .expect("served")
+    .with_cloud_server(&world.server.base)
     .with_submissions(Some(&entry));
     let settings = unfurl_server::fresh::Settings {
         timeout: 0,

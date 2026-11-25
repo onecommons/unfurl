@@ -313,7 +313,8 @@ async fn several_clones_open_on_one_database() {
     )
     .await
     .expect("serving")
-    .expect("checkouts");
+    .expect("checkouts")
+    .with_cloud_server(&world.server());
     for c in &checkouts {
         let check = cm
             .project_check(Some(&c.project), None, false, &Default::default(), None)
@@ -358,7 +359,8 @@ async fn a_checkout_that_fails_is_left_out_of_the_rest() {
     )
     .await
     .expect("serving")
-    .expect("checkouts");
+    .expect("checkouts")
+    .with_cloud_server(&world.server());
     for (c, served) in [
         (&checkouts[0], false),
         (&checkouts[1], true),
@@ -501,7 +503,8 @@ async fn a_scan_waits_for_its_git_lock() {
     )
     .await
     .expect("serve")
-    .expect("served");
+    .expect("served")
+    .with_cloud_server(&world.server());
     assert!(
         released.load(Ordering::SeqCst),
         "scanned while the lock was held"
@@ -746,6 +749,7 @@ impl World {
         .await
         .expect("serve")
         .expect("served")
+        .with_cloud_server(&self.server())
     }
 
     /// The database's worktrees, as `(origin, branch)`, by id.
@@ -1587,9 +1591,11 @@ async fn a_configured_checkout_is_freshened_for_its_own_project_only() {
         commit_interval: 3600,
         record_ttl: 0,
     };
-    let cm = cm.with_freshener(unfurl_server::fresh::Freshener::new(None, settings, |_| {
-        true
-    }));
+    let cm =
+        cm.with_cloud_server(&world.server())
+            .with_freshener(unfurl_server::fresh::Freshener::new(None, settings, |_| {
+                true
+            }));
     let read = async |project: &str| {
         cm.resolve_read(
             &unfurl_server::cloudmap::ReadRequest {
@@ -2504,9 +2510,11 @@ async fn a_pull_doesnt_push_the_configured_checkout() {
         commit_interval: 3600,
         record_ttl: 0,
     };
-    let cm = cm.with_freshener(unfurl_server::fresh::Freshener::new(None, settings, |_| {
-        true
-    }));
+    let cm =
+        cm.with_cloud_server(&world.server())
+            .with_freshener(unfurl_server::fresh::Freshener::new(None, settings, |_| {
+                true
+            }));
     let before = upstream(&world);
     std::fs::write(world.public().join("mine.txt"), "mine").expect("write");
     git(&world.public(), &["add", "."]);

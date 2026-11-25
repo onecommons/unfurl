@@ -58,25 +58,22 @@ const KIND_TO_PATH: &[(&str, &str)] = &[
 /// Whether `project_id` (an `auth_project` query value) names the repository
 /// `origin` belongs to.
 ///
-/// `worktree.origin` is the remote URL with the scheme stripped, e.g.
-/// `unfurl.cloud/onecommons/cloudmap.git`, so a project id like
-/// `onecommons/cloudmap` is a trailing path segment of it, with `.git`
-/// optional on either side.
+/// `worktree.origin` is the remote URL as the database normalizes it, e.g.
+/// `unfurl.cloud/onecommons/cloudmap`, so it's the project id
+/// `onecommons/cloudmap` on `cloud_server` exactly, with `.git` optional on
+/// either side.
 ///
 /// A worktree with no configured remote records its filesystem path as the
 /// origin instead, which matches no project id. Serving such a checkout is what
 /// `--dev-mode` is for; it bypasses this check entirely.
-fn origin_matches(origin: &str, project_id: &str) -> bool {
+fn origin_matches(origin: &str, cloud_server: &str, project_id: &str) -> bool {
     fn strip(s: &str) -> &str {
         let s = s.trim_matches('/');
         s.strip_suffix(".git").unwrap_or(s)
     }
-    let origin = strip(origin);
     let project = strip(project_id);
-    if project.is_empty() {
-        return false;
-    }
-    origin == project || origin.ends_with(&format!("/{project}"))
+    !project.is_empty()
+        && crate::clone::project_of(origin, cloud_server).is_some_and(|p| strip(&p) == project)
 }
 
 /// Whether a request's `branch` names the branch the configured worktree is
@@ -172,6 +169,8 @@ pub struct CloudMapState {
     /// Whether `inner` is a configured checkout, which serves a request
     /// naming no project or branch.
     configured: bool,
+    /// The server a request's `auth_project` names a project on.
+    cloud_server: Arc<str>,
     /// The locks git work in a checkout holds, shared with python; `None`
     /// without Redis, where no other process works in it.
     locks: Option<GitLocks>,
@@ -433,6 +432,7 @@ impl CloudMapState {
             checkouts: Arc::new(std::sync::RwLock::new(routes)),
             cloner: None,
             configured: false,
+            cloud_server: crate::config::DEFAULT_CLOUD_SERVER.into(),
             locks,
             commit_wait: COMMIT_WAIT,
             default_cloudmaps: Arc::new(Vec::new()),
@@ -461,6 +461,7 @@ impl CloudMapState {
             checkouts: Arc::new(std::sync::RwLock::new(Vec::new())),
             cloner: None,
             configured: true,
+            cloud_server: crate::config::DEFAULT_CLOUD_SERVER.into(),
             locks: None,
             commit_wait: COMMIT_WAIT,
             default_cloudmaps: Arc::new(Vec::new()),
@@ -472,6 +473,13 @@ impl CloudMapState {
     /// This state, taking `locks` around its git work.
     pub fn with_locks(mut self, locks: Option<GitLocks>) -> Self {
         self.locks = locks;
+        self
+    }
+
+    /// This state, with a request's `auth_project` naming a project on
+    /// `cloud_server`.
+    pub fn with_cloud_server(mut self, cloud_server: &str) -> Self {
+        self.cloud_server = cloud_server.into();
         self
     }
 
@@ -489,7 +497,7 @@ impl CloudMapState {
             self.default_checkouts()
                 .into_iter()
                 .find(|c| {
-                    origin_matches(&c.origin, &entry.project)
+                    origin_matches(&c.origin, &self.cloud_server, &entry.project)
                         && entry
                             .branch
                             .as_deref()
@@ -631,7 +639,7 @@ impl CloudMapState {
             }
         }
         Ok(match project_id.filter(|p| !p.is_empty()) {
-            Some(p) if origin_matches(&worktree.origin, p) => {
+            Some(p) if origin_matches(&worktree.origin, &self.cloud_server, p) => {
                 self.freshen(&self.inner, access, latest_commit).await;
                 ProjectCheck::Serve(self.clone())
             }
@@ -677,7 +685,7 @@ impl CloudMapState {
         let mut found = Found::Nothing;
         for c in checkouts
             .iter()
-            .filter(|c| origin_matches(&c.origin, project))
+            .filter(|c| origin_matches(&c.origin, &self.cloud_server, project))
         {
             if branch_matches(&c.branch, branch.unwrap_or(&c.default_branch)) {
                 return Found::Checkout(c.handle.clone());
@@ -906,7 +914,7 @@ impl CloudMapState {
                     .inner
                     .get_worktree()
                     .await
-                    .is_ok_and(|w| origin_matches(&w.origin, p)),
+                    .is_ok_and(|w| origin_matches(&w.origin, &self.cloud_server, p)),
                 None => true,
             };
             if own {
@@ -1013,7 +1021,7 @@ impl CloudMapState {
     fn is_default_project(&self, project: &str) -> bool {
         self.default_checkouts()
             .iter()
-            .any(|c| origin_matches(&c.origin, project))
+            .any(|c| origin_matches(&c.origin, &self.cloud_server, project))
     }
 
     /// `project`'s read naming no branch: the default cloudmaps', its
@@ -5000,40 +5008,55 @@ mod tests {
         assert!(!branch_matches("HEAD", "main"));
     }
 
-    #[test]
-    fn origin_matches_project_path_suffix() {
-        // The shape `git::worktree_meta` actually produces: the remote's
-        // fetch URL verbatim, scheme and suffix included. Nothing strips
-        // it, so the suffix branch below is what carries a real origin.
-        assert!(origin_matches(
-            "https://unfurl.cloud/onecommons/cloudmap.git",
-            "onecommons/cloudmap"
-        ));
-        assert!(origin_matches(
-            "ssh://git@unfurl.cloud/onecommons/cloudmap.git",
-            "onecommons/cloudmap"
-        ));
+    const CLOUD: &str = "https://unfurl.cloud";
 
-        let origin = "unfurl.cloud/onecommons/cloudmap.git";
-        assert!(origin_matches(origin, "onecommons/cloudmap"));
-        // `.git` optional on either side, leading/trailing slashes ignored.
-        assert!(origin_matches(origin, "onecommons/cloudmap.git"));
-        assert!(origin_matches(origin, "/onecommons/cloudmap/"));
+    /// `url`'s origin as the database records it.
+    fn origin_of(url: &str) -> String {
+        unfurl_git_sync::git::normalize_git_url_hard(url)
+    }
+
+    #[test]
+    fn origin_matches_the_project_on_the_cloud_server() {
+        for url in [
+            "https://unfurl.cloud/onecommons/cloudmap.git",
+            "ssh://git@unfurl.cloud/onecommons/cloudmap.git",
+            "git@unfurl.cloud:onecommons/cloudmap.git",
+        ] {
+            assert!(
+                origin_matches(&origin_of(url), CLOUD, "onecommons/cloudmap"),
+                "{url}"
+            );
+        }
+        let origin = origin_of("https://unfurl.cloud/onecommons/cloudmap.git");
+        // `.git` optional, leading/trailing slashes ignored
+        assert!(origin_matches(&origin, CLOUD, "onecommons/cloudmap.git"));
+        assert!(origin_matches(&origin, CLOUD, "/onecommons/cloudmap/"));
         assert!(origin_matches(
-            "unfurl.cloud/onecommons/cloudmap",
+            &origin,
+            "https://unfurl.cloud/",
             "onecommons/cloudmap"
         ));
     }
 
     #[test]
     fn origin_rejects_other_projects() {
-        let origin = "unfurl.cloud/onecommons/cloudmap.git";
-        assert!(!origin_matches(origin, "someone/else"));
-        assert!(!origin_matches(origin, ""));
-        // A suffix that isn't on a path boundary must not match.
-        assert!(!origin_matches(origin, "commons/cloudmap"));
-        // ... nor a prefix of the project id.
-        assert!(!origin_matches(origin, "onecommons"));
+        let origin = origin_of("https://unfurl.cloud/onecommons/cloudmap.git");
+        assert!(!origin_matches(&origin, CLOUD, "someone/else"));
+        assert!(!origin_matches(&origin, CLOUD, ""));
+        assert!(!origin_matches(&origin, CLOUD, "commons/cloudmap"));
+        assert!(!origin_matches(&origin, CLOUD, "onecommons"));
+        // a project whose path ends another's is a different project
+        let nested = origin_of("https://unfurl.cloud/org/sub/proj.git");
+        assert!(!origin_matches(&nested, CLOUD, "sub/proj"));
+        assert!(origin_matches(&nested, CLOUD, "org/sub/proj"));
+        // and so is the same path on another server
+        let elsewhere = origin_of("https://github.com/onecommons/cloudmap.git");
+        assert!(!origin_matches(&elsewhere, CLOUD, "onecommons/cloudmap"));
+        assert!(origin_matches(
+            &elsewhere,
+            "https://github.com",
+            "onecommons/cloudmap"
+        ));
     }
 
     #[test]
@@ -5042,7 +5065,15 @@ mod tests {
         // a project id. Serving such a checkout is what `--dev-mode` is for —
         // this function deliberately doesn't treat it as a wildcard, so a
         // strict deployment can't be talked into answering from it.
-        assert!(!origin_matches("/tmp/some/checkout", "onecommons/cloudmap"));
-        assert!(!origin_matches("/tmp/some/checkout", "anything/at-all"));
+        assert!(!origin_matches(
+            "/tmp/some/checkout",
+            CLOUD,
+            "onecommons/cloudmap"
+        ));
+        assert!(!origin_matches(
+            "/tmp/some/checkout",
+            CLOUD,
+            "anything/at-all"
+        ));
     }
 }
