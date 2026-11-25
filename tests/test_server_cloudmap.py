@@ -287,6 +287,27 @@ def test_server_cloudmap(server_env):
             )
             assert res.status_code == 404, res.text
 
+            # ----- GET /cloudmap?key=... without a kind: the records at the
+            # key in every section; none is an empty result, not a 404 -----
+            ensemble_key = (
+                "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/"
+                "onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+            )
+            for key, expected in [
+                (service_key, {"services": [service_key]}),
+                (ensemble_key, {"artifacts": [ensemble_key], "instantiations": [ensemble_key]}),
+                ("git://nope.example.com/none.git", {}),
+            ]:
+                res = requests.get(cloudmap_url, params={"key": key})
+                assert res.status_code == 200, res.text
+                found = {s: list(r) for s, r in res.json()["result"].items()}
+                assert found == expected, (key, found)
+            res = requests.get(
+                cloudmap_url, params={"key": service_key, "type": "cloudmap.artifacts.oci.Image"}
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()["result"] == {}
+
             # ----- GET /cloudmap?follow=... without a key (both servers
             # walk outward from every record the query selected) -----
 

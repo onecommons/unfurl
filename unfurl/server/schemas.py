@@ -382,8 +382,8 @@ class CloudMapDocQuery(CloudMapSelectionQuery):
     key: Optional[str] = Field(
         default=None,
         description=(
-            "Record key (URL) within the selected ``kind`` section; "
-            "ignored when ``kind`` is omitted."
+            "Record key (URL). With ``kind``, the record at it in that "
+            "section, or a 404; without, the records at it in every section."
         ),
     )
     follow: int = Field(

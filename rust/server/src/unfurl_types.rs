@@ -1647,7 +1647,7 @@ pub struct GetCloudmapRequestQuery {
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
-    /// Record key (URL) within the selected ``kind`` section; ignored when ``kind`` is omitted.
+    /// Record key (URL). With ``kind``, the record at it in that section, or a 404; without, the records at it in every section.
     pub key: Option<String>,
     /// If > 0, walk the CloudMap graph outward from every record the query selected and return what it reaches under ``followed``. Records already in the result are never repeated under ``followed``, and the value caps how many are returned. Follow doesn't know about paging; a record reachable from two pages appears on both unless ``exclude`` rules it out.
     #[default(Some(0i64))]

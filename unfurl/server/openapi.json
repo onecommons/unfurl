@@ -4095,7 +4095,7 @@
                 }
               ],
               "default": null,
-              "description": "Record key (URL) within the selected ``kind`` section; ignored when ``kind`` is omitted.",
+              "description": "Record key (URL). With ``kind``, the record at it in that section, or a 404; without, the records at it in every section.",
               "title": "Key"
             }
           },

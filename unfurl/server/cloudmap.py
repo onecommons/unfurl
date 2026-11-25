@@ -583,15 +583,20 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
 
     primary: Dict[str, Any]
     if not kind:
-        if not filtered:
+        if not filtered and key is None:
             primary = doc
         else:
+            # without a kind, a key selects the records at it in every section
             primary = {}
             for section_name in _CLOUDMAP_SECTIONS:
                 section = doc.get(section_name)
                 if not isinstance(section, dict):
                     continue
-                matches = {k: v for k, v in section.items() if _matches(v)}
+                matches = {
+                    k: v
+                    for k, v in section.items()
+                    if (key is None or k == key) and _matches(v)
+                }
                 if matches:
                     primary[section_name] = matches
     else:
@@ -634,23 +639,18 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     if db is not None:
         from ..reporting import CollectVisitor, walk_cloudmap_graph_from
 
-        if key:
-            root = (kind or "", key)
-            visitor = CollectVisitor({root}, follow, exclude=exclude_ids)
-            walk_cloudmap_graph_from(db, visitor, [root], rels)
-        else:
-            # Every record being returned is a root, so the walk yields their
-            # neighbourhood -- e.g. `kind=artifacts&type=X&follow=10` gives
-            # those artifacts plus the repositories they came from. On a paged
-            # request the roots are that page
-            roots = [
-                (section_name, record_key)
-                for section_name in _CLOUDMAP_SECTIONS
-                if isinstance(primary.get(section_name), dict)
-                for record_key in primary[section_name]
-            ]
-            visitor = CollectVisitor(set(roots), follow, exclude=exclude_ids)
-            walk_cloudmap_graph_from(db, visitor, roots, rels)
+        # Every record being returned is a root, so the walk yields their
+        # neighbourhood -- e.g. `kind=artifacts&type=X&follow=10` gives
+        # those artifacts plus the repositories they came from. On a paged
+        # request the roots are that page
+        roots = [
+            (section_name, record_key)
+            for section_name in _CLOUDMAP_SECTIONS
+            if isinstance(primary.get(section_name), dict)
+            for record_key in primary[section_name]
+        ]
+        visitor = CollectVisitor(set(roots), follow, exclude=exclude_ids)
+        walk_cloudmap_graph_from(db, visitor, roots, rels)
         followed = visitor.result
         truncated = visitor.truncated
 
