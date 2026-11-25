@@ -4833,6 +4833,7 @@ dependencies = [
  "gix",
  "hmac",
  "json5",
+ "percent-encoding",
  "proptest",
  "regress 0.10.5",
  "schemars 0.8.22",

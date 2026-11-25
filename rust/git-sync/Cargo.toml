@@ -65,6 +65,7 @@ hmac = { version = "0.12", optional = true }
 sha2 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
 getrandom = { version = "0.4", optional = true }
+percent-encoding = "2.3.2"
 
 [build-dependencies]
 # Generates Rust types from `unfurl/cloudmap/cloudmap-schema.json` so

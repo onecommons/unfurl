@@ -73,9 +73,7 @@ impl CloudMapFormat {
     }
 
     /// Decode the JSON-pointer escape `~0`/`~1` and return the original
-    /// segment. Inverse of [`escape_pointer_segment`]. Kept available
-    /// for callers still parsing externally-supplied pointers.
-    #[allow(dead_code)]
+    /// segment. Inverse of [`escape_pointer_segment`].
     pub(crate) fn unescape_pointer_segment(seg: &str) -> String {
         // RFC 6901 § 4: `~1` → `/`, `~0` → `~`. The replace order matters.
         seg.replace("~1", "/").replace("~0", "~")
@@ -767,6 +765,205 @@ pub fn is_label(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// A reference to a record of one section, split by [`record_reference`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordReference {
+    /// The cloudmap document the reference names, or "" for this one.
+    pub cloudmap_url: String,
+    /// The record's key in its section.
+    pub key: String,
+    /// The keys of the element the reference names inside the record.
+    pub path: Vec<String>,
+}
+
+/// The record of `section` (e.g. `"services"`) that `url` names, as
+/// `CloudMapDB._normalize_url` in `unfurl/cloudmap/db.py` reads it: a
+/// `#/<section>/<key>` JSON pointer, a pseudo-URL such as
+/// `service:https://example.com/`, or else the key itself.
+pub fn record_reference(url: &str, section: &str) -> RecordReference {
+    let unchanged = || RecordReference {
+        cloudmap_url: String::new(),
+        key: url.to_string(),
+        path: Vec::new(),
+    };
+    if let Some(pointer) = url.strip_prefix(&format!("#/{section}/")) {
+        let mut keys = pointer
+            .split('/')
+            .map(CloudMapFormat::unescape_pointer_segment);
+        return RecordReference {
+            cloudmap_url: String::new(),
+            key: keys.next().unwrap_or_default(),
+            path: keys.collect(),
+        };
+    }
+    match split_cloudmap_ref(url) {
+        Some((cloudmap_url, ref_section, mut keys)) if ref_section == section => {
+            let key = keys.remove(0);
+            RecordReference {
+                cloudmap_url: cloudmap_url.to_string(),
+                key,
+                path: keys,
+            }
+        }
+        _ => unchanged(),
+    }
+}
+
+/// Whether `cloudmap_url`, a [`RecordReference`]'s, names the cloudmap
+/// document at `file_path` in its worktree, as `CloudMapDB._matches_cloudmap_url`
+/// in `unfurl/cloudmap/db.py` decides for a cloudmap the server names by its
+/// path in the repository: "" or that path, or a relative path or `file:` URL
+/// naming the file or the directory holding it, resolved lexically. An
+/// absolute path, which a URL with a host always has, or one climbing out of
+/// the worktree, names a file on the server's own disk, never this document.
+pub fn names_document(cloudmap_url: &str, file_path: &str) -> bool {
+    if cloudmap_url.is_empty() || cloudmap_url == file_path {
+        return true;
+    }
+    let Some(path) = document_path(cloudmap_url) else {
+        return false;
+    };
+    if path.starts_with('/') {
+        return false;
+    }
+    let dir = file_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    match normalized_path(&format!("{dir}/{path}")) {
+        Some(referenced) => referenced == file_path || referenced == dir,
+        None => false,
+    }
+}
+
+/// The path of a document URL with no scheme or a `file:` one, percent-decoded
+/// for `file:`, as `urlparse` reads it, with any host; `None` for any other
+/// URL or an empty path.
+fn document_path(url: &str) -> Option<String> {
+    let url = url.split('#').next().unwrap_or_default();
+    let url = url.split('?').next().unwrap_or_default();
+    let (file, path) = match url_scheme(url) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => (true, &url[scheme.len() + 1..]),
+        Some(_) => return None,
+        None => (false, url),
+    };
+    if path.is_empty() {
+        return None;
+    }
+    Some(match file {
+        true => percent_encoding::percent_decode_str(path)
+            .decode_utf8_lossy()
+            .into_owned(),
+        false => path.to_string(),
+    })
+}
+
+/// `path` with its `.` and empty segments dropped and each `..` taking off
+/// the segment before it; `None` if a `..` climbs above the start.
+fn normalized_path(path: &str) -> Option<String> {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            _ => segments.push(segment),
+        }
+    }
+    Some(segments.join("/"))
+}
+
+/// The section each record type of a pseudo-URL names, as
+/// `CLOUDMAP_RECORD_TYPES` in `unfurl/tosca_plugins/cloudmap_defs.py`.
+const RECORD_TYPES: &[(&str, &str)] = &[
+    ("repository", "repositories"),
+    ("artifact", "artifacts"),
+    ("component", "components"),
+    ("service", "services"),
+    ("instantiation", "instantiations"),
+    ("type", "types"),
+];
+
+/// A pseudo-URL's cloudmap document ("" for none), section and keys, the
+/// record's first: a port of `split_cloudmap_ref` in
+/// `unfurl/tosca_plugins/cloudmap_defs.py`. `None` if `reference` names no
+/// record type or is malformed.
+fn split_cloudmap_ref(reference: &str) -> Option<(&str, &'static str, Vec<String>)> {
+    let mut rest = reference;
+    let mut cloudmap_url = "";
+    if let Some(after) = rest.strip_prefix("cloudmap:") {
+        rest = after;
+        if rest.starts_with('[') {
+            // an end before 2 is an empty url
+            let end = matching_bracket(rest).filter(|end| *end >= 2)?;
+            cloudmap_url = &rest[1..end];
+            rest = rest[end + 1..].strip_prefix(':')?;
+        }
+    }
+    let (record_type, keys) = rest.split_once(':')?;
+    let (_, section) = RECORD_TYPES.iter().find(|(name, _)| *name == record_type)?;
+    if keys.is_empty() {
+        return None;
+    }
+    let first = keys.split('/').next().unwrap_or_default();
+    if !keys.starts_with('[') && (first.contains(':') || first.contains('@')) {
+        // an opaque key: the rest of the reference is the key
+        return Some((cloudmap_url, section, vec![keys.to_string()]));
+    }
+    Some((cloudmap_url, section, split_cloudmap_keys(keys)?))
+}
+
+/// The byte index of the `]` matching the `[` that starts `s`.
+fn matching_bracket(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The `/`-separated keys of a pseudo-URL's path, a port of
+/// `_split_cloudmap_keys` in `unfurl/tosca_plugins/cloudmap_defs.py`: a key
+/// in brackets is taken verbatim, any other is percent-decoded. `None` if
+/// the path is malformed.
+fn split_cloudmap_keys(mut path: &str) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    while !path.is_empty() {
+        let (key, rest) = if path.starts_with('[') {
+            let end = matching_bracket(path)?;
+            let rest = &path[end + 1..];
+            if !rest.is_empty() && !rest.starts_with('/') {
+                return None;
+            }
+            (path[1..end].to_string(), rest)
+        } else {
+            let end = path.find('/').unwrap_or(path.len());
+            let key = &path[..end];
+            if key.contains(['[', ']']) {
+                return None;
+            }
+            let decoded = percent_encoding::percent_decode_str(key).decode_utf8_lossy();
+            (decoded.into_owned(), &path[end..])
+        };
+        if key.is_empty() {
+            return None;
+        }
+        keys.push(key);
+        if rest.is_empty() {
+            return Some(keys);
+        }
+        path = &rest[1..];
+    }
+    None
 }
 
 /// The relationships [`CloudMapFormat::follow_edges`] gives edges under,
@@ -2381,6 +2578,228 @@ mod tests {
                     *name == "extends" || EDGE_LABELS.contains(name),
                     "{section}: {name}"
                 );
+            }
+        }
+    }
+
+    /// The cases of `test_normalize_url` in `tests/test_cloudmap.py`, and
+    /// how Python's `unquote` decodes a key.
+    #[test]
+    fn record_references_read_as_python_reads_them() {
+        /// The cloudmap url, key and path a reference splits into.
+        type Split = (&'static str, &'static str, &'static [&'static str]);
+        let cases: &[(&str, &str, Split)] = &[
+            (
+                "#/services/https:~1~1example.com~1",
+                "services",
+                ("", "https://example.com/", &[]),
+            ),
+            ("#/artifacts/foo", "services", ("", "#/artifacts/foo", &[])),
+            ("#/services/blah/blah", "services", ("", "blah", &["blah"])),
+            (
+                "#/services/blah/a~1b/c",
+                "services",
+                ("", "blah", &["a/b", "c"]),
+            ),
+            ("#/services/", "services", ("", "", &[])),
+            (
+                "service:https://example.com/",
+                "services",
+                ("", "https://example.com/", &[]),
+            ),
+            (
+                "instantiation:https:foo.com/path#version",
+                "instantiations",
+                ("", "https:foo.com/path#version", &[]),
+            ),
+            (
+                "type:Odoo@unfurl.cloud/onecommons/blueprints/odoo",
+                "types",
+                ("", "Odoo@unfurl.cloud/onecommons/blueprints/odoo", &[]),
+            ),
+            (
+                "artifact:pkg:oci:docker.io/library/nginx",
+                "artifacts",
+                ("", "pkg:oci:docker.io/library/nginx", &[]),
+            ),
+            (
+                "artifact:git://example.com/foo.git#:ensemble-template.yaml%23spec/service_template",
+                "artifacts",
+                (
+                    "",
+                    "git://example.com/foo.git#:ensemble-template.yaml%23spec/service_template",
+                    &[],
+                ),
+            ),
+            ("component:Database", "components", ("", "Database", &[])),
+            ("component:a%2Fb", "components", ("", "a/b", &[])),
+            ("component:caf%C3%A9", "components", ("", "café", &[])),
+            ("component:bad%FFbyte", "components", ("", "bad\u{FFFD}byte", &[])),
+            ("component:a+b", "components", ("", "a+b", &[])),
+            ("service:[https://x]", "services", ("", "https://x", &[])),
+            (
+                "service:[https://x]/path",
+                "services",
+                ("", "https://x", &["path"]),
+            ),
+            (
+                "instantiation:foo/instantiated",
+                "instantiations",
+                ("", "foo", &["instantiated"]),
+            ),
+            (
+                "instantiation:[a[b]c]/x",
+                "instantiations",
+                ("", "a[b]c", &["x"]),
+            ),
+            (
+                "component:[instantiation:[https://x]/foo]",
+                "components",
+                ("", "instantiation:[https://x]/foo", &[]),
+            ),
+            (
+                "#/instantiations/https:~1~1pipeline.com~1myrepo~134/instantiated/component:mycomponent@example.org:foo",
+                "instantiations",
+                (
+                    "",
+                    "https://pipeline.com/myrepo/34",
+                    &["instantiated", "component:mycomponent@example.org:foo"],
+                ),
+            ),
+            (
+                "instantiation:[https://pipeline.com/myrepo/34]/instantiated/[component:mycomponent@example.org:foo]",
+                "instantiations",
+                (
+                    "",
+                    "https://pipeline.com/myrepo/34",
+                    &["instantiated", "component:mycomponent@example.org:foo"],
+                ),
+            ),
+            (
+                "cloudmap:[file:cm.yaml]:service:[https://x]",
+                "services",
+                ("file:cm.yaml", "https://x", &[]),
+            ),
+            (
+                "cloudmap:[git://github.com/cloudmap.git#:cloudmap.yaml]:service:https://x/1.2",
+                "services",
+                (
+                    "git://github.com/cloudmap.git#:cloudmap.yaml",
+                    "https://x/1.2",
+                    &[],
+                ),
+            ),
+            (
+                "cloudmap:service:[https://x]/path",
+                "services",
+                ("", "https://x", &["path"]),
+            ),
+            ("artifact:x@y", "services", ("", "artifact:x@y", &[])),
+            ("bogus:x@y", "services", ("", "bogus:x@y", &[])),
+            (
+                "cloudmap:[file:cm.yaml]:artifact:x@y",
+                "services",
+                ("", "cloudmap:[file:cm.yaml]:artifact:x@y", &[]),
+            ),
+            (
+                "pkg:oci:docker.io/library/nginx",
+                "artifacts",
+                ("", "pkg:oci:docker.io/library/nginx", &[]),
+            ),
+            (
+                "https://example.com/",
+                "services",
+                ("", "https://example.com/", &[]),
+            ),
+            ("service:", "services", ("", "service:", &[])),
+        ];
+        for (url, section, (cloudmap_url, key, path)) in cases {
+            let expected = RecordReference {
+                cloudmap_url: cloudmap_url.to_string(),
+                key: key.to_string(),
+                path: path.iter().map(|k| k.to_string()).collect(),
+            };
+            assert_eq!(record_reference(url, section), expected, "{url}");
+        }
+        for malformed in [
+            "service:[https://x",
+            "service:[https://x]junk",
+            "service:[https://x]/",
+            "service:foo//bar",
+            "service:[]",
+            "service:fo[o",
+            "cloudmap:[file:cm.yaml:service:x",
+            "cloudmap:[file:cm.yaml]service:x",
+            "cloudmap:[]:service:x",
+        ] {
+            let unchanged = RecordReference {
+                cloudmap_url: String::new(),
+                key: malformed.to_string(),
+                path: Vec::new(),
+            };
+            assert_eq!(
+                record_reference(malformed, "services"),
+                unchanged,
+                "{malformed}"
+            );
+        }
+    }
+
+    /// The cases of `test_get_record_by_cloudmap_url` in
+    /// `tests/test_cloudmap.py`, for a cloudmap named by its path in the
+    /// repository.
+    #[test]
+    fn a_reference_names_its_own_document_by_path() {
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "cloudmap.yaml",
+                &[
+                    "",
+                    "cloudmap.yaml",
+                    "file:cloudmap.yaml",
+                    "file:./cloudmap.yaml",
+                    "./cloudmap.yaml",
+                    ".",
+                    "file:.",
+                    "FILE:cloudmap.yaml",
+                    "cloudmap.yaml#frag",
+                    // resolved lexically: Python asks the filesystem whether
+                    // `deep` is a directory to step back out of
+                    "deep/..",
+                ],
+                &[
+                    "file:other.yaml",
+                    "sub/cloudmap.yaml",
+                    "git://github.com/cloudmap.git#:cloudmap.yaml",
+                    "https://example.com/cloudmap.yaml",
+                    "#foo",
+                    "?q",
+                    "/cloudmap.yaml",
+                    "file:///cloudmap.yaml",
+                    "file://localhost/cloudmap.yaml",
+                    "file://host/cloudmap.yaml",
+                    "../cloudmap.yaml",
+                    "C:/cloudmap.yaml",
+                ],
+            ),
+            (
+                "sub/my map.yaml",
+                &[
+                    "my map.yaml",
+                    "file:my%20map.yaml",
+                    "../sub/my map.yaml",
+                    "./",
+                    "../sub",
+                ],
+                &["my%20map.yaml", "file:..", "..", "other/my map.yaml"],
+            ),
+        ];
+        for (file_path, names, others) in cases {
+            for url in *names {
+                assert!(names_document(url, file_path), "{url:?} names {file_path}");
+            }
+            for url in *others {
+                assert!(!names_document(url, file_path), "{url:?} isn't {file_path}");
             }
         }
     }
