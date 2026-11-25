@@ -1179,15 +1179,15 @@ fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
             format!("json_type(r.json, ?{at}) IS NOT NULL")
         }
         QueryOp::StartsWith | QueryOp::NotStartsWith => {
-            // `jq.type = 'text'` keeps LIKE from coercing a number to text
-            // (sqlite would match 4200 for the prefix "42"); postgres'
-            // `starts with` is string-only for the same reason.
+            // compared exactly, as postgres' `starts with` does: LIKE would
+            // ignore ASCII case. `jq.type = 'text'` keeps a number from
+            // matching as its text (4200 for the prefix "42").
             *idx += 2;
             format!(
                 "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
-                 WHERE jq.type = 'text' AND jq.value LIKE ?{} ESCAPE '\\' \
+                 WHERE jq.type = 'text' AND substr(jq.value, 1, length(?{p})) = ?{p} \
                  AND typeof(jq.key) != 'text')",
-                at + 1
+                p = at + 1
             )
         }
         QueryOp::In | QueryOp::NotIn => {
@@ -1320,9 +1320,9 @@ fn add_json_query_args_sqlite<'q>(
     match jq.op {
         // the path is the whole clause; nothing else to bind
         QueryOp::Exists | QueryOp::Missing => {}
-        QueryOp::StartsWith | QueryOp::NotStartsWith => {
-            args.add(jq.like_pattern()).map_err(arg_err)?
-        }
+        QueryOp::StartsWith | QueryOp::NotStartsWith => args
+            .add(jq.value.as_str().unwrap_or_default())
+            .map_err(arg_err)?,
         QueryOp::In | QueryOp::NotIn => args
             .add(serde_json::Value::from(expanded_names(jq)?).to_string())
             .map_err(arg_err)?,

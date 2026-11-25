@@ -683,14 +683,6 @@ impl JsonQuery {
             .collect()
     }
 
-    /// The sqlite `LIKE` pattern for a [`QueryOp::StartsWith`] query, with the
-    /// pattern metacharacters in the prefix escaped (the clause pairs this
-    /// with `ESCAPE '\\'`). Unlike jsonpath's `starts with`, `LIKE` would
-    /// otherwise read a "%" or "_" in the prefix as a wildcard.
-    pub fn like_pattern(&self) -> String {
-        format!("{}%", escape_like(self.value.as_str().unwrap_or_default()))
-    }
-
     /// Whether this query is an exact match on an array (or, for
     /// [`QueryOp::NotEquals`], its opposite) rather than the "equals or
     /// contains" test a scalar gets.
@@ -1717,6 +1709,7 @@ pub(crate) const MAX_SEARCH_CHARS: usize = 256;
 
 /// `text` with `\\`, `%` and `_` escaped by `\\`, to match literally in a
 /// LIKE pattern.
+#[cfg(feature = "postgres")]
 pub(crate) fn escape_like(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")

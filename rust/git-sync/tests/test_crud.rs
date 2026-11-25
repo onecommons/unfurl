@@ -2687,14 +2687,20 @@ async fn find_records_json_query(sync: &SyncedRepo, _tmp: &TempDir) {
             .is_empty(),
         "a prefix that matches nothing"
     );
-    // A number never matches a prefix: sqlite's LIKE would coerce it to text
+    assert!(
+        prefix(vec!["metadata", "homepage_url"], "HTTPS://unfurl.cloud")
+            .await
+            .is_empty(),
+        "a prefix matches case and all, as postgres' `starts with` does"
+    );
+    // A number never matches a prefix: sqlite would compare it as text
     // without the clause's `jq.type = 'text'` guard, postgres' `starts with`
     // is string-only.
     assert!(
         prefix(vec!["metadata", "version"], "0.").await.is_empty(),
         "a number is not a string with that prefix"
     );
-    // "%" and "_" are literal, not sqlite LIKE wildcards.
+    // "%" and "_" are literal, not wildcards.
     assert!(
         prefix(vec!["metadata", "homepage_url"], "https://%")
             .await

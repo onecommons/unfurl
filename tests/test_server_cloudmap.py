@@ -599,8 +599,10 @@ def test_server_cloudmap(server_env):
             hit = cloudmap_filter("/metadata/topics^=doc")
             assert list(hit["repositories"]) == [std_repo], hit
             assert cloudmap_filter("/metadata/homepage_url^=https://nope") == {}
-            # a number never matches a prefix, and LIKE metacharacters are
-            # literal rather than wildcards
+            # case and all, on every backend
+            assert cloudmap_filter("/metadata/homepage_url^=HTTPS://unfurl.cloud") == {}
+            # a number never matches a prefix, and `%` and `_` are literal
+            # rather than wildcards
             assert cloudmap_filter("/metadata/version^=0.") == {}
             assert cloudmap_filter("/metadata/homepage_url^=https://%") == {}
 
