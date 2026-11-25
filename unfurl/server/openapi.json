@@ -3949,7 +3949,7 @@
                 }
               ],
               "default": null,
-              "description": "Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.",
+              "description": "Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.",
               "title": "Cloudmap Path"
             }
           },
@@ -4481,7 +4481,7 @@
                 }
               ],
               "default": null,
-              "description": "Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.",
+              "description": "Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.",
               "title": "Cloudmap Path"
             }
           },
@@ -4804,7 +4804,7 @@
                 }
               ],
               "default": null,
-              "description": "Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.",
+              "description": "Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.",
               "title": "Cloudmap Path"
             }
           },

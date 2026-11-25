@@ -232,8 +232,9 @@ class CloudMapBaseQuery(ProjectQuery):
     cloudmap_path: Optional[str] = Field(
         default=None,
         description=(
-            "Path of the cloudmap file inside the repo; defaults to "
-            "``cloudmap.yaml``."
+            "Path of the cloudmap file inside the repo. Without it, the Python "
+            "server reads the project's cloudmap file, ``cloudmap.yaml`` by "
+            "default, and the Rust server every cloudmap file in the worktree."
         ),
     )
 

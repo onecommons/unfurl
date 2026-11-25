@@ -1494,7 +1494,7 @@ pub struct GetCloudmapFacetsRequestQuery {
     pub latest_commit: Option<String>,
     /// Git branch name
     pub branch: Option<String>,
-    /// Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.
+    /// Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.
     pub cloudmap_path: Option<String>,
     /// Top-level CloudMap section to select records from; if omitted every section is considered.
     pub kind: Option<String>,
@@ -1573,7 +1573,7 @@ pub struct GetCloudmapGraphRequestQuery {
     pub latest_commit: Option<String>,
     /// Git branch name
     pub branch: Option<String>,
-    /// Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.
+    /// Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.
     pub cloudmap_path: Option<String>,
     /// Optional artifact or instantiation URL to filter the graph to
     pub url: Option<String>,
@@ -1619,7 +1619,7 @@ pub struct GetCloudmapRequestQuery {
     pub latest_commit: Option<String>,
     /// Git branch name
     pub branch: Option<String>,
-    /// Path of the cloudmap file inside the repo; defaults to ``cloudmap.yaml``.
+    /// Path of the cloudmap file inside the repo. Without it, the Python server reads the project's cloudmap file, ``cloudmap.yaml`` by default, and the Rust server every cloudmap file in the worktree.
     pub cloudmap_path: Option<String>,
     /// Top-level CloudMap section to select records from; if omitted every section is considered.
     pub kind: Option<String>,
