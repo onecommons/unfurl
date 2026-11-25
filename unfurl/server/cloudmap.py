@@ -29,6 +29,7 @@ from flask.typing import ResponseReturnValue
 from ..cloudmap.db import (
     CloudMapDB,
     _pointer_tokens,
+    _record_has_key,
     _record_matcher,
     extends_children,
     subtype_closure,
@@ -586,7 +587,8 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
         if not filtered and key is None:
             primary = doc
         else:
-            # without a kind, a key selects the records at it in every section
+            # without a kind, a key selects the records at it, or with a
+            # version at it, in every section
             primary = {}
             for section_name in _CLOUDMAP_SECTIONS:
                 section = doc.get(section_name)
@@ -595,7 +597,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 matches = {
                     k: v
                     for k, v in section.items()
-                    if (key is None or k == key) and _matches(k, v)
+                    if (key is None or _record_has_key(k, v, key)) and _matches(k, v)
                 }
                 if matches:
                     primary[section_name] = matches
@@ -611,19 +613,25 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                     else {}
                 )
                 primary = {kind: matches} if matches else {}
-        elif not isinstance(section, dict) or key not in section:
-            return create_error_response(
-                "NOT_FOUND", f"key {key!r} not found in {kind!r}"
-            )
-        elif not _matches(key, section[key]):
-            hint = " with matching type" if any(type_names) else ""
-            if filter_params or request.args.getlist("any"):
-                hint += " matching the filter"
-            return create_error_response(
-                "NOT_FOUND", f"key {key!r} not found in {kind!r}{hint}"
-            )
         else:
-            primary = {kind: {key: section[key]}}
+            at_key = (
+                {k: v for k, v in section.items() if _record_has_key(k, v, key)}
+                if isinstance(section, dict)
+                else {}
+            )
+            matches = {k: v for k, v in at_key.items() if _matches(k, v)}
+            if not at_key:
+                return create_error_response(
+                    "NOT_FOUND", f"key {key!r} not found in {kind!r}"
+                )
+            if not matches:
+                hint = " with matching type" if any(type_names) else ""
+                if filter_params or request.args.getlist("any"):
+                    hint += " matching the filter"
+                return create_error_response(
+                    "NOT_FOUND", f"key {key!r} not found in {kind!r}{hint}"
+                )
+            primary = {kind: matches}
 
     # Cut the page before both the walk and `select`: the walk starts from
     # the records being returned, so a page must not report neighbours of a

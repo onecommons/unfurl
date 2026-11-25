@@ -1989,6 +1989,98 @@ def test_type_operators_select_what_the_gui_requirement_rule_does(server_env):
             _terminate_process(p)
 
 
+_APP = "git://example.com/org/app.git#:ensemble.yaml"
+_VERSIONED_CLOUDMAP = f"""\
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+artifacts:
+  {_APP}:
+    type:
+      cloudmap.artifacts.unfurl.Ensemble:
+    versions:
+      v1.0: {{}}
+      git://example.com/org/app-v2.git#:ensemble.yaml: {{}}
+  pkg:npm/lib:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+    versions:
+      "@1.0": {{}}
+instantiations:
+  {_APP}:
+    type:
+      cloudmap.artifacts.unfurl.Ensemble:
+"""
+
+
+@pytest.mark.parametrize("server_env", server_env)
+def test_a_key_finds_the_record_holding_a_version_at_it(server_env):
+    """``key`` selects the records at it or with a version at it, on every
+    server variant, through CloudMapProxy and in CloudMapDB."""
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.cloudmap.proxy import CloudMapProxy
+    from unfurl.tosca_plugins.cloudmap_defs import section_of
+
+    is_rust = "rust" in server_env
+    cases = [
+        (_APP, "", {("artifacts", _APP), ("instantiations", _APP)}),
+        # a git ref, joined into the parent's url
+        ("git://example.com/org/app.git#v1.0:ensemble.yaml", "", {("artifacts", _APP)}),
+        # a version key that is a url is the url
+        ("git://example.com/org/app-v2.git#:ensemble.yaml", "artifacts", {("artifacts", _APP)}),
+        ("pkg:npm/lib@1.0", "", {("artifacts", "pkg:npm/lib")}),
+        ("pkg:npm/lib@2.0", "", set()),
+        ("git://example.com/org/app.git#v1.0:ensemble.yaml", "instantiations", set()),
+    ]
+
+    runner = CliRunner()
+    port = _next_port()
+    with runner.isolated_filesystem() as tmpdir:
+        cloudmap_path = os.path.abspath("cloudmap.yaml")
+        with open(cloudmap_path, "w") as f:
+            f.write(_VERSIONED_CLOUDMAP)
+        repo = GitRepo(Repo.init("."))
+        repo.add_all(os.path.abspath("."))
+        repo.commit_files([cloudmap_path], "Add cloudmap")
+
+        extra_env = _env_for(server_env, "cloudmap-versions")
+        if is_rust:
+            extra_env["UNFURL_CLOUDMAP_REPO"] = os.path.abspath(".")
+            extra_env["UNFURL_CLOUDMAP_DB_URL"] = _cloudmap_db_url()
+
+        ctx = get_context("spawn")
+        error_queue = ctx.Queue()
+        p = ctx.Process(
+            target=serve_server,
+            args=(HOST, port, None, ".", f"{tmpdir}", {"home": ""}),
+            kwargs={"error_queue": error_queue, "extra_env": extra_env},
+        )
+        p._error_queue = error_queue
+        try:
+            start_server_process(p, port, is_rust=is_rust)
+            base_url = f"http://{HOST}:{port}"
+            local = CloudMapDB(cloudmap_path)
+            proxy = CloudMapProxy(base_url)
+            for key, kind, expected in cases:
+                params = {"key": key, **({"kind": kind} if kind else {})}
+                res = requests.get(f"{base_url}/cloudmap", params=params)
+                if kind and not expected:
+                    assert res.status_code == 404, (params, res.text)
+                else:
+                    assert res.status_code == 200, (params, res.text)
+                    result = res.json()["result"]
+                    got = {
+                        (section, record_key)
+                        for section in ("artifacts", "instantiations")
+                        for record_key in result.get(section) or {}
+                    }
+                    assert got == expected, params
+                for store in (local, proxy):
+                    found = {(section_of(r), r.key) for r in store.search(**params)}
+                    assert found == expected, (type(store).__name__, params)
+        finally:
+            _terminate_process(p)
+
+
 def test_default_cloudmap_resolution(monkeypatch):
     """A request naming no project reads the rust server's worktree when there
     is one, else the public cloudmap; a server not started by the cli refuses

@@ -1655,7 +1655,7 @@ pub struct GetCloudmapRequestQuery {
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
-    /// Record key (URL). With ``kind``, the record at it in that section, or a 404; without, the records at it in every section.
+    /// Record key (URL). The records at it or with a version at it: with ``kind``, in that section, or a 404; without, in every section.
     pub key: Option<String>,
     /// If > 0, walk the CloudMap graph outward from every record the query selected and return what it reaches under ``followed``. Records already in the result are never repeated under ``followed``, and the value caps how many are returned. Follow doesn't know about paging; a record reachable from two pages appears on both unless ``exclude`` rules it out.
     #[default(Some(0i64))]
@@ -1671,7 +1671,7 @@ pub struct GetCloudmapRequestQuery {
     pub exclude: Option<String>,
     /// Comma-separated list of JSON Pointer paths (RFC 6901, e.g. ``/type,/metadata/title``); when set, each record in the response (both elements of the pair) is reduced to only the selected properties, keeping their nested structure. Paths without a leading ``/`` get one prepended. The special entry ``$key`` adds the record's key to the reduced record under ``"$key"``. Paths that don't resolve are omitted.
     pub select: Option<String>,
-    /// Return about this many records, delivered under ``result`` with a ``next_page_token`` key alongside when more remain. Pass it back as ``page_token`` to get the next one. ``next_page_token`` is absent on the last page, its presence says whether a walk is finished. Records are ordered by section then key, so a walk is stable across writes. A page never splits one ``(section, key)``: where several records share one, the page can exceed ``limit`` to take them all. Cannot be combined with ``key`` (which selects a single record); ``follow`` and ``exclude`` have no effect on a paged request, whose ``follow`` half is always empty. Combines with ``kind``, ``type``, ``filter`` and ``select``, which all apply before the page is cut.
+    /// Return about this many records, delivered under ``result`` with a ``next_page_token`` key alongside when more remain. Pass it back as ``page_token`` to get the next one. ``next_page_token`` is absent on the last page, its presence says whether a walk is finished. Records are ordered by section then key, so a walk is stable across writes. A page never splits one ``(section, key)``: where several records share one, the page can exceed ``limit`` to take them all. Cannot be combined with ``key`` (which selects one key's records); ``follow`` and ``exclude`` have no effect on a paged request, whose ``follow`` half is always empty. Combines with ``kind``, ``type``, ``filter`` and ``select``, which all apply before the page is cut.
     pub limit: Option<i64>,
     /// Opaque cursor from a previous paged response's ``next_page_token``: resume after the record it names. Only meaningful together with ``limit``. A token stays valid when the record it names is deleted.
     pub page_token: Option<String>,

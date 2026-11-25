@@ -398,8 +398,9 @@ class CloudMapDocQuery(CloudMapSelectionQuery):
     key: Optional[str] = Field(
         default=None,
         description=(
-            "Record key (URL). With ``kind``, the record at it in that "
-            "section, or a 404; without, the records at it in every section."
+            "Record key (URL). The records at it or with a version at it: "
+            "with ``kind``, in that section, or a 404; without, in every "
+            "section."
         ),
     )
     follow: int = Field(
@@ -504,7 +505,7 @@ class CloudMapDocQuery(CloudMapSelectionQuery):
             "across writes. A page never splits one ``(section, key)``: "
             "where several records share one, the page can exceed ``limit`` "
             "to take them all. "
-            "Cannot be combined with ``key`` (which selects a single record); "
+            "Cannot be combined with ``key`` (which selects one key's records); "
             "``follow`` and ``exclude`` have no effect on a paged request, "
             "whose ``follow`` half is always empty. Combines with ``kind``, "
             "``type``, ``filter`` and ``select``, which all apply before the "
