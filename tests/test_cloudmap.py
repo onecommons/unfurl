@@ -4837,6 +4837,47 @@ def test_the_graph_walks_each_record_at_a_url() -> None:
     assert [ref["url"] for ref in instantiation["rels"]["source"]] == [source]
 
 
+def test_a_walk_names_a_record_by_its_own_key() -> None:
+    """Another spelling of a repository's url, a pseudo-URL and a JSON
+    pointer each reach one record, named by its own key, in the graph and in
+    a follow walk."""
+    from unfurl.reporting import (
+        CollectVisitor,
+        cloudmap_graph_json,
+        walk_cloudmap_graph_from,
+    )
+
+    app = "git://example.com/org/app.git#:a.yaml"
+    lib = "git://example.com/org/lib.git"
+    references = {
+        "https://example.com/org/lib": None,
+        "artifact:[pkg:npm/lib]": None,
+        "#/artifacts/pkg:npm~1lib": None,
+    }
+    db = CloudMapDB(
+        "",
+        contents={
+            **CloudMapDB.make_empty_cloudmap(),
+            "repositories": {lib: {"path": "org/lib", "name": "lib"}},
+            "artifacts": {app: {"references": references}, "pkg:npm/lib": {}},
+        },
+        validate=False,
+    )
+    sections = cloudmap_graph_json(db)["sections"]
+    assert sorted(sections["Artifacts"]) == [app, "pkg:npm/lib"]
+    assert list(sections["Repositories"]) == [lib]
+    reached = sections["Artifacts"][app]["rels"]["references"]
+    assert [ref["url"] for ref in reached] == [lib, "pkg:npm/lib", "pkg:npm/lib"]
+
+    root = ("artifacts", app)
+    visitor = CollectVisitor({root}, limit=10)
+    walk_cloudmap_graph_from(db, visitor, [root])
+    assert {section: sorted(records) for section, records in visitor.result.items()} == {
+        "repositories": [lib],
+        "artifacts": ["pkg:npm/lib"],
+    }
+
+
 @pytest.mark.parametrize("name, start_url", GRAPH_CASES)
 def test_cloudmap_graph_cases(name: str, start_url: str) -> None:
     """The graphs of ``graph_cases_cloudmap.yaml`` match their fixtures."""

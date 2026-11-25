@@ -733,7 +733,11 @@ class CloudMapGraphWalker:
         ]
         # a path walk can reach a root again further along a path
         visited: set = (
-            {(kind, url) for url, found in starts for kind, _ in found}
+            {
+                (kind, self._record_key(record))
+                for _, found in starts
+                for kind, record in found
+            }
             if self.paths is None
             else set()
         )
@@ -742,12 +746,13 @@ class CloudMapGraphWalker:
                 self.visitor.not_found(url)
                 continue
             for kind, record in found:
+                key = self._record_key(record)
                 if self.visitor.visit_record(
-                    kind, url, record, type_refs=_merge_typerefs(record)
+                    kind, key, record, type_refs=_merge_typerefs(record)
                 ):
                     return
                 self._walk_edges(record, kind, visited, self._start())
-                self.visitor.leave_record(kind, url, record)
+                self.visitor.leave_record(kind, key, record)
 
     def _find_all_records(
         self, url: str, type_refs: Optional[TypeRefs] = None
@@ -926,7 +931,8 @@ class CloudMapGraphWalker:
         type_refs: Optional[TypeRefs] = None,
         _walk_only: bool = False,
     ) -> None:
-        """Walk the records at ``url``, every section's, reached at ``hops``.
+        """Walk the records at ``url``, every section's, reached at ``hops``,
+        reporting each under its own key.
 
         When *_walk_only* is True the record's edges are walked (to populate
         sections) but no ref is added to the current relationship list — a
@@ -944,12 +950,15 @@ class CloudMapGraphWalker:
                 self.visitor.visit_ref(url, missing=True, type_refs=type_refs)
             return
         for child_kind, child_record in found:
-            new = self._unvisited(child_kind, url, hops, visited)
+            # another spelling of the url, a JSON pointer or a pseudo-URL
+            # still names this one record
+            key = self._record_key(child_record)
+            new = self._unvisited(child_kind, key, hops, visited)
             if new is None:
                 if not _walk_only:
                     self.visitor.visit_record(
                         child_kind,
-                        url,
+                        key,
                         child_record,
                         seen=True,
                         type_refs=_merge_typerefs(child_record, type_refs),
@@ -957,7 +966,7 @@ class CloudMapGraphWalker:
                 continue
             if self.visitor.visit_record(
                 child_kind,
-                url,
+                key,
                 child_record,
                 type_refs=_merge_typerefs(child_record, type_refs),
                 walk_only=_walk_only,
@@ -966,7 +975,7 @@ class CloudMapGraphWalker:
             going_on = self._walk_on(new)
             if going_on is not None:
                 self._walk_edges(child_record, child_kind, visited, going_on)
-            self.visitor.leave_record(child_kind, url, child_record)
+            self.visitor.leave_record(child_kind, key, child_record)
 
 
 def walk_cloudmap_graph(

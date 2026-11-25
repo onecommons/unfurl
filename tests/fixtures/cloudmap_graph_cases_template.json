@@ -30,11 +30,11 @@
               ]
             },
             {
-              "url": "https://example.com/org/lib",
+              "url": "git://example.com/org/lib.git",
               "kind": "Repository"
             },
             {
-              "url": "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml",
+              "url": "git://example.com/org/lib.git#:pkg.yaml",
               "kind": "Artifact",
               "type_refs": [
                 {
@@ -43,7 +43,7 @@
               ]
             },
             {
-              "url": "artifact:[pkg:npm/lib]",
+              "url": "pkg:npm/lib",
               "kind": "Artifact",
               "type_refs": [
                 {
@@ -114,21 +114,9 @@
           ]
         }
       },
-      "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml": {
+      "pkg:npm/lib": {
         "kind": "Artifact",
-        "url": "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml",
-        "rels": {
-          "repository": [
-            {
-              "url": "git://example.com/org/lib.git",
-              "kind": "Repository"
-            }
-          ]
-        }
-      },
-      "artifact:[pkg:npm/lib]": {
-        "kind": "Artifact",
-        "url": "artifact:[pkg:npm/lib]"
+        "url": "pkg:npm/lib"
       },
       "pkg:npm/lib@1.0": {
         "kind": "Artifact",
@@ -159,18 +147,6 @@
       "git://example.com/org/lib.git": {
         "kind": "Repository",
         "url": "git://example.com/org/lib.git",
-        "rels": {
-          "fork_of": [
-            {
-              "url": "git://example.com/upstream/lib.git",
-              "missing": true
-            }
-          ]
-        }
-      },
-      "https://example.com/org/lib": {
-        "kind": "Repository",
-        "url": "https://example.com/org/lib",
         "rels": {
           "fork_of": [
             {
