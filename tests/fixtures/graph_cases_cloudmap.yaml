@@ -1,0 +1,90 @@
+# The cases of the cloudmap graph that `cloudmap_graph_cases*.json` pin, for
+# rust/server/docs/graph-endpoint.md §2. Regenerate those with
+# `PYTHONPATH=. python tests/test_cloudmap.py`.
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+repositories:
+  git://example.com/org/app.git:
+    path: org/app
+    name: app
+    contains:
+      ensemble-template.yaml:
+        cloudmap.artifacts.tosca.ServiceTemplate:
+  git://example.com/org/lib.git:
+    path: org/lib
+    name: lib
+    fork_of: git://example.com/upstream/lib.git
+artifacts:
+  git://example.com/org/app.git#:ensemble-template.yaml:
+    type:
+      cloudmap.artifacts.tosca.ServiceTemplate:
+    references:
+      # the entry's constraint joins the record's own type
+      git://example.com/org/lib.git#:pkg.yaml:
+        cloudmap.artifacts.unfurl.Package:
+          version: "1"
+      # a repository by another spelling, found without ".git" first
+      https://example.com/org/lib:
+      # a JSON pointer and a pseudo-URL to records in this cloudmap
+      "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml":
+      "artifact:[pkg:npm/lib]":
+      # a version of a record
+      pkg:npm/lib@1.0:
+      # no record: an artifact is invented for the first, the second is missing
+      git://example.com/org/gone.git#:x.yaml:
+        cloudmap.artifacts.unfurl.Package:
+      https://example.com/nowhere:
+      # a type's name, which also parses as the app repository's url
+      App@example.com/org/app:
+    dependencies:
+      the_db:
+        Db@example.com/types:
+          version: "2"
+      just_a_label:
+    instantiates:
+      the_app:
+        App@example.com/org/app:
+  git://example.com/org/lib.git#:pkg.yaml:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+  pkg:npm/lib:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+    versions:
+      "@1.0":
+        references:
+          https://example.com/nowhere:
+  # an artifact and an instantiation at one url
+  git://example.com/org/app.git#:deploy/ensemble.yaml:
+    type:
+      cloudmap.artifacts.unfurl.Ensemble:
+instantiations:
+  git://example.com/org/app.git#:deploy/ensemble.yaml:
+    type:
+      cloudmap.artifacts.unfurl.Ensemble:
+    source: git://example.com/org/app.git#:ensemble-template.yaml
+    instantiated:
+      https://app.example.com/:
+        App@example.com/org/app:
+services:
+  https://app.example.com/:
+    type:
+      App@example.com/org/app:
+    instantiated_by:
+      git://example.com/org/app.git#:deploy/ensemble.yaml:
+types:
+  App@example.com/org/app:
+    name: App@example.com/org/app
+    kind: component
+    extends:
+      - App@example.com/org/app
+      - Base@example.com/types
+    source: git://example.com/org/app.git#:ensemble-template.yaml
+  Db@example.com/types:
+    name: Db@example.com/types
+    kind: component
+    extends:
+      - Db@example.com/types
+  Base@example.com/types:
+    name: Base@example.com/types
+    kind: component

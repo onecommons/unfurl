@@ -1,0 +1,228 @@
+{
+  "roots": [
+    {
+      "url": "git://example.com/org/app.git#:ensemble-template.yaml",
+      "kind": "Artifact",
+      "type_refs": [
+        {
+          "type": "cloudmap.artifacts.tosca.ServiceTemplate"
+        }
+      ]
+    }
+  ],
+  "sections": {
+    "Artifacts": {
+      "git://example.com/org/app.git#:ensemble-template.yaml": {
+        "kind": "Artifact",
+        "url": "git://example.com/org/app.git#:ensemble-template.yaml",
+        "rels": {
+          "references": [
+            {
+              "url": "git://example.com/org/lib.git#:pkg.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package",
+                  "constraints": {
+                    "version": "1"
+                  }
+                }
+              ]
+            },
+            {
+              "url": "https://example.com/org/lib",
+              "kind": "Repository"
+            },
+            {
+              "url": "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            },
+            {
+              "url": "artifact:[pkg:npm/lib]",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            },
+            {
+              "url": "pkg:npm/lib@1.0",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            },
+            {
+              "url": "git://example.com/org/gone.git#:x.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            },
+            {
+              "url": "https://example.com/nowhere",
+              "missing": true
+            },
+            {
+              "url": "App@example.com/org/app",
+              "kind": "Type"
+            }
+          ],
+          "dependencies": [
+            {
+              "type": "Db@example.com/types",
+              "constraints": {
+                "version": "2"
+              },
+              "label": "the_db"
+            },
+            "just_a_label"
+          ],
+          "instantiates": [
+            {
+              "type": "App@example.com/org/app",
+              "label": "the_app"
+            }
+          ],
+          "repository": [
+            {
+              "url": "git://example.com/org/app.git",
+              "kind": "Repository"
+            }
+          ]
+        }
+      },
+      "git://example.com/org/lib.git#:pkg.yaml": {
+        "kind": "Artifact",
+        "url": "git://example.com/org/lib.git#:pkg.yaml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://example.com/org/lib.git",
+              "kind": "Repository"
+            }
+          ]
+        }
+      },
+      "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml": {
+        "kind": "Artifact",
+        "url": "#/artifacts/git:~1~1example.com~1org~1lib.git#:pkg.yaml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://example.com/org/lib.git",
+              "kind": "Repository"
+            }
+          ]
+        }
+      },
+      "artifact:[pkg:npm/lib]": {
+        "kind": "Artifact",
+        "url": "artifact:[pkg:npm/lib]"
+      },
+      "pkg:npm/lib@1.0": {
+        "kind": "Artifact",
+        "url": "pkg:npm/lib@1.0",
+        "rels": {
+          "references": [
+            {
+              "url": "https://example.com/nowhere",
+              "missing": true
+            }
+          ]
+        }
+      },
+      "git://example.com/org/gone.git#:x.yaml": {
+        "kind": "Artifact",
+        "url": "git://example.com/org/gone.git#:x.yaml",
+        "rels": {
+          "repository": [
+            {
+              "url": "git://example.com/org/gone.git",
+              "missing": true
+            }
+          ]
+        }
+      }
+    },
+    "Repositories": {
+      "git://example.com/org/lib.git": {
+        "kind": "Repository",
+        "url": "git://example.com/org/lib.git",
+        "rels": {
+          "fork_of": [
+            {
+              "url": "git://example.com/upstream/lib.git",
+              "missing": true
+            }
+          ]
+        }
+      },
+      "https://example.com/org/lib": {
+        "kind": "Repository",
+        "url": "https://example.com/org/lib",
+        "rels": {
+          "fork_of": [
+            {
+              "url": "git://example.com/upstream/lib.git",
+              "missing": true
+            }
+          ]
+        }
+      },
+      "git://example.com/org/app.git": {
+        "kind": "Repository",
+        "url": "git://example.com/org/app.git",
+        "rels": {
+          "contains": [
+            {
+              "url": "git://example.com/org/app.git#:ensemble-template.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.ServiceTemplate"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Types": {
+      "App@example.com/org/app": {
+        "kind": "Type",
+        "url": "App@example.com/org/app",
+        "rels": {
+          "extends": [
+            "Base@example.com/types"
+          ],
+          "source": [
+            {
+              "url": "git://example.com/org/app.git#:ensemble-template.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.ServiceTemplate"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Db@example.com/types": {
+        "kind": "Type",
+        "url": "Db@example.com/types"
+      }
+    }
+  }
+}
