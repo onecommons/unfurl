@@ -2632,6 +2632,12 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
         ),
         (["--text", "no such text"], []),
         (
+            ["--key", _ODOO_ENSEMBLE],
+            [("artifacts", _ODOO_ENSEMBLE), ("instantiations", _ODOO_ENSEMBLE)],
+        ),
+        (["--kind", "instantiations", "--key", _ODOO_ENSEMBLE], [("instantiations", _ODOO_ENSEMBLE)]),
+        (["--key", "git://unfurl.cloud/nosuch.git"], []),
+        (
             ["--any", "/private=true,/metadata/topics=library"],
             [
                 ("repositories", "git://unfurl.cloud/feb20a/dashboard.git"),
@@ -2793,6 +2799,23 @@ def test_search_finds_a_record_by_its_key(tmp_path: Path) -> None:
             "onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
         ],
     }
+
+
+def test_search_finds_the_record_holding_a_version_at_a_key() -> None:
+    db = CloudMapDB(str(GRAPH_CASES_FIXTURE))
+    for kind in ("", "artifacts"):
+        found = [r.key for r in db.search(kind=kind, key="pkg:npm/lib@1.0")]
+        assert found == ["pkg:npm/lib"], kind
+    assert list(db.search(kind="components", key="pkg:npm/lib@1.0")) == []
+    assert list(db.search(key="pkg:npm/lib@2.0")) == []
+
+    from unfurl.cloudmap.db import _record_matcher
+
+    # the server matches the raw document, where an unquoted version isn't a string
+    matches = _record_matcher({}, (), (), key="pkg:npm/lib@1.0")
+    assert matches is not None
+    assert not matches("pkg:npm/lib", {"versions": {1.0: {}}})
+    assert matches("pkg:npm/lib", {"versions": {1.0: {}, "@1.0": {}}})
 
 
 def test_search_reads_the_file_path_names(tmp_path: Path) -> None:

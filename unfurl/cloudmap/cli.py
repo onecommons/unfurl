@@ -412,6 +412,13 @@ def cloudmap(
     " a URL or type name, ignoring case.",
 )
 @click.option(
+    "--key",
+    default="",
+    metavar="KEY",
+    help="Only the records at this key or with a version at it, in every section"
+    " or the --kind one.",
+)
+@click.option(
     "--limit",
     type=click.IntRange(min=1),
     help="Print at most this many records.",
@@ -435,6 +442,7 @@ def search(
     exists: Tuple[str, ...],
     any_terms: Tuple[str, ...],
     text: str,
+    key: str,
     limit: Optional[int],
     output: str,
     **options,
@@ -469,6 +477,7 @@ def search(
             any=any_terms,
             text=text,
             limit=limit,
+            key=key,
         )
         records = list(found)
     except ValueError as e:

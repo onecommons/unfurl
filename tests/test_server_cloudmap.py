@@ -1790,6 +1790,12 @@ def test_cloudmap_proxy_round_trip(server_env):
                 {"any": ["/private=true,/metadata/topics=library"]},
                 {"kind": "repositories", "filter": ["!/metadata/topics"]},
                 {"kind": "repositories", "filter": ["/metadata/topics!=library"]},
+                # one request: a server refuses `limit` with `key`
+                {
+                    "key": "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws"
+                    "/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+                },
+                {"kind": "repositories", "key": "git://unfurl.cloud/onecommons/std.git"},
             ):
                 expected = {(section_of(r), r.key) for r in local.search(**args)}
                 assert expected, args

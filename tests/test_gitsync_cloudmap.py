@@ -144,6 +144,15 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
             has = any("odoo" in s.lower() for s in _text(record.key, record.asdict()))
             assert ((section_of(record), record.key) in by_text) == has, record.key
         assert _found(db, text="zzqqxxnomatch") == set()
+        # a key in every section, or the `kind` one
+        assert _found(db, key=STD[1]) == {STD}
+        ensemble = (
+            "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons"
+            "/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+        )
+        assert _found(db, key=ensemble) == {("artifacts", ensemble), ("instantiations", ensemble)}
+        assert _found(db, kind="artifacts", key=ensemble) == {("artifacts", ensemble)}
+        assert _found(db, kind="repositories", key=ensemble) == set()
         assert _found(
             db,
             kind="repositories",

@@ -939,6 +939,7 @@ class CloudMapProxy(CloudMapStore):
         any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
+        key: str = "",
     ) -> Iterator[CloudMapRecord]:
         """:py:meth:`CloudMapStore.search`: the records the server selects,
         then those staged here, each matched against the arguments here. The
@@ -947,13 +948,13 @@ class CloudMapProxy(CloudMapStore):
         if kind and kind not in _SECTIONS:
             raise ValueError(f"{kind!r} isn't a cloudmap section")
         # checks the arguments before any request
-        matcher = _record_matcher({}, (), filter, exists, text, any)
+        matcher = _record_matcher({}, (), filter, exists, text, any, key)
         types = [name for name in types if name]
         if types or _uses_types(filter, any):
             # the subtypes and supertypes come from every `extends` edge
             self._ensure_section("types")
             matcher = _record_matcher(
-                self._cache.types, types, filter, exists, text, any
+                self._cache.types, types, filter, exists, text, any, key
             )
         params = [("kind", kind)] if kind else []
         params += [("type", name) for name in types]
@@ -962,7 +963,11 @@ class CloudMapProxy(CloudMapStore):
         params += [("any", terms) for terms in any]
         if text:
             params.append(("text", text))
-        return self._search(params, (kind,) if kind else _SECTIONS, matcher, limit)
+        if key:
+            params.append(("key", key))
+        sections = (kind,) if kind else _SECTIONS
+        # a server refuses `limit` with `key`
+        return self._search(params, sections, matcher, limit, paged=not key)
 
     def _search(
         self,
@@ -970,11 +975,15 @@ class CloudMapProxy(CloudMapStore):
         sections: Sequence[str],
         matcher: Optional[Callable[[str, Any], bool]],
         limit: Optional[int],
+        paged: bool = True,
     ) -> Iterator[CloudMapRecord]:
-        """:py:meth:`search`'s records, once its arguments are checked."""
+        """:py:meth:`search`'s records, once its arguments are checked; in one
+        request unless ``paged``."""
         found: Set[Tuple[str, str]] = set()
 
         def page_size() -> Optional[int]:
+            if not paged:
+                return None
             if limit is None:
                 return self._page_size or None
             left = limit - len(found)

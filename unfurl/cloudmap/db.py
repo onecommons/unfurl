@@ -61,6 +61,7 @@ from ..tosca_plugins.cloudmap_defs import (
     CLOUDMAP_RECORD_TYPES,
     RECORD_SECTIONS,
     get_repository_url,
+    join_resource_url,
     split_cloudmap_ref,
 )
 from ..util import API_VERSION, UnfurlError
@@ -587,6 +588,19 @@ def _record_has_text(key: str, record: Any, text: str) -> bool:
     return _has_text(record, text, True)
 
 
+def _record_has_key(record_key: str, record: Any, key: str) -> bool:
+    """Whether ``key`` is the record's key or one of its versions' URLs."""
+    if record_key == key:
+        return True
+    versions = record.get("versions") if isinstance(record, dict) else None
+    return isinstance(versions, dict) and any(
+        isinstance(version, str)
+        and version
+        and join_resource_url(record_key, version) == key
+        for version in versions
+    )
+
+
 def _record_matcher(
     types: Mapping[str, Union[CloudType, Mapping[str, object]]],
     type_names: Sequence[str],
@@ -594,6 +608,7 @@ def _record_matcher(
     exists_paths: Sequence[str] = (),
     text: Optional[str] = None,
     any_exprs: Sequence[str] = (),
+    key: str = "",
 ) -> Optional[Callable[[str, Any], bool]]:
     """Build the record predicate, taking a record's key and its value, for
     the shared selection parameters.
@@ -611,8 +626,10 @@ def _record_matcher(
     if given, has to be in its text (:func:`_record_has_text`). Each of ``any_exprs``
     is an ``any`` parameter, whose terms OR together; the parameters AND
     with each other and the rest. A ``<:`` or ``:>`` term's names expand
-    through ``types`` once, here. Returns ``None`` when nothing filters,
-    which callers can use to keep their unfiltered fast paths.
+    through ``types`` once, here. With ``key``, only the records at that
+    key or with a version at it match (:func:`_record_has_key`). Returns
+    ``None`` when nothing filters, which callers can use to keep their
+    unfiltered fast paths.
 
     Raises:
         ValueError: If a filter or ``any`` expression doesn't parse, or
@@ -636,15 +653,18 @@ def _record_matcher(
                 raise ValueError(f"exists {path!r}: {err}") from None
     groups = [terms for terms in map(_parse_any, any_exprs) if terms]
     if declared is None and not json_filters and not groups and search is None:
-        return None
+        if not key:
+            return None
     expand = _TypeExpander(types)
     json_filters = [expand(term) for term in json_filters]
     groups = [[expand(term) for term in terms] for terms in groups]
 
-    def _matches(key: str, record: Any) -> bool:
+    def _matches(record_key: str, record: Any) -> bool:
+        if key and not _record_has_key(record_key, record, key):
+            return False
         if declared is not None and not _declares_type(record, declared):
             return False
-        if search is not None and not _record_has_text(key, record, search):
+        if search is not None and not _record_has_text(record_key, record, search):
             return False
         return all(
             _json_filter_matches(record, *json_filter) for json_filter in json_filters
@@ -752,11 +772,13 @@ class CloudMapStore(CloudMapWriter):
         any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
+        key: str = "",
     ) -> Iterator[CloudMapRecord]:
         """The records of section ``kind``, or of every section, that ``GET
         /cloudmap``'s parameters of the same names select, ``types`` being
         its repeated ``type`` and ``any`` its repeated ``any``, including
         changes not saved yet; no more than ``limit`` of them, if given.
+        ``key`` selects the records at that key or with a version at it.
 
         Raises:
             ValueError: For an argument the endpoint answers with a 400 or 422.
@@ -1302,13 +1324,14 @@ class CloudMapDB(CloudMapStore):
         any: Sequence[str] = (),
         text: str = "",
         limit: Optional[int] = None,
+        key: str = "",
     ) -> Iterator[CloudMapRecord]:
         sections = [section for _, section in RECORD_SECTIONS]
         if kind:
             if kind not in sections:
                 raise ValueError(f"{kind!r} isn't a cloudmap section")
             sections = [kind]
-        matcher = _record_matcher(self.types, types, filter, exists, text, any)
+        matcher = _record_matcher(self.types, types, filter, exists, text, any, key)
         found = (
             record
             for section in sections
