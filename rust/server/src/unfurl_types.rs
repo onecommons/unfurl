@@ -225,6 +225,8 @@ pub struct CloudMapResponse {
             std::collections::HashMap<String, CloudMapResponseGraphNodeJson>,
         >,
     >,
+    /// True when ``limit`` cut the walk short: a reference past the cut has no ``kind`` and no ``missing``, and no node. Only the Rust server sets it.
+    pub truncated: Option<bool>,
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
@@ -1575,6 +1577,10 @@ pub struct GetCloudmapGraphRequestQuery {
     pub cloudmap_path: Option<String>,
     /// Optional artifact or instantiation URL to filter the graph to
     pub url: Option<String>,
+    /// With ``url``, keep only the records within this many hops of the roots; without it the walk has no depth bound. The Python server ignores it and returns the whole walk.
+    pub depth: Option<i64>,
+    /// With ``url``, the most records past the roots, 1000 by default. A walk it cuts short sets ``truncated``. The Python server ignores it and returns the whole walk.
+    pub limit: Option<i64>,
 }
 /// Response types for GetCloudmapGraphResponse
 #[derive(Debug, Clone)]

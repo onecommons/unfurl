@@ -481,6 +481,19 @@
             "default": null,
             "description": "Map of section name \u2192 {url \u2192 GraphNodeJson}",
             "title": "Sections"
+          },
+          "truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True when ``limit`` cut the walk short: a reference past the cut has no ``kind`` and no ``missing``, and no node. Only the Rust server sets it.",
+            "title": "Truncated"
           }
         },
         "title": "CloudMapResponse",
@@ -4811,6 +4824,45 @@
               "default": null,
               "description": "Optional artifact or instantiation URL to filter the graph to",
               "title": "Url"
+            }
+          },
+          {
+            "in": "query",
+            "name": "depth",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "With ``url``, keep only the records within this many hops of the roots; without it the walk has no depth bound. The Python server ignores it and returns the whole walk.",
+              "title": "Depth"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "With ``url``, the most records past the roots, 1000 by default. A walk it cuts short sets ``truncated``. The Python server ignores it and returns the whole walk.",
+              "title": "Limit"
             }
           }
         ],

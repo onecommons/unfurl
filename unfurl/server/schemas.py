@@ -91,6 +91,14 @@ class CloudMapResponse(BaseModel):
     error: Optional[str] = Field(
         default=None, description="Error message when the record is not found"
     )
+    truncated: Optional[bool] = Field(
+        default=None,
+        description=(
+            "True when ``limit`` cut the walk short: a reference past the cut "
+            "has no ``kind`` and no ``missing``, and no node. Only the Rust "
+            "server sets it."
+        ),
+    )
 
     @model_serializer(mode="wrap")
     def _exclude_none(self, handler):
@@ -236,6 +244,25 @@ class CloudMapQuery(CloudMapBaseQuery):
     url: Optional[str] = Field(
         default=None,
         description="Optional artifact or instantiation URL to filter the graph to",
+    )
+    depth: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description=(
+            "With ``url``, keep only the records within this many hops of the "
+            "roots; without it the walk has no depth bound. The Python server "
+            "ignores it and returns the whole walk."
+        ),
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=10000,
+        description=(
+            "With ``url``, the most records past the roots, 1000 by default. A "
+            "walk it cuts short sets ``truncated``. The Python server ignores "
+            "it and returns the whole walk."
+        ),
     )
 
 

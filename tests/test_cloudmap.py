@@ -3582,6 +3582,24 @@ def test_graph_endpoint_reports_a_missing_record(cloudmap_test_client):
     assert "error" not in body, body
 
 
+def test_graph_endpoint_ignores_its_bound(cloudmap_test_client):
+    """The Python server takes ``depth`` and ``limit`` and returns the whole
+    walk; out of range, they're a 422."""
+    url = "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template"
+    whole = cloudmap_test_client.get("/cloudmap/graph", query_string={"url": url})
+    assert whole.status_code == 200, whole.get_data(as_text=True)
+    bounded = cloudmap_test_client.get(
+        "/cloudmap/graph", query_string={"url": url, "depth": 1, "limit": 1}
+    )
+    assert bounded.get_json() == whole.get_json()
+    assert "truncated" not in bounded.get_json()
+    for bound in ({"depth": -1}, {"limit": 0}, {"limit": 10001}):
+        resp = cloudmap_test_client.get(
+            "/cloudmap/graph", query_string={"url": url, **bound}
+        )
+        assert resp.status_code == 422, bound
+
+
 def test_cloudmap_endpoint_paging_follows_from_the_page(cloudmap_test_client):
     """A paged walk starts from that page's records -- never from one the
     page doesn't contain -- and the cap applies per page."""
