@@ -1064,13 +1064,16 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
     }
     if query.keys.is_some() {
         // the keys bound as one JSON array, which no parameter limit caps
-        let keys = format!("(SELECT value FROM json_each(?{idx}))");
+        let keys = format!("SELECT value FROM json_each(?{idx})");
         if query.alias {
+            // the keys of the records an alias names, added to the list: an
+            // `OR` with the alias test would keep the (path, key) index out
             sql.push_str(&format!(
-                " AND (r.key IN {keys} OR EXISTS (SELECT 1 FROM alias a WHERE a.record_id = r.id AND a.key IN {keys}))"
+                " AND r.key IN ({keys} UNION SELECT ar.key FROM alias a \
+                 JOIN record ar ON ar.id = a.record_id WHERE a.key IN ({keys}))"
             ));
         } else {
-            sql.push_str(&format!(" AND r.key IN {keys}"));
+            sql.push_str(&format!(" AND r.key IN ({keys})"));
         }
         *idx += 1;
     }
@@ -1460,8 +1463,10 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
     }
     if query.keys.is_some() {
         if query.alias {
+            // as on SQLite
             sql.push_str(&format!(
-                " AND (r.key = ANY(${idx}::text[]) OR EXISTS (SELECT 1 FROM alias a WHERE a.record_id = r.id AND a.key = ANY(${idx}::text[])))"
+                " AND r.key IN (SELECT unnest(${idx}::text[]) UNION SELECT ar.key FROM alias a \
+                 JOIN record ar ON ar.id = a.record_id WHERE a.key = ANY(${idx}::text[]))"
             ));
         } else {
             sql.push_str(&format!(" AND r.key = ANY(${idx}::text[])"));

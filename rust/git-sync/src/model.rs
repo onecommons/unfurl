@@ -211,8 +211,9 @@ pub struct RecordQuery {
     pub keys: Option<Vec<String>>,
     /// Restrict to these `(path, key)` pairs; an empty list matches nothing.
     pub path_keys: Option<Vec<(String, String)>>,
-    /// Also match a record one of whose [`Alias`] rows carries `key`, or one
-    /// of `keys`. A no-op without either.
+    /// Also match a record one of whose [`Alias`] rows carries `key`; with
+    /// `keys`, any record at the key of one whose alias carries one of them.
+    /// A no-op without either.
     pub alias: bool,
     /// Only records whose `version` is greater than this. Refused with
     /// [`crate::Error::Reset`] below the view's `reset_version`, and with
