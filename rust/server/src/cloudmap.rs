@@ -2170,7 +2170,7 @@ async fn build_response(
         // page exists. Testing `len == limit` instead would end a
         // section whose size is a multiple of `limit` on a token
         // pointing at an empty page.
-        query.limit = Some(limit + 1);
+        query.limit = Some(limit.saturating_add(1));
         // The token names a `(path, key)`, so a page must end on one:
         // otherwise resuming past it drops whatever else shared it. This
         // can make a page longer than `limit`; `next_page_token` rather

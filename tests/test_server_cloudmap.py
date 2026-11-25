@@ -399,6 +399,12 @@ def test_server_cloudmap(server_env):
             )
             assert res.status_code == 200, res.text
             assert "next_page_token" not in res.json()
+            # and the largest: the spare record fetched past it can't overflow
+            res = requests.get(
+                cloudmap_url, params={"kind": "artifacts", "limit": 2**63 - 1}
+            )
+            assert res.status_code == 200, res.text
+            assert "next_page_token" not in res.json()
 
             # `type` narrows before the page is cut.
             res = requests.get(
