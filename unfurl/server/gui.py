@@ -25,7 +25,6 @@ from .gui_variables import set_variables, yield_variables
 
 from flask import request, Response, jsonify, send_from_directory, make_response
 from jinja2 import Environment, FileSystemLoader
-from markupsafe import escape
 import requests
 import re
 from urllib.parse import urlparse
@@ -154,12 +153,6 @@ def _remember_missing(project_path: str) -> None:
 
 
 CLOUD_PAGE = "public_cloud.html"
-# Where the cloud map page fetches its data from. Relative to this server, which
-# in gui mode is the origin the page itself was served from.
-CLOUDMAP_URL = (
-    "/types?auth_project=onecommons%2Fstd"
-    "&cloudmap=onecommons/cloudmap&file=dummy-ensemble.yaml"
-)
 
 __doc__ = f"""
 Running ``unfurl serve --gui /path/to/your/project`` will start Unfurl's built-in web server (at http://127.0.0.1:8081 by default, see :cli:`unfurl serve<unfurl-serve>` for more options).
@@ -217,30 +210,6 @@ def get_head_for_webpack(index_path: str) -> str:
           <script defer src="/js/project.js"></script>
         </head>
         """
-
-
-def render_cloud_page(html: str) -> str:
-    """Point the cloud map page at this server's ``/types`` endpoint.
-
-    ``div#chart``'s ``data-cloudmap`` attribute is the hook gitlab fills in
-    server-side when it renders ``public_cloud/index.html.haml``; here the page
-    is a static build artifact so we do the same substitution on its markup.
-    It has to happen server-side: the page bundle reads the attribute while it
-    initializes, before any script we could add to the document would run.
-    """
-    cloudmap_url = os.getenv("UNFURL_GUI_CLOUDMAP_URL", CLOUDMAP_URL)
-    marker = '<div id="chart">'
-    if marker not in html:
-        logger.warning(
-            "Could not find '%s' in %s, the cloud map will fall back to its "
-            "built-in URL and most likely fail to load.",
-            marker,
-            CLOUD_PAGE,
-        )
-        return html
-    return html.replace(
-        marker, f'<div id="chart" data-cloudmap="{escape(cloudmap_url)}">', 1
-    )
 
 
 def notfound_page(public_files_dir: str) -> Response:
@@ -776,7 +745,6 @@ def create_routes(localenv: LocalEnv):
         # The built page is a whole document. Re-serving it as-is left /cloud
         # with no header and so no way back to the dashboard, so lift its head
         # and body into the skeleton instead; the markup stays unfurl-gui's.
-        html = render_cloud_page(html)
         localrepo = localenv.project.project_repoview.repo if localenv.project else None
         home_project = (
             _get_project_path(localrepo)
