@@ -109,8 +109,8 @@ pub use model::{
     FacetPath, FacetRows, FacetSpec, Failed, File, FileFailure, FollowSpec, Followed, Forked,
     HeldRecord, JsonQuery, MergedUpstream, OpenOptions, QueryOp, Rebased, Record, RecordConflict,
     RecordConflictKind, RecordQuery, Resolution, RollupTxn, ScanOptions, SyncOutcome, Txn, TxnMeta,
-    TxnRecord, ValidationFailure, WorkingDir, Worktree, WorktreeFilter, WriteFileOutcome,
-    WriteOutcome,
+    TxnRecord, TypeClosure, ValidationFailure, WorkingDir, Worktree, WorktreeFilter,
+    WriteFileOutcome, WriteOutcome,
 };
 #[doc(inline)]
 pub use rollup::parse_commit_rollup;

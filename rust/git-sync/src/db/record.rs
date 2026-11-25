@@ -13,7 +13,7 @@ use crate::db::{across, Db};
 use crate::error::{Error, Result};
 use crate::model::{
     ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, Layered, QueryOp,
-    Record, RecordQuery, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
+    Record, RecordQuery, TypeClosure, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
 };
 
 impl RecordRow {
@@ -283,7 +283,7 @@ async fn render_inputs_with(
 /// Postgres this uses the `?|` key-existence operator so the GIN
 /// expression index over `(json -> 'type')` applies; on SQLite it
 /// scans with `json_each`. With `subtypes`, the names are first expanded
-/// by [`subtypes`] and bound as a constant list: computed inside the
+/// by [`type_closure`] and bound as a constant list: computed inside the
 /// statement, the planner can't estimate the list's size.
 /// [`find`], with the rest of the last `(path, key)` group of a full page
 /// when `query` asks for whole groups: a page that stopped exactly on
@@ -326,7 +326,7 @@ pub(crate) async fn find_whole(
 pub(crate) async fn find(db: &Db, worktree_id: i64, query: &RecordQuery) -> Result<Vec<Record>> {
     check_text(query)?;
     check_reset(db, worktree_id, query).await?;
-    let expanded = with_subtypes(db, worktree_id, query).await?;
+    let expanded = with_type_closures(db, worktree_id, query).await?;
     let query = expanded.as_ref().unwrap_or(query);
     match query.worktrees {
         Some(_) => find_across(db, worktree_id, query).await,
@@ -803,36 +803,58 @@ fn layer_sql(query: &RecordQuery) -> String {
     }
 }
 
-/// `query` with its `type_names` expanded by [`subtypes`], or `None` when
-/// it doesn't ask for that.
-async fn with_subtypes(
+/// `query` with its `type_names` expanded by [`type_closure`] when it asks
+/// for subtypes, and each JSON query's [`JsonQuery::types`] expanded into its
+/// names; `None` when there's nothing to expand.
+async fn with_type_closures(
     db: &Db,
     worktree_id: i64,
     query: &RecordQuery,
 ) -> Result<Option<RecordQuery>> {
-    if !query.subtypes {
+    let names = query.effective_type_names().filter(|_| query.subtypes);
+    let terms = || {
+        query
+            .json_queries
+            .iter()
+            .chain(query.json_any.iter().flatten())
+    };
+    if names.is_none() && !terms().any(|jq| jq.types.is_some()) {
         return Ok(None);
     }
-    let Some(names) = query.effective_type_names() else {
-        return Ok(None);
-    };
-    let type_names = subtypes(db, worktree_id, query, names).await?;
-    Ok(Some(RecordQuery {
-        type_names: Some(type_names),
-        subtypes: false,
-        ..query.clone()
-    }))
+    let mut expanded = query.clone();
+    if let Some(names) = names {
+        let closure = type_closure(db, worktree_id, query, names, TypeClosure::Subtypes);
+        expanded.type_names = Some(closure.await?);
+        expanded.subtypes = false;
+    }
+    let terms = expanded
+        .json_queries
+        .iter_mut()
+        .chain(expanded.json_any.iter_mut().flatten());
+    for jq in terms {
+        if let Some(direction) = jq.types.take() {
+            let names = type_closure(db, worktree_id, query, &jq.names(), direction).await?;
+            jq.value = names.into();
+        }
+    }
+    Ok(Some(expanded))
 }
 
 /// `names` plus every type whose `/types` record's `extends` list reaches
-/// one of them, transitively, among the `/types` records in `query`'s
-/// worktrees and file.
-async fn subtypes(
+/// one of them, transitively, or with [`TypeClosure::Supertypes`], every
+/// type theirs reach, among the `/types` records in `query`'s worktrees and
+/// file.
+async fn type_closure(
     db: &Db,
     worktree_id: i64,
     query: &RecordQuery,
     names: &[String],
+    direction: TypeClosure,
 ) -> Result<Vec<String>> {
+    let step = match direction {
+        TypeClosure::Subtypes => "SELECT e.child FROM edges e JOIN sub s ON e.parent = s.name",
+        TypeClosure::Supertypes => "SELECT e.parent FROM edges e JOIN sub s ON e.child = s.name",
+    };
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
     // a read across reads the types git's rule keeps, already in the file;
     // one over a branch's prefix, its two views'
@@ -857,8 +879,7 @@ async fn subtypes(
         Db::Sqlite(pool) => {
             let sql = format!(
                 "WITH RECURSIVE {}, sub(name) AS (SELECT value FROM json_each(?{at}) \
-                 UNION SELECT e.child FROM edges e JOIN sub s ON e.parent = s.name) \
-                 SELECT name FROM sub ORDER BY name",
+                 UNION {step}) SELECT name FROM sub ORDER BY name",
                 type_edges_cte_sqlite(rows, false)
             );
             let names = serde_json::to_string(names).map_err(|e| Error::Other(e.to_string()))?;
@@ -876,8 +897,7 @@ async fn subtypes(
         Db::Postgres(pool) => {
             let sql = format!(
                 "WITH RECURSIVE {}, sub(name) AS (SELECT unnest(${at}::text[]) \
-                 UNION SELECT e.child FROM edges e JOIN sub s ON e.parent = s.name) \
-                 SELECT name FROM sub ORDER BY name",
+                 UNION {step}) SELECT name FROM sub ORDER BY name",
                 type_edges_cte_pg(rows)
             );
             // unnamed, so planned with its values, as `find_pg` explains
@@ -1158,7 +1178,7 @@ fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
             *idx += 1;
             format!("json_type(r.json, ?{at}) IS NOT NULL")
         }
-        QueryOp::StartsWith => {
+        QueryOp::StartsWith | QueryOp::NotStartsWith => {
             // `jq.type = 'text'` keeps LIKE from coercing a number to text
             // (sqlite would match 4200 for the prefix "42"); postgres'
             // `starts with` is string-only for the same reason.
@@ -1167,6 +1187,18 @@ fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
                 "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
                  WHERE jq.type = 'text' AND jq.value LIKE ?{} ESCAPE '\\' \
                  AND typeof(jq.key) != 'text')",
+                at + 1
+            )
+        }
+        QueryOp::In | QueryOp::NotIn => {
+            // an object's members give their keys, which are text; an array's
+            // elements and a scalar give themselves, strings only
+            *idx += 2;
+            format!(
+                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                 WHERE CASE WHEN typeof(jq.key) = 'text' THEN jq.key \
+                 WHEN jq.type = 'text' THEN jq.value END \
+                 IN (SELECT value FROM json_each(?{})))",
                 at + 1
             )
         }
@@ -1265,6 +1297,18 @@ fn add_filter_args_sqlite<'q>(
     Ok(())
 }
 
+/// The names an [`QueryOp::In`] query compares against, once
+/// [`with_type_closures`] has expanded them.
+fn expanded_names(jq: &JsonQuery) -> Result<Vec<String>> {
+    match jq.types {
+        None => Ok(jq.names()),
+        Some(_) => Err(Error::Other(format!(
+            "json query at {:?} has type names not expanded",
+            jq.tokens
+        ))),
+    }
+}
+
 /// [`add_filter_args_sqlite`]'s values for one of the query's JSON
 /// predicates, in the order its clause numbers them.
 fn add_json_query_args_sqlite<'q>(
@@ -1276,7 +1320,12 @@ fn add_json_query_args_sqlite<'q>(
     match jq.op {
         // the path is the whole clause; nothing else to bind
         QueryOp::Exists | QueryOp::Missing => {}
-        QueryOp::StartsWith => args.add(jq.like_pattern()).map_err(arg_err)?,
+        QueryOp::StartsWith | QueryOp::NotStartsWith => {
+            args.add(jq.like_pattern()).map_err(arg_err)?
+        }
+        QueryOp::In | QueryOp::NotIn => args
+            .add(serde_json::Value::from(expanded_names(jq)?).to_string())
+            .map_err(arg_err)?,
         QueryOp::Equals | QueryOp::NotEquals => match &jq.value {
             // the `type` clause carries these; no value to bind
             serde_json::Value::Bool(_) | serde_json::Value::Null => {}
@@ -1526,6 +1575,20 @@ fn json_clause_pg(jq: &JsonQuery, idx: &mut usize) -> String {
         // the key-existence `?` the sources index serves
         *idx += 1;
         format!("{SOURCE_URLS} ? ${at}")
+    } else if matches!(jq.op, QueryOp::In | QueryOp::NotIn) {
+        *idx += 2;
+        let value = format!("r.json #> ${at}::text[]");
+        format!(
+            "EXISTS (SELECT 1 FROM (\
+             SELECT e #>> '{{}}' AS v FROM jsonb_array_elements(\
+             CASE WHEN jsonb_typeof({value}) = 'array' THEN {value} END) e \
+             WHERE jsonb_typeof(e) = 'string' \
+             UNION ALL SELECT jsonb_object_keys(\
+             CASE WHEN jsonb_typeof({value}) = 'object' THEN {value} END) \
+             UNION ALL SELECT {value} #>> '{{}}' WHERE jsonb_typeof({value}) = 'string'\
+             ) i WHERE i.v = ANY(${}::text[]))",
+            at + 1
+        )
     } else if jq.is_exact() {
         // Exact array match. `#>` equality is structural but can't use an
         // index, so it rides behind a containment pre-filter, which can:
@@ -1551,6 +1614,9 @@ fn add_json_query_args_pg(args: &mut sqlx::postgres::PgArguments, jq: &JsonQuery
     use sqlx::Arguments;
     if let Some(key) = jq.indexed_key() {
         args.add(key).map_err(arg_err)?;
+    } else if matches!(jq.op, QueryOp::In | QueryOp::NotIn) {
+        args.add(jq.tokens.clone()).map_err(arg_err)?;
+        args.add(expanded_names(jq)?).map_err(arg_err)?;
     } else if jq.is_exact() {
         args.add(jq.containment()).map_err(arg_err)?;
         args.add(jq.tokens.clone()).map_err(arg_err)?;
@@ -1874,7 +1940,7 @@ pub(crate) async fn facet(
 ) -> Result<FacetRows> {
     check_text(query)?;
     check_reset(db, worktree_id, query).await?;
-    let expanded = with_subtypes(db, worktree_id, query).await?;
+    let expanded = with_type_closures(db, worktree_id, query).await?;
     let query = expanded.as_ref().unwrap_or(query);
     match db {
         Db::Sqlite(pool) => facet_sqlite(pool, worktree_id, query, spec).await,

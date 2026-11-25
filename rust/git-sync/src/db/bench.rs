@@ -204,6 +204,7 @@ fn tags(tag: &str) -> JsonQuery {
         tokens: vec!["tags".into()],
         value: tag.into(),
         op: QueryOp::Equals,
+        types: None,
     }
 }
 

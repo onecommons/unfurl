@@ -566,6 +566,7 @@ async fn a_filter_on_the_stale_copy_finds_nothing(sync: &SyncedRepo, tmp: &TempD
                 tokens: vec!["name".into()],
                 value: "dashboard".into(),
                 op: QueryOp::Equals,
+                types: None,
             }]);
         query.worktrees = both(sync, &branch);
         query
@@ -604,6 +605,7 @@ async fn a_moved_copy_main_edited_is_left_out(sync: &SyncedRepo, tmp: &TempDir) 
                 tokens: vec!["name".into()],
                 value: "dashboard".into(),
                 op: QueryOp::Equals,
+                types: None,
             }]);
         query.worktrees = both(sync, &branch);
         query

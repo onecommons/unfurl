@@ -165,14 +165,50 @@ pub enum QueryOp {
     /// The opposite of [`Self::Exists`]: the path doesn't resolve. The query
     /// value is unused.
     Missing,
+    /// The opposite of [`Self::StartsWith`].
+    NotStartsWith,
+    /// One of the values at the path is a name in the query value, an array
+    /// of strings. The values are the ones a facet on the path counts: a
+    /// string itself, an array's elements, an object's keys. Values that
+    /// aren't strings never match.
+    In,
+    /// The opposite of [`Self::In`].
+    NotIn,
 }
 
 impl QueryOp {
     /// Whether the operator is the opposite of another: its clause is that
     /// operator's, negated.
     pub fn negates(self) -> bool {
-        matches!(self, Self::NotEquals | Self::Missing)
+        matches!(
+            self,
+            Self::NotEquals | Self::Missing | Self::NotStartsWith | Self::NotIn
+        )
     }
+
+    /// The operator's opposite.
+    pub fn negated(self) -> Self {
+        match self {
+            Self::Equals => Self::NotEquals,
+            Self::NotEquals => Self::Equals,
+            Self::StartsWith => Self::NotStartsWith,
+            Self::NotStartsWith => Self::StartsWith,
+            Self::Exists => Self::Missing,
+            Self::Missing => Self::Exists,
+            Self::In => Self::NotIn,
+            Self::NotIn => Self::In,
+        }
+    }
+}
+
+/// Which way [`JsonQuery::types`] expands a query's names through the
+/// `extends` lists of the `/types` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeClosure {
+    /// Each name and every type whose `extends` reaches it.
+    Subtypes,
+    /// Each name and every type its `extends` reaches.
+    Supertypes,
 }
 
 /// The filters of a record search, as one value.
@@ -562,6 +598,11 @@ pub struct JsonQuery {
     pub value: serde_json::Value,
     /// How to compare it.
     pub op: QueryOp,
+    /// For [`QueryOp::In`] and [`QueryOp::NotIn`]: expand the names in
+    /// `value` this way before the search, from the `/types` records in the
+    /// same worktrees and `file_path` as the records searched. A name without
+    /// a type record expands to itself.
+    pub types: Option<TypeClosure>,
 }
 
 /// Reject reference tokens the SQL path syntax can't express: empties,
@@ -619,17 +660,27 @@ impl JsonQuery {
             // A bare path is an existence test. Postgres can't serve it from a
             // GIN index (the extractor has no value to look up), so this plans
             // as a sequential scan -- see the 20260101000003 migration.
-            QueryOp::Exists | QueryOp::Missing => self.sql_path(),
+            // `In` reads the values at the path in SQL, not with a jsonpath
+            QueryOp::Exists | QueryOp::Missing | QueryOp::In | QueryOp::NotIn => self.sql_path(),
             QueryOp::Equals | QueryOp::NotEquals => {
                 format!("{}[*] ? (@ == {literal})", self.sql_path())
             }
             // `starts with` only applies to strings, so a number or a boolean
             // at the path never matches -- which is what the sqlite side gets
             // from its `jq.type = 'text'` guard.
-            QueryOp::StartsWith => {
+            QueryOp::StartsWith | QueryOp::NotStartsWith => {
                 format!("{}[*] ? (@ starts with {literal})", self.sql_path())
             }
         }
+    }
+
+    /// The names of an [`QueryOp::In`] or [`QueryOp::NotIn`] query.
+    pub fn names(&self) -> Vec<String> {
+        let names = self.value.as_array().map(Vec::as_slice).unwrap_or_default();
+        names
+            .iter()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect()
     }
 
     /// The sqlite `LIKE` pattern for a [`QueryOp::StartsWith`] query, with the
@@ -674,7 +725,36 @@ impl JsonQuery {
             tokens,
             value,
             op: QueryOp::Equals,
+            types: None,
         })
+    }
+
+    /// A [`QueryOp::In`] query: one of the values at the path is one of
+    /// `names`, or with `types`, one of their subtypes or supertypes.
+    ///
+    /// # Errors
+    ///
+    /// When `names` is empty, or the path is one [`Self::new`] rejects.
+    pub fn one_of(
+        tokens: Vec<String>,
+        names: Vec<String>,
+        types: Option<TypeClosure>,
+    ) -> Result<Self> {
+        if names.is_empty() {
+            return Err(Error::Other(
+                "json query needs at least one name".to_string(),
+            ));
+        }
+        let mut query = Self::new(tokens, names.into())?;
+        query.op = QueryOp::In;
+        query.types = types;
+        Ok(query)
+    }
+
+    /// This query's opposite: a record matches exactly when this one wouldn't.
+    pub fn negate(mut self) -> Self {
+        self.op = self.op.negated();
+        self
     }
 
     /// An existence query: the path resolves, whatever it holds.

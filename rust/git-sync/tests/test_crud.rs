@@ -2984,6 +2984,136 @@ async fn find_records_not_equals_and_any(sync: &SyncedRepo, _tmp: &TempDir) {
 }
 
 crud_test!(find_records_not_equals_and_any);
+
+/// An `In` query with [`TypeClosure`] matches a string, an array element or
+/// an object key at the path that is one of its names or, walking the
+/// `/types` records' `extends` transitively, a subtype or a supertype of
+/// one. A name without a record is itself only, and a cycle ends.
+async fn find_records_by_type_closure(sync: &SyncedRepo, _tmp: &TempDir) {
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use unfurl_git_sync::{FacetPath, FacetSpec, TypeClosure};
+
+    let types = [
+        ("Top", json!(["Top"])),
+        ("Mid", json!(["Mid", "Top"])),
+        // not flattened: Leaf reaches Top through Mid
+        ("Leaf", json!(["Leaf", "Mid"])),
+        ("Cyc1", json!(["Cyc2"])),
+        ("Cyc2", json!(["Cyc1"])),
+    ];
+    for (name, extends) in types {
+        sync.upsert_record(
+            Some("cloudmap.yaml"),
+            "/types",
+            name,
+            json!({ "name": name, "extends": extends }),
+            None,
+            false,
+        )
+        .await
+        .expect("type");
+    }
+    let things = [
+        ("string", json!({"type": {"Leaf": {}}, "reqs": "Mid"})),
+        ("array", json!({"reqs": ["Leaf", 3]})),
+        ("object", json!({"reqs": {"Top": null}})),
+        ("nested", json!({"reqs": [{"Mid": 1}]})),
+        ("number", json!({"reqs": 5})),
+        ("missing", json!({})),
+        ("unknown", json!({"reqs": {"Nowhere": null}})),
+        ("cycle", json!({"reqs": "Cyc1"})),
+        ("scalar", json!("Mid")),
+    ];
+    for (key, value) in things {
+        sync.create_record(Some("cloudmap.yaml"), "/things", key, value, None, false)
+            .await
+            .expect("create");
+    }
+    let term = |names: &[&str], direction: TypeClosure| {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        JsonQuery::one_of(vec!["reqs".to_string()], names, Some(direction)).expect("query")
+    };
+    let keys = |query: RecordQuery| async move {
+        sync.find_records(&query.path("/things"))
+            .await
+            .expect("find")
+            .into_iter()
+            .map(|r| r.key)
+            .collect::<BTreeSet<_>>()
+    };
+    let with = |jq: JsonQuery| RecordQuery::default().json_queries([jq]);
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    use TypeClosure::{Subtypes, Supertypes};
+
+    let cases: [(&[&str], TypeClosure, &[&str], &str); 8] = [
+        (&["Mid"], Subtypes, &["string", "array"], "Mid and Leaf"),
+        (
+            &["Top"],
+            Subtypes,
+            &["string", "array", "object"],
+            "the whole tree",
+        ),
+        (&["Mid"], Supertypes, &["string", "object"], "Mid and Top"),
+        (
+            &["Leaf"],
+            Supertypes,
+            &["string", "array", "object"],
+            "through Mid",
+        ),
+        (
+            &["Nowhere"],
+            Supertypes,
+            &["unknown"],
+            "a name without a record",
+        ),
+        (&["Cyc2"], Subtypes, &["cycle"], "a cycle ends"),
+        (&["Cyc1"], Supertypes, &["cycle"], "a cycle ends"),
+        (
+            &["Leaf", "Nowhere"],
+            Subtypes,
+            &["array", "unknown"],
+            "any of the names",
+        ),
+    ];
+    let all = keys(RecordQuery::default()).await;
+    for (names, direction, expected, why) in cases {
+        let found = keys(with(term(names, direction))).await;
+        assert_eq!(found, set(expected), "{names:?} {direction:?}: {why}");
+        let opposite = keys(with(term(names, direction).negate())).await;
+        assert_eq!(opposite, &all - &found, "{names:?} {direction:?} negated");
+    }
+
+    // the term expands whether or not `type_names` does
+    let own_type_mid = RecordQuery::default().type_names(["Mid"]);
+    let query = own_type_mid
+        .clone()
+        .json_queries([term(&["Top"], Subtypes)]);
+    assert!(
+        keys(query.clone()).await.is_empty(),
+        "no record is exactly a Mid"
+    );
+    assert_eq!(keys(query.subtypes(true)).await, set(&["string"]));
+    assert_eq!(
+        keys(RecordQuery::default().json_any([vec![term(&["Mid"], Supertypes)]])).await,
+        set(&["string", "object"]),
+        "inside a group"
+    );
+
+    let spec = FacetSpec {
+        group: FacetPath::new(vec!["reqs".to_string()], false).expect("path"),
+        columns: vec![],
+        sample: None,
+        missing: false,
+    };
+    let rows = sync
+        .facet_records(&with(term(&["Top"], Subtypes)).path("/things"), &spec)
+        .await
+        .expect("facet");
+    assert_eq!(rows.total, 3, "a facet expands the term too");
+}
+
+crud_test!(find_records_by_type_closure);
 crud_test!(find_records_type_filter);
 crud_test!(pending_token_distinguishes_concurrent_updates);
 crud_test!(pending_token_survives_commit_roll_forward);
@@ -3366,6 +3496,29 @@ async fn reads_other_worktrees_in_the_same_database() {
     assert_eq!(in_b_found.len(), 1);
     assert_eq!(in_b_found[0].worktree_id, b_row.id);
     assert!(a.find_records(&top(None)).await.expect("find").is_empty());
+    // as does a type term's
+    let top_term = |worktrees: Option<WorktreeFilter>| {
+        let term = JsonQuery::one_of(
+            vec!["type".to_string()],
+            vec!["test.Top".to_string()],
+            Some(unfurl_git_sync::TypeClosure::Subtypes),
+        )
+        .expect("query");
+        let mut query = RecordQuery::default().json_queries([term]);
+        query.worktrees = worktrees;
+        query
+    };
+    let in_b_found = a
+        .find_records(&top_term(Some(in_b.clone())))
+        .await
+        .expect("find");
+    assert_eq!(in_b_found.len(), 1);
+    assert_eq!(in_b_found[0].worktree_id, b_row.id);
+    assert!(a
+        .find_records(&top_term(None))
+        .await
+        .expect("find")
+        .is_empty());
 
     // both checkouts hold the fixture, so every worktree has this record
     let odoo = RecordQuery::default()
