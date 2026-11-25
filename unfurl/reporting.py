@@ -474,6 +474,11 @@ class JobReporter:
         return console.export_text()
 
 
+class InventedArtifact(Artifact):
+    """An artifact the graph walk gives a URL with an artifact type that the
+    cloudmap holds no record at, so the walk reaches its repository."""
+
+
 class CloudMapGraphVisitor:
     """Visitor interface for traversing a CloudMap graph.
 
@@ -780,7 +785,9 @@ class CloudMapGraphWalker:
             pairs = type_refs.aslist()
             if pairs and pairs[0][0].startswith("cloudmap.artifacts."):
                 # add an artifact record even though its missing
-                results.append(("Artifact", Artifact(url=url, type=type_refs)))
+                results.append(
+                    ("Artifact", InventedArtifact(url=url, type=type_refs))
+                )
             # XXX if type in get_types() construct a record from type kind
         return results
 
@@ -1334,6 +1341,7 @@ class CollectVisitor(CloudMapGraphVisitor):
     portion of its response. Records are grouped by section
     (``repositories``, ``artifacts``, ``services``, ``instantiations``,
     ``types``) and stored as ``record.asdict()`` payloads keyed by URL.
+    An :class:`InventedArtifact` isn't collected; the walk goes on through it.
 
     Args:
         roots: The ``(section, key)`` of each record the walk started from,
@@ -1377,6 +1385,9 @@ class CollectVisitor(CloudMapGraphVisitor):
         section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
         pair = (section_name, url)
         if seen or pair in self.roots or ("", url) in self.roots:
+            return False
+        if isinstance(record, InventedArtifact):
+            # not the cloudmap's, but the walk goes on through it
             return False
         # Skip records the caller already holds. The id attr is only
         # set on records hydrated by `CloudMapCache._hydrate_one`

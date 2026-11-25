@@ -3362,13 +3362,13 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
     # BFS — it follows type references and the original (un-normalised)
     # artifact URLs — so the reachable set is larger and slightly
     # different from rust/server/tests/test_cloudmap.rs.
-    # the first 10 of 11: an artifact's own repository is an edge, so the
-    # unfurl-types package leads to its repository and what that contains
+    # an artifact's own repository is an edge, so the unfurl-types package,
+    # which the cloudmap holds no record of, leads to its repository and
+    # what that contains without being returned itself
     expected = sorted([
         "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml",
         "git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template",
-        "git://unfurl.cloud/onecommons/unfurl-types#v0.7.7:.",
         "git://unfurl.cloud/onecommons/unfurl-types.git",
         "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
         "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
@@ -3441,22 +3441,15 @@ def test_cloudmap_endpoint_follow_caps_a_keyless_walk(cloudmap_test_client):
     assert total == 3
 
 
-def test_cloudmap_endpoint_follow_reports_edge_derived_keys(cloudmap_test_client):
-    """Even with every record as a root, a walk still discovers entries:
-    an edge names a record by a url the section doesn't key it under --
-    a derived artifact url, a type-qualified repository name -- so what
-    comes back under ``followed`` is keyed the way the edge referred to it."""
+def test_cloudmap_endpoint_follow_from_every_record_finds_nothing_new(
+    cloudmap_test_client,
+):
+    """With every record a root, the walk returns nothing: it names a record
+    by its own key however an edge spells its url, and it doesn't return the
+    artifacts it invents for typed urls the cloudmap has no record at."""
     resp = cloudmap_test_client.get("/cloudmap?follow=10")
     assert resp.status_code == 200
-    body = resp.get_json()
-    followed = body["followed"]
-    assert followed, "edges name records by urls that are not section keys"
-    total = sum(len(records) for records in followed.values())
-    assert total <= 10, "follow caps the walk"
-    # None of them repeats a key already in the result.
-    for section_name, records in followed.items():
-        roots = set(body["result"].get(section_name, {}))
-        assert not (set(records) & roots), section_name
+    assert resp.get_json()["followed"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -4876,6 +4869,42 @@ def test_a_walk_names_a_record_by_its_own_key() -> None:
         "repositories": [lib],
         "artifacts": ["pkg:npm/lib"],
     }
+
+
+def test_a_follow_walk_goes_through_an_invented_artifact() -> None:
+    """A typed reference the cloudmap holds no record at is an artifact in
+    the graph. A follow walk doesn't return it, but reaches its repository
+    through it."""
+    from unfurl.reporting import (
+        CollectVisitor,
+        cloudmap_graph_json,
+        walk_cloudmap_graph_from,
+    )
+
+    app = "git://example.com/org/app.git#:a.yaml"
+    package = "git://example.com/org/lib#v1:."
+    lib = "git://example.com/org/lib.git"
+    db = CloudMapDB(
+        "",
+        contents={
+            **CloudMapDB.make_empty_cloudmap(),
+            "repositories": {lib: {"path": "org/lib", "name": "lib"}},
+            "artifacts": {
+                app: {
+                    "references": {
+                        package: {"cloudmap.artifacts.unfurl.Package": None}
+                    }
+                }
+            },
+        },
+        validate=False,
+    )
+    assert package in cloudmap_graph_json(db)["sections"]["Artifacts"]
+
+    root = ("artifacts", app)
+    visitor = CollectVisitor({root}, limit=10)
+    walk_cloudmap_graph_from(db, visitor, [root])
+    assert visitor.result == {"repositories": {lib: db.repositories[lib].asdict()}}
 
 
 @pytest.mark.parametrize("name, start_url", GRAPH_CASES)
