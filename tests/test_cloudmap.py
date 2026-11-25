@@ -2605,6 +2605,8 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
             ["--kind", "artifacts", "--text", "odoo"],
             [
                 ("artifacts", _ODOO_ENSEMBLE),
+                # by its key alone
+                ("artifacts", "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml"),
                 ("artifacts", _ODOO_TEMPLATE),
                 ("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"),
             ],
@@ -2681,6 +2683,63 @@ def test_search_prints_yaml_text_and_at_most_its_limit(tmp_path: Path) -> None:
     assert code == 0, output
     limited = json.loads(output)["artifacts"]
     assert len(limited) == 2 and set(limited) <= set(_PIPELINES)
+
+
+def test_a_text_matches_the_key_and_data_keys() -> None:
+    """``text`` matches a record's key and its map keys with a character
+    outside ``[A-Za-z0-9_]``, as git-sync's index does; not a field name, a
+    label, or a key of the record's own ``type``."""
+    from unfurl.cloudmap.db import _record_matcher
+
+    key = "git://example.com/org/quokka.git"
+    record = {
+        "type": {"cloudmap.artifacts.Zebrafinch": None},
+        "dependencies": {
+            "implementation_requirements": {"Pangolin@unfurl.cloud/onecommons/std": None}
+        },
+        "references": {
+            "git://example.com/org/narwhal.git#:pkg.yaml": {
+                "cloudmap.artifacts.Package": {"vintagefield": "1.0"}
+            }
+        },
+        "metadata": {"discovery": {"sources": {"git://example.com/org/okapi.git": None}}},
+        "tags": [{"Axolotl.Thing": 1}],
+        "the_labelled": {"plain_label": 2},
+    }
+    found = [
+        "quokka",
+        "org/quo",
+        "PANGOLIN@unfurl",
+        "narwhal.git#:pkg",
+        "okapi",
+        "axolotl.thing",
+        "artifacts.package",
+    ]
+    missed = [
+        "zebrafinch",
+        "implementation_req",
+        "the_labelled",
+        "plain_label",
+        "dependencies",
+        "vintagefield",
+    ]
+    for text in found + missed:
+        matcher = _record_matcher({}, (), (), text=text)
+        assert matcher is not None
+        assert matcher(key, record) == (text in found), text
+
+
+def test_search_finds_a_record_by_its_key(tmp_path: Path) -> None:
+    code, output = _search(tmp_path, "--text", "example.com/OODO", "--output", "json")
+    assert code == 0, output
+    doc = json.loads(output)
+    assert {s: list(r) for s, r in doc.items() if isinstance(r, dict)} == {
+        "services": ["https://example.com/oodo"],
+        "instantiations": [
+            "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/"
+            "onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml"
+        ],
+    }
 
 
 def test_search_reads_the_file_path_names(tmp_path: Path) -> None:

@@ -18,6 +18,7 @@ store, implementing
 import json
 import os
 import os.path
+import re
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -444,16 +445,41 @@ def _search_text(text: str) -> str:
     return text.translate(_ASCII_LOWER)
 
 
-def _has_text(value: Any, text: str) -> bool:
-    """Whether a string in ``value``, its ASCII letters lowered, contains
-    ``text``: not an object key, a number or a boolean."""
+_DATA_KEY = re.compile(r"[^A-Za-z0-9_]")
+
+
+def _has_text(value: Any, text: str, keys: bool) -> bool:
+    """Whether ``text`` is in a string in ``value``, its ASCII letters
+    lowered, or with ``keys``, in an object key that is data rather than a
+    field name: one with a character outside ``[A-Za-z0-9_]``."""
     if isinstance(value, str):
         return text in value.translate(_ASCII_LOWER)
     if isinstance(value, list):
-        return any(_has_text(item, text) for item in value)
+        return any(_has_text(item, text, keys) for item in value)
     if isinstance(value, dict):
-        return any(_has_text(item, text) for item in value.values())
+        return any(
+            (
+                keys
+                and isinstance(name, str)
+                and _DATA_KEY.search(name) is not None
+                and text in name.translate(_ASCII_LOWER)
+            )
+            or _has_text(item, text, keys)
+            for name, item in value.items()
+        )
     return False
+
+
+def _record_has_text(key: str, record: Any, text: str) -> bool:
+    """Whether ``text`` is in the record's ``key``, its data keys outside its
+    own ``type``, or its string values, as git-sync's ``record_text`` holds
+    them."""
+    if text in key.translate(_ASCII_LOWER):
+        return True
+    if isinstance(record, dict) and "type" in record:
+        rest = {name: value for name, value in record.items() if name != "type"}
+        return _has_text(rest, text, True) or _has_text(record["type"], text, False)
+    return _has_text(record, text, True)
 
 
 def _record_matcher(
@@ -463,8 +489,9 @@ def _record_matcher(
     exists_paths: Sequence[str] = (),
     text: Optional[str] = None,
     any_exprs: Sequence[str] = (),
-) -> Optional[Callable[[Any], bool]]:
-    """Build the record predicate for the shared selection parameters.
+) -> Optional[Callable[[str, Any], bool]]:
+    """Build the record predicate, taking a record's key and its value, for
+    the shared selection parameters.
 
     One construction serves ``/cloudmap``, ``/cloudmap/facets`` and
     :py:meth:`CloudMapStore.search` so the ``type`` and ``filter`` semantics
@@ -476,7 +503,7 @@ def _record_matcher(
     (two filters may be satisfied by different elements of the same array)
     -- mirroring the ANDed SQL clauses the rust fast-path emits. Each of
     ``exists_paths`` is a path that has to exist in the record, and ``text``,
-    if given, has to be in one of its string values. Each of ``any_exprs``
+    if given, has to be in its text (:func:`_record_has_text`). Each of ``any_exprs``
     is an ``any`` parameter, whose terms OR together; the parameters AND
     with each other and the rest. Returns ``None`` when nothing filters,
     which callers can use to keep their unfiltered fast paths.
@@ -505,10 +532,10 @@ def _record_matcher(
     if declared is None and not json_filters and not groups and search is None:
         return None
 
-    def _matches(record: Any) -> bool:
+    def _matches(key: str, record: Any) -> bool:
         if declared is not None and not _declares_type(record, declared):
             return False
-        if search is not None and not _has_text(record, search):
+        if search is not None and not _record_has_text(key, record, search):
             return False
         return all(
             _json_filter_matches(record, *json_filter) for json_filter in json_filters
@@ -1145,9 +1172,9 @@ class CloudMapDB(CloudMapStore):
         found = (
             record
             for section in sections
-            for record in list(getattr(self, section).values())
+            for key, record in list(getattr(self, section).items())
             # a version is matched as part of its parent
             if not getattr(record, "_parent", None)
-            and (matcher is None or matcher(record.asdict()))
+            and (matcher is None or matcher(key, record.asdict()))
         )
         return found if limit is None else islice(found, limit)

@@ -1518,7 +1518,7 @@ pub struct GetCloudmapFacetsRequestQuery {
     pub filter: Option<Vec<String>>,
     /// Comma-separated ``filter`` terms, of which a record has to match at least one: ``/metadata/topics=db,!/metadata/topics``. Repeatable: every ``any`` has to match, and they combine with the other selection parameters. A comma ends a term except inside a quoted path or value or an array literal, so quote a value that holds one: ``/metadata/title="a, b"``.
     pub any: Option<Vec<String>>,
-    /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
+    /// Select only records that contain this text, ignoring the case of ASCII letters, in their key, a string value, or an object key with a character outside ``[A-Za-z0-9_]`` (a URL or a qualified type name, not a field name) other than their own ``type``'s. Numbers and booleans aren't searched, and a match lies within one key or value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,
@@ -1643,7 +1643,7 @@ pub struct GetCloudmapRequestQuery {
     pub filter: Option<Vec<String>>,
     /// Comma-separated ``filter`` terms, of which a record has to match at least one: ``/metadata/topics=db,!/metadata/topics``. Repeatable: every ``any`` has to match, and they combine with the other selection parameters. A comma ends a term except inside a quoted path or value or an array literal, so quote a value that holds one: ``/metadata/title="a, b"``.
     pub any: Option<Vec<String>>,
-    /// Select only records with a string value that contains this text, ignoring the case of ASCII letters. Object keys, numbers and booleans aren't searched, and a match lies within one value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
+    /// Select only records that contain this text, ignoring the case of ASCII letters, in their key, a string value, or an object key with a character outside ``[A-Za-z0-9_]`` (a URL or a qualified type name, not a field name) other than their own ``type``'s. Numbers and booleans aren't searched, and a match lies within one key or value. The text needs 3 letters or digits in a row, no line break, and at most 256 characters; otherwise the request is a 400. Combines with the other selection parameters.
     pub text: Option<String>,
     /// A JSON Pointer path (RFC 6901) that has to exist in the record, like a ``filter`` with no operator but read whole, so a key may contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. Repeatable; combines with the other selection parameters.
     pub exists: Option<Vec<String>>,

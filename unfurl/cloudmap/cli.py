@@ -405,7 +405,8 @@ def cloudmap(
     "--text",
     default="",
     metavar="TEXT",
-    help="Only records with a string value containing TEXT, ignoring case.",
+    help="Only records with TEXT in their key, a string value or a key that's"
+    " a URL or type name, ignoring case.",
 )
 @click.option(
     "--limit",

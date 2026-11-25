@@ -573,15 +573,41 @@ async fn follow_caps_a_keyless_walk() {
     assert_eq!(total, 3, "follow caps the walk regardless of root count");
 }
 
-/// Whether `value` holds a string containing `text`, both with their ASCII
-/// letters lowered, as `text=` matches.
-fn has_text(value: &Value, text: &str) -> bool {
-    match value {
-        Value::String(s) => s.to_ascii_lowercase().contains(&text.to_ascii_lowercase()),
-        Value::Array(items) => items.iter().any(|v| has_text(v, text)),
-        Value::Object(map) => map.values().any(|v| has_text(v, text)),
-        _ => false,
+/// A record's text as `text=` searches it, with its ASCII letters lowered:
+/// its key, its map keys with a character outside `[A-Za-z0-9_]` except its
+/// own `type`'s, and its strings.
+fn record_text(key: &str, record: &Value) -> String {
+    fn data_key(name: &str) -> bool {
+        name.chars().any(|c| !c.is_ascii_alphanumeric() && c != '_')
     }
+    fn walk(value: &Value, keys: bool, items: &mut Vec<String>) {
+        match value {
+            Value::String(s) => items.push(s.clone()),
+            Value::Array(values) => values.iter().for_each(|v| walk(v, keys, items)),
+            Value::Object(map) => {
+                for (name, v) in map {
+                    if keys && data_key(name) {
+                        items.push(name.clone());
+                    }
+                    walk(v, keys, items);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut items = vec![key.to_string()];
+    match record {
+        Value::Object(map) => {
+            for (name, v) in map {
+                if name != "type" && data_key(name) {
+                    items.push(name.clone());
+                }
+                walk(v, name != "type", &mut items);
+            }
+        }
+        _ => walk(record, true, &mut items),
+    }
+    items.join("\n").to_ascii_lowercase()
 }
 
 /// The `(section, key)` of each record a `/cloudmap` response returned.
@@ -595,10 +621,10 @@ fn returned(body: &Value) -> Vec<(String, String)> {
     found
 }
 
-/// `text=` finds the records with a string value containing it, ignoring
-/// the case of ASCII letters; one with no match finds none.
+/// `text=` finds the records whose text contains it, ignoring the case of
+/// ASCII letters; one with no match finds none.
 #[tokio::test]
-async fn get_text_searches_string_values() {
+async fn get_text_searches_a_records_text() {
     let (cm, _tmp) = open_cloudmap_state().await;
     let (status, body) = get_json(router(make_state(cm.clone())), "/cloudmap?text=oDoO").await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
@@ -610,7 +636,7 @@ async fn get_text_searches_string_values() {
         .map(|(_, r)| r)
     {
         for (key, record) in records.as_object().into_iter().flatten() {
-            assert!(has_text(record, "odoo"), "{key}: {record}");
+            assert!(record_text(key, record).contains("odoo"), "{key}: {record}");
         }
     }
 

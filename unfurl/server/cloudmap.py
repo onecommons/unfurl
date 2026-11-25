@@ -367,7 +367,7 @@ def _pointer_text(tokens: List[str]) -> str:
 def _selected_records(
     doc: Dict[str, Any],
     kind: Optional[str],
-    matcher: Optional[Callable[[Any], bool]],
+    matcher: Optional[Callable[[str, Any], bool]],
 ) -> Iterator[Tuple[str, str, Any]]:
     """Yield ``(section, key, record)`` for every record selected by
     ``kind`` and a :func:`_record_matcher` predicate, in canonical
@@ -380,7 +380,7 @@ def _selected_records(
         if not isinstance(section, dict):
             continue
         for record_key, record in section.items():
-            if matcher is None or matcher(record):
+            if matcher is None or matcher(record_key, record):
                 yield section_name, record_key, record
 
 
@@ -575,9 +575,9 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     except ValueError as err:
         return create_error_response("BAD_REQUEST", str(err))
 
-    def _matches(record: Any) -> bool:
+    def _matches(record_key: str, record: Any) -> bool:
         """Whether a record passes the `type` and `filter` params (both optional)."""
-        return matcher is None or matcher(record)
+        return matcher is None or matcher(record_key, record)
 
     filtered = matcher is not None
 
@@ -595,7 +595,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 matches = {
                     k: v
                     for k, v in section.items()
-                    if (key is None or k == key) and _matches(v)
+                    if (key is None or k == key) and _matches(k, v)
                 }
                 if matches:
                     primary[section_name] = matches
@@ -606,7 +606,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 primary = {kind: section}
             else:
                 matches = (
-                    {k: v for k, v in section.items() if _matches(v)}
+                    {k: v for k, v in section.items() if _matches(k, v)}
                     if isinstance(section, dict)
                     else {}
                 )
@@ -615,7 +615,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
             return create_error_response(
                 "NOT_FOUND", f"key {key!r} not found in {kind!r}"
             )
-        elif not _matches(section[key]):
+        elif not _matches(key, section[key]):
             hint = " with matching type" if any(type_names) else ""
             if filter_params or request.args.getlist("any"):
                 hint += " matching the filter"

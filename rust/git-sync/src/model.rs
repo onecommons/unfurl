@@ -236,10 +236,11 @@ pub struct RecordQuery {
     /// group's predicates OR together, and the groups AND with each other
     /// and with [`Self::json_queries`]. An empty group matches nothing.
     pub json_any: Vec<Vec<JsonQuery>>,
-    /// Only records with a string value containing this text, ignoring the
-    /// case of ASCII letters. It needs 3 letters or digits in a row, no line
-    /// break or NUL, and at most 256 characters
-    /// ([`crate::Error::InvalidSearch`]).
+    /// Only records containing this text, ignoring the case of ASCII
+    /// letters, in their key, a string value, or an object key with a
+    /// character outside `[A-Za-z0-9_]` other than their own `type`'s. It
+    /// needs 3 letters or digits in a row, no line break or NUL, and at most
+    /// 256 characters ([`crate::Error::InvalidSearch`]).
     pub text: Option<String>,
     /// Exclusive lower bound on the result order: the paging cursor.
     /// Being a value rather than a row reference, it stays usable after

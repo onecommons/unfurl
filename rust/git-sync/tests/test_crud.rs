@@ -4240,7 +4240,7 @@ fn by_name() -> unfurl_git_sync::FacetSpec {
 
 /// A text matches a substring of one string value, across `/` and `.` and
 /// ignoring the case of ASCII letters alone; not one spanning two values, a
-/// number or an object key.
+/// number or a field name.
 async fn a_text_search_finds_a_substring_of_one_string_value(sync: &SyncedRepo, _tmp: &TempDir) {
     sync.update_from_working_dir(ScanOptions::default())
         .await
@@ -4276,6 +4276,56 @@ async fn a_text_search_finds_a_substring_of_one_string_value(sync: &SyncedRepo, 
     }
 }
 crud_test!(a_text_search_finds_a_substring_of_one_string_value);
+
+/// A text matches the record's key and its object keys with a character
+/// outside `[A-Za-z0-9_]`, such as URLs and qualified type names; not a
+/// field name, a label, or a key of the record's own `type`. A record whose
+/// json is a string has its key and that string.
+async fn a_text_search_matches_the_key_and_data_keys(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let key = "git://example.com/org/quokka.git";
+    let json = serde_json::json!({
+        "type": {"cloudmap.artifacts.Zebrafinch": null},
+        "dependencies": {"implementation_requirements": {
+            "Pangolin@unfurl.cloud/onecommons/std": null}},
+        "references": {"git://example.com/org/narwhal.git#:pkg.yaml": {
+            "cloudmap.artifacts.Package": {"vintagefield": "1.0"}}},
+        "metadata": {"discovery": {"sources": {"git://example.com/org/okapi.git": null}}},
+        "tags": [{"Axolotl.Thing": 1}],
+        "the_labelled": {"plain_label": 2},
+    });
+    put_text(sync, "/repositories", key, json).await;
+    let search = |text: &str| keys_found(sync, RecordQuery::default().text(text));
+    for text in [
+        "quokka",
+        "org/quo",
+        "PANGOLIN@unfurl",
+        "narwhal.git#:pkg",
+        "okapi",
+        "axolotl.thing",
+        "artifacts.package",
+    ] {
+        assert_eq!(search(text).await, [key], "{text}");
+    }
+    for text in [
+        "zebrafinch",
+        "implementation_req",
+        "the_labelled",
+        "plain_label",
+        "dependencies",
+        "vintagefield",
+    ] {
+        assert!(search(text).await.is_empty(), "{text}");
+    }
+    let scalar = "git://example.com/org/lemur.git";
+    put_text(sync, "/repositories", scalar, serde_json::json!("ringtail")).await;
+    for text in ["lemur", "ringtail"] {
+        assert_eq!(search(text).await, [scalar], "{text}");
+    }
+}
+crud_test!(a_text_search_matches_the_key_and_data_keys);
 
 /// `%`, `_`, `*`, `"` and `\` in a text are matched as themselves.
 async fn a_text_search_matches_special_characters_literally(sync: &SyncedRepo, _tmp: &TempDir) {
@@ -4453,7 +4503,7 @@ async fn a_text_search_across_worktrees_matches_a_value_test(sync: &SyncedRepo, 
     sync.update_from_working_dir(ScanOptions::default())
         .await
         .expect("update");
-    let key = "git://example.com/porcupine.git";
+    let key = "git://example.com/spiny.git";
     put_text(
         sync,
         "/repositories",
@@ -4634,6 +4684,26 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
     assert_eq!(found, [id]);
     let (index, records) = text_index_rows(db).await;
     assert_eq!(index, records, "a row's json rewritten");
+
+    // a new key alone, as `relocate` gives an edit
+    let renamed = "UPDATE record SET key = 'git://example.com/Relocated.git' WHERE id = ";
+    run_on(
+        db,
+        &[&format!("{renamed}{id}")],
+        &[&format!("{renamed}{id}")],
+    )
+    .await;
+    for (text, expected) in [("relocated", vec![id]), ("rewritten", vec![id])] {
+        let found = ids_on(
+            db,
+            &format!("SELECT rowid FROM record_text WHERE record_text MATCH '\"{text}\"'"),
+            &format!("SELECT id FROM record_text WHERE body LIKE '%{text}%'"),
+        )
+        .await;
+        assert_eq!(found, expected, "{text}");
+    }
+    let (index, records) = text_index_rows(db).await;
+    assert_eq!(index, records, "a row's key rewritten");
 }
 crud_test!(the_text_index_follows_the_record_table);
 
@@ -4653,13 +4723,14 @@ async fn the_text_index_migration_indexes_existing_records(sync: &SyncedRepo, _t
             "DROP TRIGGER record_text_update",
             "DROP TRIGGER record_text_delete",
             "DROP TABLE record_text",
+            "DROP VIEW record_body",
             "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
         ],
         &[
             "DROP TRIGGER record_text_insert ON record",
             "DROP TRIGGER record_text_update ON record",
             "DROP TABLE record_text",
-            "DROP FUNCTION record_text_inserted(), record_text_rewritten(), record_strings(jsonb)",
+            "DROP FUNCTION record_text_inserted(), record_text_rewritten(), record_body(text, jsonb)",
             "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
         ],
     )
@@ -4675,8 +4746,10 @@ async fn the_text_index_migration_indexes_existing_records(sync: &SyncedRepo, _t
             .await
             .expect("migrate"),
     }
-    let found = keys_found(sync, RecordQuery::default().text("backfilled")).await;
-    assert_eq!(found, ["git://example.com/old.git"]);
+    for text in ["backfilled", "old.git"] {
+        let found = keys_found(sync, RecordQuery::default().text(text)).await;
+        assert_eq!(found, ["git://example.com/old.git"], "{text}");
+    }
     let (index, records) = text_index_rows(db).await;
     assert_eq!(index, records);
 }

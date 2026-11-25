@@ -2,6 +2,7 @@
 same records, and the same changes save to the same document."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,16 +103,27 @@ def test_a_change_made_in_place_saves(both) -> None:
     assert cloudmap_document(git_sync.file) == cloudmap_document(python.file)
 
 
-def _strings(value: Any) -> Iterator[str]:
-    """Every string value in ``value``; object keys aren't values."""
+def _strings(value: Any, keys: bool = True) -> Iterator[str]:
+    """Every string value in ``value``, and with ``keys``, every object key
+    with a character outside ``[A-Za-z0-9_]``."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, list):
         for item in value:
-            yield from _strings(item)
+            yield from _strings(item, keys)
     elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
+        for name, item in value.items():
+            if keys and re.search(r"[^A-Za-z0-9_]", name):
+                yield name
+            yield from _strings(item, keys)
+
+
+def _text(key: str, record: Dict[str, Any]) -> Iterator[str]:
+    """What ``text`` searches: the record's key, then its strings and data
+    keys, but not its own ``type``'s keys."""
+    yield key
+    for name, value in record.items():
+        yield from _strings({name: value}, name != "type")
 
 
 def _found(db: CloudMapDB, **args: Any) -> Set[Tuple[str, str]]:
@@ -129,7 +141,7 @@ def test_search_selects_as_the_endpoint_does(both) -> None:
         by_text = _found(db, text="oDoO")
         assert by_text and by_text != _found(db)
         for record in db.records():
-            has = any("odoo" in s.lower() for s in _strings(record.asdict()))
+            has = any("odoo" in s.lower() for s in _text(record.key, record.asdict()))
             assert ((section_of(record), record.key) in by_text) == has, record.key
         assert _found(db, text="zzqqxxnomatch") == set()
         assert _found(

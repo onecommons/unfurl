@@ -1,7 +1,9 @@
 import json
 import os
+import re
 import pytest
 import requests
+import yaml
 from click.testing import CliRunner
 from git import Repo
 from multiprocessing import get_context
@@ -424,25 +426,46 @@ def test_server_cloudmap(server_env):
             )
             assert res.status_code == 400, res.text
 
-            # ----- GET /cloudmap?text=... (a string value contains it,
+            # ----- GET /cloudmap?text=... (the record's text contains it,
             # ASCII case ignored; the rust fast-path and the Python fallback
             # must agree) -----
-            def has_text(value, text):
-                if isinstance(value, str):
-                    return text in value.lower()
-                if isinstance(value, list):
-                    return any(has_text(item, text) for item in value)
-                if isinstance(value, dict):
-                    return any(has_text(item, text) for item in value.values())
-                return False
+            def record_text(key, record):
+                """The key, the map keys with a character outside
+                [A-Za-z0-9_] but not the record's own type's, and the strings."""
+                items = [key]
 
+                def walk(value, keys):
+                    if isinstance(value, str):
+                        items.append(value)
+                    elif isinstance(value, list):
+                        for item in value:
+                            walk(item, keys)
+                    elif isinstance(value, dict):
+                        for name, item in value.items():
+                            if keys and re.search(r"[^A-Za-z0-9_]", name):
+                                items.append(name)
+                            walk(item, keys)
+
+                for name, value in record.items():
+                    walk({name: value}, name != "type")
+                return "\n".join(items).lower()
+
+            fixture = yaml.safe_load(cloudmap_content)
             res = requests.get(cloudmap_url, params={"text": "oDoO"})
             assert res.status_code == 200, res.text
-            found = res.json()["result"]
-            assert found, found
-            for section in found.values():
-                for key, record in section.items():
-                    assert has_text(record, "odoo"), (key, record)
+            found = {s: sorted(r) for s, r in res.json()["result"].items()}
+            expected = {
+                s: sorted(k for k, r in fixture[s].items() if "odoo" in record_text(k, r))
+                for s in ("repositories", "artifacts", "services", "instantiations", "types")
+            }
+            assert found == {s: keys for s, keys in expected.items() if keys}
+            # by the service's own key and a key in the instantiation's map
+            res = requests.get(cloudmap_url, params={"text": "example.com/OODO"})
+            assert res.status_code == 200, res.text
+            assert {s: list(r) for s, r in res.json()["result"].items()} == {
+                "instantiations": [ensemble_key],
+                "services": [service_key],
+            }
             res = requests.get(
                 cloudmap_url,
                 params={"text": "unfurl", "filter": "/metadata/topics=documentation"},
@@ -803,6 +826,18 @@ def test_server_cloudmap(server_env):
                 assert entry["count"] == count, (
                     f"bucket for {type_name!r} must count what ?type= selects"
                 )
+
+            # `text` counts a record found by its own key
+            res = requests.get(
+                facets_url,
+                params={"group_by": "type", "subtypes": "false", "text": "example.com/OODO"},
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()["total"] == 2, res.text
+            assert sorted(res.json()["groups"]) == [
+                "Odoo@unfurl.cloud/onecommons/blueprints/odoo",
+                "cloudmap.artifacts.unfurl.Ensemble",
+            ], res.text
 
             # subtypes=false counts exact declared names — calibrate
             # against the artifact records themselves.
@@ -1731,6 +1766,8 @@ def test_cloudmap_proxy_round_trip(server_env):
             searcher = CloudMapProxy(base_url)
             for args in (
                 {"text": "oDoO"},
+                # the service by its own key alone
+                {"text": "example.com/OODO"},
                 {
                     "kind": "repositories",
                     "text": "unfurl",

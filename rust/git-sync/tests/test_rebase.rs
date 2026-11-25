@@ -365,7 +365,8 @@ async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i
 /// A pending delete over a local commit's edit, rebased onto upstream:
 /// `rebase_edit` sets the tombstone's json to the edit's base, and the text
 /// index finds each row by the string values its json has now, as read from
-/// the json itself.
+/// the json itself. The key holds "dashboard" too, so the search is for a
+/// value only the json has.
 async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: &TempDir) {
     scan(sync).await;
     let b = head_commit(sync).await;
@@ -382,7 +383,7 @@ async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: 
     let u = upstream(tmp, b, "name: std", "name: stdlib");
     let rebased = sync.rebase_onto(u).await.expect("rebase");
     assert!(matches!(rebased, Rebased::Unfolded { .. }), "{rebased:?}");
-    for text in ["localdash", "dashboard"] {
+    for text in ["localdash", "dashboard/-/issues"] {
         let indexed = ids_on(
             sync.db(),
             &format!(
@@ -393,12 +394,9 @@ async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: 
         .await;
         let holding = ids_on(
             sync.db(),
+            &format!("SELECT id FROM record_body WHERE body LIKE '%{text}%' ORDER BY id"),
             &format!(
-                "SELECT id FROM record WHERE EXISTS (SELECT 1 FROM json_tree(record.json) \
-                 WHERE type = 'text' AND lower(value) LIKE '%{text}%') ORDER BY id"
-            ),
-            &format!(
-                "SELECT id FROM record WHERE record_strings(json) LIKE '%{text}%' ORDER BY id"
+                "SELECT id FROM record WHERE record_body(key, json) LIKE '%{text}%' ORDER BY id"
             ),
         )
         .await;

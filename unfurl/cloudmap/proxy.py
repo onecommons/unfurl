@@ -967,7 +967,7 @@ class CloudMapProxy(CloudMapStore):
         self,
         params: List[Tuple[str, str]],
         sections: Sequence[str],
-        matcher: Optional[Callable[[Any], bool]],
+        matcher: Optional[Callable[[str, Any], bool]],
         limit: Optional[int],
     ) -> Iterator[CloudMapRecord]:
         """:py:meth:`search`'s records, once its arguments are checked."""
@@ -986,7 +986,9 @@ class CloudMapProxy(CloudMapStore):
                 record = self._cache.get_record(section, key)
                 # None for a delete staged here; the matcher also catches what a
                 # server that predates a parameter returned by ignoring it
-                if record is not None and (matcher is None or matcher(record.asdict())):
+                if record is not None and (
+                    matcher is None or matcher(key, record.asdict())
+                ):
                     found.add((section, key))
                     yield record
 
