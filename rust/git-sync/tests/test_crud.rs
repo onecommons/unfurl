@@ -788,6 +788,46 @@ async fn find_records_alias_lookup(sync: &SyncedRepo, _tmp: &TempDir) {
     );
 }
 
+/// The `(path, key)` of the records at any of `keys`, sorted.
+async fn found_by_keys(sync: &SyncedRepo, keys: &[&str], alias: bool) -> Vec<(String, String)> {
+    let query = RecordQuery::default()
+        .keys(keys.iter().map(|key| key.to_string()))
+        .alias(alias);
+    let mut found: Vec<(String, String)> = sync
+        .find_records(&query)
+        .await
+        .expect("find_records by keys")
+        .into_iter()
+        .map(|r| (r.path, r.key))
+        .collect();
+    found.sort();
+    found
+}
+
+/// `keys` finds the records at any of several keys, in every section, and
+/// with `alias` also the record one of them is an alias of.
+async fn find_records_by_keys(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let image = "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo";
+    // a version of the image, which `find_alias` makes an alias of it
+    let tagged = "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest";
+    let std = "git://unfurl.cloud/onecommons/std.git";
+    let both = vec![
+        ("/artifacts".to_string(), image.to_string()),
+        ("/repositories".to_string(), std.to_string()),
+    ];
+    assert_eq!(
+        found_by_keys(sync, &[image, std, "git://nowhere.example/x.git"], false).await,
+        both
+    );
+    assert!(found_by_keys(sync, &[tagged], false).await.is_empty());
+    assert_eq!(found_by_keys(sync, &[tagged, std], true).await, both);
+    assert!(found_by_keys(sync, &[], true).await.is_empty());
+}
+crud_test!(find_records_by_keys);
+
 async fn find_records_follow_walk(sync: &SyncedRepo, _tmp: &TempDir) {
     // find_records_follow walks DataFormat::follow edges from each
     // initial match, breadth-first, returning at most `follow` newly

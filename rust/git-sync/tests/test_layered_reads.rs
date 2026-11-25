@@ -178,6 +178,42 @@ async fn an_unchanged_record_is_the_same_row_in_each(sync: &SyncedRepo, tmp: &Te
 }
 crud_test!(an_unchanged_record_is_the_same_row_in_each);
 
+/// A page that ends inside a group `keys` found through an alias gets the
+/// rest of the group, which carries the record's own key, not the alias.
+async fn a_group_found_through_an_alias_comes_back_whole(sync: &SyncedRepo, tmp: &TempDir) {
+    let (branch, _dir) = a_branch(sync, tmp).await;
+    for (repo, title) in [(sync, "main"), (&branch, "feature")] {
+        repo.upsert_record(
+            Some("cloudmap.yaml"),
+            "/artifacts",
+            "pkg:npm/lib",
+            serde_json::json!({"metadata": {"title": title}, "versions": {"@1.0": {}}}),
+            None,
+            false,
+        )
+        .await
+        .expect("write");
+    }
+    let mut query = RecordQuery::default()
+        .keys(["pkg:npm/lib@1.0".to_string()])
+        .alias(true)
+        .whole_groups(true)
+        .limit(1);
+    query.worktrees = both(sync, &branch);
+    let mut found: Vec<i64> = sync
+        .find_records(&query)
+        .await
+        .expect("find")
+        .into_iter()
+        .map(|r| r.worktree_id)
+        .collect();
+    found.sort();
+    let mut both_worktrees = vec![sync.worktree_id(), branch.worktree_id()];
+    both_worktrees.sort();
+    assert_eq!(found, both_worktrees);
+}
+crud_test!(a_group_found_through_an_alias_comes_back_whole);
+
 /// A record main deleted and the branch left alone is absent, as from a
 /// read of main: the branch's copy is stale.
 async fn a_deletion_on_main_alone_is_absent(sync: &SyncedRepo, tmp: &TempDir) {

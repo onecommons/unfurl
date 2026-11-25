@@ -207,10 +207,12 @@ pub struct RecordQuery {
     pub paths: Option<Vec<String>>,
     /// Restrict to one record key.
     pub key: Option<String>,
+    /// Restrict to any of these record keys; an empty list matches nothing.
+    pub keys: Option<Vec<String>>,
     /// Restrict to these `(path, key)` pairs; an empty list matches nothing.
     pub path_keys: Option<Vec<(String, String)>>,
-    /// Also match a record one of whose [`Alias`] rows carries `key`.
-    /// A no-op without `key`.
+    /// Also match a record one of whose [`Alias`] rows carries `key`, or one
+    /// of `keys`. A no-op without either.
     pub alias: bool,
     /// Only records whose `version` is greater than this. Refused with
     /// [`crate::Error::Reset`] below the view's `reset_version`, and with
@@ -447,6 +449,12 @@ impl RecordQuery {
     /// With [`Self::key`] set to `key`.
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    /// With [`Self::keys`] set to `keys`.
+    pub fn keys(mut self, keys: impl IntoIterator<Item = String>) -> Self {
+        self.keys = Some(keys.into_iter().collect());
         self
     }
 

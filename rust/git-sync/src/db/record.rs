@@ -306,7 +306,8 @@ pub(crate) async fn find_whole(
         path: Some(last.path.clone()),
         key: Some(last.key.clone()),
         // Exact key: an alias OR-clause would widen this past the group
-        // being completed.
+        // being completed, and `keys` may hold only the alias it matched.
+        keys: None,
         alias: false,
         after: Some(crate::model::Cursor {
             path: last.path,
@@ -1061,6 +1062,18 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         }
         *idx += 1;
     }
+    if query.keys.is_some() {
+        // the keys bound as one JSON array, which no parameter limit caps
+        let keys = format!("(SELECT value FROM json_each(?{idx}))");
+        if query.alias {
+            sql.push_str(&format!(
+                " AND (r.key IN {keys} OR EXISTS (SELECT 1 FROM alias a WHERE a.record_id = r.id AND a.key IN {keys}))"
+            ));
+        } else {
+            sql.push_str(&format!(" AND r.key IN {keys}"));
+        }
+        *idx += 1;
+    }
     if query.path_keys.is_some() {
         // the pairs bound as one JSON array, which no parameter limit caps
         sql.push_str(&format!(
@@ -1216,6 +1229,10 @@ fn add_filter_args_sqlite<'q>(
     }
     if let Some(k) = &query.key {
         args.add(k.as_str()).map_err(arg_err)?;
+    }
+    if let Some(keys) = &query.keys {
+        args.add(serde_json::to_string(keys).map_err(|e| Error::Other(e.to_string()))?)
+            .map_err(arg_err)?;
     }
     if let Some(pairs) = &query.path_keys {
         args.add(serde_json::to_string(pairs).map_err(|e| Error::Other(e.to_string()))?)
@@ -1441,6 +1458,16 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
         }
         *idx += 1;
     }
+    if query.keys.is_some() {
+        if query.alias {
+            sql.push_str(&format!(
+                " AND (r.key = ANY(${idx}::text[]) OR EXISTS (SELECT 1 FROM alias a WHERE a.record_id = r.id AND a.key = ANY(${idx}::text[])))"
+            ));
+        } else {
+            sql.push_str(&format!(" AND r.key = ANY(${idx}::text[])"));
+        }
+        *idx += 1;
+    }
     if query.path_keys.is_some() {
         sql.push_str(&format!(
             " AND (r.path, r.key) IN (SELECT * FROM unnest(${idx}::text[], ${}::text[]))",
@@ -1545,6 +1572,9 @@ fn add_filter_args_pg(args: &mut sqlx::postgres::PgArguments, query: &RecordQuer
     }
     if let Some(k) = &query.key {
         args.add(k.as_str()).map_err(arg_err)?;
+    }
+    if let Some(keys) = &query.keys {
+        args.add(keys.as_slice()).map_err(arg_err)?;
     }
     if let Some(pairs) = &query.path_keys {
         let (paths, keys): (Vec<&str>, Vec<&str>) =
