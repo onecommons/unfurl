@@ -41,6 +41,9 @@ use crate::routes::{ValidatedJson, ValidatedQuery, ValidatedRepeatedQuery};
 use crate::unfurl_types;
 use crate::AppState;
 
+mod graph;
+pub use graph::handle_graph;
+
 /// Maps cloudmap section name (the URL query value) to its
 /// JSON-pointer path stored in the `record.path` column.
 const KIND_TO_PATH: &[(&str, &str)] = &[

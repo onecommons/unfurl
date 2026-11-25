@@ -226,15 +226,15 @@ async fn open_cloudmap_state() -> (CloudMapState, TestDir) {
 
 /// [`open_cloudmap_state`] seeded with the cloudmap at `fixture`.
 async fn open_cloudmap_state_from(fixture: &str) -> (CloudMapState, TestDir) {
-    let tmp = tempfile::tempdir().expect("tempdir");
     let fixture =
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture)).expect("fixture exists");
-    unfurl_git_sync::git::init_with_files(
-        tmp.path(),
-        &[("cloudmap.yaml".to_string(), fixture)],
-        "initial",
-    )
-    .expect("init repo");
+    open_cloudmap_state_with(&[("cloudmap.yaml".to_string(), fixture)]).await
+}
+
+/// [`open_cloudmap_state`] seeded with `files`, each a path and its content.
+async fn open_cloudmap_state_with(files: &[(String, Vec<u8>)]) -> (CloudMapState, TestDir) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    unfurl_git_sync::git::init_with_files(tmp.path(), files, "initial").expect("init repo");
 
     let db = TestDb::new(false).await;
     let synced = SyncedRepo::open(tmp.path(), db.config(), FormatRegistry::with_builtins())
@@ -5170,4 +5170,290 @@ async fn a_deletion_on_main_is_absent_across_a_branch() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// GET /cloudmap/graph
+// ---------------------------------------------------------------------------
+
+/// The python tests' cloudmap of how the graph resolves references.
+const GRAPH_CASES: &str = "../../tests/fixtures/graph_cases_cloudmap.yaml";
+const DASHBOARD_ENSEMBLE: &str = "git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml";
+const CASES_TEMPLATE: &str = "git://example.com/org/app.git#:ensemble-template.yaml";
+
+/// `GET /cloudmap/graph{query}` on the cloudmap at `fixture`, through the
+/// production router: without the route, the request falls through to a
+/// python server these tests don't run.
+async fn get_graph(fixture: &str, query: &str) -> (StatusCode, Value) {
+    let (cm, _tmp) = open_cloudmap_state_from(fixture).await;
+    let app = unfurl_server::build_router(make_state(cm), None);
+    get_json(app, &format!("/cloudmap/graph{query}")).await
+}
+
+fn graph_query(url: &str, rest: &str) -> String {
+    format!("?url={}{rest}", urlencoding::encode(url))
+}
+
+/// The graph python's tests write to `tests/fixtures/{name}`.
+fn python_graph(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name);
+    serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("json")
+}
+
+/// `value` with its object keys and every list sorted, as `_canonical` in
+/// `tests/server_utils.py` compares graphs: a list follows the order the
+/// database stores a record's fields in.
+fn canonical(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> =
+                map.into_iter().map(|(k, v)| (k, canonical(v))).collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(items) => {
+            let mut items: Vec<Value> = items.into_iter().map(canonical).collect();
+            items.sort_by_key(|item| item.to_string());
+            Value::Array(items)
+        }
+        other => other,
+    }
+}
+
+/// A graph's nodes, as `(section, key)`, sorted.
+fn graph_nodes(body: &Value) -> Vec<(String, String)> {
+    let mut nodes: Vec<(String, String)> = body["sections"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(section, nodes)| {
+            nodes
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(move |(key, _)| (section.clone(), key.clone()))
+        })
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+/// The references in a node's `rels`: entries with a `url`.
+fn node_references<'a>(body: &'a Value, section: &str, key: &str) -> Vec<&'a Value> {
+    body["sections"][section][key]["rels"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(_, entries)| entries.as_array().into_iter().flatten())
+        .filter(|entry| entry.get("url").is_some())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_graph_is_pythons() {
+    for (fixture, url, expected) in [
+        (PYTHON_FIXTURE, None, "cloudmap_graph.json"),
+        (
+            PYTHON_FIXTURE,
+            Some(ODOO_TEMPLATE),
+            "cloudmap_graph_artifact.json",
+        ),
+        (
+            PYTHON_FIXTURE,
+            Some(DASHBOARD_ENSEMBLE),
+            "cloudmap_graph_dual.json",
+        ),
+        (GRAPH_CASES, None, "cloudmap_graph_cases.json"),
+        (
+            GRAPH_CASES,
+            Some(CASES_TEMPLATE),
+            "cloudmap_graph_cases_template.json",
+        ),
+    ] {
+        let query = url.map(|url| graph_query(url, "")).unwrap_or_default();
+        let (status, body) = get_graph(fixture, &query).await;
+        assert_eq!(status, StatusCode::OK, "{expected}: {body}");
+        assert_eq!(
+            canonical(body),
+            canonical(python_graph(expected)),
+            "{expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn depth_bounds_a_walk() {
+    // the roots alone, none of their references looked up
+    let (status, body) = get_graph(GRAPH_CASES, &graph_query(CASES_TEMPLATE, "&depth=0")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        graph_nodes(&body),
+        [("Artifacts".to_string(), CASES_TEMPLATE.to_string())]
+    );
+    let references = node_references(&body, "Artifacts", CASES_TEMPLATE);
+    assert!(!references.is_empty());
+    for reference in references {
+        assert!(
+            reference.get("kind").is_none() && reference.get("missing").is_none(),
+            "{reference}"
+        );
+    }
+    assert!(body.get("truncated").is_none(), "{body}");
+
+    // one hop reaches every node of this walk; the root's references are
+    // resolved, but not those of the records one hop out
+    let whole = python_graph("cloudmap_graph_cases_template.json");
+    let (_, body) = get_graph(GRAPH_CASES, &graph_query(CASES_TEMPLATE, "&depth=1")).await;
+    assert_eq!(graph_nodes(&body), graph_nodes(&whole));
+    assert_eq!(
+        canonical(body["sections"]["Artifacts"][CASES_TEMPLATE].clone()),
+        canonical(whole["sections"]["Artifacts"][CASES_TEMPLATE].clone())
+    );
+    let app = "App@example.com/org/app";
+    let source = node_references(&body, "Types", app);
+    assert_eq!(source.len(), 1, "{body}");
+    assert!(source[0].get("kind").is_none(), "{body}");
+    assert!(body.get("truncated").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn limit_cuts_a_level_at_a_url() {
+    // the root's references in byte order: a JSON pointer to lib's package,
+    // then App's name, then Db's, which would pass the limit of 2
+    let (status, body) = get_graph(GRAPH_CASES, &graph_query(CASES_TEMPLATE, "&limit=2")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["truncated"], Value::Bool(true), "{body}");
+    assert_kinds_have_nodes(&body);
+    let node = |section: &str, key: &str| (section.to_string(), key.to_string());
+    assert_eq!(
+        graph_nodes(&body),
+        [
+            node("Artifacts", CASES_TEMPLATE),
+            node("Artifacts", "git://example.com/org/lib.git#:pkg.yaml"),
+            node("Types", "App@example.com/org/app"),
+        ]
+    );
+    let mut kinds: Vec<(String, String)> = node_references(&body, "Artifacts", CASES_TEMPLATE)
+        .into_iter()
+        .filter_map(|r| {
+            Some((
+                r["url"].as_str()?.to_string(),
+                r["kind"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [
+            node("App@example.com/org/app", "Type"),
+            node("git://example.com/org/lib.git#:pkg.yaml", "Artifact"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_graph_refuses_a_bad_bound_or_url() {
+    for bound in ["&depth=-1", "&limit=0", "&limit=10001"] {
+        let (status, body) = get_graph(GRAPH_CASES, &graph_query(CASES_TEMPLATE, bound)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bound}: {body}");
+    }
+    let (status, body) = get_graph(GRAPH_CASES, &graph_query("nonexistent://url", "")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "NOT_FOUND", "{body}");
+    assert_eq!(
+        body["message"], "Record not found: nonexistent://url",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_key_in_two_files_is_the_copy_cloudmap_shows() {
+    let repository = "git://example.com/org/lib.git";
+    let file = |fork: &str| {
+        format!(
+            "apiVersion: unfurl/v1.0.0\nkind: CloudMap\nrepositories:\n  {repository}:\n    name: lib\n    fork_of: {fork}\n"
+        )
+        .into_bytes()
+    };
+    let (cm, _tmp) = open_cloudmap_state_with(&[
+        ("a.yaml".to_string(), file("git://example.com/a/lib.git")),
+        ("b.yaml".to_string(), file("git://example.com/b/lib.git")),
+    ])
+    .await;
+    let app = unfurl_server::build_router(make_state(cm), None);
+    let (_, shown) = get_json(
+        app.clone(),
+        &format!(
+            "/cloudmap?kind=repositories&key={}",
+            urlencoding::encode(repository)
+        ),
+    )
+    .await;
+    let fork = shown["result"]["repositories"][repository]["fork_of"].clone();
+    let (status, graph) = get_json(app, "/cloudmap/graph").await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    let forks = &graph["sections"]["Repositories"][repository]["rels"]["fork_of"];
+    assert_eq!(
+        forks,
+        &serde_json::json!([{"url": fork, "missing": true}]),
+        "{graph}"
+    );
+}
+
+/// Every reference in `body` with a `kind` names a node of that kind (D7:
+/// one the walk didn't look up has neither).
+fn assert_kinds_have_nodes(body: &Value) {
+    let sections = |kind: &str| match kind {
+        "Repository" => "Repositories",
+        "Artifact" => "Artifacts",
+        "Component" => "Components",
+        "Instantiation" => "Instantiations",
+        "Service" => "Services",
+        "Type" => "Types",
+        _ => "",
+    };
+    for (section, nodes) in body["sections"].as_object().into_iter().flatten() {
+        for key in nodes.as_object().into_iter().flatten().map(|(key, _)| key) {
+            for reference in node_references(body, section, key) {
+                if let Some(kind) = reference["kind"].as_str() {
+                    let url = reference["url"].as_str().unwrap_or_default();
+                    assert!(
+                        body["sections"][sections(kind)].get(url).is_some(),
+                        "{section} {key}: {reference} has no node"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reference_cut_off_has_no_kind() {
+    // two references to one missing url from one record: the first resolves
+    // to nothing; the second, an artifact type's, would invent an artifact
+    // past the limit, which the service before them used up
+    let root = "git://example.com/org/app.git#:a.yaml";
+    let missing = "https://x.example/missing";
+    let cloudmap = format!(
+        "apiVersion: unfurl/v1.0.0\nkind: CloudMap\nartifacts:\n  {root}:\n    references:\n      https://a.example/:\n      {missing}:\n    dependencies:\n      {missing}:\n        cloudmap.artifacts.File:\nservices:\n  https://a.example/: {{}}\n"
+    );
+    let (cm, _tmp) =
+        open_cloudmap_state_with(&[("cloudmap.yaml".to_string(), cloudmap.into_bytes())]).await;
+    let app = unfurl_server::build_router(make_state(cm), None);
+    let (status, body) = get_json(
+        app,
+        &format!("/cloudmap/graph{}", graph_query(root, "&limit=1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["truncated"], Value::Bool(true), "{body}");
+    assert_kinds_have_nodes(&body);
+    let cut = &body["sections"]["Artifacts"][root]["rels"]["dependencies"][0];
+    assert_eq!(
+        cut,
+        &serde_json::json!({"url": missing, "type_refs": [{"type": "cloudmap.artifacts.File"}]}),
+        "{body}"
+    );
 }

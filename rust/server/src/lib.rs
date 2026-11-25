@@ -86,6 +86,9 @@ pub fn build_router(state: AppState, cors: Option<CorsLayer>) -> Router {
         // Facet counts over the same records; the handler proxies
         // itself when no cloudmap repo is configured.
         .route("/cloudmap/facets", get(cloudmap::handle_cloudmap_facets))
+        // The records' graph, a walk from a url bounded; also proxied
+        // without a cloudmap repo.
+        .route("/cloudmap/graph", get(cloudmap::handle_graph))
         // Write endpoints queued to Redis. Follow the openapi spec: Two typed wrappers around
         // `handle_write` validate the request body against its
         // OpenAPI request schema and declare `Json<PatchResponse>`

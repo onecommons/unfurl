@@ -36,11 +36,22 @@ artifacts:
       https://example.com/nowhere:
       # a type's name, which also parses as the app repository's url
       App@example.com/org/app:
+      # this document named, then another one
+      "cloudmap:[file:.]:artifact:[pkg:npm/lib]":
+      "cloudmap:[other.yaml]:artifact:[pkg:npm/lib]":
+      # a component
+      pkg:generic/widget:
     dependencies:
       the_db:
         Db@example.com/types:
           version: "2"
       just_a_label:
+      # a label's nested map of urls
+      mirrors:
+        https://example.com/org/lib:
+        pkg:npm/lib@1.0:
+          cloudmap.artifacts.unfurl.Package:
+            version: "1.0"
     instantiates:
       the_app:
         App@example.com/org/app:
@@ -58,6 +69,15 @@ artifacts:
   git://example.com/org/app.git#:deploy/ensemble.yaml:
     type:
       cloudmap.artifacts.unfurl.Ensemble:
+components:
+  pkg:generic/widget:
+    type:
+      Widget@example.com/types:
+    references:
+      pkg:npm/lib:
+    instantiates:
+      the_app:
+        App@example.com/org/app:
 instantiations:
   git://example.com/org/app.git#:deploy/ensemble.yaml:
     type:

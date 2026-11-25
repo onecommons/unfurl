@@ -96,6 +96,28 @@
             {
               "url": "App@example.com/org/app",
               "kind": "Type"
+            },
+            {
+              "url": "pkg:npm/lib",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            },
+            {
+              "url": "cloudmap:[other.yaml]:artifact:[pkg:npm/lib]",
+              "missing": true
+            },
+            {
+              "url": "pkg:generic/widget",
+              "kind": "Component",
+              "type_refs": [
+                {
+                  "type": "Widget@example.com/types"
+                }
+              ]
             }
           ],
           "dependencies": [
@@ -106,7 +128,23 @@
               },
               "label": "the_db"
             },
-            "just_a_label"
+            "just_a_label",
+            {
+              "url": "git://example.com/org/lib.git",
+              "kind": "Repository"
+            },
+            {
+              "url": "pkg:npm/lib@1.0",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package",
+                  "constraints": {
+                    "version": "1.0"
+                  }
+                }
+              ]
+            }
           ],
           "instantiates": [
             {
@@ -203,6 +241,31 @@
       "Base@example.com/types": {
         "kind": "Type",
         "url": "Base@example.com/types"
+      }
+    },
+    "Components": {
+      "pkg:generic/widget": {
+        "kind": "Component",
+        "url": "pkg:generic/widget",
+        "rels": {
+          "references": [
+            {
+              "url": "pkg:npm/lib",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.unfurl.Package"
+                }
+              ]
+            }
+          ],
+          "instantiates": [
+            {
+              "type": "App@example.com/org/app",
+              "label": "the_app"
+            }
+          ]
+        }
       }
     },
     "Instantiations": {
