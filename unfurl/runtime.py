@@ -746,7 +746,6 @@ class HasInstancesInstance(EntityInstance):
     _query_properties = EntityInstance._query_properties | frozenset(
         (
             "descendants",
-            "descendents",
             "instances",
             "requirements",
         )
@@ -776,20 +775,14 @@ class HasInstancesInstance(EntityInstance):
         return cast(InstanceKey, f"::{self.name}")
 
     def get_self_and_descendants(self) -> Iterator["HasInstancesInstance"]:
-        "Recursive descendent including self"
+        "Recursive descendants including self"
         yield self
         for r in self.instances:
-            for descendent in r.get_self_and_descendants():
-                yield descendent
+            yield from r.get_self_and_descendants()
 
     @property
     def descendants(self):
         return list(self.get_self_and_descendants())
-
-    @property
-    def descendents(self):
-        # backward compatibility
-        return self.descendants
 
     # XXX use find_instance instead and remove find_resource
     def find_resource(self, qualified_name) -> Optional["HasInstancesInstance"]:
@@ -1147,7 +1140,7 @@ class NodeInstance(HasInstancesInstance):
     templateType = NodeSpec  # type: ignore
 
     def _get_prop(self, name: str) -> Any:
-        if name in (".instances", ".descendants", ".descendents"):
+        if name in (".instances", ".descendants"):
             # deploying it creates these, so a render reading them waits for it
             self.get_attribute_manager().add_live_read(self, name)
         return super()._get_prop(name)

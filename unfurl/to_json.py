@@ -378,11 +378,11 @@ def _get_req(req_dict) -> Tuple[str, dict]:
     return name, req
 
 
-def find_descendents(descendents: TypeDescendants, typename: str) -> Iterator[str]:
-    if typename in descendents:
-        for child in descendents[typename]:
+def find_descendants(descendants: TypeDescendants, typename: str) -> Iterator[str]:
+    if typename in descendants:
+        for child in descendants[typename]:
             yield child
-            yield from find_descendents(descendents, child)
+            yield from find_descendants(descendants, child)
 
 
 def _find_req_typename(
@@ -390,7 +390,7 @@ def _find_req_typename(
     typename: TypeName,
     reqname: str,
     topology: TopologySpec,
-    descendents: Optional[TypeDescendants],
+    descendants: Optional[TypeDescendants],
 ) -> TypeName:
     # find the name of the resource type that is the target of "reqname" on "typename"
     # have types[typename] go first
@@ -399,11 +399,11 @@ def _find_req_typename(
             return target_reqs["resourceType"]
 
     # reqname wasn't found, look for it on subtypes of typename
-    if not descendents:
+    if not descendants:
         return TypeName("")
 
     matches = []
-    for subtype in find_descendents(descendents, typename):
+    for subtype in find_descendants(descendants, typename):
         t = types.get_type(subtype)
         if not t:
             t = _node_typename_to_graphql(subtype, topology, types)
@@ -427,7 +427,7 @@ def _make_req(
     topology: Optional[TopologySpec] = None,
     types: Optional[ResourceTypesByName] = None,
     typename: Optional[TypeName] = None,
-    descendents: Optional[TypeDescendants] = None,
+    descendants: Optional[TypeDescendants] = None,
 ) -> Tuple[str, dict, RequirementConstraint]:
     name, req = _get_req(req_dict)
     reqobj = RequirementConstraint(  # type: ignore
@@ -458,10 +458,10 @@ def _make_req(
             assert typename is not None
             # we're called from annotate_requirements annotating a nested requirements constraint
             reqtypename = _find_req_typename(
-                types, typename, name, topology, descendents
+                types, typename, name, topology, descendants
             )
             if reqtypename:
-                _annotate_requirement(reqobj, reqtypename, topology, types, descendents)
+                _annotate_requirement(reqobj, reqtypename, topology, types, descendants)
             else:
                 logger.warning(
                     f'could not find target resource type of requirement "{name}" on "{typename}"'
@@ -745,7 +745,7 @@ def to_graphql_nodetypes(
                 if jsontype:
                     _update_root_type(jsontype, sub_map, nested_topology, types)
 
-    descendents: TypeDescendants = {}
+    descendants: TypeDescendants = {}
     for typename, defs in types.custom_defs.items():
         typename, prefix = types.custom_defs.get_global_name_and_prefix(typename)
         parents = defs.get("derived_from", [])
@@ -755,14 +755,14 @@ def to_graphql_nodetypes(
             if prefix:
                 parent = f"{prefix}.{parent}"
             parent = types.custom_defs.get_global_name(parent)
-            descendents.setdefault(parent, []).append(typename)
+            descendants.setdefault(parent, []).append(typename)
         if defs.get("metadata"):
             aliases = defs["metadata"].get("deprecates")
             if aliases:
                 if isinstance(aliases, str):
                     aliases = (aliases,)
                 for alias in aliases:
-                    descendents.setdefault(alias, []).append(typename)
+                    descendants.setdefault(alias, []).append(typename)
         if not include_all or types.get_type(typename):
             continue
         typedef = types._make_typedef(typename)
@@ -788,7 +788,7 @@ def to_graphql_nodetypes(
             node_type_to_graphql(topology, type_definition, types)
 
     assert spec.topology
-    annotate_requirements(spec.topology, types, descendents)
+    annotate_requirements(spec.topology, types, descendants)
     mark_leaf_types(types)
     return types
 
@@ -1743,12 +1743,12 @@ def _node_typename_to_graphql(
 def annotate_requirements(
     topology: TopologySpec,
     types: ResourceTypesByName,
-    descendents: TypeDescendants,
+    descendants: TypeDescendants,
 ) -> None:
     for jsontype in list(types.values()):  # _annotate_requirement() might modify types
         for req in jsontype.get("requirements") or []:
             _annotate_requirement(
-                req, req["resourceType"], topology, types, descendents
+                req, req["resourceType"], topology, types, descendants
             )
 
 
@@ -1757,7 +1757,7 @@ def _annotate_requirement(
     reqtypename: TypeName,
     topology: TopologySpec,
     types: ResourceTypesByName,
-    descendents: Optional[TypeDescendants],
+    descendants: Optional[TypeDescendants],
 ) -> None:
     # req is a RequirementConstraint dict
     if "node_filter" not in req:
@@ -1802,7 +1802,7 @@ def _annotate_requirement(
         req["inputsSchema"] = dict(properties=prop_filters)
     if req_filters:
         req["requirementsFilter"] = [
-            _make_req(rf, topology, types, reqtypename, descendents)[2]
+            _make_req(rf, topology, types, reqtypename, descendants)[2]
             for rf in req_filters
         ]
     req.pop("node_filter")

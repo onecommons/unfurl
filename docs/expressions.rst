@@ -879,7 +879,7 @@ key that starts with **.** is an ordinary key.
 .default_relationships   the topology's default relationships
 .deploy_path             an artifact's deploy path
 .deployment              Name of the ensemble
-.descendants             (including self); also ``.descendents``
+.descendants             (including self)
 .file                    an artifact's file
 .hosted_on               Follow .targets, filtering by the ``HostedOn`` relationship
 .instances               child instances (via the ``HostedOn`` relationship)
