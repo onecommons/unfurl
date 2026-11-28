@@ -18,6 +18,7 @@ topology_template:
           file: kubectl
           properties:
             version: 1.36.6
+            version_args: [version, --client]
 
 node_types:
   unfurl.nodes._K8sResourceHost:

@@ -359,6 +359,7 @@ setattr(
         "helm",
         file="helm",
         version="3.22.1",
+        version_args=["version", "--short"],
     ),
 )
 

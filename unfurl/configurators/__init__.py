@@ -16,6 +16,9 @@ from ..planrequests import (
     TaskRequest,
 )
 import importlib
+import re
+import shutil
+import subprocess
 from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple, Union, cast
 from collections.abc import Mapping
 
@@ -46,6 +49,41 @@ class PythonPackageCheckConfigurator(Configurator):
             status = Status.absent
         except Exception:
             status = Status.error
+        yield task.done(True, status=status)
+
+
+def _has_version(output: str, version: str) -> bool:
+    """Whether ``version`` appears in ``output`` as a whole version: ``1.13.1``
+    matches ``OpenTofu v1.13.1`` and ``v1.13.1+g3a1f`` but not ``1.13.10``."""
+    return re.search(rf"(?<![\d.]){re.escape(version)}(?![\d.])", output) is not None
+
+
+class AsdfToolCheckConfigurator(Configurator):
+    """Whether an ``artifact.AsdfTool``'s version is already on the PATH,
+    e.g. installed in the image: if so asdf needn't install it."""
+
+    def run(self, task):
+        artifact = task.target
+        executable = artifact.attributes.get("executable") or artifact.file
+        version = str(artifact.attributes.get("version") or "")
+        path = shutil.which(executable)
+        if not path:
+            status = Status.absent
+        elif version in ("", "latest"):
+            status = Status.ok
+        else:
+            args = artifact.attributes.get("version_args") or ["--version"]
+            try:
+                result = subprocess.run(
+                    [path, *args], capture_output=True, text=True, timeout=60
+                )
+                found = _has_version(result.stdout + result.stderr, version)
+            except (OSError, subprocess.SubprocessError) as e:
+                task.logger.debug("couldn't get %s's version: %s", path, e)
+                found = False
+            # another version installed: let asdf install this one alongside it
+            status = Status.ok if found else Status.absent
+        task.logger.debug("%s %s: %s", executable, version, status.name)
         yield task.done(True, status=status)
 
 

@@ -395,7 +395,7 @@ Terraform
 The Terraform configurator will be invoked on any `node template` with the type :ref:`unfurl.nodes.Installer.Terraform<unfurl_types>`.
 It can also be used to implement any operation regardless of the node type by setting the ``implementation`` to ``Terraform``.
 It runs `OpenTofu <https://opentofu.org>`_ (``tofu``), invoking the appropriate command (e.g "apply" or "destroy") based on the job's workflow.
-If ``tofu`` isn't found, Unfurl installs OpenTofu 1.13.1 with asdf.
+If OpenTofu 1.13.1 isn't on the ``PATH``, Unfurl installs it with asdf; this applies to every tool Unfurl installs with asdf (Helm, kubectl, kompose...), so an image that already has the pinned versions needs no asdf.
 Deployments created by HashiCorp Terraform keep running ``terraform`` if it's installed (see `Migrating from Terraform`_).
 Unfurl requires OpenTofu 1.6 or later (1.12 or later is recommended).
 

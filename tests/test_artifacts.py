@@ -364,3 +364,110 @@ def test_artifact_validate_arguments(command, arg2):
         assert len(job.workDone) == 1, len(job.workDone)
         task = list(job.workDone.values())[0]
         assert task.outputs == {"a_output": "hellowrong type"}
+
+
+@pytest.mark.parametrize(
+    "output,expected",
+    [
+        ("OpenTofu v1.13.1\non darwin_arm64", True),
+        ("Client Version: v1.13.1\nKustomize Version: v5.0.4", True),
+        ("v1.13.1+g3a1f5c2", True),
+        ("Google Cloud SDK 1.13.1", True),
+        ("OpenTofu v1.13.10", False),
+        ("OpenTofu v11.13.1", False),
+        ("OpenTofu v1.13", False),
+        ("", False),
+    ],
+)
+def test_asdf_tool_version_match(output, expected):
+    from unfurl.configurators import _has_version
+
+    assert _has_version(output, "1.13.1") == expected
+
+
+asdf_tool_ensemble = (
+    """
+apiVersion: %s
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/artifacts.yaml
+
+    topology_template:
+      node_templates:
+        test:
+          type: unfurl.nodes.Generic
+          artifacts:
+            faketool-plugin:
+              type: artifact.AsdfTool
+              file: faketool-plugin
+              properties:
+                version: 1.2.3
+                executable: faketool
+                version_args: [version]
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: Template
+                    dependencies:
+                      - faketool-plugin
+                  inputs:
+                      done:
+                        status: ok
+changes: []
+"""
+    % API_VERSION
+)
+
+
+def test_asdf_tool_already_on_path(tmp_path, monkeypatch):
+    # the tool at its version on the PATH, as in an image: asdf isn't needed
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "faketool"
+    tool.write_text('#!/bin/sh\n[ "$1" = version ] && echo "faketool v1.2.3"\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    cli_runner = CliRunner()
+    with cli_runner.isolated_filesystem(os.getenv("UNFURL_TEST_TMPDIR")):
+        run = Runner(YamlManifest(asdf_tool_ensemble)).run()
+        assert not run.unexpectedAbort, run.unexpectedAbort.get_stack_trace()
+        summary = run.json_summary()
+        install_tasks = summary["external_jobs"][0]["tasks"]
+        # the check found it; the asdf install (the configure operation) never ran
+        assert [(t["operation"], t["status"]) for t in install_tasks if "faketool" in t["target"]] == [
+            ("check", "ok")
+        ], install_tasks
+        assert run.status == Status.ok, run.summary()
+
+
+def test_asdf_tool_wrong_version_is_absent(tmp_path, monkeypatch):
+    from unfurl.configurators import AsdfToolCheckConfigurator
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "faketool"
+    tool.write_text('#!/bin/sh\necho "faketool v1.2.30"\n')
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    class Target:
+        file = "faketool-plugin"
+        attributes = {"version": "1.2.3", "executable": "faketool", "version_args": ["--version"]}
+
+    class Task:
+        target = Target()
+        logger = __import__("logging").getLogger("test")
+
+        def done(self, success, status):
+            return status
+
+    assert list(AsdfToolCheckConfigurator().run(Task())) == [Status.absent]
+    Target.attributes = {**Target.attributes, "executable": "missing-tool"}
+    assert list(AsdfToolCheckConfigurator().run(Task())) == [Status.absent]
+    Target.attributes = {**Target.attributes, "executable": "faketool", "version": "latest"}
+    assert list(AsdfToolCheckConfigurator().run(Task())) == [Status.ok]

@@ -267,6 +267,7 @@ setattr(
         "kubectl",
         file="kubectl",
         version="1.36.6",
+        version_args=["version", "--client"],
     ),
 )
 

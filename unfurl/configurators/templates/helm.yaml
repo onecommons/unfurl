@@ -51,6 +51,7 @@ topology_template:
           file: helm
           properties:
             version: 3.22.1
+            version_args: [version, --short]
 
 node_types:
   unfurl.nodes.HelmRepository:

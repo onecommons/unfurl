@@ -14,9 +14,18 @@ tosca_metadata = {
 }
 
 
-class artifact_AsdfTool(unfurl.artifacts.ShellExecutable):
+# Install, so that check() is Install.check: artifact types don't inherit it as nodes do
+class artifact_AsdfTool(unfurl.artifacts.ShellExecutable, tosca.interfaces.Install):
     _type_name = "artifact.AsdfTool"
     version = "latest"
+    executable: Union[str, None] = None
+    """The tool's command, if it isn't named like its asdf plugin (``file``)."""
+    version_args: List[str] = Property(factory=lambda: ["--version"])
+    """Arguments that make the tool print its version."""
+
+    def check(self, **kw: Any) -> Any:
+        # a tool already on the PATH at this version (e.g. in the image) needs no asdf
+        return unfurl.configurators.AsdfToolCheckConfigurator()
 
     @operation(apply_to=["Standard.configure", "Standard.delete"])
     def default(self, **kw: Any) -> Any:
@@ -146,6 +155,9 @@ setattr(
         "opentofu",
         file="opentofu",
         version="1.13.1",
+        executable="tofu",
+        # as the terraform configurator asks it
+        version_args=["version"],
     ),
 )
 setattr(
@@ -172,7 +184,8 @@ setattr(
     artifact_AsdfTool(
         "kompose",
         file="kompose",
-        version="1.26.1",
+        version="1.38.0",
+        version_args=["version"],
     ),
 )
 setattr(

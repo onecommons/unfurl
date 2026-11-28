@@ -148,48 +148,29 @@ class HelmTest(unittest.TestCase):
             # print(run.json_summary(True))
             summary = run.json_summary()
             tasks = summary.pop("tasks")
+            external = summary["external_jobs"][0]
+            # the helm tool is checked, and installed with asdf only when the
+            # check didn't find the pinned version on the PATH (CI installs it)
+            helm_tasks = [
+                t for t in external["tasks"]
+                if t["target"] == "__artifact__helm-artifacts--helm"
+                or (t["target"] == "install" and t["type"] == "artifact.AsdfTool")
+            ]
+            helm_checks = [t for t in helm_tasks if t["operation"] == "check"]
+            assert [t["status"] for t in helm_checks] == ["ok", "ok"], helm_tasks
+            found = helm_checks[-1]["targetStatus"] == "ok"
+            helm_installs = [t["status"] for t in helm_tasks if t["operation"] == "configure"]
+            assert helm_installs == ([] if found else ["ok", "ok"]), helm_tasks
+            external["tasks"] = [t for t in external["tasks"] if t not in helm_tasks]
+            job = external.pop("job")
+            assert job["status"] == "ok" and job["error"] == 0, job
+            assert job["total"] == len(helm_tasks) + len(external["tasks"]), job
             self.assertEqual(summary, {
                     "external_jobs": [
                         {
                             "ensemble": summary["external_jobs"][0]["ensemble"],
-                            "job": {
-                                "id": "A01120000000",
-                                "status": "ok",
-                                "total": 4,
-                                "ok": 4,
-                                "error": 0,
-                                "unknown": 0,
-                                "skipped": 0,
-                                "changed": 4,
-                            },
                             "outputs": {},
                             "tasks": [
-                                {
-                                    "changed": True,
-                                    "configurator": "unfurl.configurators.DelegateConfigurator",
-                                    "operation": "configure",
-                                    "priority": "required",
-                                    "reason": "add",
-                                    "status": "ok",
-                                    "target": "__artifact__helm-artifacts--helm",
-                                    "targetState": "configured",
-                                    "targetStatus": "ok",
-                                    "template": "__artifact__helm-artifacts--helm",
-                                    "type": "unfurl.nodes.ArtifactInstaller",
-                                },
-                                {
-                                    "changed": True,
-                                    "configurator": "unfurl.configurators.shell.ShellConfigurator",
-                                    "operation": "configure",
-                                    "priority": "required",
-                                    "reason": "subtask: for add: Standard.configure",
-                                    "status": "ok",
-                                    "target": "install",
-                                    "targetState": None,
-                                    "targetStatus": None,
-                                    "template": "install",
-                                    "type": "artifact.AsdfTool",
-                                },
                                 { 'changed': True,
                                   'configurator': 'unfurl.configurators.DelegateConfigurator',
                                   'operation': 'check',

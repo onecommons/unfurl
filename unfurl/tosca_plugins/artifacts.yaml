@@ -19,7 +19,22 @@ artifact_types:
         type: string
         default: latest
         required: false
+      executable:
+        type: string
+        required: false
+        description: The tool's command, if it isn't named like its asdf plugin (``file``).
+      version_args:
+        type: list
+        entry_schema:
+          type: string
+        default: ["--version"]
+        description: Arguments that make the tool print its version.
     interfaces:
+      Install:
+        # a tool already on the PATH at this version (e.g. in the image) needs no asdf
+        check:
+          implementation:
+            className: unfurl.configurators.AsdfToolCheckConfigurator
       defaults:
         # XXX get_dir only works on localhost
         implementation: Cmd
@@ -141,6 +156,7 @@ topology_template:
           file: opentofu
           properties:
             version: 1.13.1
+            executable: tofu
 
         rclone:
           type: artifact.AsdfTool
@@ -159,6 +175,7 @@ topology_template:
           file: kompose
           properties:
             version: "1.38.0"
+            version_args: [version]
 
         google-auth:
           type: artifact.PythonPackage
