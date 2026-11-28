@@ -924,9 +924,9 @@ spec:
               create:
                 implementation:
                   className: unfurl.configurators.shell.ShellConfigurator
-                  timeout: 1
+                  timeout: 60
                 inputs:
-                  command: sleep 0.3
+                  command: sleep 30
         fast_node:
           type: tosca.nodes.Root
           interfaces:
@@ -950,7 +950,7 @@ def test_job_timeout():
 
     elapsed = time.time() - start
     # Should abort around the timeout, not wait for the full sleep
-    assert elapsed < 0.5, f"Job took too long: {elapsed:.1f}s"
+    assert elapsed < 10, f"Job took too long: {elapsed:.1f}s"
 
     summary = job.json_summary()
     assert summary == {
