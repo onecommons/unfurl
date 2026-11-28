@@ -323,6 +323,11 @@ def _remove_created(db_path: Optional[str], directories: List[str]) -> None:
             pass
 
 
+def _writable(db_path: str) -> bool:
+    """Whether SQLite can write the database and create its WAL files."""
+    return os.access(db_path, os.W_OK) and os.access(os.path.dirname(db_path), os.W_OK)
+
+
 def open_cloudmap_db(
     filepath: str,
     project_root: Optional[str],
@@ -349,7 +354,8 @@ def open_cloudmap_db(
     cloudmap loads with :py:class:`CloudMapDB`, with a warning.
     Otherwise the failure raises :py:class:`UnfurlError`, as does a markdown
     cloudmap git-sync can't load. Either names ``db_dir`` when the database
-    couldn't be created."""
+    couldn't be created. A YAML cloudmap whose database exists but can't be
+    written also loads with :py:class:`CloudMapDB`, with a warning."""
     filepath = CloudMapDB.resolve_file(filepath, project_root)
     reason = _python_reason(filepath, backend)
     if reason:
@@ -360,6 +366,13 @@ def open_cloudmap_db(
     root = _root(filepath, project_root)
     db_path = _db_path(filepath, project_root, db_dir)
     existed = os.path.exists(db_path)
+    if existed and not _writable(db_path):
+        # a scan writes, even when the file hasn't changed
+        failure = f"git-sync can't write its database {db_path}"
+        if filepath.endswith(".md"):
+            raise UnfurlError(f"can't load {filepath}: {failure}")
+        logger.warning("%s; loading %s with CloudMapDB instead", failure, filepath)
+        return CloudMapDB(filepath)
     created: List[str] = []
     try:
         created += _makedirs(os.path.dirname(db_path))

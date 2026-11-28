@@ -718,12 +718,16 @@ def test_a_read_only_directory_with_a_database_loads(tmp_path: Path) -> None:
     plain.mkdir()
     path = plain / FILE
     path.write_text(VERSIONED)
-    assert isinstance(open_cloudmap_db(str(path), None, LOGGER), GitSyncCloudMapDB)
+    first = open_cloudmap_db(str(path), None, LOGGER)
+    assert isinstance(first, GitSyncCloudMapDB)
+    # closing it removes the -shm and -wal files a read-only directory can't recreate
+    first.close()
     try:
         plain.chmod(0o555)
         (plain / "local").chmod(0o555)
         db = open_cloudmap_db(str(path), None, LOGGER)
-        assert isinstance(db, GitSyncCloudMapDB)
+        # git-sync's scan writes, so the file loads without it
+        assert not isinstance(db, GitSyncCloudMapDB)
         assert db.artifacts
     finally:
         (plain / "local").chmod(0o755)
