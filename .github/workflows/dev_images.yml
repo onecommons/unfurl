@@ -90,12 +90,13 @@ jobs:
           cache-from: type=gha,scope=ghcr-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=ghcr-${{ matrix.arch }}
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.docker_build.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest build provenance
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.docker_build.outputs.digest }}
+      #     push-to-registry: true
 
   publish_ghcr:
     runs-on: ubuntu-latest
@@ -138,12 +139,13 @@ jobs:
           tag="$(head -n1 <<< "${{ steps.meta.outputs.tags }}")"
           echo "digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')" >> "$GITHUB_OUTPUT"
 
-      - name: Attest the multi-arch index
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.index.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest the multi-arch index
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.index.outputs.digest }}
+      #     push-to-registry: true
 
   publish_ghcr_server_build:
     strategy:
@@ -206,12 +208,13 @@ jobs:
           cache-from: type=gha,scope=ghcr-server-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=ghcr-server-${{ matrix.arch }}
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.docker_build.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest build provenance
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.docker_build.outputs.digest }}
+      #     push-to-registry: true
 
   publish_ghcr_server:
     runs-on: ubuntu-latest
@@ -252,12 +255,13 @@ jobs:
           tag="$(head -n1 <<< "${{ steps.meta.outputs.tags }}")"
           echo "digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')" >> "$GITHUB_OUTPUT"
 
-      - name: Attest the multi-arch index
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.index.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest the multi-arch index
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.index.outputs.digest }}
+      #     push-to-registry: true
 
   publish_ghcr_server_nginx_build:
     # FROM_TAG points at the multi-arch manifest produced by
@@ -327,12 +331,13 @@ jobs:
           cache-from: type=gha,scope=ghcr-server-cached-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=ghcr-server-cached-${{ matrix.arch }}
 
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.docker_build.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest build provenance
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.docker_build.outputs.digest }}
+      #     push-to-registry: true
 
   publish_ghcr_server_nginx:
     runs-on: ubuntu-latest
@@ -373,9 +378,10 @@ jobs:
           tag="$(head -n1 <<< "${{ steps.meta.outputs.tags }}")"
           echo "digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')" >> "$GITHUB_OUTPUT"
 
-      - name: Attest the multi-arch index
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.index.outputs.digest }}
-          push-to-registry: true
+      # attestation fails in aszs/unfurl-private; restore before pushing to onecommons/unfurl
+      # - name: Attest the multi-arch index
+      #   uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      #   with:
+      #     subject-name: ghcr.io/${{ github.repository }}
+      #     subject-digest: ${{ steps.index.outputs.digest }}
+      #     push-to-registry: true
