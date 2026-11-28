@@ -64,7 +64,7 @@ RUN GCLOUD_ARCH="$(case "$TARGETARCH" in amd64) echo x86 ;; arm64) echo arm ;; *
 COPY . /unfurl
 
 RUN . "$HOME/.cargo/env" && \
-    pip install --no-cache-dir --upgrade pip pipenv==2024.0.0 setuptools-rust && \
+    pip install --no-cache-dir --upgrade pip pipenv==2026.6.2 setuptools-rust && \
     cd /unfurl/unfurl/templates/python3.14 && \
     pipenv install --system --deploy && \
     pip install --no-deps /unfurl && \
