@@ -871,6 +871,17 @@ def runner():
             yield runner
 
 
+def _without_std_refs(cloudmap: str) -> str:
+    """The cloudmap without std's branches and tags, which change as std is developed."""
+    yaml = YAML()
+    doc = yaml.load(cloudmap)
+    std = doc["repositories"]["git://unfurl.cloud/onecommons/std.git"]
+    del std["branches"], std["tags"]
+    out = io.StringIO()
+    yaml.dump(doc, out)
+    return out.getvalue()
+
+
 @skip_integration
 def test_create(runner: CliRunner, caplog):
     run_cmd(
@@ -881,8 +892,8 @@ def test_create(runner: CliRunner, caplog):
     )
     with change_cwd("cloudmap"):
         with open("cloudmap.yaml") as f:
-            cloudmap = f.read().rstrip()
-            assert cloudmap == expected_cloudmap.rstrip()
+            cloudmap = f.read()
+            assert _without_std_refs(cloudmap) == _without_std_refs(expected_cloudmap)
         assert not os.system("git push origin main")
 
     assert "importing group feb20a" in caplog.text
