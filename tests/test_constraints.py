@@ -5,7 +5,7 @@ import unittest
 import pytest
 
 from unfurl.job import Runner
-from .utils import init_project, run_job_cmd
+from .utils import examples_package_id, init_project, run_job_cmd
 from mypy import api
 import tosca
 from unfurl.localenv import LocalEnv
@@ -18,6 +18,7 @@ from unfurl.util import UnfurlError, change_cwd
 from unfurl.testing import assert_no_mypy_errors
 
 SAVE_TMP = os.getenv("UNFURL_TEST_TMPDIR")
+EXAMPLES = examples_package_id()
 
 
 def test_constraints(caplog):
@@ -88,7 +89,7 @@ def test_constraints(caplog):
                 {
                     "hosting": {
                         "node": "ContainerService",
-                        "!namespace-node": "github.com/onecommons/unfurl.git/tests/examples:constraints-ensemble",
+                        "!namespace-node": f"{EXAMPLES}:constraints-ensemble",
                     }
                 }
             ],
@@ -99,13 +100,13 @@ def test_constraints(caplog):
                 "backend_url": {
                     "type": "string",
                     "description": "URL to proxy",
-                    "!namespace": "github.com/onecommons/unfurl.git/tests/examples:constraints-ensemble",
+                    "!namespace": f"{EXAMPLES}:constraints-ensemble",
                 }
             },
             "attributes": {
                 "endpoint": {
                     "type": "string",
-                    "!namespace": "github.com/onecommons/unfurl.git/tests/examples:constraints-ensemble",
+                    "!namespace": f"{EXAMPLES}:constraints-ensemble",
                     "description": "Public URL",
                 }
             },
@@ -126,13 +127,13 @@ def test_constraints(caplog):
                 {
                     "container": {
                         "node": "container_service",
-                        "!namespace-node": "github.com/onecommons/unfurl.git/tests/examples:constraints-ensemble",
+                        "!namespace-node": f"{EXAMPLES}:constraints-ensemble",
                     }
                 },
                 {
                     "proxy": {
                         "node": "ProxyContainerHost",
-                        "!namespace-node": "github.com/onecommons/unfurl.git/tests/examples:constraints-ensemble",
+                        "!namespace-node": f"{EXAMPLES}:constraints-ensemble",
                         "node_filter": {
                             "properties": [
                                 {

@@ -12,9 +12,13 @@ from unfurl.planrequests import _find_implementation
 from toscaparser.common.exception import TypeMismatchError
 from unfurl.job import Runner, JobOptions
 
+from .utils import examples_package_id
 
-Atlas = "Atlas@github.com/onecommons/unfurl.git/tests/examples:include-json-ensemble"
-SelfHostedMongoDb = "SelfHostedMongoDb@github.com/onecommons/unfurl.git/tests/examples:include-json-ensemble"
+EXAMPLES = examples_package_id()
+
+
+Atlas = f"Atlas@{EXAMPLES}:include-json-ensemble"
+SelfHostedMongoDb = f"SelfHostedMongoDb@{EXAMPLES}:include-json-ensemble"
 
 def test_jsonexport():
     # XXX cli(unfurl export)
@@ -47,7 +51,9 @@ def test_jsonexport():
     ]
 
     with open(basepath + "include-json-full.json") as f:
-        expected = json.load(f)
+        expected = json.loads(
+            f.read().replace("github.com/onecommons/unfurl.git/tests/examples", EXAMPLES)
+        )
         # pprint.pprint(jsonExport["ResourceTemplate"])
         assert jsonExport["ResourceTemplate"] == expected["ResourceTemplate"]
         assert "examples" in jsonExport["DeploymentTemplate"], jsonExport[
@@ -85,8 +91,8 @@ def test_jsonexport():
 
     # XXX verify that saving the manifest preserves the json include
 
-App = "App@github.com/onecommons/unfurl.git/tests/examples:visibility-metadata-ensemble"
-ContainerHost = "ContainerHost@github.com/onecommons/unfurl.git/tests/examples:visibility-metadata-ensemble"
+App = f"App@{EXAMPLES}:visibility-metadata-ensemble"
+ContainerHost = f"ContainerHost@{EXAMPLES}:visibility-metadata-ensemble"
 
 @pytest.mark.parametrize("export_fn", [to_deployment, to_blueprint])
 def test_jsonexport_requirement_visibility(export_fn):
@@ -145,7 +151,7 @@ def test_jsonexport_requirement_visibility(export_fn):
                     "CPUs": {"default": 2},
                 }
             },
-            "resourceType": "ContainerHost@github.com/onecommons/unfurl.git/tests/examples:visibility-metadata-ensemble",
+            "resourceType": f"ContainerHost@{EXAMPLES}:visibility-metadata-ensemble",
         }
     ]
     assert jsonExport["ResourceTemplate"]["the_app"]["dependencies"], pprint.pformat(

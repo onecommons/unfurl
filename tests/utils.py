@@ -121,3 +121,16 @@ def cloudmap_document(path: str) -> Dict[str, Any]:
 
     document = YAML(typ="safe").load(Path(path).read_text())
     return {k: v for k, v in document.items() if v != {}}
+
+
+def examples_package_id() -> str:
+    """The package id of tests/examples, from this checkout's origin."""
+    import os
+
+    from unfurl.graphql import get_package_url
+    from unfurl.repo import Repo
+
+    examples = os.path.join(os.path.dirname(os.path.abspath(__file__)), "examples")
+    repo = Repo.find_containing_repo(examples)
+    assert repo, examples
+    return get_package_url(repo.get_url_with_path(examples))
