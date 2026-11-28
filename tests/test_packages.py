@@ -366,7 +366,8 @@ def test_installed_version_as_semver(installed, semver, prerelease, satisfies):
     with mock.patch.object(unfurl, "_dist_version", return_value=installed):
         assert unfurl.semver_version() == semver
         assert unfurl.semver_prerelease() == prerelease
-        assert unfurl.version_tuple()  # parses rather than raising
+        # --version-check passes the installed version to a remote unfurl
+        assert unfurl.version_tuple(installed) == unfurl.version_tuple()
         running = Package("github.com/onecommons/unfurl", "file:/unfurl", semver)
         required = Package(
             "github.com/onecommons/unfurl",

@@ -49,12 +49,15 @@ def semver_version() -> str:
     return f"{major}.{minor}.{patch}-{pre}{pre_n}"
 
 
-def semver_prerelease() -> str:
-    ver = __version__(True)
+def semver_prerelease(ver: Optional[str] = None) -> str:
+    if ver is None:
+        ver = __version__(True)
     m = _semver_parts(ver)
-    if not m or not m.group(6):
-        return semver_version()
+    if not m:
+        return ver.split("+", 1)[0]
     major, minor, patch, pre, pre_n, dev = m.groups()
+    if not dev:
+        return f"{major}.{minor}.{patch}-{pre}{pre_n}" if pre else ver.split("+", 1)[0]
     if pre:
         return f"{major}.{minor}.{patch}-{pre}{pre_n}.dev.{dev}"
     # bump the patch version to indicate upcoming release and append pre-release version
@@ -65,9 +68,9 @@ def version_tuple(v: Union[None, str] = None) -> tuple:
     "Convert a semver version string into a comparable 3 or 4 item tuple."
     if v is None:
         v = __version__(True)
-        m = _semver_parts(v)
-        if m and m.group(4):
-            v = semver_prerelease()
+    m = _semver_parts(v)
+    if m and m.group(4):
+        v = semver_prerelease(v)
     if "-" in v:  # its a semver with a pre-release version
         v, sep, prerelease = v.partition("-")
         semver = version_tuple(v)
