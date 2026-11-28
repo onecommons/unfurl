@@ -114,6 +114,7 @@ Ansible Jinja2 Templates
 
 Unfurl will process any `Ansible-flavored Jinja2 templates <https://docs.ansible.com/ansible/latest/user_guide/playbooks_filters.html>`_ it encounters in strings while processing an Ensemble template.
 You can also convert Python f-strings with type-safe expressions to Jinaj2 templates using the `jinja_template` decorator.
+Formatting a field into an f-string gives its expression as ``{{ ... }}``, so inside a ``{{ }}`` of your own, format it with `embed_jinja_expr` instead.
 
 Unfurl's Jinja2 template rendering supports the full suite of filters and lookup plugins provided by Ansible as well as the following predefined variables, filters, and lookup plugins:
 

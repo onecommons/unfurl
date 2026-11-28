@@ -29,6 +29,8 @@ from ._tosca import (
     REQUIRED,
     CONSTRAINED,
     EvalData,
+    has_function,
+    to_tosca_value,
     Node,
     Relationship,
     CapabilityEntity,
@@ -629,6 +631,64 @@ def _strip_expr(expr) -> str:
     return str(expr).lstrip("{").rstrip("}")
 
 
+def embed_jinja_expr(value: Any) -> str:
+    """``value`` as a Jinja expression, to embed in a ``{{ }}`` you write yourself in an f-string.
+
+    Formatting a field whose value is an expression into an f-string gives its expression
+    already wrapped in ``{{ }}``, which can't go inside another one. This gives the expression
+    itself, in parentheses, so it works whether or not the field holds one:
+
+    .. code-block:: python
+
+        f"{{{{ ({embed_jinja_expr(self.release_name)} ~ '-password') | abspath('ensemble.secrets') }}}}"
+
+    A plain value becomes a Jinja literal. A string with ``{{ }}`` in it (e.g. one built by an
+    earlier f-string from such a field), or data with expressions in it, is evaluated as the
+    field itself would be.
+    """
+    if isinstance(value, EvalData):
+        # always exactly "{{ <expr> }}"
+        return f"({_strip_expr(value).strip()})"
+    # Python's literal syntax for strings, numbers, lists, dicts, booleans and None is Jinja's too
+    if isinstance(value, str):
+        if "{{" not in value and "{%" not in value:
+            return repr(value)
+        if "{%" in value or "{#" in value:
+            return f"({value!r} | map_value)"
+        # the template as an expression: its text and its {{ }} parts concatenated
+        parts = []
+        pos = 0
+        for match in _TEMPLATE_EXPRESSION.finditer(value):
+            if match.start() > pos:
+                parts.append(repr(value[pos : match.start()]))
+            parts.append(f"({match.group(1).strip()})")
+            pos = match.end()
+        if pos < len(value):
+            parts.append(repr(value[pos:]))
+        return parts[0] if len(parts) == 1 else f"({' ~ '.join(parts)})"
+    if _has_expressions(value):
+        # with its expressions as the field's YAML holds them, {"eval": ...}
+        return f"({to_tosca_value(value)!r} | map_value)"
+    return repr(value)
+
+
+_TEMPLATE_EXPRESSION = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
+
+
+def _has_expressions(value: Any) -> bool:
+    """Whether data has something in it that's evaluated: a TOSCA function, an expression,
+    an ``{"eval": ...}`` map or a template string."""
+    if has_function(value):
+        return True
+    if isinstance(value, str):
+        return "{{" in value or "{%" in value
+    if isinstance(value, dict):
+        return "eval" in value or any(_has_expressions(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_expressions(item) for item in value)
+    return False
+
+
 def jinja_template(
     _func: Optional[_F] = None, *, convert_to: Literal["yaml", "json", None] = None
 ) -> Any:
@@ -812,5 +872,6 @@ __all__ = [
     "Artifact",
     "Output",
     "jinja_template",
+    "embed_jinja_expr",
     "TagWriter",
 ]

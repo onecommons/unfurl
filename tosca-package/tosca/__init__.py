@@ -510,6 +510,7 @@ __all__ = [
     "hz",
     "in_range",
     "jinja_template",
+    "embed_jinja_expr",
     "kB",
     "kHz",
     "kb",

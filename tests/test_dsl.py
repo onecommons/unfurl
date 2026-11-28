@@ -3554,6 +3554,111 @@ status:
     assert calls == ["direct"]
 
 
+def test_a_field_formatted_inside_an_expression_is_an_error():
+    """Formatting a field into an f-string gives its expression as {{ ... }}; put
+    inside another {{ }}, it can't be parsed, so the conversion names the field."""
+    nested = """
+import tosca
+
+
+class Inputs(tosca.TopologyInputs):
+    release_name: str = "a"
+
+
+class Named(tosca.nodes.Root):
+    release_name: str
+    password: str = ""
+
+    def _template_init(self) -> None:
+        self.password = f"{{{{ '{self.release_name}-password' | abspath('ensemble.secrets') }}}}"
+
+
+named = Named("named", release_name=Inputs.release_name)
+"""
+    with pytest.raises(
+        ValueError,
+        match='property "password" on "named" puts an expression inside another.*tosca.embed_jinja_expr',
+    ):
+        _to_yaml(nested, True)
+
+    import jinja2
+
+    def password(release_name: str, value: str) -> str:
+        src = nested.replace(
+            "'{self.release_name}-password'", f"({{tosca.embed_jinja_expr({value})}} ~ '-password')"
+        ).replace("release_name=Inputs.release_name", f"release_name={release_name}")
+        tosca_tpl = _to_yaml(src, True)
+        result = tosca_tpl["topology_template"]["node_templates"]["named"]["properties"][
+            "password"
+        ]
+        jinja2.Environment().parse(result)  # it's valid Jinja
+        return result
+
+    # the bare expression, a literal for a plain value, and a string built by an earlier
+    # f-string (as GitlabRelease built its valkey password's name) as an expression too
+    for release_name, value, expected in [
+        ("Inputs.release_name", "self.release_name", "('::named::release_name' | eval)"),
+        ('"gitlab"', "self.release_name", "'gitlab'"),
+        (
+            "Inputs.release_name",
+            'f"{self.release_name}-valkey"',
+            "(('::named::release_name' | eval) ~ '-valkey')",
+        ),
+    ]:
+        assert password(release_name, value) == (
+            f"{{{{ ({expected} ~ '-password') | abspath('ensemble.secrets') }}}}"
+        )
+
+    # beside each other, or written out with literal braces, is fine
+    side_by_side = nested.replace(
+        "{{{{ '{self.release_name}-password' | abspath('ensemble.secrets') }}}}",
+        "{self.release_name}-{{{{ '{{{{' }}}}",
+    )
+    tosca_tpl = _to_yaml(side_by_side, True)
+    password = tosca_tpl["topology_template"]["node_templates"]["named"]["properties"][
+        "password"
+    ]
+    assert password == "{{ '::named::release_name' | eval }}-{{ '{{' }}"
+
+
+def test_embed_jinja_expr_evaluates_as_the_value_would(monkeypatch):
+    """Embedded in a template, each kind of value evaluates as it would on its own."""
+    from unfurl.eval import Ref, RefContext
+
+    monkeypatch.setattr(tosca.global_state, "mode", tosca.global_state.mode)
+    manifest = YamlManifest(
+        """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        foo:
+          type: tosca.nodes.Root
+status:
+  instances:
+    foo:
+      template: foo
+      readyState:
+        local: ok
+"""
+    )
+    assert manifest.rootResource
+    foo = manifest.rootResource.find_instance("foo")
+    assert foo
+    for value, expected in [
+        ("plain", "plain"),
+        (3, 3),
+        ("{{ '::foo::.name' | eval }}-valkey", "foo-valkey"),
+        ("{% if true %}b{% endif %}", "b"),
+        ({"eval": "::foo::.name"}, "foo"),
+        (["a", {"eval": "::foo::.name"}], ["a", "foo"]),
+    ]:
+        template = "{{ (" + tosca.embed_jinja_expr(value) + ") }}"
+        assert Ref({"eval": {"template": template}}).resolve_one(RefContext(foo)) == expected, value
+
+
 def test_safe_mode_uses_its_own_classes_under_an_unfurl_name():
     """A class safe-mode code defines isn't a host class, even under a module
     name in the unfurl package: it reads, writes and extends it."""

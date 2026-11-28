@@ -3,11 +3,13 @@
 """The TOSCA YAML for a DSL module's types, templates, namespaces and fields."""
 
 import functools
+import re
 from typing import (
     TYPE_CHECKING,
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Type,
     Union,
@@ -363,9 +365,16 @@ class YamlVisitor:
                 if _tosca.has_function(value) or field.get_type_info().instance_check(
                     value
                 ):
-                    body.setdefault(field.section, {})[field.tosca_name] = (
-                        to_tosca_value(value, dict_cls)
-                    )
+                    yaml_value = to_tosca_value(value, dict_cls)
+                    nested = _nested_expression(yaml_value)
+                    if nested:
+                        raise ValueError(
+                            f'{field.tosca_field_type.name} "{field.name}" on "{obj._name or type(obj)}" puts an'
+                            f" expression inside another {{{{ }}}}, which Jinja can't parse: {nested!r}. Formatting"
+                            " a field in an f-string gives its expression as {{ ... }}; inside your own {{ }},"
+                            " format it with tosca.embed_jinja_expr() instead, which gives the bare expression."
+                        )
+                    body.setdefault(field.section, {})[field.tosca_name] = yaml_value
                 else:
                     # exclude fields with values of unexpected type (e.g None or REQUIRED)
                     msg = f'{field.tosca_field_type.name} "{field.name}" on "{obj._name or type(obj)}"\'s  value has wrong type: it\'s a {type(value)}, not a {field.type}: {value}'
@@ -433,6 +442,31 @@ _type_yaml.register(Interface, YamlVisitor._interface_type_yaml)
 _type_yaml.register(ArtifactEntity, YamlVisitor._artifact_type_yaml)
 _type_yaml.register(Policy, YamlVisitor._shared_type_yaml)
 _type_yaml.register(Group, YamlVisitor._shared_type_yaml)
+
+
+# the expression EvalData.__str__ writes when a field is formatted into a string
+_GENERATED_EXPRESSION = re.compile(r"\{\{ (?:(?!\{\{|\}\}).)*?\|\s*(?:eval|map_value) \}\}")
+
+
+def _nested_expression(value: Any) -> Optional[str]:
+    """A string in ``value`` with a generated expression inside another ``{{ }}``, or None.
+
+    Only the DSL's own expressions count, so Jinja that writes braces on purpose
+    (``{{ '{{' }}``) isn't mistaken for one."""
+    if isinstance(value, str):
+        for match in _GENERATED_EXPRESSION.finditer(value):
+            before = value[: match.start()]
+            if before.count("{{") > before.count("}}"):
+                return value
+        return None
+    if isinstance(value, Mapping):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            nested = _nested_expression(item)
+            if nested:
+                return nested
+    return None
 
 
 @functools.singledispatch

@@ -211,6 +211,8 @@ Other Module Items
 
 .. autofunction:: jinja_template
 
+.. autofunction:: embed_jinja_expr
+
 .. autoclass:: TagWriter
    :members:
    :member-order: bysource
