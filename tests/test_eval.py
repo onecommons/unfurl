@@ -1075,3 +1075,30 @@ def test_analyze_expr():
         "unfurl.nodes.K8sNamespace",
         "foo",
     ]
+
+
+def test_generate_string_arguments():
+    import string
+
+    import pytest
+
+    from unfurl.eval import SafeRefContext
+    from unfurl.tosca_plugins.functions import MAX_GENERATED_LENGTH, generate_string
+
+    generate = generate_string._func
+    # ranges include their last character, as in unfurl-gui's generate.ts
+    hex_chars = set(generate(ranges=[[48, 57], [97, 102]], len=2000))
+    assert hex_chars == set("0123456789abcdef")
+    assert set(generate(ranges=[["a", "c"]], len=200)) == set("abc")
+    assert len(generate(preset="password", length=20)) == 20
+    assert len(generate()) == 10
+    assert generate()[0] in string.ascii_letters + string.digits
+    for bad in (-1, MAX_GENERATED_LENGTH + 1, "5"):
+        with pytest.raises(ValueError):
+            generate(preset="password", len=bad)
+    # a negative len used to loop forever, even in safe mode
+    root = NodeInstance("root")
+    with pytest.raises(Exception, match="len must be"):
+        Ref({"eval": {"_generate": {"preset": "password", "len": -1}}}).resolve_one(
+            SafeRefContext(root)
+        )

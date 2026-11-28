@@ -505,9 +505,17 @@ def get_random_password(
     )
 
 
+MAX_GENERATED_LENGTH = 4096
+
+
 @eval_func
-def generate_string(*, preset="", len=0, ranges=(), **kw) -> str:
-    # must match https://github.com/onecommons/unfurl-gui/blob/main/packages/oc-pages/vue_shared/lib/directives/generate.js
+def generate_string(*, preset="", len=0, length=0, ranges=(), **kw) -> str:
+    # must match https://github.com/onecommons/unfurl-gui/blob/main/packages/oc-pages/vue_shared/lib/directives/generate.ts
+    len = length or len
+    if not isinstance(len, int) or not 0 <= len <= MAX_GENERATED_LENGTH:
+        raise ValueError(
+            f"_generate: len must be an integer from 1 to {MAX_GENERATED_LENGTH}, not {len!r}"
+        )
     if preset == "number":
         return get_random_password(len or 1, valid_chars=string.digits, start="")
     elif preset == "password":
@@ -522,7 +530,10 @@ def generate_string(*, preset="", len=0, ranges=(), **kw) -> str:
             for interval in ranges:
                 if isinstance(interval[0], str):
                     interval = [ord(interval[0]), ord(interval[1])]
-                valid_chars += "".join([chr(i) for i in range(*interval)])
+                # [first, last], inclusive
+                valid_chars += "".join(
+                    [chr(i) for i in range(interval[0], interval[1] + 1)]
+                )
             extra = ""
         # default includes some punctuation (the extra param)
         return get_random_password(len or 10, "", extra, valid_chars, start="")
