@@ -288,9 +288,7 @@ impl Db {
     pub async fn connect(cfg: &DbConfig) -> Result<Self> {
         match cfg {
             DbConfig::Sqlite { url } => {
-                use sqlx::sqlite::{
-                    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
-                };
+                use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
                 use std::str::FromStr;
                 use std::time::Duration;
 
@@ -310,21 +308,26 @@ impl Db {
                 //   immediately with SQLITE_BUSY. Eliminates the
                 //   "deferred-transaction upgrade collision" failure
                 //   mode for typical workloads.
-                let opts = SqliteConnectOptions::from_str(url)?
+                let base = SqliteConnectOptions::from_str(url)?;
+                let opts = base
+                    .clone()
                     .journal_mode(SqliteJournalMode::Wal)
                     .synchronous(SqliteSynchronous::Normal)
                     .busy_timeout(Duration::from_secs(5));
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(5)
-                    .connect_with(opts)
-                    .await?;
-
-                // Need JSONB (`jsonb()` / `json()` builtins), introduced
-                // in SQLite 3.45 (Jan 2024).
-                check_sqlite_version(&pool).await?;
-
-                sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
-                Ok(Db::Sqlite(pool))
+                match open_sqlite(opts).await {
+                    // WAL needs to create its -shm and -wal files next to
+                    // the database; in a read-only directory nothing can
+                    // write, so read the file as it is
+                    Err(e) if is_sqlite_read_only(&e) => {
+                        tracing::warn!(
+                            url = url.as_str(),
+                            error = e.to_string().as_str(),
+                            "can't write the database; opening it read-only"
+                        );
+                        open_sqlite(base.read_only(true).immutable(true)).await
+                    }
+                    opened => opened,
+                }
             }
             #[cfg(feature = "postgres")]
             DbConfig::Postgres {
@@ -423,6 +426,32 @@ pub(crate) async fn warn_unless_utf8(conn: &mut sqlx::PgConnection) -> Result<bo
         );
     }
     Ok(fit)
+}
+
+/// Open a SQLite pool with `opts`, check the runtime and migrate it.
+async fn open_sqlite(opts: sqlx::sqlite::SqliteConnectOptions) -> Result<Db> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(opts)
+        .await?;
+    // Need JSONB (`jsonb()` / `json()` builtins), introduced in SQLite 3.45
+    // (Jan 2024).
+    check_sqlite_version(&pool).await?;
+    sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
+    Ok(Db::Sqlite(pool))
+}
+
+/// Whether `e` is one of SQLite's `SQLITE_READONLY` errors.
+fn is_sqlite_read_only(e: &Error) -> bool {
+    let db = match e {
+        Error::Db(sqlx::Error::Database(db)) => db,
+        Error::Migrate(sqlx::migrate::MigrateError::Execute(sqlx::Error::Database(db))) => db,
+        _ => return false,
+    };
+    const SQLITE_READONLY: i32 = 8;
+    db.code()
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| code & 0xff == SQLITE_READONLY)
 }
 
 async fn check_sqlite_version(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<()> {

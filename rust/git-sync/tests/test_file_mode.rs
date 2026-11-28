@@ -146,3 +146,37 @@ async fn an_executable_file_stays_executable_through_save_and_commit() {
         .expect("git");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
+
+/// A database in a read-only directory opens once nothing else has it open,
+/// when WAL can't create its -shm and -wal files beside it.
+#[tokio::test]
+async fn a_database_in_a_read_only_directory_opens() {
+    use std::fs::{set_permissions, Permissions};
+    use unfurl_git_sync::{Db, WorktreeFilter};
+
+    let tmp = tempfile::tempdir().expect("tmp");
+    let dir = tmp.path().join("ro");
+    std::fs::create_dir(&dir).expect("mkdir");
+    let config = DbConfig::Sqlite {
+        url: format!("sqlite://{}?mode=rwc", dir.join("sync.db").display()),
+    };
+    Db::connect(&config).await.expect("create").close().await;
+    // the last connection removes them after close returns
+    for _ in 0..50 {
+        if !dir.join("sync.db-shm").exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!dir.join("sync.db-shm").exists());
+
+    set_permissions(&dir, Permissions::from_mode(0o555)).expect("chmod");
+    let opened = Db::connect(&config).await;
+    set_permissions(&dir, Permissions::from_mode(0o755)).expect("chmod");
+    let db = opened.expect("open in a read-only directory");
+    assert!(db
+        .worktrees(&WorktreeFilter::default())
+        .await
+        .expect("read")
+        .is_empty());
+}
