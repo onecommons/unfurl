@@ -471,3 +471,39 @@ def test_asdf_tool_wrong_version_is_absent(tmp_path, monkeypatch):
     assert list(AsdfToolCheckConfigurator().run(Task())) == [Status.absent]
     Target.attributes = {**Target.attributes, "executable": "faketool", "version": "latest"}
     assert list(AsdfToolCheckConfigurator().run(Task())) == [Status.ok]
+
+
+def test_asdf_tool_version_as_builtin_field(tmp_path, monkeypatch):
+    # a Python template writes a tool's version as the artifact's built-in field; the
+    # check must compare against it, not the type's "latest" default for the property
+    ensemble = asdf_tool_ensemble.replace(
+        """              file: faketool-plugin
+              properties:
+                version: 1.2.3
+""",
+        """              file: faketool-plugin
+              version: 1.2.3
+              properties:
+""",
+    )
+    assert ensemble != asdf_tool_ensemble
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "faketool"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def check_status(printed):
+        tool.write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "faketool v{printed}"\n')
+        tool.chmod(0o755)
+        with CliRunner().isolated_filesystem(os.getenv("UNFURL_TEST_TMPDIR")):
+            run = Runner(YamlManifest(ensemble)).run()
+            tasks = run.json_summary()["external_jobs"][0]["tasks"]
+            return [
+                t["targetStatus"]
+                for t in tasks
+                if t["target"] == "install" and t["operation"] == "check"
+            ]
+
+    assert check_status("1.2.3") == ["ok"]
+    # the wrong version: asdf would install 1.2.3 (which fails here, but the check said absent)
+    assert check_status("9.9.9") == ["absent"]
