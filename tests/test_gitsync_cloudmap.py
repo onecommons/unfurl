@@ -1031,7 +1031,10 @@ def test_serve_uses_the_projects_cloudmap_database(tmp_path: Path, monkeypatch) 
     from unfurl.server.serve import _use_project_cloudmap_db
 
     for name in ("UNFURL_CLOUDMAP_DB_URL", "UNFURL_CLOUDMAP_REPO"):
-        monkeypatch.delenv(name, raising=False)
+        # delenv records nothing for an unset name, so teardown would keep
+        # what _use_project_cloudmap_db sets; setenv records it as unset
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     local_env = _cloudmap_project(tmp_path, "")
     _use_project_cloudmap_db(local_env)
     assert "UNFURL_CLOUDMAP_DB_URL" not in os.environ
