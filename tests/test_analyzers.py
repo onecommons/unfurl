@@ -5827,6 +5827,73 @@ def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
     CloudMapDB("", contents=doc)
 
 
+_BARE_LIBRARY = """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  BareLeaf:
+    derived_from: tosca.nodes.Root
+    metadata: {title: Bare Leaf}
+    interfaces:
+      Standard:
+        operations:
+          configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+"""
+
+
+def _bare_library(tmp_path, *extra_files):
+    """A type library that is a bare service template, in a git repository
+    with a remote, so its types are named for the package."""
+    import git
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "service_template.yaml").write_text(_BARE_LIBRARY)
+    for name in extra_files:
+        (lib / name).write_text("")
+    repo = git.Repo.init(lib)
+    repo.create_remote("origin", "https://example.com/org/lib.git")
+    repo.index.add(["service_template.yaml", *extra_files])
+    repo.index.commit("library")
+    return lib
+
+
+def _analyze_bare_library(cm, lib):
+    repo = MagicMock()
+    repo.working_dir = str(lib)
+    context = cm.directory.context
+    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True) as provenance:
+        cm.directory.analyze(
+            Repository(url=_LIBRARY_URL, path="org/lib"), repo, ["service_template.yaml"]
+        )
+        context._analyzed()
+    context.replace_from_source(_LIBRARY_URL, provenance)
+
+
+def test_a_bare_service_template_is_a_type_library(tmp_path, monkeypatch):
+    from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_bare_library(cm, _bare_library(tmp_path))
+    db = cm.directory.store
+    library = db.artifacts[f"{_LIBRARY_URL}#:service_template.yaml"].asdict()
+    assert list(library["type"]) == ["cloudmap.artifacts.tosca.TypeLibrary"]
+    # named for the package alone, as a type in std's dummy-ensemble.yaml is
+    leaf = db.types["BareLeaf@example.com/org/lib"].asdict()
+    assert leaf["metadata"]["title"] == "Bare Leaf"
+    assert leaf[TOSCA_METADATA_EXTENSION]["implementations"] == ["configure"]
+
+
+def test_a_blueprints_service_template_is_not_a_type_library(tmp_path, monkeypatch):
+    """Beside an ensemble-template.yaml, a service_template.yaml is the
+    blueprint's, analyzed through the ensemble template that includes it."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_bare_library(cm, _bare_library(tmp_path, "ensemble-template.yaml"))
+    db = cm.directory.store
+    assert f"{_LIBRARY_URL}#:service_template.yaml" not in db.artifacts
+    assert not [name for name in db.types if name.startswith("BareLeaf@")]
+
+
 def _load_library(lib):
     from unfurl.localenv import LocalEnv
 

@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from typing import (
-    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
@@ -58,15 +57,19 @@ from ..tosca_plugins.cloudmap_defs import (
     build_oci_purl,
     TOSCA_METADATA_EXTENSION,
 )
-from ..to_json import get_blueprint_path, mark_leaf_types, node_type_to_graphql
+from ..to_json import (
+    get_blueprint_path,
+    load_service_template,
+    mark_leaf_types,
+    node_type_to_graphql,
+)
 from ..util import API_VERSION, UnfurlError, assert_not_none
 from ..localenv import LocalEnv
 from ..logs import getLogger
 from .. import DefaultNames
+from ..manifest import Manifest
 from ..repo import RepoView, split_git_url
-
-if TYPE_CHECKING:
-    from ..yamlmanifest import YamlManifest
+from ..yamlmanifest import YamlManifest
 
 logger = getLogger("unfurl")
 
@@ -119,7 +122,8 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         DefaultNames.LocalConfig,
         DefaultNames.EnsembleTemplate,
         DefaultNames.Ensemble,
-        "dummy-ensemble.yaml",  # DefaultNames.ServiceTemplate,  # XXX fix unfurl-types hack
+        "dummy-ensemble.yaml",  # std's and unfurl-types' type library
+        DefaultNames.ServiceTemplate,  # a type library: a bare service template
     )
     folders = (
         DefaultNames.ProjectDirectory,
@@ -153,9 +157,22 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         analyze: Literal["yes", "no"] = "yes" if context.do_analysis else "no"
         if localenv.manifestPath:
             self.artifact_type = self._get_artifacttype(localenv.manifestPath)
-            if self.artifact_type != EntitySchema.Ensemble:
-                localenv.overrides["format"] = "blueprint"
-            manifest = localenv.get_manifest(skip_validation=True, safe_mode=True)
+            manifest: Manifest
+            if os.path.basename(localenv.manifestPath) == DefaultNames.ServiceTemplate:
+                if os.path.exists(
+                    os.path.join(
+                        os.path.dirname(localenv.manifestPath),
+                        DefaultNames.EnsembleTemplate,
+                    )
+                ):
+                    # the blueprint's, which its ensemble-template.yaml includes
+                    return None
+                # not an ensemble: loaded as `unfurl export --format service_template` does
+                manifest = load_service_template(localenv)
+            else:
+                if self.artifact_type != EntitySchema.Ensemble:
+                    localenv.overrides["format"] = "blueprint"
+                manifest = localenv.get_manifest(skip_validation=True, safe_mode=True)
             rel_path = str(Path(localenv.manifestPath).relative_to(Path(root_path)))
             self.folder, self.file = os.path.split(rel_path)
             spec = assert_not_none(manifest.tosca)
@@ -200,7 +217,11 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 )
                 typename = type_info.get("name", "")
                 dependencies = self.find_dependencies(node, types)
-                deployment_blueprints = manifest.get_deployment_blueprints()
+                deployment_blueprints = (
+                    manifest.get_deployment_blueprints()
+                    if isinstance(manifest, YamlManifest)
+                    else {}
+                )
                 dependencies.update({
                     name: tpl["cloud"]
                     for name, tpl in deployment_blueprints.items()
@@ -289,6 +310,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
 
             # Create Instantiation and Service for Ensemble artifacts
             if self.artifact_type == EntitySchema.Ensemble and typename:
+                assert isinstance(manifest, YamlManifest)
                 self._create_ensemble_instantiation_and_service(
                     manifest,
                     repo_info,
@@ -529,7 +551,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
     def _get_artifacttype(self, path: str) -> str:
         if path.endswith(DefaultNames.EnsembleTemplate):
             return EntitySchema.CloudBlueprint
-        elif path.endswith("dummy-ensemble.yaml"):
+        elif path.endswith(("dummy-ensemble.yaml", DefaultNames.ServiceTemplate)):
             return EntitySchema.TOSCASchema
         else:
             return EntitySchema.Ensemble
