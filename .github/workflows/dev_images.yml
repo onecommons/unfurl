@@ -325,6 +325,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           push: true
           build-args: |
+            FROM_IMAGE=ghcr.io/${{ github.repository }}
             FROM_TAG=${{ steps.extract.outputs.sha_short }}-server
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
