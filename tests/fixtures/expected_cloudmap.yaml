@@ -104,6 +104,7 @@ repositories:
     branches:
       main: f7e321a77adcc06eff3c317833bcc7009d2d3bd3
       stable: 05d48dc2257da2f5d94351671c14d32385bd19e4
+      testing: 2a844f44b95cd62480a12bcf6d60d8beb4b4cb2c
     tags:
       v1.1.1: 05d48dc2257da2f5d94351671c14d32385bd19e4
       v1.1.0: 62ce5b304f12c1a810930d849f17b460cd2999f0
@@ -587,11 +588,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   APIServiceApp@unfurl.cloud/onecommons/std:generic_types:
     name: APIServiceApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -638,10 +639,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   AWSMetadata@unfurl.cloud/onecommons/std:aws/compute:
     name: AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
     kind: component
@@ -687,11 +688,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   AWSRedis@unfurl.cloud/onecommons/std:aws/db:
     name: AWSRedis@unfurl.cloud/onecommons/std:aws/db
     kind: component
@@ -750,6 +751,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -760,7 +762,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AWSRedis@unfurl.cloud/onecommons/unfurl-types:
     name: AWSRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -821,6 +822,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -831,7 +833,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s:
     name: AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -875,6 +876,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -885,7 +887,6 @@ types:
       - configure
       - delete
       - discover
-      deployable: true
   AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s:
     name: AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -929,10 +930,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s:
     name: AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -975,10 +976,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   AtlasService@unfurl.cloud/onecommons/std:generic_types:
     name: AtlasService@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -1025,6 +1026,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - default
@@ -1033,7 +1035,6 @@ types:
       - check
       - default
       - delete
-      deployable: true
   AtlasService@unfurl.cloud/onecommons/unfurl-types:
     name: AtlasService@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1082,6 +1083,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - default
@@ -1090,7 +1092,6 @@ types:
       - check
       - default
       - delete
-      deployable: true
   AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
     kind: component
@@ -1151,6 +1152,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1161,7 +1163,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1224,6 +1225,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1234,7 +1236,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
     kind: component
@@ -1295,6 +1296,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1305,7 +1307,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1368,6 +1369,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1378,7 +1380,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
     kind: component
@@ -1439,6 +1440,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1449,7 +1451,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1512,6 +1513,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1522,7 +1524,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   AwsVolume@unfurl.cloud/onecommons/unfurl-types:
     name: AwsVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1584,6 +1585,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -1594,7 +1596,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types:
     name: AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1641,6 +1642,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - add_source
       - add_target
@@ -1655,7 +1657,6 @@ types:
       - post_configure_target
       - remove_source
       - remove_target
-      deployable: true
   AzureBootImage@unfurl.cloud/onecommons/std:azure/compute:
     name: AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
     kind: component
@@ -1704,11 +1705,11 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   AzureCompute@unfurl.cloud/onecommons/std:azure/compute:
     name: AzureCompute@unfurl.cloud/onecommons/std:azure/compute
     kind: component
@@ -1761,6 +1762,7 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -1773,7 +1775,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   AzureDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -1823,6 +1824,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -1835,7 +1837,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   AzureDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -1886,6 +1887,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -1898,7 +1900,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute:
     name: AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
     kind: component
@@ -1945,6 +1946,7 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -1953,7 +1955,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -2003,6 +2004,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2015,7 +2017,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -2066,6 +2067,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2078,7 +2080,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types:
     name: CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -2120,11 +2121,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations:
       - create
-      deployable: true
   ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
     kind: component
@@ -2170,9 +2171,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -2219,9 +2220,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
@@ -2267,9 +2268,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -2316,9 +2317,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   ContainerApp@unfurl.cloud/onecommons/std:generic_types:
     name: ContainerApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -2365,10 +2366,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute:
     name: DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
@@ -2421,6 +2422,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.DigitalOcean:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -2431,7 +2433,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -2481,6 +2482,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2493,7 +2495,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -2544,6 +2545,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2556,7 +2558,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   EBSVolume@unfurl.cloud/onecommons/std:aws/compute:
     name: EBSVolume@unfurl.cloud/onecommons/std:aws/compute
     kind: component
@@ -2618,6 +2619,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2628,7 +2630,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute:
     name: EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
     kind: component
@@ -2674,6 +2675,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - add_source
       - add_target
@@ -2688,7 +2690,6 @@ types:
       - post_configure_target
       - remove_source
       - remove_target
-      deployable: true
   EC2Compute@unfurl.cloud/onecommons/std:aws/compute:
     name: EC2Compute@unfurl.cloud/onecommons/std:aws/compute
     kind: component
@@ -2741,6 +2742,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -2753,7 +2755,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute:
     name: EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
     kind: component
@@ -2800,6 +2801,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -2808,7 +2810,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   ExternalDNS@unfurl.cloud/onecommons/std:k8s:
     name: ExternalDNS@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -2852,6 +2853,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -2866,7 +2868,6 @@ types:
       - delete
       - discover
       - execute
-      deployable: true
   GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -2915,11 +2916,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -2966,6 +2967,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -2974,7 +2976,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -3027,6 +3028,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -3039,7 +3041,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -3085,11 +3086,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
     kind: component
@@ -3140,11 +3141,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3190,11 +3191,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GenericContainerService@unfurl.cloud/onecommons/std:generic_types:
     name: GenericContainerService@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -3238,10 +3239,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   GenericContainerService@unfurl.cloud/onecommons/unfurl-types:
     name: GenericContainerService@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3287,10 +3288,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   GenericRedis@unfurl.cloud/onecommons/std:generic_types:
     name: GenericRedis@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -3340,11 +3341,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GenericRedis@unfurl.cloud/onecommons/unfurl-types:
     name: GenericRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3395,11 +3396,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -3448,11 +3449,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3502,11 +3503,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
@@ -3561,13 +3562,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3616,13 +3617,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -3672,6 +3673,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -3684,7 +3686,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -3735,6 +3736,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -3747,7 +3749,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s:
     name: GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -3790,10 +3791,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute:
     name: GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -3855,6 +3856,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -3865,7 +3867,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute:
     name: GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -3911,6 +3912,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - add_source
       - add_target
@@ -3925,7 +3927,6 @@ types:
       - post_configure_target
       - remove_source
       - remove_target
-      deployable: true
   GoogleRedis@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
     kind: component
@@ -3984,6 +3985,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -3994,7 +3996,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleRedis@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4055,6 +4056,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -4065,7 +4067,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
     kind: component
@@ -4126,6 +4127,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -4136,7 +4138,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4199,6 +4200,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -4209,7 +4211,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
     kind: component
@@ -4270,6 +4271,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -4280,7 +4282,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4343,6 +4344,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -4353,7 +4355,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   GoogleVolume@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4415,6 +4416,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -4425,7 +4427,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4472,6 +4473,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - add_source
       - add_target
@@ -4486,7 +4488,6 @@ types:
       - post_configure_target
       - remove_source
       - remove_target
-      deployable: true
   HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -4536,11 +4537,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   KubernetesIngressController@unfurl.cloud/onecommons/std:k8s:
     name: KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -4583,11 +4584,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types:
     name: KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4631,11 +4632,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   LocalContainerHost@unfurl.cloud/onecommons/std:generic_types:
     name: LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -4681,10 +4682,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
@@ -4737,13 +4738,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4791,13 +4792,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   MariaDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -4849,10 +4850,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   MariaDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -4906,10 +4907,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   MongoDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -4955,10 +4956,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   MongoDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5006,10 +5007,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types:
     name: MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5057,10 +5058,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   Odoo@unfurl.cloud/onecommons/blueprints/odoo:
     name: Odoo@unfurl.cloud/onecommons/blueprints/odoo
     kind: component
@@ -5197,10 +5198,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5254,10 +5255,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5307,11 +5308,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
     name: PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -5361,13 +5362,13 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - restart
       operations:
       - configure
       - restart
-      deployable: true
   PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5417,11 +5418,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
     name: PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
@@ -5471,13 +5472,13 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - restart
       operations:
       - configure
       - restart
-      deployable: true
   RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -5527,6 +5528,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -5539,7 +5541,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5590,6 +5591,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -5602,7 +5604,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   RedisInstance@unfurl.cloud/onecommons/std:generic_types:
     name: RedisInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5653,10 +5654,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   RedisInstance@unfurl.cloud/onecommons/unfurl-types:
     name: RedisInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5709,10 +5710,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   Route53DNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -5762,6 +5763,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -5774,7 +5776,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   Route53DNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5825,6 +5826,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -5837,7 +5839,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   SQLWebApp@unfurl.cloud/onecommons/std:generic_types:
     name: SQLWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5885,10 +5886,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   SendGrid@unfurl.cloud/onecommons/std:generic_types:
     name: SendGrid@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -5937,11 +5938,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   SendGrid@unfurl.cloud/onecommons/unfurl-types:
     name: SendGrid@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5991,11 +5992,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - connect
       operations:
       - connect
-      deployable: true
   UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -6047,6 +6048,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -6057,7 +6059,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6109,6 +6110,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -6119,7 +6121,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types:
     name: UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -6163,6 +6164,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -6173,7 +6175,6 @@ types:
       - configure
       - delete
       - discover
-      deployable: true
   UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
@@ -6228,13 +6229,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6283,13 +6284,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - connect
       operations:
       - configure
       - connect
-      deployable: true
   UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
@@ -6335,11 +6336,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6387,11 +6388,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
@@ -6441,6 +6442,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -6453,7 +6455,6 @@ types:
       - connect
       - default
       - delete
-      deployable: true
   VolumeAttachment@unfurl.cloud/onecommons/std:generic_types:
     name: VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -6494,9 +6495,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6547,11 +6548,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6600,10 +6601,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6651,11 +6652,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6706,11 +6707,11 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6765,6 +6766,7 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -6777,7 +6779,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6826,6 +6827,7 @@ types:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -6834,7 +6836,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6889,6 +6890,7 @@ types:
       implementation_requirements:
         ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -6899,7 +6901,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -6946,13 +6947,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - create
       operations:
       - configure
       - create
-      deployable: true
   unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7007,6 +7008,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -7019,7 +7021,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7068,6 +7069,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -7076,7 +7078,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7127,11 +7128,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7180,6 +7181,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       - default
@@ -7188,7 +7190,6 @@ types:
       - create
       - default
       - delete
-      deployable: true
   unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7243,6 +7244,7 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - create
@@ -7255,7 +7257,6 @@ types:
       - default
       - delete
       - restart
-      deployable: true
   unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7303,11 +7304,11 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       operations:
       - configure
-      deployable: true
   unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7355,10 +7356,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7406,10 +7407,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations: []
-      deployable: true
   unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7454,6 +7455,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -7464,7 +7466,6 @@ types:
       - configure
       - default
       - delete
-      deployable: true
   unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7510,11 +7511,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - create
       operations:
       - create
-      deployable: true
   unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7563,13 +7564,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - discover
       operations:
       - check
       - discover
-      deployable: true
   unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7615,6 +7616,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -7625,7 +7627,6 @@ types:
       - configure
       - delete
       - discover
-      deployable: true
   unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7671,6 +7672,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -7681,7 +7683,6 @@ types:
       - configure
       - delete
       - discover
-      deployable: true
   unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7728,6 +7729,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -7742,7 +7744,6 @@ types:
       - delete
       - start
       - stop
-      deployable: true
   unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7792,10 +7793,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7846,13 +7847,13 @@ types:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - restart
       operations:
       - configure
       - restart
-      deployable: true
   unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7902,10 +7903,10 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations:
       - create
       operations: []
-      deployable: false
   unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -7953,13 +7954,13 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - configure
       - create
       operations:
       - configure
       - create
-      deployable: true
   unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -8005,6 +8006,7 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       - configure
@@ -8015,7 +8017,6 @@ types:
       - configure
       - delete
       - discover
-      deployable: true
   unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
     kind: component
@@ -8055,9 +8056,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -8099,9 +8100,9 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false
   unfurl.relationships.ConnectsTo.AWSAccount:
     name: unfurl.relationships.ConnectsTo.AWSAccount
     kind: component
@@ -8201,11 +8202,11 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: true
       implementations:
       - check
       operations:
       - check
-      deployable: true
   unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -8247,6 +8248,6 @@ types:
           - unfurl.tosca.metadata/operations
         dependent: true
     unfurl.tosca.metadata:
+      deployable: false
       implementations: []
       operations: []
-      deployable: false

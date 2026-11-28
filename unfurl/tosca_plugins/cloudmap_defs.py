@@ -1751,6 +1751,10 @@ class CloudType(CloudMapRecord):
             if v:  # exclude empty values
                 result[k] = v
         result.update(self.own_extensions())
+        tosca_metadata = result.get(TOSCA_METADATA_EXTENSION)
+        if isinstance(tosca_metadata, dict):
+            # a merge can leave its keys in either order
+            result[TOSCA_METADATA_EXTENSION] = dict(sorted(tosca_metadata.items()))
         return result
 
 
