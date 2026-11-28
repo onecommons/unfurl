@@ -3503,6 +3503,57 @@ def test_safe_mode_reads_a_proxy_s_dsl_class(host_node):
     assert _refusals(internals) == []
 
 
+def test_a_proxy_object_skips_template_init(monkeypatch):
+    """The object a proxy creates for a template defined in YAML is made with its
+    name alone, so its _template_init, which can need the fields, isn't run."""
+    from unfurl.dsl import proxy_instance
+    from unfurl.eval import RefContext
+
+    monkeypatch.setattr(tosca.global_state, "mode", tosca.global_state.mode)
+    calls: List[str] = []
+
+    class InitsFromFields(tosca.nodes.Root):
+        _type_name = "test.ProxyInitsFromFields"
+        host: tosca.nodes.Root
+
+        def _template_init(self) -> None:
+            calls.append(self._name)
+            assert isinstance(self.host, tosca.nodes.Root)
+
+    manifest = YamlManifest(
+        """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      test.ProxyInitsFromFields:
+        derived_from: tosca.nodes.Root
+    topology_template:
+      node_templates:
+        from_yaml:
+          type: test.ProxyInitsFromFields
+status:
+  instances:
+    from_yaml:
+      template: from_yaml
+      readyState:
+        local: ok
+"""
+    )
+    assert manifest.rootResource
+    node = manifest.rootResource.find_instance("from_yaml")
+    assert node
+    proxy = proxy_instance(node, InitsFromFields, RefContext(node))
+    assert proxy is not None
+    assert calls == []
+    assert not tosca.global_state._skip_template_init
+    # a template created as usual still runs it
+    with pytest.raises(AssertionError):
+        InitsFromFields("direct")
+    assert calls == ["direct"]
+
+
 def test_safe_mode_uses_its_own_classes_under_an_unfurl_name():
     """A class safe-mode code defines isn't a host class, even under a module
     name in the unfurl package: it reads, writes and extends it."""

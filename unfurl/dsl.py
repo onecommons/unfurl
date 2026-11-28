@@ -356,9 +356,13 @@ def proxy_instance(
         # since we proxy to the instance, we don't need to worry about setting its fields
         previous_required = global_state._enforce_required_fields
         previous_mode = global_state.mode
+        previous_skip = global_state._skip_template_init
         try:
             global_state._enforce_required_fields = False
             global_state.mode = "parse"
+            # it's created with its name alone: a _template_init that reads its fields
+            # would fail, and what it creates would never be used
+            global_state._skip_template_init = True
             metadata = instance.template.toscaEntityTemplate.entity_tpl.get("metadata")
             module_name = metadata and metadata.get("module")
             if (
@@ -378,6 +382,7 @@ def proxy_instance(
         finally:
             global_state._enforce_required_fields = previous_required
             global_state.mode = previous_mode
+            global_state._skip_template_init = previous_skip
 
     if not cls and not obj:
         return None

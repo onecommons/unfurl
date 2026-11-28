@@ -89,6 +89,9 @@ class _LocalState(threading.local):
         self._operation_proxy: Any = None
         # by default, defer field validation to TOSCA parser:
         self._enforce_required_fields = False
+        # set while an orchestrator creates an object to stand for an existing template
+        # (unfurl's proxy_instance): its fields aren't set, and it's never converted
+        self._skip_template_init = False
         # subtypes can registry themselves, so we can map TOSCA template names to instances
         # section_name => Map((module_name, template_name) => instance)
         self._all_templates: Dict[str, Dict[Tuple[str, str], "_ToscaType"]] = {}
@@ -2731,7 +2734,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
             if self.is_patch:
                 return
             patches = self._remove_patches()
-            if not self.is_patch:
+            if not self.is_patch and not global_state._skip_template_init:
                 self._template_init()  # user hook to initialize the template
 
             # internal bookkeeping:
