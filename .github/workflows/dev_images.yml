@@ -21,7 +21,7 @@ env:
 
 # Multi-arch build strategy:
 # - Each image has a matrix `*_build` job that runs once per arch on
-#   a native runner (`ubuntu-latest` for amd64, `ubuntu-24.04-arm` for
+#   a native runner (`ubuntu-26.04` for amd64, `ubuntu-26.04-arm` for
 #   arm64) and pushes a per-arch tag like `name:latest-amd64`.
 # - A `*_manifest` job then stitches the per-arch tags into the
 #   canonical (unsuffixed) tags via `docker buildx imagetools create`.
@@ -35,9 +35,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Fetch repo
@@ -153,9 +153,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Fetch repo
@@ -274,9 +274,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Fetch repo

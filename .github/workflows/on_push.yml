@@ -535,16 +535,16 @@ jobs:
       matrix:
         include:
           - name: ubuntu-manylinux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-26.04
             cibw_build: 'cp310-manylinux_x86_64'
           - name: ubuntu-musllinux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-26.04
             cibw_build: 'cp310-musllinux_x86_64'
           - name: ubuntu-manylinux-aarch64
-            os: ubuntu-24.04-arm
+            os: ubuntu-26.04-arm
             cibw_build: 'cp310-manylinux_aarch64'
           - name: ubuntu-musllinux-aarch64
-            os: ubuntu-24.04-arm
+            os: ubuntu-26.04-arm
             cibw_build: 'cp310-musllinux_aarch64'
           - name: macos-universal2
             os: macos-15
