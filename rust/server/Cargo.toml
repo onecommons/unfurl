@@ -7,7 +7,6 @@ rust-version = "1.89"
 authors = ["Adam Souzis <adam@souzis.com>"]
 license = "MIT"
 description = "Rust HTTP proxy server for unfurl"
-homepage = "https://github.com/onecommons/unfurl"
 repository = "https://github.com/onecommons/unfurl"
 
 [features]
@@ -44,7 +43,6 @@ chrono = { version = "0.4", features = ["serde"] }
 urlencoding = "2"
 once_cell = "1"
 regress = "0.10"
-uuid = { version = "1", features = ["serde"] }
 unfurl-git-sync = { path = "../git-sync", default-features = false }
 # Runtime support deps for the oas3-gen-generated `unfurl_types.rs`
 # (see `build.rs`).

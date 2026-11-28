@@ -9,7 +9,6 @@ rust-version = "1.88"
 authors = ["Adam Souzis <adam@souzis.com>"]
 license = "MIT"
 description = "Sync JSON/YAML data tracked in a git repository with SQLite or Postgres."
-homepage = "https://github.com/onecommons/unfurl"
 repository = "https://github.com/onecommons/unfurl"
 
 [lib]
@@ -48,7 +47,6 @@ gix = { version = "0.89", default-features = false, features = ["max-performance
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = "1.1.0"
-async-trait = "0.1"
 thiserror = "1"
 tracing = "0.1"
 chrono = { version = "0.4", features = ["serde"] }

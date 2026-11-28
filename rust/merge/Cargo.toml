@@ -8,7 +8,6 @@ rust-version = "1.85"
 authors = ["Adam Souzis <adam@souzis.com>"]
 license = "MIT"
 description = "Deep-merge engine for YAML/JSON with file include directives and source provenance. Rust port of unfurl/merge.py."
-homepage = "https://github.com/onecommons/unfurl"
 repository = "https://github.com/onecommons/unfurl"
 
 [lib]

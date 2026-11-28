@@ -20,7 +20,6 @@ pyo3 = { version = "0.30.1", features = ["hashbrown"] }
 ascent = "0.8.0"
 # add to match py03 version:
 hashbrown = "0.17"
-log = "0.4.28"
 semver = "1"
 regex = "1"
 # ascent-byods-rels = "0.7.0"
