@@ -457,6 +457,76 @@ def test_get_types(server_env):
 
 
 @pytest.mark.parametrize("server_env", server_env)
+def test_get_types_of_a_service_template(server_env):
+    """GET /types naming no file exports the repository's blueprint, its
+    ensemble-template.yaml; in a repository without one, its bare service
+    template (a type library): the types it defines, with the template as their
+    source, and the ones it imports from its own directory."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, first_commit = set_up_deployment(
+                runner, None, server_env=server_env, name="get-types-st"
+            )
+            res = requests.get(
+                f"http://{HOST}:{port}/types",
+                params={"auth_project": "remote", "latest_commit": first_commit},
+            )
+            assert res.status_code == 200, res.json()
+            assert "ApplicationBlueprint" in res.json(), list(res.json())
+
+            os.remove("remote/ensemble-template.yaml")
+            os.makedirs("remote/types")
+            with open("remote/types/base.yaml", "w") as f:
+                f.write(
+                    """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  LibraryBase:
+    derived_from: tosca.nodes.Root
+"""
+                )
+            with open("remote/service_template.yaml", "w") as f:
+                f.write(
+                    """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+metadata:
+  categories:
+    test:
+      title: Test
+imports:
+  - file: types/base.yaml
+node_types:
+  LibraryType:
+    derived_from: LibraryBase
+    metadata:
+      title: Library Type
+"""
+                )
+            repo = GitRepo(Repo("remote"))
+            repo.add_all(repo.working_dir)
+            last_commit = repo.commit("Replace the blueprint with a service template").hexsha
+            repo.repo.remotes.origin.push()
+
+            res = requests.get(
+                f"http://{HOST}:{port}/types",
+                params={"auth_project": "remote", "latest_commit": last_commit},
+            )
+            assert res.status_code == 200, res.json()
+            data = res.json()
+            # its types, no blueprint
+            assert not {"ApplicationBlueprint", "DeploymentTemplate"} & set(data), list(data)
+            assert data["latest_commit"] == last_commit
+            types = {name.split("@")[0]: t for name, t in data["ResourceType"].items()}
+            assert types["LibraryType"]["title"] == "Library Type"
+            assert types["LibraryType"]["_sourceinfo"]["file"] == "service_template.yaml"
+            assert types["LibraryBase"]["_sourceinfo"]["file"] == "types/base.yaml"
+            assert data["Overview"]["categories"] == {"test": {"title": "Test"}}
+        finally:
+            if p:
+                _terminate_process(p)
+
+
+@pytest.mark.parametrize("server_env", server_env)
 def test_empty_cache(server_env):
     """POST /empty_cache clears all cache entries when called with the admin project."""
     runner = CliRunner()

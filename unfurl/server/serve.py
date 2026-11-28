@@ -2620,6 +2620,17 @@ def _make_readonly_localenv(
             overrides["transient_url_credentials"] = True
         if requested_format:
             overrides["format"] = requested_format
+        if deployment_path == DefaultNames.EnsembleTemplate and not os.path.exists(
+            os.path.join(clone_root, deployment_path)
+        ):
+            # the blueprint default, in a repository that has no blueprint: a
+            # type library, a bare service template
+            service_template = os.path.join(clone_root, DefaultNames.ServiceTemplate)
+            if os.path.exists(service_template):
+                deployment_path = DefaultNames.ServiceTemplate
+        if os.path.basename(deployment_path) == DefaultNames.ServiceTemplate:
+            # not an ensemble: exported by to_json.to_service_template
+            overrides["format"] = "service_template"
         clone_location = os.path.join(clone_root, deployment_path)
         # if UNFURL_CURRENT_WORKING_DIR is set, use it as the home project so we don't clone remote projects that are local
         if app.config.get("UNFURL_CURRENT_WORKING_DIR", clone_root) != clone_root:
@@ -2824,7 +2835,16 @@ def _do_export(
 
         local_env.make_resolver = ServerCacheResolver.make_factory(cache_entry)
     gui = bool(app.config.get("UNFURL_GUI_MODE"))
-    if requested_format == "environments":
+    if local_env.overrides.get("format") == "service_template":
+        # a bare service template: its types are all there is to export
+        if cache_entry and deployment_path != DefaultNames.ServiceTemplate:
+            # keyed by the blueprint default it stood in for (see
+            # _make_readonly_localenv): record the service template's last commit
+            cache_entry._set_commit_info(
+                [os.path.join(os.path.dirname(deployment_path), DefaultNames.ServiceTemplate)]
+            )
+        json_summary = to_json.to_service_template(local_env, args.get("root_url"))
+    elif requested_format == "environments":
         json_summary = to_json.to_environments(
             local_env,
             args.get("root_url"),

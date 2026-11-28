@@ -48,6 +48,7 @@ from toscaparser.activities import ConditionClause
 from toscaparser.nodetemplate import NodeTemplate
 from toscaparser.relationship_template import RelationshipTemplate
 from .repo import sanitize_url, Repo, GitRepo
+from .manifest import Manifest
 from .yamlmanifest import YamlManifest
 from .logs import getLogger
 from .spec import (
@@ -1673,6 +1674,58 @@ def to_blueprint(
 
 
 # NB! to_deployment is the default export format used by __main__.export (but you won't find that via grep)
+def load_service_template(localEnv: LocalEnv) -> Manifest:
+    """A manifest for the bare TOSCA service template at ``localEnv.manifestPath``
+    (a type library), loaded as `unfurl validate` loads one: the template is
+    the document, so its imports resolve from its own directory."""
+    from .yamlloader import YamlConfig
+
+    path = localEnv.manifestPath
+    assert path
+    doc = YamlConfig(
+        path=path, validate=False, readonly=True, safe_mode=localEnv.safe_mode
+    ).expanded
+    manifest = Manifest(path, localEnv=localEnv)
+    # the built-in repositories ("unfurl" and the rest), which a YamlManifest
+    # adds as it loads: std imports some of unfurl's own templates
+    manifest._update_repositories({})
+    manifest._set_spec(dict(service_template=doc), skip_validation=True)
+    return manifest
+
+
+def to_service_template(
+    localEnv: LocalEnv,
+    root_url: Optional[str] = None,
+    *,
+    file: Optional[str] = None,
+) -> GraphqlDB:
+    """Export the types a bare TOSCA service template defines and imports --
+    a type library, which has no ensemble, deployment template or environment.
+
+    ``localEnv.manifestPath`` is the service template. Returns ``ResourceType``
+    and the template's metadata as ``Overview``. With ``root_url``, a type
+    without source info gets the template as its source, as
+    ``to_blueprint(include_all=True)`` does.
+    """
+    path = localEnv.manifestPath
+    assert path
+    logger.debug("Exporting the types of service template %s", path)
+    manifest = load_service_template(localEnv)
+    spec = manifest.tosca
+    assert spec and spec.template.topology_template
+    url = root_url or manifest.get_package_url()
+    types = ResourceTypesByName(url, spec.template.topology_template.custom_defs)
+    to_graphql_nodetypes(spec, True, types)
+    if root_url:
+        file_path = (manifest.repo and manifest.repo.find_path(path)[0]) or path
+        for ty in types.values():
+            add_root_source_info(ty, root_url, file_path)
+    db = GraphqlDB({})
+    db["ResourceType"] = types  # type: ignore
+    db["Overview"] = spec.template.metadata or {}
+    return db
+
+
 def to_deployment(
     localEnv: LocalEnv,
     root_url: Optional[str] = None,

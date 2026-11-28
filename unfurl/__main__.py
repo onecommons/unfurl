@@ -23,7 +23,7 @@ import sys
 import traceback
 from pathlib import Path
 from types import FrameType
-from typing import Any, Optional, List, Union, TYPE_CHECKING
+from typing import Any, Callable, Dict, Optional, List, Union, TYPE_CHECKING
 from click import Context
 from rich_click.utils import OptionGroupDict, CommandGroupDict
 from typing_extensions import Protocol
@@ -1743,15 +1743,14 @@ def _yaml_to_python(
 @click.option(
     "--format",
     default="deployment",
-    type=click.Choice(
-        [
-            "python",
-            "blueprint",
-            "environments",
-            "deployment",
-            "deployments",
-        ]
-    ),
+    type=click.Choice([
+        "python",
+        "blueprint",
+        "environments",
+        "deployment",
+        "deployments",
+        "service_template",
+    ]),
     help="Default: deployment",
 )
 @click.option(
@@ -1801,7 +1800,13 @@ def export(ctx, path: str, format, file, overwrite, python_target, **options):
     try:
         overrides = dict(ENVIRONMENT=options.get("use_environment", ""),
                     skip_secret_files=True)
-        local_env = _get_local_env(path, options, overrides)
+        if format == "service_template":
+            # path is a bare service template, which isn't loaded as an ensemble
+            local_env = LocalEnv(
+                path, options.get("home"), overrides=overrides, can_be_empty=True
+            )
+        else:
+            local_env = _get_local_env(path, options, overrides)
     except Exception:
         if format != "python":
             raise
@@ -1811,7 +1816,6 @@ def export(ctx, path: str, format, file, overwrite, python_target, **options):
         file = _yaml_to_python(path, file, local_env, python_target, overwrite)
         return
 
-    exporter = getattr(to_json, "to_" + format)
     assert local_env
     # $UNFURL_EXPORT_ARG for internal testing
     root_url = os.getenv("UNFURL_EXPORT_ARG")
@@ -1820,7 +1824,13 @@ def export(ctx, path: str, format, file, overwrite, python_target, **options):
             local_env, root_url, bool(root_url), file=file, nested=bool(root_url)
         )
     else:
-        jsonSummary = exporter(local_env, root_url, file=file)
+        exporters: Dict[str, Callable[..., Any]] = {
+            "environments": to_json.to_environments,
+            "deployment": to_json.to_deployment,
+            "deployments": to_json.to_deployments,
+            "service_template": to_json.to_service_template,
+        }
+        jsonSummary = exporters[format](local_env, root_url, file=file)
     output = json.dumps(jsonSummary, indent=2)
     if file and (overwrite != "never" or not os.path.exists(file)):
         with open(file, "w") as f:

@@ -763,18 +763,27 @@ def commit_foo(val: str):
 def set_up_deployment(runner, deployment, server_env=None, name=""):
     # create git repo in "remote" and bare clone of it in "remote.git"
     # configure the server to clone into "server" and push into "remote.git"
+    # With deployment None, "remote" is an empty project: no ensemble.
     init_project(
         runner,
-        args=["init", "--mono", "--var", "VAULT_PASSWORD", "", "remote"],
+        args=[
+            "init",
+            "--mono" if deployment is not None else "--empty",
+            "--var",
+            "VAULT_PASSWORD",
+            "",
+            "remote",
+        ],
         env=dict(UNFURL_HOME=""),
     )
-    # Create a mock deployment
-    with open("remote/ensemble/ensemble.yaml", "w") as f:
-        f.write(deployment)
+    if deployment is not None:
+        # Create a mock deployment
+        with open("remote/ensemble/ensemble.yaml", "w") as f:
+            f.write(deployment)
 
     repo = GitRepo(Repo.init("remote"))
     repo.add_all(repo.working_dir)
-    repo.commit("Add deployment")
+    repo.commit("Add deployment" if deployment is not None else "Add project")
 
     # we need a bare repo for push to work
     os.system("git clone --bare remote remote.git")

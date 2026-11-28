@@ -414,6 +414,7 @@ def get_namespace_id(root_url: str, info: SourceInfo) -> str:
     if path and path not in [
         ".",
         "service-template.yaml",
+        "service_template.yaml",
         "ensemble.yaml",
         "ensemble-template.yaml",
         "dummy-ensemble.yaml",

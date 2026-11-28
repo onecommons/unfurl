@@ -469,3 +469,59 @@ def test_a_cached_manifest_exports_alike_twice(tmp_path) -> None:
     assert json.dumps(first, sort_keys=True, default=str) == json.dumps(
         second, sort_keys=True, default=str
     )
+
+
+def test_export_service_template():
+    """`unfurl export --format service_template` exports the types a bare TOSCA
+    service template defines and imports: no ensemble needed."""
+    from click.testing import CliRunner
+    from unfurl.testing import run_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        run_cmd(
+            runner,
+            ["--home", "", "init", "--empty", "--var", "VAULT_PASSWORD", "", "lib"],
+        )
+        os.remove("lib/ensemble-template.yaml")
+        os.makedirs("lib/types")
+        with open("lib/types/base.yaml", "w") as f:
+            f.write(
+                """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  LibraryBase:
+    derived_from: tosca.nodes.Root
+"""
+            )
+        with open("lib/service_template.yaml", "w") as f:
+            f.write(
+                """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+imports:
+  - file: types/base.yaml
+node_types:
+  LibraryType:
+    derived_from: LibraryBase
+    metadata:
+      title: Library Type
+"""
+            )
+        run_cmd(
+            runner,
+            [
+                "--home",
+                "",
+                "export",
+                "--format",
+                "service_template",
+                "--file",
+                "types.json",
+                "lib/service_template.yaml",
+            ],
+        )
+        with open("types.json") as f:
+            data = json.load(f)
+        assert set(data) == {"ResourceType", "Overview"}, list(data)
+        types = {name.split("@")[0]: t for name, t in data["ResourceType"].items()}
+        assert types["LibraryType"]["title"] == "Library Type"
+        assert "LibraryBase" in types["LibraryType"]["extends"][1]
+        assert types["LibraryBase"]["_sourceinfo"]["file"] == "types/base.yaml"
