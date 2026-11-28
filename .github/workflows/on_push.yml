@@ -39,6 +39,13 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+      # the coverage builds (python and rust) outgrow the runner's free disk;
+      # drop preinstalled toolchains these jobs don't use
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          df -h /
       - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -187,6 +194,13 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+      # the coverage builds (python and rust) outgrow the runner's free disk;
+      # drop preinstalled toolchains these jobs don't use
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          df -h /
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
