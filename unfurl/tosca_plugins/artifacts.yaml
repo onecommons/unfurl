@@ -157,6 +157,8 @@ topology_template:
           properties:
             version: 1.13.1
             executable: tofu
+            # as the terraform configurator asks it
+            version_args: [version]
 
         rclone:
           type: artifact.AsdfTool
