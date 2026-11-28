@@ -89,7 +89,7 @@ from .repo import (
     normalize_git_url_hard,
 )
 from .logs import getLogger
-from .util import UnfurlError
+from .util import UnfurlError, taketwo
 from toscaparser.utils.validateutils import TOSCAVersionProperty
 from toscaparser.imports import normalize_path
 
@@ -463,6 +463,18 @@ def package_id_to_url(package_id: str, minimum_version: Optional[str] = ""):
                     )
                     return f"https://{'/'.join(parts[:3])}.git{fragment}"
         return f"https://{repoloc}.git{'#' + revision if revision else ''}"
+
+
+def package_specs_from_rules(rules: str) -> List[PackageSpec]:
+    """The package rules in an ``UNFURL_PACKAGE_RULES`` value: whitespace-separated
+    pairs of a package spec and the url, package id or ``#revision`` it maps to."""
+    tokens = rules.split()
+    if len(tokens) % 2 != 0:
+        raise UnfurlError(
+            f"UNFURL_PACKAGE_RULES must contain an even number of whitespace-separated tokens "
+            f"(package-spec / url-or-package-id pairs); got {len(tokens)}: {rules!r}"
+        )
+    return [PackageSpec(key, value, None) for key, value in taketwo(tokens)]
 
 
 def get_package_from_url(url_: str):

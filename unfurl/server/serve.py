@@ -100,7 +100,13 @@ from .schemas import (
     declare_conflict_body,
     hoist_cloudmap_definitions,
 )
-from ..packages import Package, get_package_from_url, ProxiedRepo
+from ..packages import (
+    Package,
+    PackageSpec,
+    ProxiedRepo,
+    get_package_from_url,
+    package_specs_from_rules,
+)
 
 from ..projectpaths import rmtree, Folders
 from ..localenv import LocalEnv, Project
@@ -1971,6 +1977,42 @@ def get_local_branch(project_id: str) -> str:
     return branch or "HEAD"
 
 
+def _package_rules() -> List[PackageSpec]:
+    """The package rules an export's imports follow: the served project's
+    (its ``repositories`` rules and ``UNFURL_PACKAGE_RULES``, the environment
+    variable included), or the environment variable's without a project."""
+    local_env: Optional[LocalEnv] = app.config.get("UNFURL_LOCAL_ENV")
+    if local_env:
+        return local_env.get_repositories_and_package_specs()[1]
+    rules = os.getenv("UNFURL_PACKAGE_RULES")
+    return package_specs_from_rules(rules) if rules else []
+
+
+def _revision_from_package_rules(package: Package) -> str:
+    """The revision a package rule pins ``package`` to, or "".
+
+    An import of the package follows these rules; an export of its project has
+    to as well, or a deployment would see one version of the package's types
+    when it imports it and another when the GUI asks for them. A rule that maps
+    the package elsewhere (another url or package id, or a local ``#HEAD``
+    checkout) doesn't name a revision of this project.
+    """
+    package_specs = _package_rules()
+    if not package_specs:
+        return ""
+    ruled = Package(package.package_id, package.url, package.revision)
+    PackageSpec.update_package(package_specs, ruled)
+    if ruled.package_id != package.package_id or ruled.locked:
+        return ""
+    if _repository_of(ruled.url) != _repository_of(package.url):
+        return ""
+    return ruled.revision_tag
+
+
+def _repository_of(url: Optional[str]) -> str:
+    return (url or "").split("#")[0].rstrip("/").removesuffix(".git")
+
+
 def get_latest_tag_or_default_branch(
     project_id: str,
     missing: bool = False,
@@ -1978,8 +2020,9 @@ def get_latest_tag_or_default_branch(
 ) -> Tuple[str, str]:
     """Returns ``(branch, default_branch)``.
 
-    ``branch`` is what to export at: a package's latest version tag if it has
-    one, otherwise the repository's default branch, falling back to "main".
+    ``branch`` is what to export at: the revision a package rule pins the
+    package to, else a package's latest version tag if it has one, otherwise
+    the repository's default branch, falling back to "main".
     Local projects always use the local branch instead of checking the remote.
 
     ``default_branch`` is the branch the remote's HEAD points at, or "" when
@@ -2001,6 +2044,9 @@ def get_latest_tag_or_default_branch(
     default_branch = ""
     branch = ""
     if package:
+        branch = _revision_from_package_rules(package)
+        if branch:
+            return branch, ""
         package.missing = missing  # find_latest_semver_from_repo needs this info
         default_branch = set_version_from_remote_tags(package, args)
         branch = package.revision_tag

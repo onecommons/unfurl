@@ -30,7 +30,14 @@ from typing import (
     cast,
 )
 from ansible.parsing.vault import VaultLib
-from .packages import Package, PackageSpec, ProxiedRepo, is_package_rule_key, is_semver
+from .packages import (
+    Package,
+    PackageSpec,
+    ProxiedRepo,
+    is_package_rule_key,
+    is_semver,
+    package_specs_from_rules,
+)
 from .repo import (
     GitRepo,
     Repo,
@@ -53,7 +60,6 @@ from .util import (
     substitute_env,
     wrap_sensitive_value,
     save_to_tempfile,
-    taketwo,
 )
 from .merge import merge_dicts
 from .yamlloader import (
@@ -1874,14 +1880,7 @@ class LocalEnv:
         if not env_package_spec and self.overrides.get("UNFURL_CLOUD_SERVER"):
             env_package_spec = "unfurl.cloud " + self.overrides["UNFURL_CLOUD_SERVER"]
         if env_package_spec:
-            tokens = env_package_spec.split()
-            if len(tokens) % 2 != 0:
-                raise UnfurlError(
-                    f"UNFURL_PACKAGE_RULES must contain an even number of whitespace-separated tokens "
-                    f"(package-spec / url-or-package-id pairs); got {len(tokens)}: {env_package_spec!r}"
-                )
-            for key, value in taketwo(tokens):
-                package_specs.append(PackageSpec(key, value, None))
+            package_specs.extend(package_specs_from_rules(env_package_spec))
         return repositories, package_specs
 
     def __getstate__(self):

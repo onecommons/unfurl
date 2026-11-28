@@ -1226,6 +1226,79 @@ def test_get_default_branch_local_project(tmp_path, monkeypatch):
     assert server.get_local_branch("onecommons/unfurl-types") == ""
 
 
+def test_export_revision_follows_package_rules(monkeypatch):
+    """A project export naming no branch is at the revision a package rule
+    pins the package to, as an import of it is; otherwise at its latest tag."""
+
+    def _remote_tags(package, args):
+        package.revision = "1.1.1"
+        return "main"
+
+    monkeypatch.setattr(server, "set_version_from_remote_tags", _remote_tags)
+    monkeypatch.setattr(
+        server, "get_project_url", lambda project_id: f"https://unfurl.cloud/{project_id}.git"
+    )
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_PROJECTS", {})
+    # no served project: the environment variable's rules alone
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_ENV", None)
+
+    monkeypatch.delenv("UNFURL_PACKAGE_RULES", raising=False)
+    assert server.get_latest_tag_or_default_branch("onecommons/std") == ("v1.1.1", "main")
+
+    monkeypatch.setenv("UNFURL_PACKAGE_RULES", "unfurl.cloud/onecommons/std #testing")
+    assert server.get_latest_tag_or_default_branch("onecommons/std") == ("testing", "")
+    # the rule names another package
+    assert server.get_latest_tag_or_default_branch("onecommons/unfurl-types") == ("v1.1.1", "main")
+
+    # a rule mapping the package to another url, or to a local checkout, names no
+    # revision of this project
+    for rules in [
+        "unfurl.cloud/onecommons/* http://gdk.test:3000/onecommons/*#main",
+        "unfurl.cloud/onecommons/std /path/to/std#HEAD",
+    ]:
+        monkeypatch.setenv("UNFURL_PACKAGE_RULES", rules)
+        assert server.get_latest_tag_or_default_branch("onecommons/std") == ("v1.1.1", "main")
+
+
+def test_export_revision_follows_the_projects_package_rules(tmp_path, monkeypatch):
+    """Served from a project, an export follows the project's package rules,
+    as the imports its LocalEnv makes do, and the environment variable's too."""
+    (tmp_path / "unfurl.yaml").write_text(
+        """apiVersion: unfurl/v1alpha1
+kind: Project
+environments:
+  defaults:
+    repositories:
+      unfurl.cloud/onecommons/std:
+        url: https://unfurl.cloud/onecommons/std#testing
+"""
+    )
+    monkeypatch.delenv("UNFURL_PACKAGE_RULES", raising=False)
+    monkeypatch.setattr(
+        server, "set_version_from_remote_tags", lambda package, args: "main"
+    )
+    monkeypatch.setattr(
+        server, "get_project_url", lambda project_id: f"https://unfurl.cloud/{project_id}.git"
+    )
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_PROJECTS", {})
+    monkeypatch.setitem(
+        server.app.config,
+        "UNFURL_LOCAL_ENV",
+        LocalEnv(str(tmp_path), homePath="", can_be_empty=True),
+    )
+    # the rule names the same repository, without .git
+    assert server.get_latest_tag_or_default_branch("onecommons/std") == ("testing", "")
+
+    monkeypatch.setenv("UNFURL_PACKAGE_RULES", "unfurl.cloud/onecommons/unfurl-types #dev")
+    monkeypatch.setitem(
+        server.app.config,
+        "UNFURL_LOCAL_ENV",
+        LocalEnv(str(tmp_path), homePath="", can_be_empty=True),
+    )
+    assert server.get_latest_tag_or_default_branch("onecommons/unfurl-types") == ("dev", "")
+    assert server.get_latest_tag_or_default_branch("onecommons/std") == ("testing", "")
+
+
 @pytest.mark.parametrize(
     "visibility, branch, configured, analyzed",
     [
