@@ -77,6 +77,9 @@ class PythonToYaml(YamlVisitor):
         self.globals = namespace
         # use dict because python sets don't preserve insertion order
         self.imports: Dict[Tuple[str, Path], bool] = {}
+        # the source files of the modules imported for their TOSCA types: what the
+        # converted YAML depends on, including templates their classes created
+        self.dependencies: Dict[str, bool] = {}
         self.repos: Dict[str, Path] = {}
         self.yaml_cls = yaml_cls
         self.topology_templates = [yaml_cls()]
@@ -512,6 +515,10 @@ class PythonToYaml(YamlVisitor):
         # this type was imported from another module
         # instead of converting the type, add an import if missing
         module, yaml_path = self.find_yaml_import(module_name)
+        if module:
+            source = get_module_path(module)
+            if source and source.endswith(".py"):
+                self.dependencies[os.path.realpath(source)] = True
         if not yaml_path:
             if module:
                 #  its a TOSCA object but no yaml file found, convert to yaml now
@@ -1088,7 +1095,10 @@ def python_src_to_yaml_obj(
     modules=None,
     write_policy=WritePolicy.never,
     import_resolver=None,
+    dependencies: Optional[List[str]] = None,
 ) -> dict:
+    """Convert ``python_src`` to a TOSCA YAML document. If ``dependencies`` is given, the
+    source files of the modules it imported TOSCA types from are appended to it."""
     if modules is None:
         if safe_mode:
             modules = get_allowed_modules()
@@ -1116,6 +1126,8 @@ def python_src_to_yaml_obj(
         import_resolver,
     )
     yaml_dict = converter.module2yaml()
+    if dependencies is not None:
+        dependencies.extend(converter.dependencies)
     return yaml_dict
 
 

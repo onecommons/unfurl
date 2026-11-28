@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sys
@@ -990,6 +991,83 @@ def test_imported_module_relative_imports(tmp_path, monkeypatch, variant):
     finally:
         for name in (pkg_name, f"{pkg_name}.b", f"{pkg_name}.c"):
             sys.modules.pop(name, None)
+
+
+CACHED_LIB = """
+import tosca
+
+
+class Part(tosca.nodes.Root):
+    label: str = ""
+
+
+class Thing(tosca.nodes.Root):
+    part: Part = tosca.DEFAULT
+
+    def _template_init(self) -> None:
+        if self.has_default(self.__class__.part):
+            self.part = Part("thing_part", label="%s")
+"""
+
+
+def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
+    tmp_path, monkeypatch
+):
+    """The templates an imported class's _template_init creates are written into the
+    including module's conversion, so a change to the imported module makes it stale."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    (tmp_path / "lib.py").write_text(CACHED_LIB % "one")
+    (tmp_path / "service_template.py").write_text(
+        "from .lib import Thing\n\nthing = Thing('thing')\n"
+    )
+    (tmp_path / "ensemble.yaml").write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: service_template.py\n"
+    )
+    cache = tmp_path / "__pycache__" / "service_template.yaml"
+
+    def forget_modules() -> None:
+        # as a new process would: a module imported by an earlier load would be reused
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+
+    def load() -> str:
+        forget_modules()
+        YamlManifest(path=str(tmp_path / "ensemble.yaml"))
+        return cache.read_text()
+
+    try:
+        assert "label: one" in load()
+        generated = cache.stat().st_mtime_ns
+        # unchanged, it's reused
+        assert "label: one" in load()
+        assert cache.stat().st_mtime_ns == generated
+
+        # what it depends on is recorded beside it
+        deps = json.loads((tmp_path / "__pycache__" / "service_template.deps.json").read_text())
+        assert deps["sources"] == [os.path.realpath(tmp_path / "lib.py")]
+
+        (tmp_path / "lib.py").write_text(CACHED_LIB % "two")
+        # changed after the conversion (and before now, as an edit would be)
+        later = generated + 1_000_000
+        os.utime(tmp_path / "lib.py", ns=(later, later))
+        assert "label: two" in load()
+        regenerated = cache.stat().st_mtime_ns
+        assert "label: two" in load()
+        assert cache.stat().st_mtime_ns == regenerated
+
+        # converted by another version of unfurl
+        deps_path = tmp_path / "__pycache__" / "service_template.deps.json"
+        deps = json.loads(deps_path.read_text())
+        deps["unfurl"] = "0.0.1"
+        deps_path.write_text(json.dumps(deps))
+        load()
+        assert cache.stat().st_mtime_ns != regenerated
+        assert json.loads(deps_path.read_text())["unfurl"] != "0.0.1"
+    finally:
+        forget_modules()
 
 
 @pytest.mark.parametrize("variant", ["edited", "regenerated", "handwritten"])

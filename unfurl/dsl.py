@@ -26,6 +26,7 @@ Binding between Unfurl's runtime and the TOSCA Python DSL.
 import functools
 import inspect
 import io
+import json
 import os
 from pathlib import Path
 import importlib
@@ -60,6 +61,7 @@ from tosca import (
     ToscaFieldType,
     TypeInfo,
     is_newer_than,
+    python_path_for,
 )
 import tosca.loader
 from tosca._tosca import (
@@ -147,6 +149,47 @@ def is_python_file_newer(
             )
         return None
     return str(python_path)
+
+
+def _dependencies_path(yaml_path: str) -> Optional[str]:
+    """Where the dependencies of the conversion at ``yaml_path`` are recorded, or None
+    if it isn't in a ``__pycache__`` directory (which is never committed)."""
+    if not python_path_for(Path(yaml_path)):
+        return None
+    return yaml_path[: -len(".yaml")] + ".deps.json"
+
+
+def _write_dependencies(yaml_path: str, sources: List[str]) -> None:
+    deps_path = _dependencies_path(yaml_path)
+    if not deps_path:
+        return
+    from . import __version__
+
+    with open(deps_path, "w") as f:
+        json.dump(dict(unfurl=__version__(True), sources=sources), f, indent=1)
+
+
+def dependencies_changed(yaml_path: str) -> bool:
+    """Whether what the conversion cached at ``yaml_path`` was generated from changed
+    after it, besides its own source: a module it imported TOSCA types from (whose
+    classes' code can create templates in it), or the version of unfurl that converted it.
+    Only for a conversion in ``__pycache__``, where they're recorded."""
+    deps_path = _dependencies_path(yaml_path)
+    if not deps_path:
+        return False
+    from . import __version__
+
+    try:
+        with open(deps_path) as f:
+            recorded = json.load(f)
+    except (OSError, ValueError):
+        return True  # converted before they were recorded
+    if recorded.get("unfurl") != __version__(True):
+        return True
+    for source in recorded.get("sources") or []:
+        if not os.path.exists(source) or not is_newer_than(yaml_path, source):
+            return True
+    return False
 
 
 def is_yaml_file_newer(
@@ -264,6 +307,7 @@ def convert_to_yaml(
     tosca.loader.install(import_resolver, base_dir)
     if import_resolver.manifest.modules is None:
         import_resolver.manifest.modules = get_allowed_modules()
+    dependencies: List[str] = []
     yaml_src = python_src_to_yaml_obj(
         contents,
         namespace,
@@ -276,9 +320,11 @@ def convert_to_yaml(
         import_resolver.manifest.modules if safe_mode else sys.modules,
         write_policy,
         import_resolver,
+        dependencies,
     )
     if write_policy.can_overwrite(path, yaml_path):
         _write_yaml(write_policy, yaml_src, path, yaml_path, module_name)
+        _write_dependencies(yaml_path, dependencies)
     logger.verbose("Saving imported python module as YAML at %s", yaml_path)
     if os.getenv("UNFURL_TEST_PRINT_YAML_SRC"):
         output = io.StringIO()
