@@ -228,7 +228,12 @@ def quickstart(request):
     namespace = request.param
     use_yaml = "yaml" in namespace
     runner = CliRunner()
-    with runner.isolated_filesystem(SAVE_TMP) as test_dir:
+    with (
+        pytest.MonkeyPatch.context() as mp,
+        runner.isolated_filesystem(SAVE_TMP) as test_dir,
+    ):
+        # std's latest release tag lacks the k8s fixes the teardown needs
+        mp.setenv("UNFURL_PACKAGE_RULES", "unfurl.cloud/onecommons/std #testing")
         if SAVE_TMP:
             print("saving to", test_dir)
         init_args = ["init", "myproject", "--empty", "--design", "--var", "std", "true"]
