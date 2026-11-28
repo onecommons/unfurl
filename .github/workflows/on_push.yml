@@ -16,6 +16,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      # only 3.10 runs the terraform tests, so let it finish when another fails
+      fail-fast: false
       matrix:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         include:
