@@ -410,11 +410,16 @@ def test_kompose_ingress():
             assert "foo.com.mymetadata:" in ingress
             assert re.search(r"""annotations:\s+"kubernetes.io/ingress.class": "nginx"\n""", ingress) is not None, ingress
             assert re.search(r"""spec:\s+tls:""", ingress) is not None, ingress
+            assert "until: rs.result.status.loadBalancer.ingress is defined" in ingress
         # a dry run gives the Ingress a placeholder address, as a cluster would
         instance = job.rootResource.find_instance("busybox-ingress")
         assert instance
         status = instance.attributes["apiResource"]["status"]
         assert status["loadBalancer"]["ingress"][0]["ip"] == "192.0.2.1"
+        # a delete's result has no status to wait for
+        ops = {op.name: op.inputs for op in instance.template.get_interfaces()}
+        assert "playbook" in ops["configure"] and "dryrun_resource" in ops["delete"]
+        assert "playbook" not in ops["delete"]
 
 
 KOMPOSE_INIT = """

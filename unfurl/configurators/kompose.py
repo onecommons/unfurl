@@ -438,26 +438,28 @@ class KomposeConfigurator(ShellConfigurator):
         return True
 
 
-def configure_inputs(kind, timeout):
+def standard_interface(kind: str, timeout: Optional[float]) -> dict:
     timeout = timeout or TIMEOUT
     delay = 10
+    configuration: Dict[str, Union[bool, float, Dict[str, str]]] = {}
     if timeout:
-        configuration = dict(wait=True, wait_timeout=timeout)
-    else:
-        configuration = {}
+        configuration.update(wait=True, wait_timeout=timeout)
     if kind == "Deployment":
         configuration["wait_condition"] = {"status": "True", "type": "Progressing"}
-    inputs = {"configuration": configuration}
+    inputs: dict = {"configuration": configuration}
+    interface: dict = {"inputs": inputs}
     if kind == "Ingress":
-        inputs["playbook"] = dict(
+        # a delete's result has no status, so only configure waits for an address
+        playbook = dict(
             register="rs",
             until="rs.result.status.loadBalancer.ingress is defined",
             retries=int(timeout / delay),
             delay=delay,
         )
+        interface["operations"] = dict(configure=dict(inputs=dict(playbook=playbook)))
         ingress = [dict(ip=DRYRUN_INGRESS_IP)]
         inputs["dryrun_resource"] = dict(status=dict(loadBalancer=dict(ingress=ingress)))
-    return inputs
+    return interface
 
 
 WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
@@ -591,7 +593,7 @@ def _render_template(task: TaskView, rname: str, name: str, kind: str, namespace
             type=type,
             properties=dict(definition=expr),
             interfaces=dict(
-                Standard=dict(inputs=configure_inputs(kind, task.configSpec.timeout))
+                Standard=standard_interface(kind, task.configSpec.timeout)
             ),
         ),
     )
