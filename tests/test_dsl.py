@@ -3601,7 +3601,8 @@ named = Named("named", release_name=Inputs.release_name)
         ('"gitlab"', "self.release_name", "'gitlab'"),
         (
             "Inputs.release_name",
-            'f"{self.release_name}-valkey"',
+            # single quotes: before 3.12, an f-string's expression can't reuse its quote
+            "f'{self.release_name}-valkey'",
             "(('::named::release_name' | eval) ~ '-valkey')",
         ),
     ]:
@@ -3651,6 +3652,11 @@ status:
         ("plain", "plain"),
         (3, 3),
         ("{{ '::foo::.name' | eval }}-valkey", "foo-valkey"),
+        # quotes in literal text: repr() picks the other quote or escapes
+        ("it's", "it's"),
+        ('say "hi"', 'say "hi"'),
+        ('it\'s "quoted"', 'it\'s "quoted"'),
+        ("{{ '::foo::.name' | eval }}'s", "foo's"),
         ("{% if true %}b{% endif %}", "b"),
         ({"eval": "::foo::.name"}, "foo"),
         (["a", {"eval": "::foo::.name"}], ["a", "foo"]),
