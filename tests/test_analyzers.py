@@ -5631,6 +5631,8 @@ def test_a_cloud_type_records_its_implementations_and_icon():
         "icon": "https://example.com/app.png",
     })
     assert cloud_type
+    # its ancestors, without the type itself
+    assert cloud_type.extends == ["tosca.nodes.Root"]
     record = cloud_type.asdict()
     assert record[TOSCA_METADATA_EXTENSION]["implementations"] == ["create", "delete"]
     assert record["metadata"]["thumbnail_url"] == "https://example.com/app.png"
@@ -5682,6 +5684,33 @@ def test_reanalysis_records_implementations_on_an_existing_type(tmp_path):
     recorded = db.types["dep.Type"]
     assert recorded.extensions[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
     assert recorded.metadata.thumbnail_url == "https://example.com/dep.png"
+
+
+def test_reanalysis_drops_a_type_from_its_own_extends(tmp_path):
+    """A type recorded when ``extends`` began with the type itself loses that
+    entry the next time its source is analyzed."""
+    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
+
+    type_info = {"name": "dep.Type", "extends": ["dep.Type", "base.Type"]}
+
+    class _TypeAnalyzer(_StubURLAnalyzer):
+        url_schemes = ("stub:",)
+
+        def analyze_url(self, directory):
+            cloud_type = create_cloud_type_from_type_info(dict(type_info), directory)
+            if cloud_type:
+                directory.add_record(cloud_type)
+            return Artifact(url="pkg:generic/a")
+
+    cm = _stub_cloudmap(tmp_path, {"stub:one": []})
+    cm.register_url_analyzer(_TypeAnalyzer)
+    db = cm.directory.store
+    cm.analyze_url("stub:one", "yes")
+    assert db.types["dep.Type"].extends == ["base.Type"]
+
+    db.types["dep.Type"].extends = ["dep.Type", "base.Type"]  # the older form
+    cm.analyze_url("stub:one", "yes")
+    assert db.types["dep.Type"].extends == ["base.Type"]
 
 
 _TYPE_LIBRARY = """apiVersion: unfurl/v1alpha1
@@ -5807,7 +5836,9 @@ def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
             "unfurl.relationships.ConnectsTo.GoogleCloudProject": None
         }
     }
-    assert "Base@example.com/org/lib" in leaf["extends"]
+    # its ancestors, the direct parent first, without the type itself
+    assert leaf["extends"][0] == "Base@example.com/org/lib"
+    assert _LEAF not in leaf["extends"]
     # no operations of its own, but a leaf with requirements is creatable
     compound = db.types["Compound@example.com/org/lib"].asdict()
     assert compound[TOSCA_METADATA_EXTENSION] == {
@@ -5902,19 +5933,12 @@ def _load_library(lib):
     return localenv.get_manifest(skip_validation=True, safe_mode=True).tosca
 
 
-def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, monkeypatch):
-    """Unchanged, three runs keep the same records; a type that becomes
-    abstract is no longer read, so the run retracts its claim on the record."""
+def _library_analyzer(lib):
+    """An analyzer running the library branch of UnfurlAnalyzer on ``lib``
+    inside analyze_url, so the run is tracked and swept as a real one is."""
     from unfurl.cloudmap.analyzers import UnfurlAnalyzer
-    from unfurl.cloudmap.gc import find_garbage
-
-    monkeypatch.setenv("UNFURL_HOME", "")
-    lib = _type_library(tmp_path)
 
     class _LibraryAnalyzer(_StubURLAnalyzer):
-        """The library branch of UnfurlAnalyzer, run inside analyze_url so
-        the run is tracked and swept as a real one is."""
-
         url_schemes = ("stub:",)
 
         def analyze_url(self, directory):
@@ -5927,8 +5951,35 @@ def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, m
                 directory.add_record(cloud_type)
             return Artifact(url="pkg:generic/lib")
 
+    return _LibraryAnalyzer
+
+
+def test_reanalyzing_a_type_library_drops_a_type_from_its_own_extends(tmp_path, monkeypatch):
+    """A type its package recorded when ``extends`` began with the type
+    itself loses that entry the next time the package is analyzed."""
+    monkeypatch.setenv("UNFURL_HOME", "")
     cm = _stub_cloudmap(tmp_path, {"stub:lib": []})
-    cm.register_url_analyzer(_LibraryAnalyzer)
+    cm.register_url_analyzer(_library_analyzer(_type_library(tmp_path)))
+    db = cm.directory.store
+    cm.analyze_url("stub:lib", "yes")
+    ancestors = db.types[_LEAF].extends
+    assert ancestors and _LEAF not in ancestors
+
+    db.types[_LEAF].extends = [_LEAF] + ancestors  # the older form
+    cm.analyze_url("stub:lib", "yes")
+    assert db.types[_LEAF].extends == ancestors
+
+
+def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, monkeypatch):
+    """Unchanged, three runs keep the same records; a type that becomes
+    abstract is no longer read, so the run retracts its claim on the record."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    lib = _type_library(tmp_path)
+
+    cm = _stub_cloudmap(tmp_path, {"stub:lib": []})
+    cm.register_url_analyzer(_library_analyzer(lib))
     db = cm.directory.store
     recorded = None
     for run in range(3):

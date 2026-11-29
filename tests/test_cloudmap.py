@@ -2749,20 +2749,26 @@ def test_a_text_matches_the_key_and_data_keys() -> None:
         assert matcher("artifacts", key, record) == (text in found), text
 
 
-def test_a_type_term_matches_as_git_sync_does() -> None:
+@pytest.mark.parametrize("self_first", [True, False])
+def test_a_type_term_matches_as_git_sync_does(self_first: bool) -> None:
     """``<:`` and ``:>`` match a string, an array element or an object key at
     the path that is one of the names or, through ``extends``, a subtype or a
-    supertype of one: git-sync's ``find_records_by_type_closure`` cases."""
+    supertype of one: git-sync's ``find_records_by_type_closure`` cases. An
+    older record's ``extends`` lists the type itself first; a newer one's
+    doesn't."""
     from unfurl.cloudmap.db import _record_matcher
 
-    types: Dict[str, Any] = {
-        "Top": {"extends": ["Top"]},
-        "Mid": {"extends": ["Mid", "Top"]},
+    ancestors = {
+        "Top": [],
+        "Mid": ["Top"],
         # not flattened: Leaf reaches Top through Mid
-        "Leaf": {"extends": ["Leaf", "Mid"]},
-        "Cyc1": {"extends": ["Cyc2"]},
-        "Cyc2": {"extends": ["Cyc1"]},
+        "Leaf": ["Mid"],
     }
+    types: Dict[str, Any] = {
+        name: {"extends": ([name] if self_first else []) + parents}
+        for name, parents in ancestors.items()
+    }
+    types.update({"Cyc1": {"extends": ["Cyc2"]}, "Cyc2": {"extends": ["Cyc1"]}})
     things: Dict[str, Any] = {
         "string": {"type": {"Leaf": {}}, "reqs": "Mid"},
         "array": {"reqs": ["Leaf", 3]},
@@ -2773,10 +2779,15 @@ def test_a_type_term_matches_as_git_sync_does() -> None:
         "unknown": {"reqs": {"Nowhere": None}},
         "cycle": {"reqs": "Cyc1"},
         "scalar": "Mid",
+        "root": {"type": {"Top": {}}},
     }
 
-    def found(filters: Sequence[str] = (), any: Sequence[str] = ()) -> Set[str]:
-        matcher = _record_matcher(types, (), filters, any_exprs=any)
+    def found(
+        filters: Sequence[str] = (),
+        any: Sequence[str] = (),
+        type_names: Sequence[str] = (),
+    ) -> Set[str]:
+        matcher = _record_matcher(types, type_names, filters, any_exprs=any)
         assert matcher is not None
         return {
             key for key, record in things.items() if matcher("artifacts", key, record)
@@ -2796,6 +2807,7 @@ def test_a_type_term_matches_as_git_sync_does() -> None:
         assert found([expr]) == expected, expr
         assert found(["!" + expr]) == set(things) - expected, expr
     assert found(any=["/reqs:>Mid"]) == {"string", "object"}
+    assert found(type_names=["Top"]) == {"root", "string"}
     for bad in ("/reqs<:[]", "/reqs<:[1]", '/reqs:>["Top"]x', "!/reqs!=Top"):
         with pytest.raises(ValueError):
             _record_matcher(types, (), [bad])
@@ -3243,14 +3255,20 @@ types:
         os.unlink(temp_path)
 
 
-def test_get_cloudmap_types(mocker):
-    """Test get_cloudmap_types with mocked load_yaml_from_cache."""
+@pytest.mark.parametrize("self_first", [True, False])
+def test_get_cloudmap_types(mocker, self_first: bool):
+    """Test get_cloudmap_types with mocked load_yaml_from_cache. A type's
+    ``extends`` starts with the type itself whether or not its record's
+    does, as an older record's did."""
     from unfurl.server.cache import get_cloudmap_types, CLOUDMAP_BRANCH
     from unfurl.server.cloudmap import CLOUDMAP_PROJECT
     import yaml
 
     # Parse the expected_types_cloudmap YAML string
     cloudmap_doc = yaml.safe_load(expected_types_cloudmap)
+    if not self_first:
+        for name, record in cloudmap_doc["types"].items():
+            record["extends"] = [n for n in record["extends"] if n != name]
 
     # Variable to capture the CloudMapDB instance
     captured_db = None

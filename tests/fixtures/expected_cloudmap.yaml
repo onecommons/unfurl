@@ -544,7 +544,6 @@ types:
     name: AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -597,7 +596,6 @@ types:
     name: APIServiceApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - APIServiceApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -647,7 +645,6 @@ types:
     name: AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -697,7 +694,6 @@ types:
     name: AWSRedis@unfurl.cloud/onecommons/std:aws/db
     kind: component
     extends:
-    - AWSRedis@unfurl.cloud/onecommons/std:aws/db
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -766,7 +762,6 @@ types:
     name: AWSRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AWSRedis@unfurl.cloud/onecommons/unfurl-types
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -837,7 +832,6 @@ types:
     name: AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
     - unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
     - unfurl.nodes.K8sRawResource@unfurl:tosca_plugins/k8s
     - tosca.nodes.Root
@@ -891,7 +885,6 @@ types:
     name: AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
     - AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
     - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
@@ -938,7 +931,6 @@ types:
     name: AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
     - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -984,7 +976,6 @@ types:
     name: AtlasService@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - AtlasService@unfurl.cloud/onecommons/std:generic_types
     - MongoDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -1039,7 +1030,6 @@ types:
     name: AtlasService@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AtlasService@unfurl.cloud/onecommons/unfurl-types
     - MongoDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -1096,7 +1086,6 @@ types:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
     kind: component
     extends:
-    - AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -1167,7 +1156,6 @@ types:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -1240,7 +1228,6 @@ types:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
     kind: component
     extends:
-    - AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -1311,7 +1298,6 @@ types:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -1384,7 +1370,6 @@ types:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
     kind: component
     extends:
-    - AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -1455,7 +1440,6 @@ types:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -1528,7 +1512,6 @@ types:
     name: AwsVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AwsVolume@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
     - tosca.nodes.Abstract.Storage
@@ -1600,7 +1583,6 @@ types:
     name: AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
     metadata:
@@ -1661,7 +1643,6 @@ types:
     name: AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
     kind: component
     extends:
-    - AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -1714,7 +1695,6 @@ types:
     name: AzureCompute@unfurl.cloud/onecommons/std:azure/compute
     kind: component
     extends:
-    - AzureCompute@unfurl.cloud/onecommons/std:azure/compute
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -1779,7 +1759,6 @@ types:
     name: AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -1841,7 +1820,6 @@ types:
     name: AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -1904,7 +1882,6 @@ types:
     name: AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
     kind: component
     extends:
-    - AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -1959,7 +1936,6 @@ types:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -2021,7 +1997,6 @@ types:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -2084,7 +2059,6 @@ types:
     name: CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -2130,7 +2104,6 @@ types:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
     kind: component
     extends:
-    - ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
     - unfurl.relationships.ConnectsTo.Azure
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
@@ -2178,7 +2151,6 @@ types:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
     - unfurl.relationships.ConnectsTo.Azure
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
@@ -2227,7 +2199,6 @@ types:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
     extends:
-    - ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
     - unfurl.relationships.ConnectsTo.DigitalOcean
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
@@ -2275,7 +2246,6 @@ types:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
     - unfurl.relationships.ConnectsTo.DigitalOcean
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
@@ -2324,7 +2294,6 @@ types:
     name: ContainerApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - ContainerApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2374,7 +2343,6 @@ types:
     name: DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
     extends:
-    - DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2437,7 +2405,6 @@ types:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -2499,7 +2466,6 @@ types:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -2562,7 +2528,6 @@ types:
     name: EBSVolume@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - EBSVolume@unfurl.cloud/onecommons/std:aws/compute
     - Volume@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
@@ -2634,7 +2599,6 @@ types:
     name: EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
     - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
@@ -2694,7 +2658,6 @@ types:
     name: EC2Compute@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - EC2Compute@unfurl.cloud/onecommons/std:aws/compute
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2759,7 +2722,6 @@ types:
     name: EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
     kind: component
     extends:
-    - EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -2814,7 +2776,6 @@ types:
     name: ExternalDNS@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - ExternalDNS@unfurl.cloud/onecommons/std:k8s
     - unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm
     - unfurl.nodes.Installation
     - tosca.nodes.Root
@@ -2872,7 +2833,6 @@ types:
     name: GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2925,7 +2885,6 @@ types:
     name: GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -2980,7 +2939,6 @@ types:
     name: GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -3045,7 +3003,6 @@ types:
     name: GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -3095,7 +3052,6 @@ types:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
     kind: component
     extends:
-    - GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
     - unfurl.nodes.Repository
     - tosca.nodes.Root
@@ -3150,7 +3106,6 @@ types:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Repository
     - tosca.nodes.Root
@@ -3200,7 +3155,6 @@ types:
     name: GenericContainerService@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - GenericContainerService@unfurl.cloud/onecommons/std:generic_types
     - ContainerService@unfurl.cloud/onecommons/std:generic_types
     - Service@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -3247,7 +3201,6 @@ types:
     name: GenericContainerService@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GenericContainerService@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Service@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -3296,7 +3249,6 @@ types:
     name: GenericRedis@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - GenericRedis@unfurl.cloud/onecommons/std:generic_types
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -3350,7 +3302,6 @@ types:
     name: GenericRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GenericRedis@unfurl.cloud/onecommons/unfurl-types
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -3405,7 +3356,6 @@ types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
     - SMTPServer@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
@@ -3458,7 +3408,6 @@ types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
     - SMTPServer@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -3512,7 +3461,6 @@ types:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
     extends:
-    - GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageSource@unfurl.cloud/onecommons/std:image_sources
@@ -3573,7 +3521,6 @@ types:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageSource@unfurl.cloud/onecommons/unfurl-types
@@ -3628,7 +3575,6 @@ types:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -3690,7 +3636,6 @@ types:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -3753,7 +3698,6 @@ types:
     name: GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     - ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -3799,7 +3743,6 @@ types:
     name: GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
     - Volume@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
@@ -3871,7 +3814,6 @@ types:
     name: GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
     - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
@@ -3931,7 +3873,6 @@ types:
     name: GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
     kind: component
     extends:
-    - GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -4000,7 +3941,6 @@ types:
     name: GoogleRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleRedis@unfurl.cloud/onecommons/unfurl-types
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4071,7 +4011,6 @@ types:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
     kind: component
     extends:
-    - GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -4142,7 +4081,6 @@ types:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -4215,7 +4153,6 @@ types:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
     kind: component
     extends:
-    - GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -4286,7 +4223,6 @@ types:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -4359,7 +4295,6 @@ types:
     name: GoogleVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleVolume@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
     - tosca.nodes.Abstract.Storage
@@ -4431,7 +4366,6 @@ types:
     name: GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
     metadata:
@@ -4492,7 +4426,6 @@ types:
     name: HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -4546,7 +4479,6 @@ types:
     name: KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
     - KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
     - tosca.capabilities.Node
@@ -4593,7 +4525,6 @@ types:
     name: KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -4641,7 +4572,6 @@ types:
     name: LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Container.Application.Docker
     - tosca.nodes.Container.Application
     - tosca.nodes.Root
@@ -4690,7 +4620,6 @@ types:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
     extends:
-    - LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageSource@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
@@ -4749,7 +4678,6 @@ types:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageSource@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
@@ -4803,7 +4731,6 @@ types:
     name: MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -4858,7 +4785,6 @@ types:
     name: MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -4915,7 +4841,6 @@ types:
     name: MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
     - MongoDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -4964,7 +4889,6 @@ types:
     name: MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
     - MongoDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -5015,7 +4939,6 @@ types:
     name: MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
     - WebApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
@@ -5067,7 +4990,6 @@ types:
     kind: component
     source: git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template
     extends:
-    - Odoo@unfurl.cloud/onecommons/blueprints/odoo
     - unfurl.nodes.SoftwareService@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -5118,7 +5040,6 @@ types:
     name: PostgresDB@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -5151,7 +5072,6 @@ types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -5206,7 +5126,6 @@ types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -5263,7 +5182,6 @@ types:
     name: PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -5317,7 +5235,6 @@ types:
     name: PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -5373,7 +5290,6 @@ types:
     name: PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -5427,7 +5343,6 @@ types:
     name: PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
     extends:
-    - PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -5483,7 +5398,6 @@ types:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -5545,7 +5459,6 @@ types:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -5608,7 +5521,6 @@ types:
     name: RedisInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - RedisInstance@unfurl.cloud/onecommons/std:generic_types
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -5662,7 +5574,6 @@ types:
     name: RedisInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - RedisInstance@unfurl.cloud/onecommons/unfurl-types
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -5718,7 +5629,6 @@ types:
     name: Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -5780,7 +5690,6 @@ types:
     name: Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.capabilities.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -5843,7 +5752,6 @@ types:
     name: SQLWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - SQLWebApp@unfurl.cloud/onecommons/std:generic_types
     - WebApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
@@ -5894,7 +5802,6 @@ types:
     name: SendGrid@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - SendGrid@unfurl.cloud/onecommons/std:generic_types
     - SMTPServer@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
     - SendGrid@unfurl.cloud/onecommons/unfurl-types
@@ -5947,7 +5854,6 @@ types:
     name: SendGrid@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - SendGrid@unfurl.cloud/onecommons/unfurl-types
     - SMTPServer@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -6001,7 +5907,6 @@ types:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
     - UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -6063,7 +5968,6 @@ types:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
     - UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6125,7 +6029,6 @@ types:
     name: UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
     - unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
     - unfurl.nodes.K8sRawResource@unfurl:tosca_plugins/k8s
     - tosca.nodes.Root
@@ -6179,7 +6082,6 @@ types:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
     extends:
-    - UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageSource@unfurl.cloud/onecommons/std:image_sources
@@ -6240,7 +6142,6 @@ types:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageSource@unfurl.cloud/onecommons/unfurl-types
@@ -6295,7 +6196,6 @@ types:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
     extends:
-    - UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -6345,7 +6245,6 @@ types:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -6397,7 +6296,6 @@ types:
     name: UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
     extends:
-    - UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
     - UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -6459,7 +6357,6 @@ types:
     name: VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
     metadata:
@@ -6502,7 +6399,6 @@ types:
     name: unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6557,7 +6453,6 @@ types:
     name: unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.App@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6609,7 +6504,6 @@ types:
     name: unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -6661,7 +6555,6 @@ types:
     name: unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6716,7 +6609,6 @@ types:
     name: unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6783,7 +6675,6 @@ types:
     name: unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -6840,7 +6731,6 @@ types:
     name: unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -6905,7 +6795,6 @@ types:
     name: unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -6958,7 +6847,6 @@ types:
     name: unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -7025,7 +6913,6 @@ types:
     name: unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -7082,7 +6969,6 @@ types:
     name: unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -7137,7 +7023,6 @@ types:
     name: unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -7194,7 +7079,6 @@ types:
     name: unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -7261,7 +7145,6 @@ types:
     name: unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Node
     - tosca.capabilities.Root
@@ -7313,7 +7196,6 @@ types:
     name: unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.CloudObject
@@ -7364,7 +7246,6 @@ types:
     name: unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.CloudObject
@@ -7415,7 +7296,6 @@ types:
     name: unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.CloudAccount
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -7470,7 +7350,6 @@ types:
     name: unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.CloudObject
     - tosca.nodes.Root
@@ -7520,7 +7399,6 @@ types:
     name: unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - tosca.capabilities.Container
@@ -7575,7 +7453,6 @@ types:
     name: unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
@@ -7631,7 +7508,6 @@ types:
     name: unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -7687,7 +7563,6 @@ types:
     name: unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
@@ -7748,7 +7623,6 @@ types:
     name: unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.App@unfurl.cloud/onecommons/unfurl-types
@@ -7801,7 +7675,6 @@ types:
     name: unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -7858,7 +7731,6 @@ types:
     name: unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.App@unfurl.cloud/onecommons/unfurl-types
@@ -7911,7 +7783,6 @@ types:
     name: unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
@@ -7965,7 +7836,6 @@ types:
     name: unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -8021,7 +7891,6 @@ types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
     kind: component
     extends:
-    - unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.Root
     metadata:
       title: ConfiguredBy
@@ -8063,7 +7932,6 @@ types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
     - tosca.relationships.Root
     metadata:
       title: ConfiguredBy
@@ -8107,7 +7975,6 @@ types:
     name: unfurl.relationships.ConnectsTo.AWSAccount
     kind: component
     extends:
-    - unfurl.relationships.ConnectsTo.AWSAccount
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
     - tosca.relationships.ConnectsTo
@@ -8136,7 +8003,6 @@ types:
     name: unfurl.relationships.ConnectsTo.GoogleCloudProject
     kind: component
     extends:
-    - unfurl.relationships.ConnectsTo.GoogleCloudProject
     - unfurl.relationships.ConnectsTo.CloudAccount
     - unfurl.relationships.ConnectsTo.ComputeMachines
     - tosca.relationships.ConnectsTo
@@ -8164,7 +8030,6 @@ types:
     name: unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     - tosca.relationships.ConnectsTo
     - tosca.relationships.Root
     metadata:
@@ -8211,7 +8076,6 @@ types:
     name: unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
     kind: component
     extends:
-    - unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
     - tosca.relationships.Root
     metadata:
       title: DNSRecords

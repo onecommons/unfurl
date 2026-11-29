@@ -2996,19 +2996,35 @@ crud_test!(find_records_not_equals_and_any);
 /// `/types` records' `extends` transitively, a subtype or a supertype of
 /// one. A name without a record is itself only, and a cycle ends.
 async fn find_records_by_type_closure(sync: &SyncedRepo, _tmp: &TempDir) {
+    type_closure_cases(sync, true).await;
+}
+
+/// The same closure from `extends` lists without the type itself, as an
+/// analyzer records them now: a root type then has no edges at all.
+async fn find_records_by_type_closure_of_ancestors(sync: &SyncedRepo, _tmp: &TempDir) {
+    type_closure_cases(sync, false).await;
+}
+
+async fn type_closure_cases(sync: &SyncedRepo, self_first: bool) {
     use serde_json::json;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use unfurl_git_sync::{FacetPath, FacetSpec, TypeClosure};
 
-    let types = [
-        ("Top", json!(["Top"])),
-        ("Mid", json!(["Mid", "Top"])),
+    let types: [(&str, &[&str]); 5] = [
+        ("Top", &[]),
+        ("Mid", &["Top"]),
         // not flattened: Leaf reaches Top through Mid
-        ("Leaf", json!(["Leaf", "Mid"])),
-        ("Cyc1", json!(["Cyc2"])),
-        ("Cyc2", json!(["Cyc1"])),
+        ("Leaf", &["Mid"]),
+        ("Cyc1", &["Cyc2"]),
+        ("Cyc2", &["Cyc1"]),
     ];
-    for (name, extends) in types {
+    for (name, ancestors) in types {
+        let own = if self_first && !name.starts_with("Cyc") {
+            vec![name]
+        } else {
+            vec![]
+        };
+        let extends: Vec<&str> = own.into_iter().chain(ancestors.iter().copied()).collect();
         sync.upsert_record(
             Some("cloudmap.yaml"),
             "/types",
@@ -3030,6 +3046,7 @@ async fn find_records_by_type_closure(sync: &SyncedRepo, _tmp: &TempDir) {
         ("unknown", json!({"reqs": {"Nowhere": null}})),
         ("cycle", json!({"reqs": "Cyc1"})),
         ("scalar", json!("Mid")),
+        ("root", json!({"type": {"Top": {}}})),
     ];
     for (key, value) in things {
         sync.create_record(Some("cloudmap.yaml"), "/things", key, value, None, false)
@@ -3101,6 +3118,11 @@ async fn find_records_by_type_closure(sync: &SyncedRepo, _tmp: &TempDir) {
     );
     assert_eq!(keys(query.subtypes(true)).await, set(&["string"]));
     assert_eq!(
+        keys(RecordQuery::default().type_names(["Top"]).subtypes(true)).await,
+        set(&["root", "string"]),
+        "type= matches the type itself and its subtypes"
+    );
+    assert_eq!(
         keys(RecordQuery::default().json_any([vec![term(&["Mid"], Supertypes)]])).await,
         set(&["string", "object"]),
         "inside a group"
@@ -3117,9 +3139,29 @@ async fn find_records_by_type_closure(sync: &SyncedRepo, _tmp: &TempDir) {
         .await
         .expect("facet");
     assert_eq!(rows.total, 3, "a facet expands the term too");
+
+    // the rollup puts a record in its own type's bucket even when that type
+    // has no `extends` edges
+    let by_type = FacetSpec {
+        group: FacetPath::new(vec!["type".to_string()], true).expect("path"),
+        columns: vec![],
+        sample: None,
+        missing: false,
+    };
+    let rows = sync
+        .facet_records(&RecordQuery::default().path("/things"), &by_type)
+        .await
+        .expect("facet by type");
+    let counts: BTreeMap<String, i64> = rows.groups.iter().map(common::group_count).collect();
+    let expected: BTreeMap<String, i64> = [("Leaf", 1), ("Mid", 1), ("Top", 2)]
+        .into_iter()
+        .map(|(name, n)| (name.to_string(), n))
+        .collect();
+    assert_eq!(counts, expected);
 }
 
 crud_test!(find_records_by_type_closure);
+crud_test!(find_records_by_type_closure_of_ancestors);
 crud_test!(find_records_type_filter);
 crud_test!(pending_token_distinguishes_concurrent_updates);
 crud_test!(pending_token_survives_commit_roll_forward);

@@ -22,7 +22,7 @@ import os
 from ..cloudmap import CloudMapDB, EntitySchema, CloudMap
 from ..tosca_plugins.cloudmap_defs import CloudMapView, TOSCA_METADATA_EXTENSION
 from ..logs import getLogger
-from ..graphql import ImportDef, ResourceType, ResourceTypesByName
+from ..graphql import ImportDef, ResourceType, ResourceTypesByName, TypeName
 
 from toscaparser.elements.entity_type import Namespace
 import toscaparser.imports
@@ -309,14 +309,16 @@ def _get_cloudmap_types(
                     local_types = ResourceTypesByName(git_url, Namespace({}, ""))
                     if "@" not in name:
                         name = local_types.expand_typename(name)
-                    # make sure "extends" are fully qualified
-                    if cloud_type.extends:
-                        extends = [
+                    # a ResourceType's extends starts with the type itself,
+                    # which a cloudmap record's leaves out (an older one has it)
+                    extends = [TypeName(name)] + [
+                        expanded
+                        for expanded in (
                             local_types.expand_typename(extend)
                             for extend in cloud_type.extends
-                        ]
-                    else:
-                        extends = []
+                        )
+                        if expanded != name
+                    ]
                     file = split_git_url(artifact.url)[1]
                     resource_type = ResourceType(
                         __typename="ResourceType",

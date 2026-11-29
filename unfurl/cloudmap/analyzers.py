@@ -713,7 +713,7 @@ def create_cloud_type_from_type_info(
         kind="component",  # XXX inferred from artifact_type
         metadata=metadata,
         # properties=properties_schema,
-        extends=cast(List[str], type_info.get("extends", [])),
+        extends=_ancestors(type_info),
         **extensions,
     )
     return _unless_held(cloud_type, ctx)
@@ -741,6 +741,14 @@ def _holds(stored: Any, produced: Any) -> bool:
             _holds(stored.get(key), value) for key, value in produced.items()
         )
     return stored == produced
+
+
+def _ancestors(info: ResourceType) -> List[str]:
+    """``info``'s ``extends`` without the type itself, which it lists first."""
+    extends = cast(List[str], info.get("extends", []))
+    if extends and extends[0] == info.get("name"):
+        return extends[1:]
+    return list(extends)
 
 
 IMPLEMENTATION_REQUIREMENTS_LABEL = "implementation_requirements"
@@ -840,7 +848,7 @@ def _catalog_cloud_type(
         kind="component",  # XXX inferred from artifact_type
         source=source,
         metadata=metadata,
-        extends=cast(List[str], info.get("extends", [])),
+        extends=_ancestors(info),
         dependencies=TypeRefs.urls_fromdict(
             {IMPLEMENTATION_REQUIREMENTS_LABEL: TypeRefs({p: None for p in providers})}
             if providers
@@ -1039,7 +1047,7 @@ def cloud_types_from_tosca(
                     name=info["name"],
                     kind="component",
                     metadata=CommonMetadata(title=info.get("title") or ""),
-                    extends=cast(List[str], info.get("extends", [])),
+                    extends=_ancestors(info),
                 )
             )
     return produced
