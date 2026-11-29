@@ -179,7 +179,7 @@ pub struct CloudMapDocument {
     /// Instances of services.
     pub services: Option<std::collections::HashMap<String, Box<CloudmapService>>>,
     /// Type definitions for artifacts, services, software, and capabilities.
-    pub types: Option<std::collections::HashMap<String, CloudmapType>>,
+    pub types: Option<std::collections::HashMap<String, Box<CloudmapType>>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
 pub enum CloudMapDocumentApiVersion {
@@ -835,14 +835,14 @@ pub struct CloudmapType {
     pub contains: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub dependencies: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
-    /// List of fully-qualified type names that this type extends.
+    /// List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first.
     pub extends: Option<Vec<String>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub instantiated_by: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub instantiates: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     /// The kind of the type. One of: component, artifact, capability, or facet.
-    pub kind: CloudmapTypeKind,
+    pub kind: Option<CloudmapTypeKind>,
     /// Metadata of components, services, instantiations, types and the CloudMap itself.
     #[validate(nested)]
     pub metadata: Option<CloudmapMetadata>,
@@ -860,6 +860,8 @@ pub struct CloudmapType {
     pub source: Option<String>,
     /// Maturity level of the type definition.
     pub status: Option<CloudmapTypeStatus>,
+    /// Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one.
+    pub versions: Option<std::collections::HashMap<String, Box<CloudmapType>>>,
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
@@ -2219,7 +2221,7 @@ pub struct PostCloudmapRequest {
     /// Instances of services.
     pub services: Option<std::collections::HashMap<String, Box<CloudmapService>>>,
     /// Type definitions for artifacts, services, software, and capabilities.
-    pub types: Option<std::collections::HashMap<String, CloudmapType>>,
+    pub types: Option<std::collections::HashMap<String, Box<CloudmapType>>>,
     /// Git credential username; can also be sent via the ``X-Git-Credentials`` header.
     pub username: Option<String>,
     /// Additional properties not defined in the schema.

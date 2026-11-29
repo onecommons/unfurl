@@ -368,7 +368,7 @@ def _pointer_text(tokens: List[str]) -> str:
 def _selected_records(
     doc: Dict[str, Any],
     kind: Optional[str],
-    matcher: Optional[Callable[[str, Any], bool]],
+    matcher: Optional[Callable[[str, str, Any], bool]],
 ) -> Iterator[Tuple[str, str, Any]]:
     """Yield ``(section, key, record)`` for every record selected by
     ``kind`` and a :func:`_record_matcher` predicate, in canonical
@@ -381,7 +381,7 @@ def _selected_records(
         if not isinstance(section, dict):
             continue
         for record_key, record in section.items():
-            if matcher is None or matcher(record_key, record):
+            if matcher is None or matcher(section_name, record_key, record):
                 yield section_name, record_key, record
 
 
@@ -576,9 +576,9 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     except ValueError as err:
         return create_error_response("BAD_REQUEST", str(err))
 
-    def _matches(record_key: str, record: Any) -> bool:
+    def _matches(section_name: str, record_key: str, record: Any) -> bool:
         """Whether a record passes the `type` and `filter` params (both optional)."""
-        return matcher is None or matcher(record_key, record)
+        return matcher is None or matcher(section_name, record_key, record)
 
     filtered = matcher is not None
 
@@ -597,7 +597,8 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 matches = {
                     k: v
                     for k, v in section.items()
-                    if (key is None or _record_has_key(k, v, key)) and _matches(k, v)
+                    if (key is None or _record_has_key(section_name, k, v, key))
+                    and _matches(section_name, k, v)
                 }
                 if matches:
                     primary[section_name] = matches
@@ -608,18 +609,22 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
                 primary = {kind: section}
             else:
                 matches = (
-                    {k: v for k, v in section.items() if _matches(k, v)}
+                    {k: v for k, v in section.items() if _matches(kind, k, v)}
                     if isinstance(section, dict)
                     else {}
                 )
                 primary = {kind: matches} if matches else {}
         else:
             at_key = (
-                {k: v for k, v in section.items() if _record_has_key(k, v, key)}
+                {
+                    k: v
+                    for k, v in section.items()
+                    if _record_has_key(kind, k, v, key)
+                }
                 if isinstance(section, dict)
                 else {}
             )
-            matches = {k: v for k, v in at_key.items() if _matches(k, v)}
+            matches = {k: v for k, v in at_key.items() if _matches(kind, k, v)}
             if not at_key:
                 return create_error_response(
                     "NOT_FOUND", f"key {key!r} not found in {kind!r}"

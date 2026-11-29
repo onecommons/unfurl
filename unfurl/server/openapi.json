@@ -413,7 +413,10 @@
           },
           "types": {
             "additionalProperties": {
-              "$ref": "#/components/schemas/cloudmap_type"
+              "$ref": "#/components/schemas/cloudmap_type",
+              "required": [
+                "kind"
+              ]
             },
             "description": "Type definitions for artifacts, services, software, and capabilities.",
             "propertyNames": {
@@ -2594,7 +2597,10 @@
           },
           "types": {
             "additionalProperties": {
-              "$ref": "#/components/schemas/cloudmap_type"
+              "$ref": "#/components/schemas/cloudmap_type",
+              "required": [
+                "kind"
+              ]
             },
             "description": "Type definitions for artifacts, services, software, and capabilities.",
             "propertyNames": {
@@ -3484,11 +3490,26 @@
         "allOf": [
           {
             "$ref": "#/components/schemas/cloudmap_relationships"
+          },
+          {
+            "properties": {
+              "versions": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/cloudmap_type"
+                },
+                "description": "Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one.",
+                "propertyNames": {
+                  "description": "A URL fragment, e.g. #v1.",
+                  "pattern": "^#[^\\s]+$"
+                },
+                "type": "object"
+              }
+            }
           }
         ],
         "properties": {
           "extends": {
-            "description": "List of fully-qualified type names that this type extends.",
+            "description": "List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first.",
             "items": {
               "type": "string"
             },
@@ -3537,9 +3558,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "kind"
-        ],
         "type": "object"
       },
       "cloudmap_typeRef": {
@@ -3722,7 +3740,7 @@
   },
   "info": {
     "title": "Unfurl Server API",
-    "version": "1.2.1"
+    "version": "1.3.0a2"
   },
   "openapi": "3.1.0",
   "paths": {

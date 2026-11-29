@@ -773,11 +773,18 @@ class CloudMapRecord(Extensible):
 class VersionedRecord(CloudMapRecord):
     url: str
     versions: Dict[str, Self]
-    type: TypeRefs
 
     @property
     def key(self) -> str:
         return self.url
+
+    def _version_identity(self, version_key: str) -> Dict[str, str]:
+        """The keyword argument that names the version at ``version_key``."""
+        return dict(url=join_resource_url(self.url, version_key))
+
+    def _inherited(self) -> Dict[str, Any]:
+        """The fields a version takes from this record unless it sets them."""
+        return {}
 
     def _load_versions(self) -> Dict[str, Self]:
         new_versions: Dict[str, Self] = {}
@@ -787,12 +794,9 @@ class VersionedRecord(CloudMapRecord):
                 new_versions[version_key] = version_val
             elif isinstance(version_val, dict):
                 version_dict = cast(Dict[str, Any], version_val)
-                # Inherit type from parent if not specified in version
-                if "type" not in version_dict:
-                    version_dict = dict(version_dict, type=self.type)
-                version_dict = {**self.extensions, **version_dict}
+                version_dict = {**self._inherited(), **self.extensions, **version_dict}
                 new_versions[version_key] = cls(
-                    url=join_resource_url(self.url, version_key),
+                    **self._version_identity(version_key),
                     _parent=self,
                     **version_dict,
                 )
@@ -800,8 +804,15 @@ class VersionedRecord(CloudMapRecord):
         return new_versions
 
 
+class TypedVersionedRecord(VersionedRecord):
+    type: TypeRefs
+
+    def _inherited(self) -> Dict[str, Any]:
+        return dict(type=self.type)
+
+
 @extensible_dataclass
-class Instantiation(VersionedRecord):
+class Instantiation(TypedVersionedRecord):
     """
     Build and deployment information for artifacts and services.
 
@@ -1003,7 +1014,7 @@ def build_oci_purl(ref: ContainerImageParts) -> str:
 
 
 @extensible_dataclass
-class Artifact(VersionedRecord):
+class Artifact(TypedVersionedRecord):
     url: str
     type: TypeRefs = field(default_factory=TypeRefs)
     """Type identifier from types/artifacts with optional version constraints"""
@@ -1112,7 +1123,7 @@ class Artifact(VersionedRecord):
 
 
 @extensible_dataclass
-class Component(VersionedRecord):
+class Component(TypedVersionedRecord):
     """
     A component that describes relationships (references, instantiates,
     dependencies, instantiated_by) and is identified by URL or label.
@@ -1599,7 +1610,7 @@ class ServicePolicies:
 
 
 @extensible_dataclass
-class Service(VersionedRecord):
+class Service(TypedVersionedRecord):
     """A service instance."""
 
     url: str
@@ -1687,7 +1698,7 @@ TOSCA type that no other cloudmap field carries, e.g. ``implementations``."""
 
 
 @extensible_dataclass
-class CloudType(CloudMapRecord):
+class CloudType(VersionedRecord):
     """A type definition for artifacts, services, software, or capabilities."""
 
     name: str
@@ -1717,12 +1728,27 @@ class CloudType(CloudMapRecord):
     """Software, services, or environment context that instances of this type may depend on. Keys are labels or URLs, values are type constraints of components or capabilities."""
     instantiated_by: TypedUrls = field(default_factory=dict)
     """URLs referencing entries in instantiations with optional type constraints."""
+    versions: Dict[str, "CloudType"] = field(default_factory=dict)
+    """Versions of this type, keyed by a fragment (e.g. ``#v1``) appended to its name."""
+    _parent: InitVar[Optional["CloudType"]] = None
 
     @property
     def key(self) -> str:
         return self.name
 
-    def __post_init__(self):
+    def _version_identity(self, version_key: str) -> Dict[str, str]:
+        if not version_key.startswith("#"):
+            raise ValueError(
+                f"CloudType {self.name} version {version_key!r} must start with '#'"
+            )
+        url = join_resource_url(self.url, version_key)
+        return dict(name=url[len(TYPE_URL_PREFIX) :])
+
+    def _inherited(self) -> Dict[str, Any]:
+        return dict(kind=self.kind)
+
+    def __post_init__(self, _parent: Optional["CloudType"] = None):
+        self.url = TYPE_URL_PREFIX + self.name
         if self.source:
             self.source = validate_url(self.source, "CloudType.source")
         if self.model:
@@ -1734,10 +1760,16 @@ class CloudType(CloudMapRecord):
         self.instantiated_by = TypeRefs.urls_fromdict(self.instantiated_by)
         if not isinstance(self.metadata, CommonMetadata):
             self.metadata = CommonMetadata(**(self.metadata or {}))
+        if self.versions:
+            self.versions = self._load_versions()
+        self._parent = _parent  # type: ignore  # (don't mark as field to exclude from asdict)
 
     def asdict(self) -> Dict[str, Any]:
         result = {}
+        parent: Optional[CloudType] = getattr(self, "_parent", None)
         for k, v in asdict(self).items():
+            if k == "name" and parent:
+                continue  # a version's name is its key in the parent's versions
             if k == "metadata":
                 v = metadata_asdict(self.metadata)
             elif k in (
@@ -1748,7 +1780,10 @@ class CloudType(CloudMapRecord):
                 "instantiated_by",
             ):
                 v = TypeRefs.urls_asdict(v)
-            if v:  # exclude empty values
+            elif k == "versions":
+                v = {key: version.asdict() for key, version in self.versions.items()}
+            # exclude empty values and values inherited from the parent
+            if v and (not parent or v != getattr(parent, k)):
                 result[k] = v
         result.update(self.own_extensions())
         tosca_metadata = result.get(TOSCA_METADATA_EXTENSION)
@@ -1779,6 +1814,7 @@ CLOUDMAP_RECORD_TYPES: Dict[str, str] = {
 }
 
 CLOUDMAP_REF_PREFIX = "cloudmap:"
+TYPE_URL_PREFIX = "type:"
 
 
 def _find_matching_bracket(s: str) -> int:
@@ -2340,6 +2376,7 @@ class CloudMapInputs(TypedDict, total=False):
 
 __all__ = [
     "VersionedRecord",
+    "TypedVersionedRecord",
     # Dataclasses
     "Namespace",
     "RepositoryMetadata",

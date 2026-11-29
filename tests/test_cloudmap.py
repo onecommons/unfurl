@@ -2746,7 +2746,7 @@ def test_a_text_matches_the_key_and_data_keys() -> None:
     for text in found + missed:
         matcher = _record_matcher({}, (), (), text=text)
         assert matcher is not None
-        assert matcher(key, record) == (text in found), text
+        assert matcher("artifacts", key, record) == (text in found), text
 
 
 def test_a_type_term_matches_as_git_sync_does() -> None:
@@ -2778,7 +2778,9 @@ def test_a_type_term_matches_as_git_sync_does() -> None:
     def found(filters: Sequence[str] = (), any: Sequence[str] = ()) -> Set[str]:
         matcher = _record_matcher(types, (), filters, any_exprs=any)
         assert matcher is not None
-        return {key for key, record in things.items() if matcher(key, record)}
+        return {
+            key for key, record in things.items() if matcher("artifacts", key, record)
+        }
 
     cases = [
         ("/reqs<:Mid", {"string", "array"}),
@@ -2825,8 +2827,8 @@ def test_search_finds_the_record_holding_a_version_at_a_key() -> None:
     # the server matches the raw document, where an unquoted version isn't a string
     matches = _record_matcher({}, (), (), key="pkg:npm/lib@1.0")
     assert matches is not None
-    assert not matches("pkg:npm/lib", {"versions": {1.0: {}}})
-    assert matches("pkg:npm/lib", {"versions": {1.0: {}, "@1.0": {}}})
+    assert not matches("artifacts", "pkg:npm/lib", {"versions": {1.0: {}}})
+    assert matches("artifacts", "pkg:npm/lib", {"versions": {1.0: {}, "@1.0": {}}})
 
 
 def test_search_reads_the_file_path_names(tmp_path: Path) -> None:
@@ -7103,6 +7105,52 @@ artifacts:
     versions = saved["artifacts"]["pkg:npm/example"]["versions"]
     assert versions["@1.0"] == {"digest": "sha256:1"}
     assert versions["@2.0"] == {"org.foo.tier": 2}
+
+
+def test_type_versions(tmp_path: Path, open_store: OpenStore) -> None:
+    from ruamel.yaml import YAML
+    from unfurl.cloudmap.db import _record_matcher
+
+    name = "Foo@example.com/types:foo.py"
+    versions = {"#v1": {"source": "git://example.com/types.git#v1:foo.py"}, "#v2": {"kind": "facet"}}
+    cloudmap_path = tmp_path / "cloudmap.yaml"
+    cloudmap_path.write_text(
+        json.dumps(
+            {
+                "apiVersion": API_VERSION,
+                "kind": "CloudMap",
+                "types": {
+                    name: {
+                        "kind": "component",
+                        "extends": ["Base@example.com/types:base.py"],
+                        "versions": versions,
+                    }
+                },
+            }
+        )
+    )
+    db = open_store(str(cloudmap_path))
+    v1, v2 = db.types[name + "#v1"], db.types[name + "#v2"]
+    assert (v1.name, v1.kind, v1.extends) == (name + "#v1", "component", [])
+    assert v2.kind == "facet"
+    assert [r.key for r in db.search(kind="types", key=name + "#v1")] == [name]
+
+    db.save()
+    saved = YAML(typ="safe").load(cloudmap_path.read_text())
+    assert list(saved["types"]) == [name]
+    assert saved["types"][name]["versions"] == versions
+
+    # a type's version key joins onto its name, not onto a url
+    matches = _record_matcher({}, (), (), key=name + "#v1")
+    assert matches is not None
+    raw = saved["types"][name]
+    assert matches("types", name, raw)
+    assert not matches("artifacts", name, raw)
+
+    db.delete_record(db.types[name])
+    assert not db.types
+    with pytest.raises(ValueError, match="must start with '#'"):
+        CloudType(name=name, kind="component", versions={"v1": {}})
 
 
 def test_record_extensions_need_an_authority(tmp_path: Path, open_store: OpenStore) -> None:

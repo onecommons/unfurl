@@ -36,6 +36,10 @@ use crate::{Order, Record};
 /// `unfurl/v1alpha1` for documents written elsewhere.
 const API_VERSION: &str = "unfurl/v1.0.0";
 
+/// The scheme of a type's url: `TYPE_URL_PREFIX` in
+/// `unfurl/tosca_plugins/cloudmap_defs.py`.
+const TYPE_URL_PREFIX: &str = "type:";
+
 /// The name a literate markdown cloudmap carries in its `literate-yaml`
 /// front matter. `{name}@{API_VERSION}`, spelled out rather than built,
 /// because it is a wire value: a document in the working tree names this
@@ -443,7 +447,7 @@ fn check_record_type(section: &str, json: &serde_json::Value) -> Option<Validati
         "components" => check::<ct::Component>(json),
         "services" => check::<ct::Service>(json),
         "instantiations" => check::<ct::Instantiation>(json),
-        "types" => check::<ct::Type>(json),
+        "types" => check::<ct::CloudMapSchemaTypesValue>(json),
         "metadata" => check::<ct::Metadata>(json),
         // A section the format claims but this function does not know is
         // a section added to `PATH_PREFIXES` without a type to check it
@@ -691,23 +695,21 @@ impl DataFormat for CloudMapFormat {
         // `unfurl/tosca_plugins/cloudmap_defs.py:416–441`) expose one
         // alias per (parent_url, version_key) pair, computed via
         // `join_resource_url` (`cloudmap_defs.py:64–92`).
-        if Self::record_section(record).is_none() {
+        let Some(section) = Self::record_section(record) else {
             return Vec::new();
-        }
-        // The parent URL is now the unescaped key directly.
-        let parent_key = record.key.as_str();
-
+        };
         let Some(versions) = record.json.get("versions").and_then(|v| v.as_object()) else {
             return Vec::new();
         };
-
-        let mut out = Vec::new();
-        for version_key in versions.keys() {
-            // Ports `_load_versions`: child url = join_resource_url(parent_url, version_key).
-            let joined = join_resource_url(parent_key, version_key);
-            out.push((record.path.clone(), joined));
-        }
-        out
+        versions
+            .keys()
+            .map(|version_key| {
+                (
+                    record.path.clone(),
+                    version_key_of(section, &record.key, version_key),
+                )
+            })
+            .collect()
     }
 
     fn follow(&self, record: &Record) -> Vec<String> {
@@ -756,6 +758,19 @@ impl DataFormat for CloudMapFormat {
             .find(|(section, _)| *section == path)
             .map_or(&[][..], |(_, fields)| fields)
     }
+}
+
+/// The key of the version at `version_key` of the record at `key`: a port
+/// of `_version_key` in `unfurl/cloudmap/db.py`. A type's key is its name,
+/// and its url the name with a `type:` scheme.
+fn version_key_of(section: &str, key: &str, version_key: &str) -> String {
+    if section == "types" {
+        let joined = join_resource_url(&format!("{TYPE_URL_PREFIX}{key}"), version_key);
+        return joined
+            .strip_prefix(TYPE_URL_PREFIX)
+            .map_or(joined.clone(), str::to_string);
+    }
+    join_resource_url(key, version_key)
 }
 
 /// If `url` starts with `git:` and contains a `#` fragment, return the
@@ -1916,6 +1931,7 @@ mod tests {
                 "instantiates",
                 "dependencies",
                 "instantiated_by",
+                "versions",
             ]
         );
     }
@@ -2390,6 +2406,27 @@ mod tests {
             .get(&("artifacts".to_string(), Some("pkg:npm/example".to_string())))
             .expect("rejected");
         assert!(err.to_string().contains("versions.v1"), "{err}");
+    }
+
+    #[test]
+    fn a_type_version_is_an_alias_of_its_name() {
+        let name = "ContainerImage@github.com/onecommons/unfurl:tosca_plugins/artifacts.py";
+        let record = Record {
+            id: 1,
+            worktree_id: 1,
+            file_path: "cloudmap.yaml".into(),
+            path: "/types".into(),
+            key: name.into(),
+            commit_id: None,
+            json: json!({"kind": "artifact", "versions": {"#v1": {}}}),
+            deleted: false,
+            version: 1,
+            conflict: None,
+        };
+        assert_eq!(
+            CloudMapFormat.find_alias(&record),
+            [("/types".to_string(), format!("{name}#v1"))]
+        );
     }
 
     #[test]

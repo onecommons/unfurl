@@ -62,6 +62,7 @@ from ..tosca_plugins.cloudmap_defs import (
     RECORD_SECTIONS,
     get_repository_url,
     join_resource_url,
+    TYPE_URL_PREFIX,
     split_cloudmap_ref,
 )
 from ..util import API_VERSION, UnfurlError
@@ -588,15 +589,24 @@ def _record_has_text(key: str, record: Any, text: str) -> bool:
     return _has_text(record, text, True)
 
 
-def _record_has_key(record_key: str, record: Any, key: str) -> bool:
-    """Whether ``key`` is the record's key or one of its versions' URLs."""
+def _version_key(section: str, record_key: str, version: str) -> str:
+    """The key of the version at ``version`` of the record at ``record_key``."""
+    if section == "types":
+        # a type's key is its name, and its url is the name with a "type:" scheme
+        url = join_resource_url(TYPE_URL_PREFIX + record_key, version)
+        return url[len(TYPE_URL_PREFIX) :]
+    return join_resource_url(record_key, version)
+
+
+def _record_has_key(section: str, record_key: str, record: Any, key: str) -> bool:
+    """Whether ``key`` is the record's key or one of its versions' keys."""
     if record_key == key:
         return True
     versions = record.get("versions") if isinstance(record, dict) else None
     return isinstance(versions, dict) and any(
         isinstance(version, str)
         and version
-        and join_resource_url(record_key, version) == key
+        and _version_key(section, record_key, version) == key
         for version in versions
     )
 
@@ -609,9 +619,9 @@ def _record_matcher(
     text: Optional[str] = None,
     any_exprs: Sequence[str] = (),
     key: str = "",
-) -> Optional[Callable[[str, Any], bool]]:
-    """Build the record predicate, taking a record's key and its value, for
-    the shared selection parameters.
+) -> Optional[Callable[[str, str, Any], bool]]:
+    """Build the record predicate, taking a record's section, key and value,
+    for the shared selection parameters.
 
     One construction serves ``/cloudmap``, ``/cloudmap/facets`` and
     :py:meth:`CloudMapStore.search` so the ``type`` and ``filter`` semantics
@@ -659,8 +669,8 @@ def _record_matcher(
     json_filters = [expand(term) for term in json_filters]
     groups = [[expand(term) for term in terms] for terms in groups]
 
-    def _matches(record_key: str, record: Any) -> bool:
-        if key and not _record_has_key(record_key, record, key):
+    def _matches(section: str, record_key: str, record: Any) -> bool:
+        if key and not _record_has_key(section, record_key, record, key):
             return False
         if declared is not None and not _declares_type(record, declared):
             return False
@@ -968,6 +978,8 @@ class CloudMapDB(CloudMapStore):
                 self.instantiations[inst.url] = inst
         elif isinstance(record, CloudType):
             self.types[record.name] = record
+            for version in record.versions.values():
+                self.types[version.name] = version
         else:
             raise TypeError(
                 f"unsupported cloudmap record type: {type(record).__name__}"
@@ -998,6 +1010,8 @@ class CloudMapDB(CloudMapStore):
                 self.instantiations.pop(inst.url, None)
         elif isinstance(record, CloudType):
             self.types.pop(record.name, None)
+            for version in record.versions.values():
+                self.types.pop(version.name, None)
         else:
             raise TypeError(
                 f"unsupported cloudmap record type: {type(record).__name__}"
@@ -1072,6 +1086,9 @@ class CloudMapDB(CloudMapStore):
             )
             if isinstance(cloud_type, CloudType):
                 self.types[name] = cloud_type
+                # add versions to top level for easy lookup by name#version
+                for version in cloud_type.versions.values():
+                    self.types[version.name] = version
 
         # Load artifacts (may be augmented during notable migration)
         artifacts = cast(Dict, source.get("artifacts") or {})
@@ -1244,6 +1261,7 @@ class CloudMapDB(CloudMapStore):
                     else self.types[name]
                 )
                 for name in sorted(self.types)
+                if not getattr(self.types[name], "_parent", None)
             }
             if new_types != old_types:
                 changed = True
@@ -1338,6 +1356,6 @@ class CloudMapDB(CloudMapStore):
             for key, record in list(getattr(self, section).items())
             # a version is matched as part of its parent
             if not getattr(record, "_parent", None)
-            and (matcher is None or matcher(key, record.asdict()))
+            and (matcher is None or matcher(section, key, record.asdict()))
         )
         return found if limit is None else islice(found, limit)

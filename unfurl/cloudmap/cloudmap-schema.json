@@ -915,9 +915,6 @@
     "type": {
       "$$target": "#/definitions/type",
       "type": "object",
-      "required": [
-        "kind"
-      ],
       "properties": {
         "name": {
           "type": "string",
@@ -939,7 +936,7 @@
         },
         "extends": {
           "type": "array",
-          "description": "List of fully-qualified type names that this type extends.",
+          "description": "List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first.",
           "items": {
             "type": "string"
           }
@@ -972,6 +969,21 @@
       "allOf": [
         {
           "$ref": "#/definitions/relationships"
+        },
+        {
+          "properties": {
+            "versions": {
+              "type": "object",
+              "description": "Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one.",
+              "propertyNames": {
+                "description": "A URL fragment, e.g. #v1.",
+                "pattern": "^#[^\\s]+$"
+              },
+              "additionalProperties": {
+                "$ref": "#/definitions/type"
+              }
+            }
+          }
         }
       ],
       "patternProperties": {
@@ -1066,7 +1078,10 @@
         "pattern": "^[^\\s]+$"
       },
       "additionalProperties": {
-        "$ref": "#/definitions/type"
+        "$ref": "#/definitions/type",
+        "required": [
+          "kind"
+        ]
       }
     }
   },

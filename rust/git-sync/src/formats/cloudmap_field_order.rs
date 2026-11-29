@@ -147,6 +147,7 @@ pub const FIELD_ORDER: &[(&str, &[&str])] = &[
             "instantiates",
             "dependencies",
             "instantiated_by",
+            "versions",
         ],
     ),
 ];

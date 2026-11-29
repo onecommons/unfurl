@@ -533,6 +533,9 @@ impl<'de> ::serde::Deserialize<'de> for ArtifactVersionsKey {
 #[doc = "      \"description\": \"Type definitions for artifacts, services, software, and capabilities.\","]
 #[doc = "      \"type\": \"object\","]
 #[doc = "      \"additionalProperties\": {"]
+#[doc = "        \"required\": ["]
+#[doc = "          \"kind\""]
+#[doc = "        ],"]
 #[doc = "        \"$ref\": \"#/definitions/type\""]
 #[doc = "      },"]
 #[doc = "      \"propertyNames\": {"]
@@ -588,7 +591,7 @@ pub struct CloudMapSchema {
         default,
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
     )]
-    pub types: ::std::collections::HashMap<CloudMapSchemaTypesKey, Type>,
+    pub types: ::std::collections::HashMap<CloudMapSchemaTypesKey, CloudMapSchemaTypesValue>,
 }
 #[doc = "`CloudMapSchemaApiVersion`"]
 #[doc = r""]
@@ -1077,6 +1080,391 @@ impl ::std::convert::TryFrom<::std::string::String> for CloudMapSchemaTypesKey {
     }
 }
 impl<'de> ::serde::Deserialize<'de> for CloudMapSchemaTypesKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CloudMapSchemaTypesValue`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"required\": ["]
+#[doc = "    \"kind\""]
+#[doc = "  ],"]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"contains\": {"]
+#[doc = "      \"description\": \"Map of URLs of interesting artifacts that this record embeds or incorporates.\","]
+#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "    },"]
+#[doc = "    \"dependencies\": {"]
+#[doc = "      \"description\": \"Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional.\","]
+#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "    },"]
+#[doc = "    \"extends\": {"]
+#[doc = "      \"description\": \"List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"type\": \"string\""]
+#[doc = "      }"]
+#[doc = "    },"]
+#[doc = "    \"instantiated_by\": {"]
+#[doc = "      \"description\": \"URLs referencing instantiations that created or validated this record.\","]
+#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "    },"]
+#[doc = "    \"instantiates\": {"]
+#[doc = "      \"description\": \"Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints.\","]
+#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "    },"]
+#[doc = "    \"kind\": {"]
+#[doc = "      \"description\": \"The kind of the type. One of: component, artifact, capability, or facet.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"component\","]
+#[doc = "        \"artifact\","]
+#[doc = "        \"capability\","]
+#[doc = "        \"facet\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"metadata\": {"]
+#[doc = "      \"description\": \"Additional metadata about the type.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"$ref\": \"#/definitions/metadata\""]
+#[doc = "    },"]
+#[doc = "    \"model\": {"]
+#[doc = "      \"description\": \"URL of artifact or service to use a model for instances of this type.\","]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
+#[doc = "    },"]
+#[doc = "    \"name\": {"]
+#[doc = "      \"description\": \"Fully-qualified name of the type. Repeats the key this type is stored under.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"properties\": {"]
+#[doc = "      \"description\": \"JSON Schema describing the properties of instances of this type.\","]
+#[doc = "      \"type\": \"object\""]
+#[doc = "    },"]
+#[doc = "    \"references\": {"]
+#[doc = "      \"description\": \"(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated.\","]
+#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "    },"]
+#[doc = "    \"source\": {"]
+#[doc = "      \"description\": \"Artifact containing type definition. Include if it cannot be derived from the type name.\","]
+#[doc = "      \"$ref\": \"#/definitions/urlString\""]
+#[doc = "    },"]
+#[doc = "    \"status\": {"]
+#[doc = "      \"description\": \"Maturity level of the type definition.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"draft\","]
+#[doc = "        \"experimental\","]
+#[doc = "        \"stable\","]
+#[doc = "        \"deprecated\","]
+#[doc = "        \"removed\""]
+#[doc = "      ]"]
+#[doc = "    },"]
+#[doc = "    \"versions\": {"]
+#[doc = "      \"description\": \"Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"additionalProperties\": {"]
+#[doc = "        \"$ref\": \"#/definitions/type\""]
+#[doc = "      },"]
+#[doc = "      \"propertyNames\": {"]
+#[doc = "        \"description\": \"A URL fragment, e.g. #v1.\","]
+#[doc = "        \"pattern\": \"^#[^\\\\s]+$\""]
+#[doc = "      }"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": true"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct CloudMapSchemaTypesValue {
+    #[doc = "Map of URLs of interesting artifacts that this record embeds or incorporates."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub contains: ::std::option::Option<TypedUrLs>,
+    #[doc = "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub dependencies: ::std::option::Option<TypedUrLs>,
+    #[doc = "List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub extends: ::std::vec::Vec<::std::string::String>,
+    #[doc = "URLs referencing instantiations that created or validated this record."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub instantiated_by: ::std::option::Option<TypedUrLs>,
+    #[doc = "Map of URLs (or labels) of entities (e.g., software package, service image or template, capabilities pipeline, build tools) that this artifact instantiates with optional type constraints."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub instantiates: ::std::option::Option<TypedUrLs>,
+    #[doc = "The kind of the type. One of: component, artifact, capability, or facet."]
+    pub kind: CloudMapSchemaTypesValueKind,
+    #[doc = "Additional metadata about the type."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub metadata: ::std::option::Option<Metadata>,
+    #[doc = "URL of artifact or service to use a model for instances of this type."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub model: ::std::option::Option<UrlString>,
+    #[doc = "Fully-qualified name of the type. Repeats the key this type is stored under."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    #[doc = "JSON Schema describing the properties of instances of this type."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub properties: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "(Build-time or run-time) Map of URLs of interesting artifacts, repositories or services that this artifact may reference when executed or instantiated."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub references: ::std::option::Option<TypedUrLs>,
+    #[doc = "Artifact containing type definition. Include if it cannot be derived from the type name."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub source: ::std::option::Option<UrlString>,
+    #[doc = "Maturity level of the type definition."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<CloudMapSchemaTypesValueStatus>,
+    #[doc = "Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one."]
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub versions: ::std::collections::HashMap<CloudMapSchemaTypesValueVersionsKey, Type>,
+}
+#[doc = "The kind of the type. One of: component, artifact, capability, or facet."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The kind of the type. One of: component, artifact, capability, or facet.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"component\","]
+#[doc = "    \"artifact\","]
+#[doc = "    \"capability\","]
+#[doc = "    \"facet\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CloudMapSchemaTypesValueKind {
+    #[serde(rename = "component")]
+    Component,
+    #[serde(rename = "artifact")]
+    Artifact,
+    #[serde(rename = "capability")]
+    Capability,
+    #[serde(rename = "facet")]
+    Facet,
+}
+impl ::std::fmt::Display for CloudMapSchemaTypesValueKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Component => f.write_str("component"),
+            Self::Artifact => f.write_str("artifact"),
+            Self::Capability => f.write_str("capability"),
+            Self::Facet => f.write_str("facet"),
+        }
+    }
+}
+impl ::std::str::FromStr for CloudMapSchemaTypesValueKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "component" => Ok(Self::Component),
+            "artifact" => Ok(Self::Artifact),
+            "capability" => Ok(Self::Capability),
+            "facet" => Ok(Self::Facet),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CloudMapSchemaTypesValueKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for CloudMapSchemaTypesValueKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CloudMapSchemaTypesValueKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "Maturity level of the type definition."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Maturity level of the type definition.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"draft\","]
+#[doc = "    \"experimental\","]
+#[doc = "    \"stable\","]
+#[doc = "    \"deprecated\","]
+#[doc = "    \"removed\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum CloudMapSchemaTypesValueStatus {
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "experimental")]
+    Experimental,
+    #[serde(rename = "stable")]
+    Stable,
+    #[serde(rename = "deprecated")]
+    Deprecated,
+    #[serde(rename = "removed")]
+    Removed,
+}
+impl ::std::fmt::Display for CloudMapSchemaTypesValueStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Draft => f.write_str("draft"),
+            Self::Experimental => f.write_str("experimental"),
+            Self::Stable => f.write_str("stable"),
+            Self::Deprecated => f.write_str("deprecated"),
+            Self::Removed => f.write_str("removed"),
+        }
+    }
+}
+impl ::std::str::FromStr for CloudMapSchemaTypesValueStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "draft" => Ok(Self::Draft),
+            "experimental" => Ok(Self::Experimental),
+            "stable" => Ok(Self::Stable),
+            "deprecated" => Ok(Self::Deprecated),
+            "removed" => Ok(Self::Removed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for CloudMapSchemaTypesValueStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for CloudMapSchemaTypesValueStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CloudMapSchemaTypesValueStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "A URL fragment, e.g. #v1."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A URL fragment, e.g. #v1.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^#[^\\\\s]+$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct CloudMapSchemaTypesValueVersionsKey(::std::string::String);
+impl ::std::ops::Deref for CloudMapSchemaTypesValueVersionsKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<CloudMapSchemaTypesValueVersionsKey> for ::std::string::String {
+    fn from(value: CloudMapSchemaTypesValueVersionsKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for CloudMapSchemaTypesValueVersionsKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^#[^\\s]+$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^#[^\\s]+$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for CloudMapSchemaTypesValueVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for CloudMapSchemaTypesValueVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CloudMapSchemaTypesValueVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CloudMapSchemaTypesValueVersionsKey {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -3583,14 +3971,26 @@ impl ::std::convert::From<f64> for SharedMetadataVersion {
 #[doc = "  \"allOf\": ["]
 #[doc = "    {"]
 #[doc = "      \"$ref\": \"#/definitions/relationships\""]
+#[doc = "    },"]
+#[doc = "    {"]
+#[doc = "      \"properties\": {"]
+#[doc = "        \"versions\": {"]
+#[doc = "          \"description\": \"Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one.\","]
+#[doc = "          \"type\": \"object\","]
+#[doc = "          \"additionalProperties\": {"]
+#[doc = "            \"$ref\": \"#/definitions/type\""]
+#[doc = "          },"]
+#[doc = "          \"propertyNames\": {"]
+#[doc = "            \"description\": \"A URL fragment, e.g. #v1.\","]
+#[doc = "            \"pattern\": \"^#[^\\\\s]+$\""]
+#[doc = "          }"]
+#[doc = "        }"]
+#[doc = "      }"]
 #[doc = "    }"]
-#[doc = "  ],"]
-#[doc = "  \"required\": ["]
-#[doc = "    \"kind\""]
 #[doc = "  ],"]
 #[doc = "  \"properties\": {"]
 #[doc = "    \"extends\": {"]
-#[doc = "      \"description\": \"List of fully-qualified type names that this type extends.\","]
+#[doc = "      \"description\": \"List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first.\","]
 #[doc = "      \"type\": \"array\","]
 #[doc = "      \"items\": {"]
 #[doc = "        \"type\": \"string\""]
@@ -3652,7 +4052,7 @@ pub struct Type {
     #[doc = "Build-time or run-time, dependencies the user may provide or configure. if url, it could be service use needs an account on or a default. Software, services, or environment context that the instantiation may depend on. Keys are labels or URLs, values are type constraints of components or capabilities. Non-exhaustive: for example, the artifact type may imply additional requirements or some dependencies might be optional."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependencies: ::std::option::Option<TypedUrLs>,
-    #[doc = "List of fully-qualified type names that this type extends."]
+    #[doc = "List of fully-qualified type names (but without versions) that this type extends. Nearest types should come first."]
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub extends: ::std::vec::Vec<::std::string::String>,
     #[doc = "URLs referencing instantiations that created or validated this record."]
@@ -3662,7 +4062,8 @@ pub struct Type {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub instantiates: ::std::option::Option<TypedUrLs>,
     #[doc = "The kind of the type. One of: component, artifact, capability, or facet."]
-    pub kind: TypeKind,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<TypeKind>,
     #[doc = "Additional metadata about the type."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub metadata: ::std::option::Option<Metadata>,
@@ -3684,6 +4085,32 @@ pub struct Type {
     #[doc = "Maturity level of the type definition."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub status: ::std::option::Option<TypeStatus>,
+    #[doc = "Versions of this type, keyed by # and the version of the package it comes from (e.g. #v1.2.0). A version's name is this type's name with its key appended, and it inherits this type's kind unless it declares one."]
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub versions: ::std::collections::HashMap<TypeVersionsKey, Type>,
+}
+impl ::std::default::Default for Type {
+    fn default() -> Self {
+        Self {
+            contains: Default::default(),
+            dependencies: Default::default(),
+            extends: Default::default(),
+            instantiated_by: Default::default(),
+            instantiates: Default::default(),
+            kind: Default::default(),
+            metadata: Default::default(),
+            model: Default::default(),
+            name: Default::default(),
+            properties: Default::default(),
+            references: Default::default(),
+            source: Default::default(),
+            status: Default::default(),
+            versions: Default::default(),
+        }
+    }
 }
 #[doc = "The kind of the type. One of: component, artifact, capability, or facet."]
 #[doc = r""]
@@ -4289,6 +4716,77 @@ impl ::std::convert::TryFrom<::std::string::String> for TypeStatus {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+#[doc = "A URL fragment, e.g. #v1."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"A URL fragment, e.g. #v1.\","]
+#[doc = "  \"type\": \"string\","]
+#[doc = "  \"pattern\": \"^#[^\\\\s]+$\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct TypeVersionsKey(::std::string::String);
+impl ::std::ops::Deref for TypeVersionsKey {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<TypeVersionsKey> for ::std::string::String {
+    fn from(value: TypeVersionsKey) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for TypeVersionsKey {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^#[^\\s]+$").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^#[^\\s]+$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for TypeVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for TypeVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TypeVersionsKey {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for TypeVersionsKey {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or \"metadata\". Alternatively, keys can be labels and its value a nested typed URL map."]

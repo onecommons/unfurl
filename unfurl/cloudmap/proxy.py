@@ -973,7 +973,7 @@ class CloudMapProxy(CloudMapStore):
         self,
         params: List[Tuple[str, str]],
         sections: Sequence[str],
-        matcher: Optional[Callable[[str, Any], bool]],
+        matcher: Optional[Callable[[str, str, Any], bool]],
         limit: Optional[int],
         paged: bool = True,
     ) -> Iterator[CloudMapRecord]:
@@ -997,7 +997,7 @@ class CloudMapProxy(CloudMapStore):
                 # None for a delete staged here; the matcher also catches what a
                 # server that predates a parameter returned by ignoring it
                 if record is not None and (
-                    matcher is None or matcher(key, record.asdict())
+                    matcher is None or matcher(section, key, record.asdict())
                 ):
                     found.add((section, key))
                     yield record
