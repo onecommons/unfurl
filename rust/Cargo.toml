@@ -7,3 +7,8 @@ members = [
     "merge",
     "py",
 ]
+
+# Unoptimized, the solver takes most of its inference timeout on topologies
+# of 10+ templates, and dev builds of unfurl._rust then fail to export them.
+[profile.dev.package.tosca-solver]
+opt-level = 3
