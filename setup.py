@@ -33,6 +33,7 @@ def _tag_reachable() -> bool:
             ["git", "describe", "--tags", "--abbrev=0"],
             cwd=_here,
             capture_output=True,
+            check=False,
             text=True,
             timeout=5,
         )
@@ -59,6 +60,7 @@ def _git_short_sha() -> str:
             ["git", "log", "-n1", "--pretty=format:%h"],
             cwd=_here,
             capture_output=True,
+            check=False,
             text=True,
             timeout=5,
         )
@@ -109,10 +111,7 @@ def _materialize_vendor_symlinks() -> list:
 # tree isn't clobbered. PEP 517 runs these via `setup.py <cmd>`, so argv
 # carries the command name. The symlinks are restored in the finally below,
 # after the build has read the real files.
-_materialized = (
-    _materialize_vendor_symlinks() if {"sdist", "bdist_wheel"} & set(sys.argv) else []
-)
-
+_distribution_build = bool({"sdist", "bdist_wheel"} & set(sys.argv))
 _in_git_checkout = os.path.isdir(os.path.join(_here, ".git"))
 
 # setuptools-scm derives the version from `git describe`. In a checkout with
@@ -122,6 +121,18 @@ if _in_git_checkout and not _tag_reachable():
     fallback = _changelog_version()
     if fallback:
         os.environ.setdefault("SETUPTOOLS_SCM_PRETEND_VERSION_FOR_UNFURL", fallback)
+elif _in_git_checkout and _distribution_build:
+    # Materializing the symlinks dirties the tree, and setuptools-scm would
+    # version a dirty tagged commit as the next release's .dev0.
+    from setuptools_scm import get_version
+
+    os.environ.setdefault(
+        "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_UNFURL",
+        # pyproject.toml's [tool.setuptools_scm] local_scheme
+        get_version(root=_here, local_scheme="no-local-version"),
+    )
+
+_materialized = _materialize_vendor_symlinks() if _distribution_build else []
 
 # Record the build's git short sha inside the package so get_package_digest()
 # can report it for installed wheels (where there is no .git). Written into
