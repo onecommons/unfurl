@@ -5,10 +5,8 @@ import os.path
 import logging
 from pathlib import Path
 from importlib.abc import Loader
-from importlib import invalidate_caches
-from importlib.machinery import FileFinder, ModuleSpec, PathFinder
+from importlib.machinery import ModuleSpec, PathFinder
 from importlib.util import spec_from_file_location, spec_from_loader, module_from_spec
-import traceback
 import weakref
 from typing_extensions import TypeGuard
 from contextlib import contextmanager
@@ -17,7 +15,6 @@ from typing import (
     Callable,
     Dict,
     Generator,
-    Iterator,
     List,
     Mapping,
     Optional,
@@ -39,7 +36,7 @@ from types import (
     resolve_bases,
 )
 import importlib._bootstrap
-from _ast import AnnAssign, Assign, ClassDef, Module, With, Expr
+from _ast import AnnAssign, Assign, ClassDef, Expr
 from ast import Constant, Name
 import ast
 import builtins
@@ -1470,7 +1467,7 @@ def install(import_resolver_: Optional[ImportResolver], base_dir=None) -> str:
     # this break some imports:
     # clear any loaders that might already be in use by the FileFinder
     # sys.path_importer_cache.clear()
-    # invalidate_caches()
+    # importlib.invalidate_caches()
     installed = True
     return old_basedir
 

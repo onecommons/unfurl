@@ -36,3 +36,10 @@ Homepage = "https://www.unfurl.cloud"
 Documentation = "https://docs.unfurl.run/dsl.html"
 Repository = "https://github.com/onecommons/unfurl/tree/main/tosca-package"
 Changelog = "https://github.com/onecommons/unfurl/blob/main/CHANGELOG.md"
+
+[tool.ruff.lint]
+ignore = [
+    "UP035", # deprecated-import
+    "I001",  # unsorted-imports
+    "C408",  # unnecessary-collection-call
+]

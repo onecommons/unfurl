@@ -70,3 +70,10 @@ optional-dependencies.server = { file = ["server-requirements.txt"] }
 
 [project.entry-points."toscaparser.extensions"]
     tosca_simple_unfurl_1_0_0 = "unfurl.tosca_plugins:plugindef_1_0_0"
+
+[tool.ruff.lint]
+ignore = [
+    "UP035", # deprecated-import
+    "I001",  # unsorted-imports
+    "C408",  # unnecessary-collection-call
+]

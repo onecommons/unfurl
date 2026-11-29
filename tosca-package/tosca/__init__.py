@@ -7,10 +7,8 @@ import datetime
 import re
 from types import ModuleType
 from typing import (
-    TYPE_CHECKING,
     Any,
     Optional,
-    Iterable,
     Tuple,
     Type,
     TypedDict,
