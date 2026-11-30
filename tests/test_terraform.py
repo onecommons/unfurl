@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import time
 import unittest
 from io import StringIO
@@ -1331,6 +1332,9 @@ _SYSTEM_PATH = os.pathsep.join(["/usr/bin", "/bin"])
 def _set_path(monkeypatch, *dirs):
     """Make PATH ``dirs`` plus the system directories, so the runner's terraform or tofu isn't found."""
     monkeypatch.setenv("PATH", os.pathsep.join([str(d) for d in dirs] + [_SYSTEM_PATH]))
+    # a project adds the asdf installs its .tool-versions (or ~/.tool-versions) names
+    # to PATH, so a missing file keeps them off it
+    monkeypatch.setenv("ASDF_DEFAULT_TOOL_VERSIONS_FILENAME", ".no-tool-versions")
 
 
 @pytest.fixture
@@ -1498,10 +1502,10 @@ class TerraformMigrationTest(unittest.TestCase):
     @pytest.fixture(autouse=True)
     def _setup(self, caplog, fresh_cli_state, tmp_path, monkeypatch):
         self.caplog = caplog
-        self.tofu = shutil.which("tofu")
+        self.tofu = _which("tofu")
         if not self.tofu:
             pytest.skip(f"tofu not on PATH: {os.environ.get('PATH')}")
-        self.terraform = shutil.which("terraform")
+        self.terraform = _which("terraform")
         self.bin_dir = tmp_path / "bin"
         _link_binaries(self.bin_dir, tofu=self.tofu)
         # without terraform, so the deployment migrates
@@ -1582,6 +1586,19 @@ class TerraformMigrationTest(unittest.TestCase):
             assert _REMOTE_UNDO in warnings[0]
 
 
+def _which(name):
+    """The executable that ``name`` runs, with an asdf shim resolved, so a test can
+    link it into its own bin directory and run it without asdf."""
+    path = shutil.which(name)
+    if path and f"{os.sep}shims{os.sep}" in path and shutil.which("asdf"):
+        result = subprocess.run(
+            ["asdf", "which", name], capture_output=True, text=True, check=False
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return path
+
+
 def _link_binaries(directory, **binaries):
     """Symlink each path in ``binaries`` into ``directory`` under its keyword's name."""
     directory.mkdir(exist_ok=True)
@@ -1598,7 +1615,7 @@ class TerraformKeepsTerraformTest(unittest.TestCase):
     @pytest.fixture(autouse=True)
     def _setup(self, caplog, fresh_cli_state, tmp_path, monkeypatch):
         self.caplog = caplog
-        tofu, self.terraform = shutil.which("tofu"), shutil.which("terraform")
+        tofu, self.terraform = _which("tofu"), _which("terraform")
         if not (tofu and self.terraform):
             pytest.skip(f"terraform or tofu not on PATH: {os.environ.get('PATH')}")
         bin_dir = tmp_path / "bin"
