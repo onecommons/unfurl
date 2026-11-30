@@ -215,6 +215,8 @@ def test_changed_instructions_issue_a_new_step(caplog):
         (step,) = summary["pending_steps"]
         assert step["step_id"] != old_id
         assert "the MX change" in step["instructions"]
+        assert f"step {old_id} wasn't used: its instructions changed" in caplog.text
+        assert "its operation ran without it" not in caplog.text
 
 
 def test_instructions_with_a_sensitive_value_fail():

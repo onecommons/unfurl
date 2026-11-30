@@ -1235,6 +1235,21 @@ class TaskView:
             return ConfiguratorResult(False, False)
         step = self._step(instructions, outputs_schema)
         pending = dict(self.target.pending_steps or {})
+        previous = pending.get(self.configSpec.step_key)
+        job = self.job
+        if (
+            job
+            and previous
+            and previous["step_id"] != step["step_id"]
+            and previous["step_id"] in job.step_results
+        ):
+            job.superseded_steps.add(previous["step_id"])
+            self.logger.warning(
+                "The result reported for step %s wasn't used: its instructions changed, so it is now step %s."
+                " If they change on every run, for example because they include the time, the step can never complete.",
+                previous["step_id"],
+                step["step_id"],
+            )
         pending[self.configSpec.step_key] = step
         self.target.pending_steps = pending
         return ConfiguratorResult(False, False, result=step, waiting=True)

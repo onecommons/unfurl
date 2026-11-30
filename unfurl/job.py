@@ -842,6 +842,8 @@ class Job(ConfigChange):
         # results reported for pending steps, by step ID, and the IDs a task used
         self.step_results: Dict[str, Dict[str, Any]] = {}
         self.applied_steps: Set[str] = set()
+        # reported steps whose instructions changed, which awaiting() already warned about
+        self.superseded_steps: Set[str] = set()
         # every valid --step-result, including those for external jobs' steps
         self.step_results_reported: Dict[str, Dict[str, Any]] = {}
         # the pending steps those results are for, as they were before the job ran
@@ -1181,7 +1183,7 @@ class Job(ConfigChange):
         ran = {
             (task.target.name, task.configSpec.step_key) for task in self.workDone.values()
         }
-        for step_id in set(self.step_results) - self.applied_steps:
+        for step_id in set(self.step_results) - self.applied_steps - self.superseded_steps:
             step = self.reported_steps.get(step_id)
             key = step and (step["target"], f"{step.get('interface')}.{step['operation']}")
             if key in ran:
