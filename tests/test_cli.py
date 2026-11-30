@@ -617,3 +617,43 @@ def test_a_pipenv_exit_code_reaches_create_venv() -> None:
 
     assert _run_pip_env(failing_install, None, {}) == 3
     assert sys.exit is not None and sys.exit.__name__ == "exit"
+
+
+def test_skill_install():
+    import unfurl
+
+    source = os.path.join(os.path.dirname(unfurl.__file__), "skills", "use-unfurl")
+    with open(os.path.join(source, "SKILL.md")) as f:
+        skill = f.read()
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        result = runner.invoke(cli, ["skill", "install", "--target", "skills/use-unfurl"])
+        assert result.exit_code == 0, result.output
+        with open("skills/use-unfurl/SKILL.md") as f:
+            assert f.read() == skill
+        assert os.path.exists("skills/use-unfurl/references/permissions.md")
+
+        with open("skills/use-unfurl/references/removed.md", "w") as f:
+            f.write("from an older version")
+        result = runner.invoke(cli, ["skill", "install", "--target", "skills/use-unfurl"])
+        assert result.exit_code == 0, result.output
+        assert not os.path.exists("skills/use-unfurl/references/removed.md")
+
+        os.makedirs("empty")
+        result = runner.invoke(cli, ["skill", "install", "--target", "empty"])
+        assert result.exit_code == 0, result.output
+
+        os.makedirs("notaskill")
+        with open("notaskill/keep.txt", "w") as f:
+            f.write("keep")
+        result = runner.invoke(cli, ["skill", "install", "--target", "notaskill"])
+        assert result.exit_code == 1
+        assert "doesn't hold a skill" in result.output
+        assert os.path.exists("notaskill/keep.txt")
+
+        result = runner.invoke(cli, ["skill", "install", "--project"])
+        assert result.exit_code == 0, result.output
+        assert os.path.exists(".claude/skills/use-unfurl/SKILL.md")
+
+        result = runner.invoke(cli, ["skill", "install", "--project", "--target", "x"])
+        assert result.exit_code == 2

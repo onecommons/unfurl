@@ -1,0 +1,127 @@
+---
+name: use-unfurl
+description: Run the Unfurl CLI for a user. Use it to check the status of a deployment, validate a TOSCA blueprint or ensemble, preview a plan, deploy, tear down, check or discover live resources, or search a cloud map. Also use it to carry out the pending steps a job hands back. Use this skill whenever the user mentions Unfurl, an ensemble, `unfurl.yaml`, a TOSCA deployment managed by Unfurl, a job that is "waiting" or exited 65, `unfurl steps`, `--step-result`, or a prompt operation, even if they don't name a command.
+---
+
+# Using the Unfurl CLI
+
+Unfurl deploys the services a TOSCA blueprint describes and records what it did in an **ensemble**: a manifest (`ensemble.yaml`) holding the deployment's spec and the observed state of each instance. Every job command reads and updates that ensemble, so work out which ensemble you're acting on before you run anything.
+
+Run `unfurl <command> --help` when you need an option not covered here. Options differ between commands; don't assume one command's option exists on another.
+
+## Choose the command
+
+| The user wants to | Run | Notes |
+| --- | --- | --- |
+| See what is deployed and its health | `unfurl status [ENSEMBLE] --output json` | Read-only. JSON goes to stdout; log messages go to stderr. |
+| Check a blueprint, ensemble, project or cloud map for errors | `unfurl validate [PATH]` | Read-only. No `--output` option. |
+| See what a deploy or teardown would do | `unfurl plan [ENSEMBLE] --output json` | Add `--workflow undeploy` to preview a teardown. |
+| Refresh recorded status from the live resources | `unfurl check [ENSEMBLE] --output json` | Runs the blueprint's check operations against live resources. Unfurl skips its own confirmation for `check`, and it has no `--approve`. |
+| Update the spec from the live resources | `unfurl discover [ENSEMBLE] --output json` | Changes the ensemble's spec. Asks for approval like `deploy` and takes `--approve`. |
+| Create or update the deployment | `unfurl deploy [ENSEMBLE] --output json` | Needs the user's approval (see below). |
+| Remove the deployment | `unfurl teardown [ENSEMBLE] --output json` | Runs the undeploy workflow. Needs approval. |
+| See which steps a job is waiting on | `unfurl steps [ENSEMBLE] --output json` | Read-only. |
+| Find a type, artifact or service in a cloud map | `unfurl search [CLOUDMAP] --type NAME --output json` | Also `--kind`, `--text`, `--filter`, `--limit`. |
+
+With `--output json`, stdout holds only the JSON document, so parse it whole. Job commands (`plan`, `check`, `discover`, `deploy`, `teardown`) print `Done, full log written to <path>` on stderr; keep that path. Avoid the global `-q`: it drops that line and also hides the warnings and error details this skill tells you to look for (for example, an invalid `--step-result` then prints only `Unable to create job`).
+
+## Identify the target
+
+- **Ensemble**: the `ENSEMBLE` argument is a path to an ensemble file or directory, or an ensemble's alias. The project's `unfurl.yaml` (and its included `local/unfurl.yaml`) lists ensembles under `ensembles:`, each with a `file`, an `alias` and optionally `default: true`. With no argument, Unfurl uses the project's default ensemble in the current directory. If the user's name for the deployment (such as "staging") could be an ensemble alias or an environment, read `unfurl.yaml` before you choose.
+- **Environment**: `--use-environment NAME` runs the job with that environment's settings from `unfurl.yaml` (`environments:`). An unknown name fails with `No environment named "..." found`.
+- **Narrowing the job**: `--instance NAME` (repeatable) limits the job to those instances; `--template NAME` targets a TOSCA template. `--var NAME VALUE` passes a job variable.
+
+**Carry the target forward.** When you run `deploy` or `teardown` after a `plan`, pass the same ensemble, `--use-environment`, `--instance`, `--template`, `--var` and planning options (`--force`, `--prune`, `--repair`, `--change-detection`, `--skip-new`, `--upgrade`, `--check`, `--destroyunmanaged`) you planned with, wherever the command accepts them (of these, `teardown` takes only `--force` and `--destroyunmanaged`). If any of them change, the plan the user approved no longer describes the job.
+
+## Get approval before deploy and teardown
+
+`deploy` and `teardown` change real resources. Before running either:
+
+1. Run `unfurl plan` (with `--workflow undeploy` for a teardown) on the same target, with the same options.
+2. Show the user what it will do: which instances, which operations, and the reason given for each (`add`, `update`, `repair`, ...).
+3. Run the job only after the user agrees to that plan for that target.
+
+Pass `--approve` only for the target and plan the user approved. Without `--approve` and with no terminal attached, Unfurl prints `proceed with job? [yN] (no tty: assuming no; ...)`, declines, and **exits 0 without running anything**. Don't mistake that for success. Don't set `UNFURL_APPROVE` in the environment: it approves every later job too.
+
+`plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
+
+Some options change what a job is allowed to destroy or publish: `--prune`, `--destroyunmanaged`, `--force`, `--commit`, `--push`. Use them only when the user asked for that outcome, and mention them when you show the plan.
+
+## Read the job result
+
+With `--output json`, a job prints:
+
+- `job`: `status` (`ok`, `degraded`, `error`, `pending`, ...) and counts `total`, `ok`, `error`, `unknown`, `skipped`, `changed`, plus `blocked` and `waiting` when nonzero.
+- `tasks`: one entry per operation with `target`, `operation`, `status`, `targetStatus`, `changed`, `reason`, and `waiting: true` for a task waiting on a result.
+- `outputs`: the blueprint's outputs.
+- `pending_steps`: present when tasks handed out steps (next section).
+
+What the counts mean:
+
+- **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. For more detail, read the `.log` named on the `Done, full log written to` line (on stderr in JSON mode), and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
+- **blocked**: the task never ran because something it depends on failed or isn't ready. The log says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the log to tell them apart.
+- **waiting**: the task is waiting on a result from outside the job. Its dependents wait too. The job's status is `pending`.
+- **skipped**: there was nothing to do (for example, the instance is already up to date).
+
+A task's status is the operation's outcome, not the resource's. A successful `check` can find that a resource is missing. Run `unfurl status --output json` to see each instance's recorded `status` and `local_status`, and any `pending_steps` on it.
+
+**Exit codes.** By default (`--jobexitcode never`) a job exits 0 even when tasks fail. With `--jobexitcode error` (or `degraded`), the job exits 64 when it ends at that status or worse, and 65 when tasks are waiting and none failed. A job that fails before it starts, such as one given an invalid `--step-result`, exits nonzero as well. Read the JSON summary rather than relying on the exit code alone.
+
+If a create or delete may have acted before a failure, find out what exists (`unfurl check` on the same target, or look up the resource directly) before you retry. Tell the user what you couldn't verify.
+
+## Pending steps and prompt operations
+
+Some operations can't finish inside the job. They hand out a **step**: instructions for someone outside the job to carry out, and an `outputs_schema` for the result. The task waits, and a later run of the same command takes the result with `--step-result`. Two kinds of operation do this:
+
+- **Prompt operations** run an AI prompt. By default Unfurl runs an agent CLI itself, with the credentials of whoever runs the job. In **caller mode** it hands the rendered prompt to you as a step instead, and you carry it out with your own tools.
+- **Manual steps** from other configurators ask for work only a person can do, such as an approval or a change in an external console. Relay these instructions to the user and ask for the result. Don't carry them out yourself unless the user asks you to and you can.
+
+Each step has a `kind`: `prompt` for a prompt operation, `manual` for work a person does. If a step has no `kind`, it came from an older Unfurl: show the instructions to the user and ask.
+
+### Turn on caller mode
+
+Set `UNFURL_PROMPT_EXECUTOR=caller` in the environment of every Unfurl command you run. A client setting is easiest where the client has one. Otherwise export it in the shell before you start the client. See [references/permissions.md](references/permissions.md). The global option `unfurl --prompt-executor caller deploy ...` does the same, but it puts text between `unfurl` and the command, so permission rules written for `unfurl deploy` don't match it. Keep it on for the rerun that reports the result as well. A run in the default agent mode runs the agent CLI for any prompt step still pending.
+
+### The loop
+
+1. Run the job with `--output json` (and `--jobexitcode error` if you want the exit code). If `job.waiting` is nonzero, read `pending_steps`. Each step has `step_id`, `kind`, `target`, `operation`, `instructions` and `outputs_schema`. Act only on the steps in the summary of the job the user approved. `unfurl steps [ENSEMBLE] --output json` lists every pending step in the ensemble, including steps other jobs left for instances outside this job's target. Use it only to check whether your step IDs are still pending.
+2. Carry out each step's `instructions`, or relay a manual step to the user.
+3. Rerun the **same command** with the same target and options, adding one `--step-result` per step:
+   ```
+   --step-result <step_id>='{"outputs": {"ticket": "T-42"}}'
+   ```
+   On failure, report an error instead. Set `modified` to `true` if the resource changed, `false` if it didn't, and `null` if you don't know:
+   ```
+   --step-result <step_id>='{"error": "the registrar rejected the change", "modified": false}'
+   ```
+   A step with no outputs still needs an object: `{"outputs": {}}`. To avoid shell quoting, write the JSON to a file and pass `<step_id>=@result.json`.
+4. Read the new summary. The task should now be `ok` or `error`, and its dependents run. A step can lead to further steps, so repeat until nothing is waiting.
+
+The text summary and `unfurl steps` print each step's `--step-result` value, but not the command: rerun the command you ran, with the same ensemble and options.
+
+To check a result without running anything, pass it to `unfurl plan --step-result ... --output json`. A malformed result fails with `invalid --step-result`, and the plan entry for the step shows `"result_reported": true`.
+
+### Rules for steps
+
+- **Act once per step.** A step's instructions can create, change or delete real things. Carry out each step at most once. Listing it again, or seeing it in a later summary, doesn't authorize acting again.
+- **After an error, the same step comes back.** If you reported an error, the next run hands out the same `step_id` again. Treat it as a retry: look up the resource's current state before you act.
+- **When the outcome is unclear, look first.** If you don't know whether your action took effect, or whether your report reached Unfurl (the command was interrupted, or the step is still pending after you reported it), look the resource up, or run `unfurl check`, before creating or deleting anything.
+- **Report only what you observed.** Fill `outputs` with values you actually saw, such as an ID returned by an API or a URL you fetched. Never guess or construct an ID. If you can't observe a value, report an error.
+- **Ambiguous outcomes are errors.** If you can't tell whether the action succeeded, report an error that says so, with `modified: null` if the resource may have changed.
+- **Match `outputs_schema` exactly.** Types matter: `"42"` and `42` are different. Include every `required` property and nothing the schema doesn't allow. A mismatch fails the whole command before it runs anything.
+- **The plan didn't show these instructions.** Steps come from the blueprint and appear only once the job runs (a `plan` before the first run shows none, and `--dryrun` hands none out). If a step asks for something beyond what the user approved, such as touching resources outside the plan, show it to the user and ask before you act.
+
+### Warnings that mean a result wasn't applied
+
+Unfurl only logs these, so check `unfurl steps` after reporting:
+
+- `Step <id> isn't pending, so its result is ignored`: the step is no longer pending. It may already be done, or its instructions changed and it now has a new ID.
+- `The result reported for step <id> wasn't applied: this job didn't run its operation`: the rerun didn't reach the step, for example because `--instance` excluded its target. Rerun with the original target.
+- `The result reported for step <id> wasn't applied: its operation ran without it`: the rerun wasn't in caller mode, so Unfurl ran the prompt with an agent CLI instead of using your result.
+- `The result reported for step <id> wasn't used: its instructions changed, so it is now step <new id>`: something the instructions depend on changed, for example after a blueprint edit. Before acting on the new step, check whether what you already did satisfies it. If the instructions change on every run, the step can never complete: tell the user.
+
+Tasks that depend on a waiting task wait too, with no step of their own. They run once the step they depend on is done.
+
+## Permissions
+
+For clients with permission rules, ask before the commands that change resources. [references/permissions.md](references/permissions.md) has the rules for Claude Code, Antigravity (`agy`) and Codex.

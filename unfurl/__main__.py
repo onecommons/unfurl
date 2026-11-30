@@ -2284,6 +2284,41 @@ def serve(
     )
 
 
+@utility_cli.group(short_help="Manage the agent skill for running Unfurl.")
+def skill():
+    """Manage the use-unfurl skill, which teaches an AI agent to run Unfurl."""
+
+
+@skill.command("install")
+@click.option(
+    "--target",
+    type=click.Path(file_okay=False),
+    help="Directory to install the skill in. (Default: ~/.claude/skills/use-unfurl)",
+)
+@click.option(
+    "--project",
+    is_flag=True,
+    help="Install it in the current project's .claude/skills/use-unfurl instead.",
+)
+def skill_install(target: Optional[str], project: bool) -> None:
+    """Copy the use-unfurl skill to an agent's skills directory, replacing an older copy."""
+    if target and project:
+        raise click.UsageError("use --target or --project, not both")
+    source = os.path.join(os.path.dirname(__file__), "skills", "use-unfurl")
+    if project:
+        target = os.path.join(".claude", "skills", "use-unfurl")
+    elif not target:
+        target = os.path.join(os.path.expanduser("~"), ".claude", "skills", "use-unfurl")
+    if os.path.isdir(target) and os.listdir(target):
+        if not os.path.isfile(os.path.join(target, "SKILL.md")):
+            raise click.ClickException(
+                f"{target} isn't empty and doesn't hold a skill, so it won't be replaced"
+            )
+        shutil.rmtree(target)
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    click.echo(f"Installed the use-unfurl skill in {os.path.abspath(target)}")
+
+
 utility_cli.add_command(cloudmap_cli.cloudmap)
 utility_cli.add_command(cloudmap_cli.search)
 
