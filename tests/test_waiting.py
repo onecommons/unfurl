@@ -619,3 +619,34 @@ def test_step_stops_after_one_task_that_runs_in_the_background(monkeypatch):
         outcomes = list(_outcomes(job).values())
         assert outcomes.count("ok") == 1, _outcomes(job)
         assert outcomes.count("waiting") == 2, _outcomes(job)
+
+
+def test_a_teardown_doesnt_delete_what_a_waiting_delete_requires():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(
+                MANIFEST.replace(
+                    "            - dependency: a\n"
+                    "          interfaces:\n"
+                    "            Standard:\n"
+                    f"              operations:{_op('configure')}\n",
+                    "            - dependency: a\n"
+                    "          interfaces:\n"
+                    "            Standard:\n"
+                    f"              operations:{_op('configure')}{_op('delete')}\n",
+                )
+            )
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        WAITING.add("b1:delete")
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 2)
+        assert _outcomes(job)[("b1", "delete")] == "waiting"
+        assert _outcomes(job)[("a", "delete")] == "waiting"
+        assert job.rootResource.find_resource("a").status == Status.ok
+
+        WAITING.clear()
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 3)
+        assert _outcomes(job)[("b1", "delete")] == "ok"
+        assert _outcomes(job)[("a", "delete")] == "ok"

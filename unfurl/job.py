@@ -1613,14 +1613,21 @@ class Job(ConfigChange):
         )
 
     def _requires_a_waiting_instance(self, task: ConfigTask) -> bool:
-        """Whether ``task``'s target requires an instance with a task waiting in this job.
+        """Whether ``task`` depends on an instance with a task waiting in this job.
 
+        Its target depends on the instances it requires, or, when undeploying or
+        stopping, on the instances that require it or are hosted on it.
         Checks and discovery only look at what exists, so they don't wait for one.
         """
         if self.jobOptions.workflow in ("check", "discover"):
             return False
         if not isinstance(task.target, NodeInstance):
             return False
+        if self.jobOptions.workflow in ("undeploy", "stop"):
+            return any(
+                dependent.key in self._waiting_targets
+                for dependent in task.target.get_operational_dependents()
+            )
         return any(
             rel.target is not None and rel.target.key in self._waiting_targets
             for rel in task.target.requirements
