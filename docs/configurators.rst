@@ -261,6 +261,7 @@ The ``unfurl.artifacts.PromptArtifact`` artifact type implements an operation wi
 Unfurl runs the prompt with an agent CLI: Claude Code (``claude``), Codex (``codex``) or Antigravity (``agy``).
 The operation's declared ``outputs`` become a JSON Schema that the agent's answer must match.
 Unfurl uses the answer as the operation's outputs, and an output's ``mapping`` can copy it to an attribute.
+Instead of running an agent, Unfurl can hand the prompt to whoever ran the command. See `Caller mode`.
 
 To use it:
 
@@ -305,8 +306,10 @@ Properties
 ----------
 
   :prompt: The text to send to the agent. It can contain Jinja2 templates, like ``{{ SELF.a }}``.
-  :provider: (*Default:* ``claude codex agy``) Space-separated provider names to try.
+  :provider: Space-separated provider names to try.
              Unfurl uses the first one whose command is installed.
+             If unset, Unfurl uses the provider that ``--prompt-executor`` names, or else ``claude codex agy``.
+             See `Choosing who runs a prompt`.
              If none is installed, the task fails.
              Inside a project, Unfurl puts the project's tool directories ahead of your ``PATH``:
              the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
@@ -351,6 +354,84 @@ For ``codex``, Unfurl reads the answer from the file that ``--output-last-messag
 
 During a dry run (``--dryrun``), Unfurl skips the operation and doesn't call the agent.
 
+Choosing who runs a prompt
+--------------------------
+
+The global ``--prompt-executor`` option sets how Unfurl runs every prompt operation in a command.
+The ``UNFURL_PROMPT_EXECUTOR`` environment variable sets the same thing.
+Put the option before the command name: ``unfurl --prompt-executor caller deploy``.
+
+  :agent: (*Default*) Run each prompt with an agent CLI.
+  :caller: Hand each prompt to whoever ran the command. See `Caller mode`.
+  :provider: One of ``claude``, ``codex`` or ``agy``, optionally followed by arguments,
+             like ``codex`` or ``claude --model opus``.
+             Unfurl runs that agent CLI for each prompt that doesn't set its own ``provider``.
+             It adds the arguments to that provider's command whenever that provider runs.
+
+Any other value fails the command with exit code 2.
+A prompt's own ``provider`` property wins.
+If it names a different provider, Unfurl leaves the arguments out and logs a warning.
+Under ``UNFURL_PROMPT_MAX_ACCESS``, a command that includes a flag that bypasses the agent's permission checks fails, whether the flag came from these arguments or not.
+
+Unfurl refuses to send a prompt that contains a sensitive value to an agent.
+The task fails with "this prompt contains a sensitive value, so it won't be sent to an agent".
+Caller mode refuses the same prompts.
+
+.. _prompt_caller_mode:
+
+Caller mode
+-----------
+
+With ``--prompt-executor caller``, a prompt operation doesn't run an agent.
+The operation `waits<Waiting for a result>` and hands out its rendered prompt as a `pending step<Pending step>`.
+The caller can be an agent or a person: whoever ran the command runs the prompt and reports the answer.
+The operation's declared ``outputs`` become the step's ``outputs_schema``.
+
+Caller mode ignores the artifact's ``provider``, ``model``, ``extra_flags``, ``access`` and ``allowed_tools``.
+A dry run hands out no step.
+An operation on a relationship fails.
+
+The loop has three steps.
+This one uses the example above:
+
+1. Run the command in caller mode.
+   The job ends with the status ``pending``, and the command exits with 65 if you set ``--jobexitcode``.
+   The step's ``kind`` is ``prompt``.
+
+   .. code-block:: text
+
+     $ unfurl --prompt-executor caller deploy ensemble.yaml --approve --jobexitcode error
+     Job A6BU7v320000 completed in 0.158s: pending. 1 tasks (0 changed, 0 ok, 0 failed, 0 blocked, 1 waiting, 0 unknown, 0 skipped):
+              Task   Resource    Operation   Reason   Status    State       Changed  
+       1 (waiting)   calculat…   configure   add      PENDING   configur…   No    
+      Output: What is 17 multiplied by 23?                                             
+     1 step is waiting for a result:
+       configure on calculator, prompt step yvmdcqil:
+         What is 17 multiplied by 23?
+         Result: --step-result yvmdcqil='{"outputs": {"product": 0}}'
+     To report a result, rerun the command that handed out the step, with the same ensemble and options, and add its --step-result.
+     Keep --prompt-executor caller (or UNFURL_PROMPT_EXECUTOR=caller), or the rerun runs a prompt step with an agent CLI instead.
+
+2. Run the prompt yourself.
+   The step's ``instructions`` are the prompt, and its ``outputs_schema`` describes the answer.
+   ``unfurl steps --output json`` prints both.
+
+3. Run the same command again with ``--step-result``.
+   Keep ``--prompt-executor caller``, or set ``UNFURL_PROMPT_EXECUTOR=caller``.
+
+   .. code-block:: text
+
+     $ unfurl --prompt-executor caller deploy ensemble.yaml --approve --step-result 'yvmdcqil={"outputs": {"product": 391}}'
+     Job A6BU7v890000 completed in 0.103s: ok. 1 tasks (1 changed, 1 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
+              Task   Resource     Operation   Reason   Status   State       Changed  
+       1 (success)   calculator   configure   add      OK       configur…   Yes   
+
+   The ``product`` output sets the ``product`` attribute through its ``mapping``, as in agent mode.
+
+Without ``--prompt-executor caller``, the rerun in step 3 runs the agent instead of applying your result.
+Unfurl logs a warning that says the operation ran without the result.
+See `Reporting a result` for how ``--step-result`` works.
+
 .. _prompt_access:
 
 Prompt access
@@ -391,9 +472,19 @@ Some limits are weaker than they look:
 * Only ``claude`` enforces ``allowed_tools``. On the other providers Unfurl logs a warning, ignores the list and applies ``access``.
 * With ``claude``, ``allowed_tools`` adds each tool's name to the tools that ``none`` and ``read`` allow, and passes the list to ``--allowedTools``.
 
-To cap the access that blueprints can request, set ``UNFURL_PROMPT_MAX_ACCESS`` to ``none``, ``read``, ``write`` or ``full`` in an environment's ``variables``.
+To cap the access that blueprints can request, set ``UNFURL_PROMPT_MAX_ACCESS`` to ``none``, ``read``, ``write`` or ``full``.
+Unfurl reads the cap from the environment's ``variables`` or from the environment you run Unfurl in.
+An operation's own ``environment`` can't change it.
 If a prompt asks for more, Unfurl lowers its access to the cap and logs a warning.
 An unknown level in ``access`` or in the cap fails the task.
+
+Under a cap below ``full``:
+
+* Unfurl ignores ``allowed_tools`` and ``extra_flags`` and logs a warning.
+* The task fails if the provider's command lacks the provider's access flags from the table above.
+  This covers a ``providers`` template that you override.
+* The task fails if the command has a permission-bypass flag, like ``--dangerously-skip-permissions``.
+* The task fails for a provider that Unfurl has no access flags for, because Unfurl can't limit it.
 
 .. code-block:: YAML
 
@@ -416,6 +507,7 @@ In the template, ``implementation`` is the artifact, and these properties are us
   :implementation.last_message_file: A file in the task's folder for the agent to write its answer to.
   :implementation.model: The ``model`` property.
   :implementation.extra_flags: The ``extra_flags`` property.
+  :implementation.extra_args: A map from provider name to a list: the arguments from ``--prompt-executor`` (for that provider only), then ``extra_flags``.
 
 Add ``| list`` to a list-valued property, like ``implementation.extra_flags | list``, before you join it to another list.
 Unfurl sends the prompt to the command on standard input.

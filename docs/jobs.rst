@@ -29,8 +29,9 @@ a job is created and run. Running a job entails these steps:
 6. The plan is updated to reflect any new dependencies detected and a plan summary is printed. Any operations whose rendering depended on live attributes will be deferred until those attributes are set when the task is executed. The job will exit now if there are unrecoverable errors or if you are running the :cli:`unfurl plan<unfurl-plan>` command.
 7. Execute the plan. You will be prompted to approve the plan summary unless the ``--approve`` flag was used. As it runs, it tracks dependencies and changes to resource attributes and status.
 8. Re-execute steps 5 and 6 to render and run any deferred operations if needed. Repeat until all operations complete.
-9. After the job completes, `ensemble.yaml` is updated with any changes to its instances status. It's ``jobs`` folder with have new `job.yaml` file and associated log files.
-10. If the ``--commit`` flag was set, the ensemble's git repository will see a new commit containing changes to any files touched by the job, along with commits to any other project repositories that had changes to it. And if the ``--push`` flag was set, the commits will be automatically pushed.
+9. If an operation waits for a result from outside the job, the job doesn't run it to completion and ends with the status ``pending``. See `Waiting for a result`.
+10. After the job completes, `ensemble.yaml` is updated with any changes to its instances status. It's ``jobs`` folder with have new `job.yaml` file and associated log files.
+11. If the ``--commit`` flag was set, the ensemble's git repository will see a new commit containing changes to any files touched by the job, along with commits to any other project repositories that had changes to it. And if the ``--push`` flag was set, the commits will be automatically pushed.
 
 After the job finishes, a summary is printed showing the results of each operation along with any `outputs` defined in the model.
 
@@ -41,7 +42,7 @@ After the job finishes, a summary is printed showing the results of each operati
 
 The job summary table has the following columns:
 
-  :Task: Whether the task succeeded, failed, skipped (because it wasn't needed), or blocked (because a dependent task didn't run or succeed).
+  :Task: Whether the task succeeded, failed, skipped (because it wasn't needed), blocked (because a dependent task didn't run or succeed), or waiting (because it needs a result from outside the job, see `Waiting for a result`).
   :Resource: The resource that was the target of the task.
   :Operation: The TOSCA :ref:`operations<operation>` the task was executing.
   :Reason: `Reason` the plan include this task.
@@ -51,6 +52,306 @@ The job summary table has the following columns:
   :Changed: Whether the task modified or recorded a change to a resource.
 
 You can also output this table as json using the :cli:`--output<cmdoption-unfurl-deploy-output>` option.
+If tasks are waiting, the summary line and the JSON ``job`` object include a ``waiting`` count, and the job's status is ``pending``.
+In the JSON, a waiting task has ``"waiting": true``.
+If the task handed out a step, the task also has a ``step`` object.
+The top-level ``pending_steps`` list holds the `pending steps<Pending step>` that this job's waiting tasks handed out.
+
+Waiting for a result
+====================
+
+Some operations can't finish inside the job. A person has to approve a change, or an agent has to do some work.
+Such an operation *waits*: it ends without finishing and without failing.
+The operation hands a `pending step<Pending step>` to someone outside the job.
+A later job takes the result and completes the operation.
+
+What waiting does
+~~~~~~~~~~~~~~~~~
+
+When an operation waits:
+
+* Its instance's status doesn't change.
+  An instance that was ``ok`` stays ``ok``, and a new instance stays ``pending``.
+  Its node state stays at the operation's in-progress state, such as ``configuring``.
+* The instance's remaining operations in the workflow wait too.
+  For example, when ``create`` waits, ``configure`` waits.
+  The job summary says "an earlier operation is waiting for a result".
+* A task waits too when its instance requires the waiting instance.
+  The job summary says "it requires an instance that is waiting for a result".
+  Check and discover jobs don't hold these tasks back.
+* A task waits when it reads an attribute of the waiting instance.
+* The job ends with the status ``pending``.
+  The summary counts the tasks that wait.
+
+A task that fails is different: the tasks that depend on it are blocked.
+
+The next job runs the waiting operation again.
+This works for ``create``, ``configure``, a reconfigure (update), ``delete`` and ``check``.
+A waiting operation records no change, so change detection selects it again.
+
+If a ``teardown`` job deletes an instance, the instance's other pending steps go with it.
+
+Exit code 65
+~~~~~~~~~~~~
+
+Set the :cli:`--jobexitcode<cmdoption-unfurl-deploy-jobexitcode>` option to ``error`` or ``degraded``.
+Then a job that ends with waiting tasks and no failed tasks exits with code 65.
+A job with a failed task exits with 64 as usual.
+Use code 65 in a script to tell "waiting for a result" from "failed".
+
+Pending steps
+~~~~~~~~~~~~~
+
+A waiting operation can hand out a *pending step*.
+A pending step has instructions for someone to carry out.
+It also has a JSON Schema for the outputs they report back.
+Unfurl saves the step in the instance's status in ``ensemble.yaml``, under ``pending_steps``, keyed by interface and operation:
+
+.. code-block:: YAML
+
+  status:
+    instances:
+      dns:
+        pending_steps:
+          Standard.configure:
+            step_id: dpeaq47d
+            target: dns
+            interface: Standard
+            operation: configure
+            instructions: Approve the DNS change, then report the ticket number.
+            outputs_schema:
+              type: object
+              properties:
+                ticket:
+                  type: string
+              required:
+              - ticket
+            kind: manual
+
+The step's ``kind`` says who carries it out: ``manual`` for a person, or ``prompt`` for an agent.
+A `prompt operation in caller mode<Caller mode>` hands out a ``prompt`` step.
+
+The ``step_id`` stays the same each time the operation hands out the step.
+It changes when the ensemble, the target, the operation, the instructions or the schema change.
+A result reported for the old ``step_id`` doesn't apply to the new step.
+Your own IDs differ from the ones in these examples.
+
+If a job's installation of an operation's tools waits, that step shows in ``unfurl steps`` too.
+The job stops before it runs any task, and ends ``pending``.
+
+This example uses a configurator that waits for a person.
+See `Writing a configurator that waits` for how to write one.
+
+.. tab-set-code::
+
+  .. literalinclude:: ./examples/manual_step.yaml
+    :language: yaml
+
+  .. literalinclude:: ./examples/manual_step.py
+    :language: python
+
+Run a job.
+The ``dns`` task waits, and the ``site`` task, which requires ``dns``, waits with it.
+Unfurl prints the step, and with ``--jobexitcode error`` the command exits with 65:
+
+.. code-block:: text
+
+  $ unfurl deploy ensemble.yaml --approve --jobexitcode error
+  Job A6BU7u2b0000 completed in 0.106s: pending. 2 tasks (0 changed, 0 ok, 0 failed, 0 blocked, 2 waiting, 0 unknown, 0 skipped):
+           Task   Resource   Operation   Reason   Status    State        Changed  
+    1 (waiting)   dns        configure   add      PENDING   configuri…   No    
+   Output: Approve the DNS change, then report the ticket number.                   
+    2 (waiting)   site       configure   add      PENDING   configuri…   No    
+   Output: it requires an instance that is waiting for a result                     
+  1 step is waiting for a result:
+    configure on dns, manual step dpeaq47d:
+      Approve the DNS change, then report the ticket number.
+      Result: --step-result dpeaq47d='{"outputs": {"ticket": "..."}}'
+  To report a result, rerun the command that handed out the step, with the same ensemble and options, and add its --step-result.
+
+The summary tells you how to report the result.
+``Result:`` shows the ``--step-result`` option to add, and ``...`` marks the outputs to fill in.
+
+Listing steps
+~~~~~~~~~~~~~
+
+The :cli:`unfurl steps<unfurl-steps>` command lists an ensemble's pending steps.
+It prints the same text as the job.
+With ``--output json`` it prints a list of the steps:
+
+.. code-block:: text
+
+  $ unfurl steps ensemble.yaml --output json
+  [
+    {
+      "step_id": "dpeaq47d",
+      "target": "dns",
+      "interface": "Standard",
+      "operation": "configure",
+      "instructions": "Approve the DNS change, then report the ticket number.",
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket"
+        ]
+      },
+      "kind": "manual"
+    }
+  ]
+
+With no pending steps, the command prints "No steps are waiting for a result." (and ``[]`` as JSON).
+
+The :cli:`unfurl status<unfurl-status>` command also shows each pending step, under its instance.
+With ``--output json``, the instance has a ``pending_steps`` list.
+
+.. code-block:: text
+
+  $ unfurl status ensemble.yaml
+  TopologyInstance('root')  computed 
+      NodeInstance('dns') pending configuring 
+          configure is waiting for step dpeaq47d: Approve the DNS change, then report the ticket number.
+      NodeInstance('site') pending configuring 
+
+Reporting a result
+~~~~~~~~~~~~~~~~~~
+
+Whoever carries out the step reports the result with the ``--step-result`` option of a job command.
+The option takes ``STEP=JSON`` or ``STEP=@FILE``, where ``STEP`` is the ``step_id``.
+You can repeat it to report several steps.
+
+A result is one of these JSON objects:
+
+* ``{"outputs": {...}}`` means the step succeeded. The outputs must match the step's ``outputs_schema``.
+* ``{"error": "message", "modified": true}`` means the step failed. ``modified`` is ``true`` if the work changed the resource, ``false`` if it didn't, or ``null`` if you don't know.
+
+Rerun the command that handed out the step, with the same ensemble and options, and add ``--step-result``.
+The job always runs the operation that owns the step.
+It runs the operation even when change detection doesn't select it.
+A filter such as ``--instance`` can still leave the operation out.
+
+.. code-block:: text
+
+  $ echo '{"outputs": {"ticket": "T-42"}}' > result.json
+  $ unfurl deploy ensemble.yaml --approve --jobexitcode error --step-result dpeaq47d=@result.json
+  Job A6BU7uFb0000 completed in 0.102s: ok. 2 tasks (2 changed, 2 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
+            Task   Resource   Operation   Reason   Status   State        Changed  
+     1 (success)   dns        configure   add      OK       configured   Yes   
+     2 (success)   site       configure   add      OK       configured   Yes   
+   Output: {'run': None, 'outputs': None}                                           
+
+The job runs the operation that owns the step and applies the result.
+The configurator sets the ``ticket`` attribute from the outputs.
+Unfurl removes the step from ``pending_steps``, and ``unfurl steps`` prints "No steps are waiting for a result."
+
+If the result is an ``error``, the task fails.
+Unfurl uses the message as the task's result and removes the step.
+Tasks that depend on it are blocked.
+With ``--output json``, the failed task's entry in ``tasks`` has an ``error`` field with the message.
+
+Unfurl checks every ``--step-result`` before the job starts.
+A malformed value stops the command before the job runs and names each problem:
+
+* ``STEP=`` is missing, or the value isn't valid JSON.
+* The value isn't an object with exactly one of ``outputs`` or ``error``.
+* ``outputs`` doesn't match the step's schema.
+* ``error`` isn't a string.
+
+.. code-block:: text
+
+  $ unfurl deploy ensemble.yaml --approve --step-result 'dpeaq47d={"outputs": {}}'
+    ERROR   UNFURL Could not create job: invalid --step-result:
+    step dpeaq47d: 'ticket' is a required property in
+  Unable to create job
+
+Other cases log a warning and run the job:
+
+* The step isn't pending, for example because you already reported its result: "Step dpeaq47d isn't pending, so its result is ignored".
+* The job doesn't reach the step's operation, for example because ``--instance`` selects another instance, or because the job has nothing to run: "The result reported for step dpeaq47d wasn't applied: this job didn't run its operation".
+* The operation ran without the result.
+  A prompt step reported in a job that isn't in caller mode runs with an agent CLI.
+  The warning says "its operation ran without it (a prompt runs with an agent CLI unless the job is in caller mode)".
+* The step's instructions changed, so the step has a new ``step_id``: "The result reported for step 7i5v6qqu wasn't used: its instructions changed, so it is now step ov3f2t6s."
+  The old result doesn't match the new step.
+  If the instructions change on every run, for example because they include the time, the step can never complete.
+
+The step's instructions can't contain a sensitive value.
+If they do, the task fails and Unfurl hands out no step.
+See `Sensitive values in instructions`.
+
+Previewing with plan
+~~~~~~~~~~~~~~~~~~~~
+
+:cli:`unfurl plan<unfurl-plan>` shows pending steps and accepts ``--step-result``.
+The text output lists the step under its operation.
+After a ``--step-result``, it adds "result reported for step dpeaq47d".
+With ``--output json``, the operation has a ``pending_step`` object, and ``result_reported`` is ``true`` when you passed a result for it:
+
+.. code-block:: text
+
+  $ unfurl plan ensemble.yaml --step-result dpeaq47d=@result.json
+  Node "dns" (pending, configuring):
+  - operation configure (reason: add)
+     result reported for step dpeaq47d
+  Node "site" (pending, configuring):
+  - operation configure (reason: add)
+
+.. code-block:: text
+
+  $ unfurl plan ensemble.yaml --output json --step-result dpeaq47d=@result.json
+  [
+    {
+      "instance": "dns",
+      "status": "Status.pending",
+      "state": "NodeState.configuring",
+      "managed": null,
+      "plan": [
+        {
+          "workflow": "deploy",
+          "sequence": [
+            {
+              "operation": "configure",
+              "reason": "add",
+              "pending_step": {
+                "step_id": "dpeaq47d",
+                "target": "dns",
+                "interface": "Standard",
+                "operation": "configure",
+                "instructions": "Approve the DNS change, then report the ticket number.",
+                "outputs_schema": {
+                  "type": "object",
+                  "properties": {
+                    "ticket": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ticket"
+                  ]
+                },
+                "kind": "manual"
+              },
+              "rendered": {},
+              "result_reported": true
+            }
+          ]
+        }
+      ]
+    },
+    ...
+  ]
+
+A plan doesn't run the operation, so it doesn't apply the result.
+
+JSON output
+~~~~~~~~~~~
+
+With ``--output json``, a job command prints only the JSON document on standard output.
+The line "Done, full log written to ..." goes to standard error.
 
 Generated Files
 ===============
@@ -148,6 +449,9 @@ Setting the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` 
 
 Changes are detected by comparing a digest of the values of the inputs and properties accessed the last time a configuration operation was run with a digest of their current values. (This is saved in the `Config Change` record.)  Changes to referenced files, directories, and container images are also included in the digest (via Unfurl's `External values` API). Note that sensitive values are excluded from the digest.
 
+If a configure operation `waits<Waiting for a result>`, Unfurl doesn't record that it applied the new configuration.
+The next job detects the change again and runs the operation again.
+
 Undeploy (teardown)
 =====================
 
@@ -166,6 +470,9 @@ A resource will be excluded from deletion if any of the following are true:
 * It is a abstract, virtual, or imported resource.
 
 * Resources whose removal will break required resources that we want to keep operational. The ``--force`` job option disables this check. Individual dependent resources can be excluded from this check by changing either their status or their `priority` from "required" to "optional" or "ignore".
+
+If a delete operation `waits<Waiting for a result>`, the instance keeps its status.
+Run ``unfurl teardown`` again to run the delete operation again.
 
 Resource Discovery
 ==================
@@ -186,6 +493,9 @@ The ``check`` operation checks and updates the live state and status of a resour
 * the resource's node template has the `"check" directive <tosca.NodeTemplateDirective.discover>`
 
 You can also use the :cli:`unfurl check<unfurl-check>` command to the run the "check" workflow, which runs the "check" operation on all resources that have that operation defined.
+
+If a check operation `waits<Waiting for a result>`, the instance keeps its status.
+Run ``unfurl check`` again to run the check operation again.
 
 Ad-hoc Jobs
 ===========
@@ -273,6 +583,9 @@ If it has been, the status is set to ``Error`` (or to ``Degraded`` the task was 
 if the operation didn't report whether or not it was modified, it is set to ``Unknown``.
 Otherwise, the status won't be changed.
 
+If the operation `waits<Waiting for a result>` for a result from outside the job, the status doesn't change.
+A new instance stays ``Pending``.
+
 Node state
 ~~~~~~~~~~
 
@@ -282,6 +595,7 @@ it deployment lifecycle. Node states are defined by TOSCA and include:
 ``starting``, ``started``, ``stopping``, ``deleting``, ``deleted``, and ``error``.
 
 As :ref:`operations<operation>` are executed during a job, the target instance's ``node state`` is updated.
+A waiting operation leaves the state it started in, such as ``configuring``, until a later job completes the operation.
 
 .. seealso::
 

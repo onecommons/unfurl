@@ -1,0 +1,40 @@
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      DnsChange:
+        derived_from: tosca:Root
+        properties:
+          change:
+            type: string
+        attributes:
+          ticket:
+            type: string
+            required: false
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation:
+                  className: manual_step.ManualStep
+                inputs:
+                  instructions: "Approve {{ SELF.change }}, then report the ticket number."
+    topology_template:
+      node_templates:
+        dns:
+          type: DnsChange
+          properties:
+            change: the DNS change
+        site:
+          type: tosca:Root
+          requirements:
+            - dependency: dns
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    done:
+                      status: ok

@@ -129,6 +129,16 @@ Tasks
 
   Instantiates a `configurator` to carry out the given :std:ref:`operation`.
 
+Waiting
++++++++
+
+  A task is waiting when its operation ended without finishing and without failing, because it needs a result from outside the job. See `Waiting for a result`.
+
+Pending step
+++++++++++++
+
+  Instructions that a waiting operation hands to a person or an agent, with a JSON Schema for the outputs they report. A later job takes the result with ``--step-result``. See `Pending steps`.
+
 Config Change
 +++++++++++++
 
