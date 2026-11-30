@@ -366,7 +366,9 @@ class JobReporter:
                     _summary(group.children, target, indent + INDENT)
                 else:
                     count += 1
-                    output.append(" " * indent + f"- operation {request.name}")
+                    task_id = getattr(request, "task_id", None)
+                    label = f" (task {task_id})" if task_id else ""
+                    output.append(" " * indent + f"- operation {request.name}{label}")
                     step = getattr(request, "pending_step", None)
                     if step:
                         if step["step_id"] in job.step_results:

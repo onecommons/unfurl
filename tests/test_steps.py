@@ -585,3 +585,34 @@ def test_json_output_is_only_json():
         summary = json.loads(result.stdout)
         assert summary["pending_steps"]
         assert "Done, full log written to" in result.stderr
+
+
+def test_the_plan_shows_each_tasks_id(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result = run_cmd(runner, ["plan", "--output", "json"])
+        plan = json.loads(result.output[result.output.index("[") : result.output.rindex("]") + 1])
+        planned = _find_operation(plan, "manual", "configure")
+        assert len(planned["task_id"]) == 8
+
+        caplog.clear()
+        run_cmd(runner, ["plan"])
+        assert f"configure (reason: add) (task {planned['task_id']})" in caplog.text
+        # the same task has the same ID in another plan
+        result = run_cmd(runner, ["plan", "--output", "json"])
+        again = json.loads(result.output[result.output.index("[") : result.output.rindex("]") + 1])
+        assert _find_operation(again, "manual", "configure")["task_id"] == planned["task_id"]
+
+
+def _find_operation(plan, instance, operation):
+    """The plan entry for ``operation`` on ``instance``."""
+    for node in plan:
+        if node.get("instance") == instance:
+            stack = list(node.get("plan", []))
+            while stack:
+                item = stack.pop()
+                if item.get("operation") == operation:
+                    return item
+                stack.extend(item.get("sequence", []))
+    raise AssertionError(f"{operation} on {instance} isn't in the plan")

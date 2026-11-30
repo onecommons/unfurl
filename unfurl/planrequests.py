@@ -1,7 +1,10 @@
 # Copyright (c) 2021 Adam Souzis
 # SPDX-License-Identifier: MIT
+import base64
 import collections
+import hashlib
 import importlib
+import json
 import re
 from typing import (
     TYPE_CHECKING,
@@ -628,10 +631,15 @@ class TaskRequest(PlanRequest):
         """The step this operation handed out in an earlier job, if it's still waiting for a result."""
         return (self.target.pending_steps or {}).get(self.configSpec.step_key)
 
+    @property
+    def task_id(self) -> str:
+        return task_id(self.target, self.configSpec)
+
     def _summary_dict(self, include_rendered=True) -> Dict[str, Any]:
         summary: Dict[str, Any] = dict(
             operation=self.configSpec.operation or self.configSpec.name,
             reason=self.reason,
+            task_id=self.task_id,
         )
         if self.pending_step:
             summary["pending_step"] = self.pending_step
@@ -648,6 +656,18 @@ class TaskRequest(PlanRequest):
         return (
             f"TaskRequest({self.target}({self.target.status.name}{state}):{self.name})"
         )
+
+
+def short_id(content: List[Any]) -> str:
+    """8 lowercase base32 characters of a SHA-1 hash of ``content``, as JSON."""
+    digest = hashlib.sha1(json.dumps(content, sort_keys=True).encode()).digest()
+    return base64.b32encode(digest).decode().lower()[:8]
+
+
+def task_id(target: EntityInstance, configSpec: ConfigurationSpec) -> str:
+    """The ID of running ``configSpec``'s operation on ``target``, the same in every job."""
+    # the uri names the ensemble too, so two ensembles never share a task ID
+    return short_id([target.uri, configSpec.step_key])
 
 
 class SetStateRequest(PlanRequest):

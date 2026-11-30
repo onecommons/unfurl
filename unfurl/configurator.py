@@ -1,9 +1,6 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
-import base64
-import hashlib
 import inspect
-import json
 import time
 from typing import (
     TYPE_CHECKING,
@@ -96,6 +93,7 @@ from .planrequests import (
     create_task_request,
     find_operation_host,
     create_instance_from_spec,
+    short_id,
 )
 from .spec import find_env_vars, EntitySpec, ArtifactSpec
 
@@ -1184,9 +1182,8 @@ class TaskView:
         operation = self.configSpec.operation
         # the uri names the ensemble too, so two ensembles never share a step ID
         content = [self.target.uri, operation, instructions, outputs_schema]
-        digest = hashlib.sha1(json.dumps(content, sort_keys=True).encode()).digest()
         return dict(
-            step_id=base64.b32encode(digest).decode().lower()[:8],
+            step_id=short_id(content),
             target=self.target.name,
             interface=self.configSpec.interface,
             operation=operation,

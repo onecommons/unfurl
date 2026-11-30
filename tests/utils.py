@@ -134,3 +134,12 @@ def examples_package_id() -> str:
     repo = Repo.find_containing_repo(examples)
     assert repo, examples
     return get_package_url(repo.get_url_with_path(examples))
+
+
+def without_task_ids(plan: Any) -> Any:
+    """A copy of a JSON plan summary without its ``task_id`` keys, which depend on the ensemble's location."""
+    if isinstance(plan, dict):
+        return {k: without_task_ids(v) for k, v in plan.items() if k != "task_id"}
+    if isinstance(plan, list):
+        return [without_task_ids(item) for item in plan]
+    return plan

@@ -3,7 +3,7 @@ import json
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.job import Runner, JobOptions, Status
 from unfurl.configurators import TemplateConfigurator
-from .utils import lifecycle, isolated_lifecycle, Step
+from .utils import lifecycle, isolated_lifecycle, Step, without_task_ids
 from pathlib import Path
 
 manifestContent = """\
@@ -359,7 +359,7 @@ class UndeployTest(unittest.TestCase):
         )
         # print(job._json_plan_summary(pretty=True, include_rendered=False))
         self.assertEqual(
-            job._json_plan_summary(include_rendered=False),
+            without_task_ids(job._json_plan_summary(include_rendered=False)),
             [
                 {
                     "instance": "simple",

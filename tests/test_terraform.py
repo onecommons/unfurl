@@ -35,7 +35,7 @@ from unfurl.yamlmanifest import YamlManifest
 from unfurl.util import sensitive, sensitive_str, wrap_sensitive_value
 from unfurl.yamlloader import make_vault_lib, make_yaml
 
-from .utils import lifecycle, MotoTest
+from .utils import lifecycle, MotoTest, without_task_ids
 
 
 def _inject_background_input(node):
@@ -405,7 +405,7 @@ class TerraformTest(unittest.TestCase):
                 },
                 summary,
             )
-            plan_summary = job._json_plan_summary(include_rendered=False)
+            plan_summary = without_task_ids(job._json_plan_summary(include_rendered=False))
             # Background mode runs extra suspend/resume cycles (each commits
             # changes and advances the change counter), so the `managed`
             # change IDs aren't stable across modes. Compare the rest.
