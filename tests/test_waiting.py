@@ -650,3 +650,93 @@ def test_a_teardown_doesnt_delete_what_a_waiting_delete_requires():
         result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 3)
         assert _outcomes(job)[("b1", "delete")] == "ok"
         assert _outcomes(job)[("a", "delete")] == "ok"
+
+
+class SubtasksConfigurator(Configurator):
+    def run(self, task):
+        for operation in ("Custom.op1", "Custom.op2"):
+            result = yield task.create_sub_task(operation, task.target)
+            assert result and result.result.success, operation
+        yield task.done(True, modified=True)
+
+
+SUBTASKS_MANIFEST = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      WithSubtasks:
+        derived_from: tosca:Root
+        interfaces:
+          Custom:
+            type: tosca.interfaces.Root
+            operations:
+              op1:
+                implementation:
+                  className: tests.test_waiting.WaitingConfigurator
+              op2:
+                implementation:
+                  className: tests.test_waiting.WaitingConfigurator
+    topology_template:
+      node_templates:
+        s:
+          type: WithSubtasks
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_waiting.SubtasksConfigurator
+        t:
+          type: tosca:Root
+          requirements:
+            - dependency: s
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_waiting.WaitingConfigurator
+"""
+
+
+def test_step_runs_a_tasks_subtasks():
+    WAITING.clear()
+    job = Runner(YamlManifest(SUBTASKS_MANIFEST)).run(
+        JobOptions(startTime=1, out=io.StringIO(), step=True)
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert _outcomes(job) == {
+        ("s", "configure"): "ok",
+        ("s", "op1"): "ok",
+        ("s", "op2"): "ok",
+        ("t", "configure"): "waiting",
+    }
+
+
+def test_interactive_doesnt_ask_before_subtasks(monkeypatch):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(SUBTASKS_MANIFEST)
+        WAITING.clear()
+        result, job = _interactive(runner, "y\ny\ny\ny\n", 1, monkeypatch)
+        assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
+        assert result.output.count("continue? [y]es / [n]o / [s]kip / [a]ll") == 2
+
+
+def test_step_runs_a_tasks_background_subtasks():
+    from tests.test_dependencies import sequential_subtask_manifest
+
+    job = Runner(YamlManifest(sequential_subtask_manifest)).run(
+        JobOptions(startTime=1, out=io.StringIO(), step=True)
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert _outcomes(job) == {
+        ("parent_node", "configure"): "ok",
+        ("parent_node", "op1"): "ok",
+        ("parent_node", "op2"): "ok",
+        ("parent_node", "start"): "waiting",
+    }

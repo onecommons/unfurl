@@ -1807,7 +1807,7 @@ class Job(ConfigChange):
                     msg,
                 )
                 return None, True
-            if self._should_ask() and self._ask(req) == "s":
+            if depth == 0 and self._should_ask() and self._ask(req) == "s":
                 req.completed = True
                 logger.info(
                     'Skipping operation "%s" on instance "%s": skipped at the prompt',
@@ -1835,8 +1835,8 @@ class Job(ConfigChange):
         self.run_task(task, not_ready, depth)
 
         # decide once the task has started, so a task running in the background
-        # stops the job too; the tasks already started still finish
-        if not task.waiting:
+        # stops the job too; the tasks already started, and their subtasks, still finish
+        if depth == 0 and not task.waiting:
             if self.jobOptions.step:
                 self._stopping = True
             elif self.jobOptions.run_until == task_id(task.target, task.configSpec):
@@ -2024,7 +2024,7 @@ class Job(ConfigChange):
             task._suspended = False
         else:
             errors: Optional[str] = None
-            if self._stopping:
+            if self._stopping and depth == 0:
                 return task.finished(
                     ConfiguratorResult(False, False, result="paused", waiting=True)
                 )
