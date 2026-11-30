@@ -726,11 +726,11 @@ def test_an_unknown_prompt_executor_is_rejected():
     from unfurl.__main__ import cli
 
     runner = CliRunner()
-    for value in ("caler", "codex caler"):
+    for value in ("caler", "caler --model x"):
         result = runner.invoke(cli, ["--prompt-executor", value, "version"])
         assert result.exit_code == 2, (value, result.output)
         assert "caler" in result.output
-    for value in ("caller", "agent", "agy claude"):
+    for value in ("caller", "agent", "codex", "claude --resume abc --model opus"):
         result = runner.invoke(cli, ["--prompt-executor", value, "version"])
         assert result.exit_code == 0, (value, result.output)
     result = runner.invoke(cli, ["version"], env={"UNFURL_PROMPT_EXECUTOR": "caler"})
@@ -758,3 +758,31 @@ def test_a_result_reported_in_agent_mode_says_the_agent_ran(tmp_path, caplog):
         assert job.rootResource.find_resource("test_node").attributes["product"] == 391
         assert "its operation ran without it" in caplog.text
         assert "didn't run its operation" not in caplog.text
+
+
+def _executor_call(mock_claude, executor, provider="claude"):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    job = _run(_multiply(provider, f"LOG: {log}\nREPLY: {reply}"), prompt_executor=executor)
+    args = json.loads(log.read_text())["args"] if log.exists() else None
+    return job, args
+
+
+def test_executor_arguments_reach_the_providers_command(mock_claude):
+    job, args = _executor_call(mock_claude, "claude --resume abc")
+    assert job.status.name == "ok"
+    assert args[args.index("--resume") + 1] == "abc"
+
+
+def test_executor_arguments_for_another_provider_are_left_out(mock_claude, caplog):
+    job, args = _executor_call(mock_claude, "codex --resume abc")
+    assert job.status.name == "ok"  # the prompt names claude, so claude runs
+    assert "--resume" not in args
+    assert "the --prompt-executor arguments are for codex" in caplog.text
+
+
+def test_executor_arguments_cant_lift_the_cap(mock_claude, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    job, args = _executor_call(mock_claude, "claude --dangerously-skip-permissions")
+    assert job.status.name != "ok"
+    assert args is None  # the command never ran

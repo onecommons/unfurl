@@ -145,14 +145,15 @@ def option_group(*options, rich_group=None):
 
 
 def _validate_prompt_executor(ctx, param, value: str) -> str:
-    from .configurators.prompt_outputs import PROVIDERS
+    from .configurators.prompt_outputs import PROVIDERS, parse_executor
 
-    if value in ("agent", "caller"):
-        return value
-    unknown = [name for name in value.split() if name not in PROVIDERS]
-    if unknown or not value.split():
+    try:
+        executor = parse_executor(value)
+    except ValueError as err:
+        raise click.BadParameter(str(err))
+    if executor and executor[0] not in PROVIDERS:
         raise click.BadParameter(
-            f'expected "agent", "caller" or providers from {", ".join(PROVIDERS)}, got {value!r}'
+            f'expected "agent", "caller", or one of {", ".join(PROVIDERS)} followed by its arguments, got {value!r}'
         )
     return value
 
@@ -164,8 +165,8 @@ globalOptions = option_group(
         envvar="UNFURL_PROMPT_EXECUTOR",
         show_envvar=True,
         default="agent",
-        metavar="agent|caller|PROVIDERS",
-        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider list like "codex" or "agy claude" runs an agent CLI for prompts that don\'t name their own provider. (Default: agent)',
+        metavar="agent|caller|PROVIDER [ARGS]",
+        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider with optional arguments, like "codex" or "claude --model opus", runs that agent CLI for prompts that don\'t name their own provider, and adds the arguments whenever that provider runs. (Default: agent)',
     ),
     click.option(
         "--home",

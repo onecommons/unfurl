@@ -9,7 +9,7 @@ asked to satisfy, and the provider's response becomes the operation's outputs.
 
 import json
 import shlex
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import tosca
 
@@ -20,6 +20,7 @@ from unfurl.configurators.prompt_outputs import (
     PROVIDERS,
     enforce_max_access,
     outputs_jsonschema,
+    parse_executor,
 )
 from unfurl.logs import is_sensitive
 from unfurl.util import which, wrap_sensitive_value
@@ -27,9 +28,9 @@ from unfurl.util import which, wrap_sensitive_value
 # Command templates. ``implementation`` is the PromptArtifact.
 # Each gets the prompt on stdin, except agy, whose --print takes it as its value.
 DEFAULT_PROVIDERS: Dict[str, str] = {
-    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) }}",
-    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) + ['-'] }}",
-    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) }}",
+    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
+    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
+    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
 }
 
 # How to read each provider's response:
@@ -106,13 +107,23 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             )
         return flags, warnings
 
-    def _allowed_extra_flags(self) -> List[str]:
-        return [] if self._capped() else [str(flag) for flag in self.extra_flags or []]
+    def _executor(self) -> Optional[Tuple[str, List[str]]]:
+        job = _task(self).job
+        return parse_executor(job.jobOptions.prompt_executor if job else "agent")
 
-    allowed_extra_flags: Union[List[str], None] = tosca.Computed(
-        factory=_allowed_extra_flags
-    )
-    "``extra_flags``, unless UNFURL_PROMPT_MAX_ACCESS is set below full."
+    def _all_extra_args(self) -> Dict[str, List[str]]:
+        # evaluating ``providers`` renders every default template, not just the selected one
+        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
+        flags = [] if self._capped() else [str(flag) for flag in self.extra_flags or []]
+        executor = self._executor()
+        return {
+            name: (executor[1] if executor and executor[0] == name else []) + flags
+            for name in names
+        }
+
+    extra_args: Dict[str, List[str]] = tosca.Computed(factory=_all_extra_args)
+    """Each provider's arguments from --prompt-executor, then ``extra_flags``
+    (unless UNFURL_PROMPT_MAX_ACCESS is set below full)."""
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
@@ -125,10 +136,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     def _provider_names(self) -> List[str]:
         if self.provider:
             return self.provider.split()
-        job = _task(self).job
-        executor = job.jobOptions.prompt_executor if job else "agent"
-        if executor not in ("agent", "caller"):
-            return executor.split()
+        executor = self._executor()
+        if executor:
+            return [executor[0]]
         return list(PROVIDERS)
 
     def _select_provider(self) -> str:
@@ -145,6 +155,13 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     def _build_command(self) -> Union[str, List[str]]:
         for warning in self._access_flags(self.selected_provider)[1]:
             _task(self).logger.warning(warning)
+        executor = self._executor()
+        if executor and executor[1] and executor[0] != self.selected_provider:
+            _task(self).logger.warning(
+                "the --prompt-executor arguments are for %s, so they aren't passed to %s",
+                executor[0],
+                self.selected_provider,
+            )
         command = self.providers[self.selected_provider]
         if isinstance(command, str):
             parts = shlex.split(command)

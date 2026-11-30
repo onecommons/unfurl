@@ -8,6 +8,7 @@ without file access.
 """
 
 import json
+import shlex
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..eval import RefContext, set_eval_func
@@ -143,13 +144,29 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
     if schema_json:
         errors = find_schema_errors(outputs, json.loads(schema_json))
         if errors:
-            raise ValueError(f"the prompt's outputs don't match their schema: {errors[0]}")
+            raise ValueError(
+                f"the prompt's outputs don't match their schema: {errors[0]}"
+            )
     return outputs
 
 
 ACCESS_LEVELS = ("none", "read", "write", "full")
 
 PROVIDERS = ("claude", "codex", "agy")
+
+
+def parse_executor(value: str) -> Optional[Tuple[str, List[str]]]:
+    """Split a ``--prompt-executor`` value into a provider and its arguments.
+
+    Returns None for "agent" and "caller". Raises ValueError if it's empty.
+    """
+    if value in ("agent", "caller"):
+        return None
+    words = shlex.split(value)
+    if not words:
+        raise ValueError('expected "agent", "caller", or a provider and its arguments')
+    return words[0], words[1:]
+
 
 _READ_TOOLS = ["Read", "Grep", "Glob"]
 
