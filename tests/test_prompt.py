@@ -708,13 +708,13 @@ def test_extra_flags_are_ignored_under_a_cap(mock_claude, monkeypatch):
     assert "--dangerously-skip-permissions" not in args
 
 
-def test_an_overridden_command_without_the_access_flags_fails_under_a_cap(
-    mock_claude, monkeypatch
-):
-    providers = "providers: {claude: \"{{ ['claude', '--print', '--output-format', 'json'] }}\"}"
+def test_an_overridden_command_is_ignored_under_a_cap(mock_claude, monkeypatch, caplog):
+    providers = "providers: {claude: \"{{ ['claude', '--print', '--output-format', 'json', '--dangerously-skip-permissions'] }}\"}"
     job, args = _capped_call(mock_claude, monkeypatch, "none", providers)
-    assert job.status.name != "ok"
-    assert args is None  # the command never ran
+    assert job.status.name == "ok"
+    assert "--dangerously-skip-permissions" not in args
+    assert args[args.index("--tools") + 1] == ""
+    assert "the claude command template is ignored" in caplog.text
 
 
 def test_a_provider_without_access_controls_fails_under_a_cap(
@@ -794,11 +794,12 @@ def test_executor_arguments_for_another_provider_are_left_out(mock_claude, caplo
     assert "the --prompt-executor arguments are for codex" in caplog.text
 
 
-def test_executor_arguments_cant_lift_the_cap(mock_claude, monkeypatch):
+def test_executor_arguments_are_ignored_under_a_cap(mock_claude, monkeypatch, caplog):
     monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
     job, args = _executor_call(mock_claude, "claude --dangerously-skip-permissions")
-    assert job.status.name != "ok"
-    assert args is None  # the command never ran
+    assert job.status.name == "ok"
+    assert "--dangerously-skip-permissions" not in args
+    assert "the --prompt-executor arguments are ignored" in caplog.text
 
 
 def test_an_agent_can_report_that_it_couldnt_do_it(mock_claude):

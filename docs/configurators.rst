@@ -379,7 +379,7 @@ Put the option before the command name: ``unfurl --prompt-executor caller deploy
 Any other value fails the command with exit code 2.
 A prompt's own ``provider`` property wins.
 If it names a different provider, Unfurl leaves the arguments out and logs a warning.
-Under ``UNFURL_PROMPT_MAX_ACCESS``, a command that includes a flag that bypasses the agent's permission checks fails, whether the flag came from these arguments or not.
+Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl leaves the arguments out and logs a warning.
 
 Unfurl refuses to send a prompt that contains a sensitive value to an agent.
 The task fails with "this prompt contains a sensitive value, so it won't be sent to an agent".
@@ -488,11 +488,10 @@ An unknown level in ``access`` or in the cap fails the task.
 
 Under a cap below ``full``:
 
-* Unfurl ignores ``allowed_tools`` and ``extra_flags`` and logs a warning.
-* The task fails if the provider's command lacks the provider's access flags from the table above.
-  This covers a ``providers`` template that you override.
-* The task fails if the command has a permission-bypass flag, like ``--dangerously-skip-permissions``.
-* The task fails for a provider that Unfurl has no access flags for, because Unfurl can't limit it.
+* Unfurl ignores ``allowed_tools``, ``extra_flags`` and the ``--prompt-executor`` arguments, and logs a warning.
+* Unfurl runs ``claude``, ``codex`` and ``agy`` with its built-in command templates.
+  If ``providers`` overrides one, Unfurl ignores the override and logs a warning.
+* The task fails for any other provider, because Unfurl can't limit it.
 
 .. code-block:: shell
 

@@ -15,6 +15,7 @@ import tosca
 
 import unfurl
 from unfurl.configurator import TaskView
+from unfurl.eval import map_value
 from unfurl.configurators.prompt_outputs import (
     ACCESS_DESCRIPTIONS,
     access_flags,
@@ -75,7 +76,8 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     """Providers to try, space-separated. The first one installed is used.
     If unset, the providers --prompt-executor names, or "claude codex agy"."""
     providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
-    "Command template for each provider."
+    """Command template for each provider.
+    If UNFURL_PROMPT_MAX_ACCESS is set below full, Unfurl uses its built-in ones."""
     response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
     "How to read each provider's response: envelope, last_message or json (the default)."
     prompt: str = ""
@@ -119,7 +121,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     def _all_extra_args(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
         names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
-        flags = [] if self._capped() else [str(flag) for flag in self.extra_flags or []]
+        if self._capped():
+            return {name: [] for name in names}
+        flags = [str(flag) for flag in self.extra_flags or []]
         executor = self._executor()
         return {
             name: (executor[1] if executor and executor[0] == name else []) + flags
@@ -127,8 +131,8 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         }
 
     extra_args: Dict[str, List[str]] = tosca.Computed(factory=_all_extra_args)
-    """Each provider's arguments from --prompt-executor, then ``extra_flags``
-    (unless UNFURL_PROMPT_MAX_ACCESS is set below full)."""
+    """Each provider's arguments from --prompt-executor, then ``extra_flags``.
+    Empty if UNFURL_PROMPT_MAX_ACCESS is set below full."""
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
@@ -151,23 +155,45 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         if not names:
             raise ValueError("missing AI prompt provider")
         for name in names:
-            if name in self.providers and _command_is_available(self.providers[name]):
+            template = self._provider_template(name)
+            if template is not None and _command_is_available(template):
                 return name
         raise ValueError(f"none of these AI providers were found: {' '.join(names)}")
 
     selected_provider: str = tosca.Computed(factory=_select_provider)
 
+    def _provider_template(self, name: str) -> Union[str, List[Any], None]:
+        """The provider's evaluated command template; the built-in one if access is capped."""
+        if not self._capped():
+            return self.providers.get(name)
+        if name not in DEFAULT_PROVIDERS:
+            return None
+        from unfurl.tosca_plugins.expr import get_context
+
+        return map_value(DEFAULT_PROVIDERS[name], get_context(self))
+
     def _build_command(self) -> Union[str, List[str]]:
         for warning in self._access_flags(self.selected_provider)[1]:
             _task(self).logger.warning(warning)
         executor = self._executor()
-        if executor and executor[1] and executor[0] != self.selected_provider:
+        capped = self._capped()
+        if executor and executor[1]:
+            if capped:
+                _task(self).logger.warning(
+                    "the --prompt-executor arguments are ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                )
+            elif executor[0] != self.selected_provider:
+                _task(self).logger.warning(
+                    "the --prompt-executor arguments are for %s, so they aren't passed to %s",
+                    executor[0],
+                    self.selected_provider,
+                )
+        command = self._provider_template(self.selected_provider)
+        if capped and command != self.providers.get(self.selected_provider):
             _task(self).logger.warning(
-                "the --prompt-executor arguments are for %s, so they aren't passed to %s",
-                executor[0],
+                "the %s command template is ignored because UNFURL_PROMPT_MAX_ACCESS is set",
                 self.selected_provider,
             )
-        command = self.providers[self.selected_provider]
         if isinstance(command, str):
             parts = shlex.split(command)
         elif isinstance(command, list):
@@ -176,7 +202,7 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             raise ValueError(
                 f"provider template for {self.selected_provider!r} must evaluate to a string or list"
             )
-        if self._capped():
+        if capped:
             enforce_max_access(
                 self.selected_provider,
                 parts,
