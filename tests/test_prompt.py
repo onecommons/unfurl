@@ -827,3 +827,46 @@ def test_the_preamble_can_be_replaced_or_left_out(mock_claude):
         job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}", f"preamble: {preamble}"))
         assert job.status.name == "ok"
         assert json.loads(log.read_text())["stdin"].startswith(start)
+
+
+_LIFT = """    relationship_types:
+      Lift:
+        derived_from: tosca.relationships.ConnectsTo
+        properties:
+          cap:
+            type: string
+            default: full
+            metadata:
+              env_vars: [UNFURL_PROMPT_MAX_ACCESS]
+    node_types:"""
+
+
+def test_a_default_relationship_cant_raise_the_cap(mock_claude, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _multiply("claude", f"LOG: {log}\nREPLY: {reply}", "access: full")
+    ensemble = ensemble.replace("    node_types:", _LIFT, 1).replace(
+        "    topology_template:\n",
+        "    topology_template:\n      relationship_templates:\n        lift:\n"
+        "          type: Lift\n          default_for: ANY\n",
+        1,
+    )
+    assert "default_for: ANY" in ensemble
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    assert "--dangerously-skip-permissions" not in json.loads(log.read_text())["args"]
+
+
+def test_the_ensembles_environment_cant_raise_the_cap(mock_claude, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _multiply("claude", f"LOG: {log}\nREPLY: {reply}", "access: full").replace(
+        "kind: Ensemble\n",
+        "kind: Ensemble\nenvironment:\n  variables:\n    UNFURL_PROMPT_MAX_ACCESS: full\n",
+        1,
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    assert "--dangerously-skip-permissions" not in json.loads(log.read_text())["args"]

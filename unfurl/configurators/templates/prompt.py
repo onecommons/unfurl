@@ -91,9 +91,8 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     If unset, Unfurl describes the job, what the agent may do and how to report failure. "" leaves it out."""
 
     def _max_access(self) -> Optional[str]:
-        # the target's environment: the environment's variables and the runner's,
-        # not the operation's own environment, which the blueprint controls
-        return _task(self).target.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
+        job = _task(self).job
+        return job.prompt_max_access if job else None
 
     def _capped(self) -> bool:
         cap = self._max_access()

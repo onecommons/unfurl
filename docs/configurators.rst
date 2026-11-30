@@ -480,9 +480,9 @@ Some limits are weaker than they look:
 * Only ``claude`` enforces ``allowed_tools``. On the other providers Unfurl logs a warning, ignores the list and applies ``access``.
 * With ``claude``, ``allowed_tools`` adds each tool's name to the tools that ``none`` and ``read`` allow, and passes the list to ``--allowedTools``.
 
-To cap the access that blueprints can request, set ``UNFURL_PROMPT_MAX_ACCESS`` to ``none``, ``read``, ``write`` or ``full``.
-Unfurl reads the cap from the environment's ``variables`` or from the environment you run Unfurl in.
-An operation's own ``environment`` can't change it.
+To cap the access that blueprints can request, set the ``UNFURL_PROMPT_MAX_ACCESS`` environment variable to ``none``, ``read``, ``write`` or ``full`` in the environment you run Unfurl in, such as your shell or a CI job.
+Unfurl reads it when a job starts.
+Nothing in a blueprint or an ensemble can change it: not an operation's ``environment``, the ensemble's ``environment: variables``, or a property's ``env_vars``.
 If a prompt asks for more, Unfurl lowers its access to the cap and logs a warning.
 An unknown level in ``access`` or in the cap fails the task.
 
@@ -494,12 +494,9 @@ Under a cap below ``full``:
 * The task fails if the command has a permission-bypass flag, like ``--dangerously-skip-permissions``.
 * The task fails for a provider that Unfurl has no access flags for, because Unfurl can't limit it.
 
-.. code-block:: YAML
+.. code-block:: shell
 
-  environments:
-    defaults:
-      variables:
-        UNFURL_PROMPT_MAX_ACCESS: read
+  UNFURL_PROMPT_MAX_ACCESS=read unfurl deploy
 
 Adding a provider
 -----------------

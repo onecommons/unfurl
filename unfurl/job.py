@@ -863,6 +863,14 @@ class Job(ConfigChange):
         self.dry_run = jobOptions.dryrun
         self.manifest = manifest
         self.rootResource = rootResource
+        # the runner's cap on what a prompt's agent may do: read it from the process
+        # environment before any task applies its own, and never from the blueprint
+        outer = jobOptions.parentJob or jobOptions.masterJob
+        self.prompt_max_access: Optional[str] = (
+            outer.prompt_max_access
+            if outer
+            else os.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
+        )
         self.jobRequestQueue: List[JobRequest] = []
         self.unexpectedAbort: Optional[UnfurlError] = None
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()
