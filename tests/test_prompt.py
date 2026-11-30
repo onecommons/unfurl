@@ -155,7 +155,7 @@ spec:
 """
 
 MOCK_CLAUDE = """\
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 log = reply = None
@@ -170,7 +170,15 @@ if log:
         if "--output-schema" in args:  # codex
             with open(args[args.index("--output-schema") + 1]) as s:
                 schema = json.load(s)
-        json.dump({"args": args, "stdin": prompt, "schema_file": schema}, f)
+        json.dump(
+            {
+                "args": args,
+                "stdin": prompt,
+                "schema_file": schema,
+                "max_access": os.environ.get("UNFURL_PROMPT_MAX_ACCESS"),
+            },
+            f,
+        )
 if "--output-last-message" in args:  # codex
     with open(args[args.index("--output-last-message") + 1], "w") as f:
         f.write(reply or "")
@@ -629,6 +637,78 @@ def test_a_prompts_own_provider_wins_over_the_executor(tmp_path):
     job = _run(ensemble, prompt_executor="no-such-provider")
     assert job.status.name == "ok"
     assert _task(job).outputs == {"product": 391}
+
+
+# UNFURL_PROMPT_MAX_ACCESS can't be lifted by the blueprint
+
+
+def _capped_call(mock_claude, monkeypatch, cap, properties="", provider="claude"):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", cap)
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    job = _run(_multiply(provider, f"LOG: {log}\nREPLY: {reply}", properties))
+    args = json.loads(log.read_text())["args"] if log.exists() else None
+    return job, args
+
+
+def test_the_operation_environment_cant_raise_the_cap(mock_claude, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _multiply("claude", f"LOG: {log}\nREPLY: {reply}", "access: full").replace(
+        "                implementation:\n                  primary:",
+        "                implementation:\n"
+        "                  environment:\n"
+        "                    UNFURL_PROMPT_MAX_ACCESS: full\n"
+        "                  primary:",
+        1,
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    call = json.loads(log.read_text())
+    # the operation did set it, for the command it runs
+    assert call["max_access"] == "full"
+    args = call["args"]
+    assert "--dangerously-skip-permissions" not in args
+    assert args[args.index("--tools") + 1] == ""
+
+
+def test_allowed_tools_are_ignored_under_a_cap(mock_claude, monkeypatch):
+    job, args = _capped_call(
+        mock_claude, monkeypatch, "read", 'access: read\n                      allowed_tools: ["Bash"]'
+    )
+    assert job.status.name == "ok"
+    assert args[args.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--allowedTools" not in args
+
+
+def test_extra_flags_are_ignored_under_a_cap(mock_claude, monkeypatch):
+    job, args = _capped_call(
+        mock_claude,
+        monkeypatch,
+        "none",
+        'extra_flags: ["--dangerously-skip-permissions"]',
+    )
+    assert job.status.name == "ok"
+    assert "--dangerously-skip-permissions" not in args
+
+
+def test_an_overridden_command_without_the_access_flags_fails_under_a_cap(
+    mock_claude, monkeypatch
+):
+    providers = "providers: {claude: \"{{ ['claude', '--print', '--output-format', 'json'] }}\"}"
+    job, args = _capped_call(mock_claude, monkeypatch, "none", providers)
+    assert job.status.name != "ok"
+    assert args is None  # the command never ran
+
+
+def test_a_provider_without_access_controls_fails_under_a_cap(
+    tmp_path, mock_claude, monkeypatch
+):
+    job, args = _capped_call(
+        mock_claude, monkeypatch, "none", _mock_providers(tmp_path), provider="mock"
+    )
+    assert job.status.name != "ok"
 
 
 def test_an_unknown_prompt_executor_is_rejected():

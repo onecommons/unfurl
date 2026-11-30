@@ -16,8 +16,9 @@ import tosca
 import unfurl
 from unfurl.configurator import TaskView
 from unfurl.configurators.prompt_outputs import (
-    PROVIDERS,
     access_flags,
+    PROVIDERS,
+    enforce_max_access,
     outputs_jsonschema,
 )
 from unfurl.logs import is_sensitive
@@ -26,9 +27,9 @@ from unfurl.util import which, wrap_sensitive_value
 # Command templates. ``implementation`` is the PromptArtifact.
 # Each gets the prompt on stdin, except agy, whose --print takes it as its value.
 DEFAULT_PROVIDERS: Dict[str, str] = {
-    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + ((implementation.extra_flags | default([]) or []) | list) }}",
-    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + ((implementation.extra_flags | default([]) or []) | list) + ['-'] }}",
-    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + ((implementation.extra_flags | default([]) or []) | list) }}",
+    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) }}",
+    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) + ['-'] }}",
+    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + ((implementation.allowed_extra_flags | default([]) or []) | list) }}",
 }
 
 # How to read each provider's response:
@@ -82,9 +83,36 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     allowed_tools: Union[List[str], None] = None
     'Tools or commands to allow as well, like "Bash(glab api *)". Only claude enforces it.'
 
+    def _max_access(self) -> Optional[str]:
+        # the target's environment: the environment's variables and the runner's,
+        # not the operation's own environment, which the blueprint controls
+        return _task(self).target.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
+
+    def _capped(self) -> bool:
+        cap = self._max_access()
+        return bool(cap) and cap != "full"
+
     def _access_flags(self, provider: str):
-        max_access = _task(self).environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
-        return access_flags(provider, self.access, self.allowed_tools, max_access)
+        capped = self._capped()
+        tools = None if capped else self.allowed_tools
+        flags, warnings = access_flags(provider, self.access, tools, self._max_access())
+        if capped and self.allowed_tools:
+            warnings.append(
+                "allowed_tools is ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+            )
+        if capped and self.extra_flags:
+            warnings.append(
+                "extra_flags is ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+            )
+        return flags, warnings
+
+    def _allowed_extra_flags(self) -> List[str]:
+        return [] if self._capped() else [str(flag) for flag in self.extra_flags or []]
+
+    allowed_extra_flags: Union[List[str], None] = tosca.Computed(
+        factory=_allowed_extra_flags
+    )
+    "``extra_flags``, unless UNFURL_PROMPT_MAX_ACCESS is set below full."
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
@@ -119,12 +147,20 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             _task(self).logger.warning(warning)
         command = self.providers[self.selected_provider]
         if isinstance(command, str):
-            return command
-        if isinstance(command, list):
-            return [str(part) for part in command]
-        raise ValueError(
-            f"provider template for {self.selected_provider!r} must evaluate to a string or list"
-        )
+            parts = shlex.split(command)
+        elif isinstance(command, list):
+            parts = [str(part) for part in command]
+        else:
+            raise ValueError(
+                f"provider template for {self.selected_provider!r} must evaluate to a string or list"
+            )
+        if self._capped():
+            enforce_max_access(
+                self.selected_provider,
+                parts,
+                self._access_flags(self.selected_provider)[0],
+            )
+        return command if isinstance(command, str) else parts
 
     command: object = tosca.Computed(factory=_build_command)
 

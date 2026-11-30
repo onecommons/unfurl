@@ -210,4 +210,33 @@ def access_flags(
     return flags, warnings
 
 
+# flags that turn off an agent CLI's permission checks
+_BYPASS_FLAGS = (
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+)
+
+
+def enforce_max_access(provider: str, command: List[str], flags: List[str]) -> None:
+    """Raise ValueError unless ``command`` carries ``flags`` and no flag that bypasses them.
+
+    Used when UNFURL_PROMPT_MAX_ACCESS caps a prompt's access, because an artifact can
+    override the provider's command template.
+    """
+    if not flags:
+        raise ValueError(
+            f"UNFURL_PROMPT_MAX_ACCESS is set, but Unfurl can't limit what provider {provider!r} may do"
+        )
+    found = any(
+        command[i : i + len(flags)] == flags
+        for i in range(len(command) - len(flags) + 1)
+    )
+    bypass = [part for part in command if part.split("=")[0] in _BYPASS_FLAGS]
+    if not found or bypass:
+        raise ValueError(
+            f"UNFURL_PROMPT_MAX_ACCESS is set, but the {provider!r} command doesn't apply its access flags {flags}"
+        )
+
+
 set_eval_func("prompt_outputs", lambda arg, ctx: parse_outputs(ctx))
