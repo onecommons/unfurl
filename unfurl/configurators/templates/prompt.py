@@ -59,6 +59,7 @@ def _task(obj) -> TaskView:
 
 class PromptArtifact(unfurl.artifacts.ShellExecutable):
     _type_name = "unfurl.artifacts.PromptArtifact"
+    className: str = "unfurl.configurators.prompt.PromptConfigurator"
 
     provider: str = "claude codex agy"
     "Providers to try, space-separated. The first one installed is used."

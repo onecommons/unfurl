@@ -434,6 +434,51 @@ def test_real_provider(provider):
     assert _task(job).outputs == {"product": 391}
 
 
+# caller mode: the prompt becomes a pending step instead of running an agent CLI
+
+
+def _caller(ensemble: str, **options):
+    return _run(ensemble, prompt_executor="caller", **options)
+
+
+def test_caller_mode_hands_out_the_prompt_as_a_step():
+    # no provider is installed, and none is needed
+    job = _caller(_multiply("no-such-provider"))
+    assert job.status.name == "pending"
+    (step,) = job.json_summary()["pending_steps"]
+    assert step["target"] == "test_node" and step["operation"] == "configure"
+    assert step["instructions"].startswith("What is 17 multiplied by 23?")
+    assert step["outputs_schema"]["properties"] == {"product": {"type": "integer"}}
+
+    # the same prompt is the same step on every run
+    job = _caller(_multiply("no-such-provider"))
+    assert job.json_summary()["pending_steps"][0]["step_id"] == step["step_id"]
+
+
+def test_caller_mode_dry_run_hands_out_no_step():
+    job = _caller(_multiply("no-such-provider"), dryrun=True)
+    assert "pending_steps" not in job.json_summary()
+
+
+def test_caller_mode_refuses_a_prompt_with_a_sensitive_value():
+    ensemble = (
+        _multiply("no-such-provider", "Use password {{ SELF.secret }}.")
+        .replace(
+            "          b:\n            type: integer\n",
+            "          b:\n            type: integer\n"
+            "          secret:\n            type: string\n"
+            "            metadata:\n              sensitive: true\n",
+        )
+        .replace("            b: 23\n", "            b: 23\n            secret: hunter2\n")
+    )
+    job = _caller(ensemble)
+    summary = job.json_summary()
+    assert _task(job).local_status.name == "error"
+    assert "pending_steps" not in summary
+    assert "hunter2" not in json.dumps(summary)
+    assert not job.rootResource.find_resource("test_node").pending_steps
+
+
 MOCK_AGENT = """\
 import json, sys
 sys.stdin.read()
@@ -452,6 +497,49 @@ def _mock_agent_project(runner, tmp_path):
         f.write(_multiply("mock", properties=providers))
 
 
+def test_caller_mode_loop(tmp_path):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        caller = ["--prompt-executor", "caller", "deploy", "--approve"]
+        result, job, summary = run_job_cmd(runner, caller, 1)
+        (step,) = summary["pending_steps"]
+
+        value = json.dumps({"outputs": {"product": 391}})
+        result, job, summary = run_job_cmd(
+            runner, caller + ["--step-result", f"{step['step_id']}={value}"], 2
+        )
+        assert job.status.name == "ok"
+        assert job.rootResource.find_resource("test_node").attributes["product"] == 391
+
+        # a later deploy in agent mode checks for changes but doesn't run the prompt again
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 3)
+        assert summary["job"]["ok"] == 0 and summary["job"]["changed"] == 0
+        assert all(t["status"] is None for t in summary["tasks"])  # skipped
+
+
+def test_agent_mode_completes_a_pending_prompt_step(tmp_path):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_cmd, run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        run_job_cmd(runner, ["--prompt-executor", "caller", "deploy", "--approve"], 1)
+        # rerun in agent mode: the mock provider answers instead
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        assert job.status.name == "ok"
+        node = job.rootResource.find_resource("test_node")
+        assert node.attributes["product"] == 391
+        assert not node.pending_steps
+        assert "No steps are waiting" in run_cmd(runner, ["steps"]).output
+
+
 def test_agent_mode_reruns_a_prompt_operation(tmp_path):
     # a rerun reloads the artifact from the ensemble's status
     from click.testing import CliRunner
@@ -468,3 +556,21 @@ def test_agent_mode_reruns_a_prompt_operation(tmp_path):
         )
         assert job.status.name == "ok", summary
         assert job.rootResource.find_resource("test_node").attributes["product"] == 391
+
+
+def test_the_environment_selects_caller_mode(tmp_path):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        result, job, summary = run_job_cmd(
+            runner,
+            ["deploy", "--approve"],
+            1,
+            env=dict(UNFURL_HOME="", UNFURL_PROMPT_EXECUTOR="caller"),
+        )
+        assert job.status.name == "pending"
+        assert len(summary["pending_steps"]) == 1

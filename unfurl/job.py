@@ -161,6 +161,7 @@ class JobOptions:
         dirty="auto",  # run the job even if the repository has uncommitted changrs
         message=None,
         skip_local_install=False,
+        prompt_executor="agent",  # or "caller": hand prompts out as pending steps
     )
 
     parentJob: Optional["Job"] = None
@@ -191,6 +192,7 @@ class JobOptions:
     instances: Optional[List[Union[str, Dict[str, Any]]]] = None
     vars: Optional[Dict[str, str]] = None
     step_result: Optional[Sequence[str]] = None
+    prompt_executor: str = "agent"
     out: Optional[StringIO] = None
 
     defaults = dict(

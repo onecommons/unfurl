@@ -146,6 +146,14 @@ def option_group(*options, rich_group=None):
 
 globalOptions = option_group(
     click.option(
+        "--prompt-executor",
+        envvar="UNFURL_PROMPT_EXECUTOR",
+        show_envvar=True,
+        type=click.Choice(["agent", "caller"]),
+        default="agent",
+        help="Run prompt operations with an agent CLI, or hand each prompt to whoever ran the command as a pending step (see \"unfurl steps\"). (Default: agent)",
+    ),
+    click.option(
         "--home",
         envvar="UNFURL_HOME",
         show_envvar=True,
