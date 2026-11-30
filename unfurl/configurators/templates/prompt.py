@@ -251,7 +251,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             )
         text = "\n\n".join(parts)
         # formatting drops the prompt's sensitive marking, so carry it over
-        return wrap_sensitive_value(text) if is_sensitive(self.prompt) else text
+        if is_sensitive(self.prompt) or is_sensitive(self.preamble):
+            return wrap_sensitive_value(text)
+        return text
 
     input: str = tosca.Computed(factory=_prompt_input)
 

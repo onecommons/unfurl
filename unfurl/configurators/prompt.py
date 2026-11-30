@@ -38,7 +38,7 @@ class PromptConfigurator(ShellConfigurator):
             # no provider command: the prompt goes to whoever ran the job
             return None
         # check before the command and its input are evaluated, so neither is saved
-        if is_sensitive(task.inputs["prompt"]):
+        if is_sensitive(task.inputs["prompt"]) or is_sensitive(task.inputs.get("preamble")):
             raise UnfurlTaskError(
                 task,
                 "this prompt contains a sensitive value, so it won't be sent to an agent",

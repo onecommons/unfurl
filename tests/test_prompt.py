@@ -870,3 +870,28 @@ def test_the_ensembles_environment_cant_raise_the_cap(mock_claude, monkeypatch):
     job = _run(ensemble)
     assert job.status.name == "ok"
     assert "--dangerously-skip-permissions" not in json.loads(log.read_text())["args"]
+
+
+def test_agent_mode_refuses_a_preamble_with_a_sensitive_value(tmp_path):
+    import glob
+
+    from click.testing import CliRunner
+
+    from unfurl.testing import init_project, run_job_cmd
+
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+    properties = providers + '\n                      preamble: "Log in with {{ SELF.secret }}."'
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(_with_secret(_multiply("mock", "", properties)))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "error"
+        with open("ensemble/ensemble.yaml") as f:
+            assert f.read().count("hunter2") == 1  # only in the blueprint
+        for path in glob.glob("ensemble/changes/*.yaml") + glob.glob("ensemble/**/rendered.sh", recursive=True):
+            with open(path) as f:
+                assert "hunter2" not in f.read(), path
