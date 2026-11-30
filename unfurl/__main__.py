@@ -891,6 +891,11 @@ def yesno(prompt):
     return c in ("y", "Y")
 
 
+def _json_output(options: dict) -> bool:
+    """Whether stdout carries only the JSON summary, so status lines go to stderr."""
+    return options.get("output") == "json"
+
+
 def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
     tmplogfile = options["logfile"]
     if summary:
@@ -913,7 +918,7 @@ def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
     else:
         log_path = tmplogfile
     if verbose > -1:
-        click.echo("Done, full log written to " + log_path)
+        click.echo("Done, full log written to " + log_path, err=_json_output(options))
 
 
 def _run_local(ensemble: Optional[str], options: dict):
@@ -933,7 +938,7 @@ def _run_local(ensemble: Optional[str], options: dict):
             else:
                 declined = True
         if job.unexpectedAbort:
-            click.echo("Job unexpected aborted")
+            click.echo("Job unexpected aborted", err=_json_output(options))
             if verbose > 0:
                 raise job.unexpectedAbort
         elif not declined:
@@ -945,7 +950,7 @@ def _run_local(ensemble: Optional[str], options: dict):
         else:
             folder = Folders.jobs
     else:
-        click.echo("Unable to create job")
+        click.echo("Unable to create job", err=_json_output(options))
 
     _stop_logging(job, options, verbose, summary, folder)
     return _exit(job, options)

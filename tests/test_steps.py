@@ -569,3 +569,17 @@ def test_a_teardown_removes_the_instances_pending_steps():
         result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 4)
         assert job.rootResource.find_resource("manual").status.name == "absent"
         assert _steps(runner) == []
+
+
+def test_json_output_is_only_json():
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _project(runner)
+        result = runner.invoke(
+            cli,
+            ["deploy", "--approve", "--output", "json", "--starttime", "1"],
+            env=dict(UNFURL_HOME=""),
+        )
+        summary = json.loads(result.stdout)
+        assert summary["pending_steps"]
+        assert "Done, full log written to" in result.stderr
