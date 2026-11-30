@@ -171,6 +171,8 @@ def test_an_error_result_fails_the_task(caplog):
         result, job, summary = _deploy(runner, 2, f"{step_id}={value}")
         assert _outcome(job, "manual") == "error"
         assert _steps(runner) == []
+        (task,) = [t for t in summary["tasks"] if t["target"] == "manual"]
+        assert task["error"] == "the registrar rejected it"
 
         # a repeated report is ignored with a warning
         caplog.clear()

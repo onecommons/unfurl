@@ -265,6 +265,7 @@ class DependencyTest(unittest.TestCase):
                         "configurator": "unfurl.configurators.TemplateConfigurator",
                         "priority": "required",
                         "reason": "add",
+                        "error": "could not run: required dependencies not ready: :::nodeC::attr is error",
                     },
                 ],
             },
@@ -572,6 +573,7 @@ def test_static_dependencies():
                 "reason": "add",
                 "rendered_paths": [],
                 "output": "could not run: required dependencies not ready: my_host is unknown",
+                "error": "could not run: required dependencies not ready: my_host is unknown",
             },
         ],
     }

@@ -1004,6 +1004,7 @@ def test_job_timeout():
                 "configurator": "unfurl.configurators.shell.ShellConfigurator",
                 "priority": "required",
                 "reason": "add",
+                "error": "job timeout exceeded",
             },
         ],
     }

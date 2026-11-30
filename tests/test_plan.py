@@ -235,6 +235,12 @@ def test_plan(local_storage_status, compute_status, total, expected_errors, mock
                     "reason": "add",
                 }
             ]
+        if compute_status == "error":
+            expected[-1 if total <= 2 else -2]["error"] = (
+                "Never ran: non-operational dependencies: ['::my_server::public_address']"
+            )
+            if total > 2:
+                expected[-1]["error"] = "Never ran: parent resource in error: my_block_storage"
         blocked = 2 if compute_status == "error" else 0
         expected_summary = {
             "job": {

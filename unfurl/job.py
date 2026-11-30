@@ -723,6 +723,12 @@ class ConfigTask(TaskView, ConfigChange):
                     SensitiveFilter.redact(self.result.result)
                 )
 
+        if self.local_status == Status.error:
+            messages = [str(error) for error in self._errors]
+            if not messages and self.result and isinstance(self.result.result, str):
+                messages = [self.result.result]
+            if messages:
+                summary["error"] = SensitiveFilter.sanitize_str("; ".join(messages))
         if self.waiting:
             summary["waiting"] = True
             if (
