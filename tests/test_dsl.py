@@ -4962,3 +4962,53 @@ def test_operation_outputs():
             "mapping": ["SELF", "product"],
         }
     }
+
+
+tosca_parameters_docstrings_python = '''
+import tosca
+from tosca import Attribute
+
+
+class CalculatorInputs(tosca.ToscaInputs):
+    a: int
+    "The first factor"
+
+
+class CalculatorOutputs(tosca.ToscaOutputs):
+    product: int = Attribute()
+    "The product of a and b"
+
+
+class CheckOutputs(tosca.ToscaOutputs):
+    ok: bool = Attribute()
+    "Whether the product is right"
+
+
+class Calculator(tosca.nodes.Root, CalculatorOutputs):
+    b: int
+
+    def configure(self, inputs: CalculatorInputs) -> CalculatorOutputs:
+        return CalculatorOutputs()
+
+    def start(self) -> CheckOutputs:
+        return CheckOutputs()
+
+
+calculator = Calculator(b=23)
+'''
+
+
+def test_tosca_parameters_docstrings():
+    # fields of ToscaInputs and ToscaOutputs classes get their docstrings as descriptions
+    from tosca.python2yaml import python_src_to_yaml_obj
+
+    tpl = python_src_to_yaml_obj(tosca_parameters_docstrings_python, {})
+    node_type = tpl["node_types"]["Calculator"]
+    assert node_type["attributes"]["product"]["description"] == "The product of a and b"
+    operations = node_type["interfaces"]["Standard"]["operations"]
+    configure = operations["configure"]
+    assert configure["outputs"]["product"]["description"] == "The product of a and b"
+    assert configure["inputs"]["a"]["description"] == "The first factor"
+    # an outputs class the node type doesn't inherit
+    start = operations["start"]["outputs"]["ok"]
+    assert start["description"] == "Whether the product is right"

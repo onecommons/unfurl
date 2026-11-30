@@ -389,6 +389,12 @@ class PythonToYaml(YamlVisitor):
                 obj._name = name
             if isinstance(obj, ArtifactEntity):
                 self._global_artifacts[id(obj)] = obj
+            if isinstance(obj, type) and issubclass(obj, (ToscaInputs, ToscaOutputs)):
+                # these aren't written out as types, so _type2yaml won't set this
+                # before a node type or an operation uses their fields
+                _docstrings = self.docstrings.get(name)
+                if isinstance(_docstrings, dict):
+                    obj._docstrings = _docstrings
         for name, obj in namespace.items():
             if isinstance(obj, ModuleType):
                 continue
@@ -895,6 +901,14 @@ def _get_parameters(
     return vargs, kwargs
 
 
+def _set_description(
+    field: _Tosca_Field, owner: Union[ToscaObject, Type[ToscaObject]]
+) -> None:
+    """Set ``field``'s description from its docstring in ``owner``, the class that declares it."""
+    if owner._docstrings and not field.description:
+        field.description = owner._docstrings.get(field.name)
+
+
 def _set_output(outputs: dict, field: _Tosca_Field, converter) -> None:
     output_def = converter.field_yaml(field)
     if field.tosca_name in outputs:  # preserve the attribute mapping
@@ -913,6 +927,7 @@ def _set_outputs(
     )
     for d_field in dataclasses.fields(tosca_outputs):
         if isinstance(d_field, _Tosca_Field):
+            _set_description(d_field, tosca_outputs)
             _set_output(outputs, d_field, converter)
 
 
@@ -941,6 +956,7 @@ def _set_input_defs(
             ).append(value.tosca_type_name())
             for d_field in dataclasses.fields(value):
                 if isinstance(d_field, _Tosca_Field):
+                    _set_description(d_field, value)
                     _set_input_def(inputs, d_field, converter)
         else:
             parameter = sig.parameters[name]
