@@ -585,3 +585,37 @@ def test_a_paused_teardown_isnt_continued_by_a_deploy():
         # the next teardown continues it
         result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 4)
         assert _outcomes(job).get(("a", "delete")) == "ok", _tasks(job)
+
+
+_BACKGROUND = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+"""
+
+
+def test_step_stops_after_one_task_that_runs_in_the_background(monkeypatch):
+    monkeypatch.setenv("UNFURL_TEST_SHELL_BACKGROUND", "1")
+    nodes = "".join(
+        f"""        s{i}:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: sleep 1
+"""
+        for i in range(1, 4)
+    )
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(_BACKGROUND + nodes)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
+        outcomes = list(_outcomes(job).values())
+        assert outcomes.count("ok") == 1, _outcomes(job)
+        assert outcomes.count("waiting") == 2, _outcomes(job)

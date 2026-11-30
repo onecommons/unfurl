@@ -1827,17 +1827,19 @@ class Job(ConfigChange):
         self.add_work(task)
         self.run_task(task, not_ready, depth)
 
-        # If the task yielded resume, don't advance state yet
-        if task._suspended:
-            end_collapsible(hash(req))
-            return task, True
-
+        # decide once the task has started, so a task running in the background
+        # stops the job too; the tasks already started still finish
         if not task.waiting:
             if self.jobOptions.step:
                 self._stopping = True
             elif self.jobOptions.run_until == task_id(task.target, task.configSpec):
                 self._stopping = True
                 self._run_until_reached = True
+
+        # If the task yielded resume, don't advance state yet
+        if task._suspended:
+            end_collapsible(hash(req))
+            return task, True
 
         task_success = task.result and task.result.success or False
         if task_success and resource.state == startingState:
