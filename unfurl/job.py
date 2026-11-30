@@ -517,6 +517,9 @@ class ConfigTask(TaskView, ConfigChange):
                 self.target.pending_steps = {
                     k: v for k, v in pending.items() if k != key
                 } or None
+            if self.target.local_status == Status.absent:
+                # the instance is gone, so its other steps can't complete
+                self.target.pending_steps = None
         self.modified_target = (
             targetChanged or self.target_status != self.target.local_status
         )

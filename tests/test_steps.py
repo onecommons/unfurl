@@ -539,3 +539,31 @@ def test_a_home_projects_installation_job_applies_a_result(caplog):
         assert _outcome(job, "node1") == "ok", job.summary()
         assert "pending_steps" not in summary
         assert "isn't pending" not in caplog.text
+
+
+def test_a_teardown_removes_the_instances_pending_steps():
+    manifest = (
+        MANIFEST.replace("CHANGE", "the DNS change")
+        .replace("INSTRUCTIONS", INSTRUCTIONS)
+        .replace(
+            "                  instructions: \"" + INSTRUCTIONS + "\"\n",
+            "                  instructions: \"" + INSTRUCTIONS + "\"\n"
+            "              delete:\n"
+            "                implementation: Template\n"
+            "                inputs:\n"
+            "                  done:\n"
+            "                    status: absent\n",
+            1,
+        )
+    )
+    assert "              delete:" in manifest
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(manifest)
+        step, state = _step_from_forced_deploy(runner)
+        assert _steps(runner) == [step]
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 4)
+        assert job.rootResource.find_resource("manual").status.name == "absent"
+        assert _steps(runner) == []
