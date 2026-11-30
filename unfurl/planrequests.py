@@ -940,6 +940,8 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
             reassigned = req.reassign_final_for_workflow()
             if task._errors:
                 error = task._errors[0]
+            else:
+                job.clear_pause(req)
             logger.debug(
                 "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",
                 req.configSpec.operation,

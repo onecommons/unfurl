@@ -13,15 +13,27 @@ from unfurl.yamlmanifest import YamlManifest
 WAITING: Set[str] = set()
 # "<target>:<operation>" for each operation that fails
 FAILING: Set[str] = set()
+# "<target>:<operation>" for each operation whose configurator decides not to run
+CANCELLED: Set[str] = set()
+# "<target>:<operation>" for each operation that also starts its target
+STARTS: Set[str] = set()
 
 
 class WaitingConfigurator(Configurator):
+    def should_run(self, task):
+        if f"{task.target.name}:{task.configSpec.operation}" in CANCELLED:
+            return False
+        return super().should_run(task)
+
     def run(self, task):
         task.inputs.get("version")  # read it, so changing it reconfigures
         if f"{task.target.name}:{task.configSpec.operation}" in WAITING:
             yield task.awaiting()
         elif f"{task.target.name}:{task.configSpec.operation}" in FAILING:
             yield task.done(False, modified=False)
+        elif f"{task.target.name}:{task.configSpec.operation}" in STARTS:
+            task.target.state = NodeState.started
+            yield task.done(True, modified=True)
         else:
             yield task.done(True, modified=True)
 
@@ -740,3 +752,58 @@ def test_step_runs_a_tasks_background_subtasks():
         ("parent_node", "op2"): "ok",
         ("parent_node", "start"): "waiting",
     }
+
+
+def test_a_cancelled_paused_task_isnt_paused_any_more():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        CANCELLED.clear()
+        run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
+        CANCELLED.add("a:configure")
+        try:
+            result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        finally:
+            CANCELLED.clear()
+        assert ("a", "configure") not in _outcomes(job)
+        assert not _paused(job)
+
+
+def test_run_until_stops_at_a_task_that_didnt_need_to_run():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "configure")
+        STARTS.add("a:create")
+        try:
+            args = ["deploy", "--approve", "--run-until", task_id]
+            result, job, summary = run_job_cmd(runner, args, 1)
+        finally:
+            STARTS.clear()
+        # a's create also started it, so its configure didn't run
+        assert _outcomes(job)[("a", "create")] == "ok"
+        assert ("a", "configure") not in _outcomes(job)
+        assert _outcomes(job)[("b1", "configure")] == "waiting"
+
+
+def test_a_dry_run_keeps_the_pauses():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
+        # WaitingConfigurator can't dry-run, so the dry run cancels its tasks
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve", "--dryrun"], 2)
+        assert ("a", "configure") in _paused(job)
+
+
+def test_interactive_skip_drops_a_pause(monkeypatch):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
+        result, job = _interactive(runner, "s\ns\ns\n", 2, monkeypatch)
+        assert ("a", "configure") not in _paused(job)

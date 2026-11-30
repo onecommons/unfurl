@@ -1769,6 +1769,15 @@ class Job(ConfigChange):
                 return False, "instance already entered state"
         return True, "passed"
 
+    def clear_pause(self, req: TaskRequest) -> None:
+        """Remove the pause marker for ``req``'s operation, which turned out not to need to run."""
+        pending = req.target.pending_steps
+        key = req.configSpec.step_key
+        if not self.dry_run and pending and pending.get(key, {}).get("kind") == "pause":
+            req.target.pending_steps = {
+                k: v for k, v in pending.items() if k != key
+            } or None
+
     def _run_operation(
         self,
         req: PlanRequest,
@@ -1798,6 +1807,9 @@ class Job(ConfigChange):
             test, msg = self._entry_test(req, workflow)
             if not test:
                 req.completed = True
+                if depth == 0 and self.jobOptions.run_until == req.task_id:
+                    self._stopping = True
+                    self._run_until_reached = True
                 logger.info(
                     'Skipping operation "%s" on instance "%s" with state "%s" and status "%s": %s',
                     req.configSpec.operation,
@@ -1809,6 +1821,7 @@ class Job(ConfigChange):
                 return None, True
             if depth == 0 and self._should_ask() and self._ask(req) == "s":
                 req.completed = True
+                self.clear_pause(req)
                 logger.info(
                     'Skipping operation "%s" on instance "%s": skipped at the prompt',
                     req.configSpec.operation,
