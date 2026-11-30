@@ -19,6 +19,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import contextlib
 import sys
 import traceback
 from pathlib import Path
@@ -895,7 +896,7 @@ def _has_terminal() -> bool:
     return sys.stdin.isatty()
 
 
-def yesno(prompt):
+def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
         # `OSError: [Errno 6] No such device or address` when there
@@ -904,12 +905,13 @@ def yesno(prompt):
         # documented default for any non-y answer) and surface why
         # so the caller knows to pass --approve / set UNFURL_APPROVE.
         click.echo(
-            f"{prompt} [yN] (no tty: assuming no; pass --approve to skip the prompt)"
+            f"{prompt} [yN] (no tty: assuming no; pass --approve to skip the prompt)",
+            err=err,
         )
         return False
-    click.echo(prompt + " [yN] ", nl=False)
+    click.echo(prompt + " [yN] ", nl=False, err=err)
     c = click.getchar()
-    click.echo(c)
+    click.echo(c, err=err)
     return c in ("y", "Y")
 
 
@@ -954,7 +956,15 @@ def _run_local(ensemble: Optional[str], options: dict):
             raise click.UsageError(
                 "--interactive needs a terminal; use --run-until or --step"
             )
-    job, rendered, proceed = start_job(ensemble, options)
+    # with --output json, stdout carries only the summary: send anything the job
+    # prints, such as a command's output, to stderr
+    quiet_stdout = (
+        contextlib.redirect_stdout(sys.stderr)
+        if _json_output(options)
+        else contextlib.nullcontext()
+    )
+    with quiet_stdout:
+        job, rendered, proceed = start_job(ensemble, options)
     _latestJobs.append(job)  # testing only
     summary = ""
     folder = ""
@@ -965,10 +975,11 @@ def _run_local(ensemble: Optional[str], options: dict):
             if (
                 options.get("approve")
                 or options.get("interactive")
-                or yesno("proceed with job?")
+                or yesno("proceed with job?", err=_json_output(options))
             ):
                 assert rendered
-                job.run(rendered)
+                with quiet_stdout:
+                    job.run(rendered)
             else:
                 declined = True
         if job.unexpectedAbort:

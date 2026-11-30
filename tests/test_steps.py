@@ -616,3 +616,44 @@ def _find_operation(plan, instance, operation):
                     return item
                 stack.extend(item.get("sequence", []))
     raise AssertionError(f"{operation} on {instance} isn't in the plan")
+
+
+_ECHO = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        node1:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: echo hello-from-shell
+"""
+
+
+def test_json_output_is_only_json_with_command_output_and_without_approval():
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(_ECHO)
+        # declined: no terminal, no --approve
+        result = runner.invoke(
+            cli,
+            ["deploy", "--output", "json", "--starttime", "1"],
+            env=dict(UNFURL_HOME="", UNFURL_APPROVE=""),
+        )
+        assert "proceed with job?" not in result.stdout
+        assert "proceed with job?" in result.stderr
+
+        result = runner.invoke(
+            cli,
+            ["deploy", "--approve", "--output", "json", "--starttime", "2"],
+            env=dict(UNFURL_HOME=""),
+        )
+        assert json.loads(result.stdout)["job"]["ok"] == 1
+        assert "hello-from-shell" in result.stderr
