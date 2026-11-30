@@ -457,6 +457,8 @@ def test_caller_mode_hands_out_the_prompt_as_a_step():
     assert step["target"] == "test_node" and step["operation"] == "configure"
     assert step["instructions"].startswith("What is 17 multiplied by 23?")
     assert step["outputs_schema"]["properties"] == {"product": {"type": "integer"}}
+    # a rerun without caller mode runs the prompt instead, so the hint says to keep it
+    assert "Keep --prompt-executor caller" in job.print_summary_table()
 
     # the same prompt is the same step on every run
     job = _caller(_multiply("no-such-provider"))
@@ -733,3 +735,26 @@ def test_an_unknown_prompt_executor_is_rejected():
         assert result.exit_code == 0, (value, result.output)
     result = runner.invoke(cli, ["version"], env={"UNFURL_PROMPT_EXECUTOR": "caler"})
     assert result.exit_code == 2, result.output
+
+
+def test_a_result_reported_in_agent_mode_says_the_agent_ran(tmp_path, caplog):
+    import json
+
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        result, job, summary = run_job_cmd(
+            runner, ["--prompt-executor", "caller", "deploy", "--approve"], 1
+        )
+        (step,) = summary["pending_steps"]
+        value = json.dumps({"outputs": {"product": 1}})
+        # caller mode left off: the mock provider answers, and the result isn't used
+        args = ["deploy", "--approve", "--step-result", f"{step['step_id']}={value}"]
+        result, job, summary = run_job_cmd(runner, args, 2)
+        assert job.rootResource.find_resource("test_node").attributes["product"] == 391
+        assert "its operation ran without it" in caplog.text
+        assert "didn't run its operation" not in caplog.text

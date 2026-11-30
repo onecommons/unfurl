@@ -1964,7 +1964,7 @@ def steps(ctx, ensemble, output="text", **options):
     if output == "json":
         click.echo(json.dumps(found, indent=2))
     elif found:
-        click.echo(format_pending_steps(found))
+        click.echo(format_pending_steps(found, options.get("prompt_executor") == "caller"))
     else:
         click.echo("No steps are waiting for a result.")
 

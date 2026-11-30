@@ -841,6 +841,8 @@ class Job(ConfigChange):
         self.applied_steps: Set[str] = set()
         # every valid --step-result, including those for external jobs' steps
         self.step_results_reported: Dict[str, Dict[str, Any]] = {}
+        # the pending steps those results are for, as they were before the job ran
+        self.reported_steps: Dict[str, Dict[str, Any]] = {}
         # Exclusive path-lock map: keyed on an absolute path string.
         # Configurators that need sole access to a directory or file (e.g.
         # a subprocess's cwd) call `lock_path` / `unlock_path` via the
@@ -1173,11 +1175,23 @@ class Job(ConfigChange):
                 manifest.unlock()
 
     def warn_unapplied_steps(self) -> None:
+        ran = {
+            (task.target.name, task.configSpec.step_key) for task in self.workDone.values()
+        }
         for step_id in set(self.step_results) - self.applied_steps:
-            logger.warning(
-                "The result reported for step %s wasn't applied: this job didn't run its operation",
-                step_id,
-            )
+            step = self.reported_steps.get(step_id)
+            key = step and (step["target"], f"{step.get('interface')}.{step['operation']}")
+            if key in ran:
+                logger.warning(
+                    "The result reported for step %s wasn't applied: its operation ran"
+                    " without it (a prompt runs with an agent CLI unless the job is in caller mode)",
+                    step_id,
+                )
+            else:
+                logger.warning(
+                    "The result reported for step %s wasn't applied: this job didn't run its operation",
+                    step_id,
+                )
 
     def _apply_workfolders(self) -> None:
         for task in self.workDone.values():
@@ -2214,6 +2228,11 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
     # this ensemble's results select operations, so load them before planning
     roots = [job.rootResource]
     job.step_results = _load_step_results(job, roots, warn=False)
+    job.reported_steps = {
+        step["step_id"]: step
+        for step in pending_steps(job.rootResource)
+        if step["step_id"] in job.step_results
+    }
     job.create_plan()
     if job.jobOptions.step_result:
         # check them all now that the plan named the external ensembles

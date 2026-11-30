@@ -245,9 +245,11 @@ def test_a_waiting_job_says_what_to_report():
         assert f"configure on manual, step {step['step_id']}:" in text
         assert "Approve the DNS change, then report the ticket number." in text
         assert (
-            f"""Report it with: unfurl deploy --step-result {step['step_id']}='{{"outputs": {{"ticket": "..."}}}}'"""
+            f"""Result: --step-result {step['step_id']}='{{"outputs": {{"ticket": "..."}}}}'"""
             in text
         )
+        assert "rerun the command that handed out the step" in text
+        assert "--prompt-executor caller" not in text  # not in caller mode
         assert "step_result" not in text  # the empty option isn't in the plan header
 
         task = summary["tasks"][0]

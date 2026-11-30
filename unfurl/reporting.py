@@ -507,7 +507,8 @@ class JobReporter:
         console.print(table)
         steps = job.json_summary().get("pending_steps")
         if steps:
-            console.print(escape(format_pending_steps(steps, job.jobOptions.workflow)))
+            caller_mode = job.jobOptions.prompt_executor == "caller"
+            console.print(escape(format_pending_steps(steps, caller_mode)))
         return console.export_text()
 
 
@@ -522,9 +523,8 @@ def _placeholder(schema: Mapping) -> Any:
     )
 
 
-def format_pending_steps(steps: List[Dict[str, Any]], workflow: str = "deploy") -> str:
+def format_pending_steps(steps: List[Dict[str, Any]], caller_mode: bool = False) -> str:
     """Describe each pending step and how to report its result."""
-    command = "teardown" if workflow == "undeploy" else workflow
     count = len(steps)
     lines = [f"{count} step{'s are' if count > 1 else ' is'} waiting for a result:"]
     for step in steps:
@@ -534,8 +534,17 @@ def format_pending_steps(steps: List[Dict[str, Any]], workflow: str = "deploy") 
         lines += [
             f"  {step['operation']} on {step['target']}, step {step['step_id']}:",
             f"    {step['instructions']}",
-            f"    Report it with: unfurl {command} --step-result {step['step_id']}='{result}'",
+            f"    Result: --step-result {step['step_id']}='{result}'",
         ]
+    lines.append(
+        "To report a result, rerun the command that handed out the step,"
+        " with the same ensemble and options, and add its --step-result."
+    )
+    if caller_mode:
+        lines.append(
+            "Keep --prompt-executor caller (or UNFURL_PROMPT_EXECUTOR=caller),"
+            " or the rerun runs a prompt step with an agent CLI instead."
+        )
     return "\n".join(lines)
 
 
