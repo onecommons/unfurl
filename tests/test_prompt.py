@@ -460,16 +460,19 @@ def test_caller_mode_dry_run_hands_out_no_step():
     assert "pending_steps" not in job.json_summary()
 
 
+def _with_secret(ensemble: str) -> str:
+    """Add a sensitive property "secret" (hunter2) to the multiply example."""
+    return ensemble.replace(
+        "          b:\n            type: integer\n",
+        "          b:\n            type: integer\n"
+        "          secret:\n            type: string\n"
+        "            metadata:\n              sensitive: true\n",
+    ).replace("            b: 23\n", "            b: 23\n            secret: hunter2\n")
+
+
 def test_caller_mode_refuses_a_prompt_with_a_sensitive_value():
-    ensemble = (
+    ensemble = _with_secret(
         _multiply("no-such-provider", "Use password {{ SELF.secret }}.")
-        .replace(
-            "          b:\n            type: integer\n",
-            "          b:\n            type: integer\n"
-            "          secret:\n            type: string\n"
-            "            metadata:\n              sensitive: true\n",
-        )
-        .replace("            b: 23\n", "            b: 23\n            secret: hunter2\n")
     )
     job = _caller(ensemble)
     summary = job.json_summary()
@@ -574,3 +577,33 @@ def test_the_environment_selects_caller_mode(tmp_path):
         )
         assert job.status.name == "pending"
         assert len(summary["pending_steps"]) == 1
+
+
+def test_agent_mode_refuses_a_prompt_with_a_sensitive_value(tmp_path):
+    import glob
+
+    from click.testing import CliRunner
+
+    from unfurl.testing import init_project, run_job_cmd
+
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(
+                _with_secret(
+                    _multiply("mock", "Use password {{ SELF.secret }}.", providers)
+                )
+            )
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "error"
+        assert not job.rootResource.find_resource("test_node").attributes.get("product")
+        # only the blueprint itself holds the secret
+        with open("ensemble/ensemble.yaml") as f:
+            assert f.read().count("hunter2") == 1
+        for path in glob.glob("ensemble/changes/*.yaml"):
+            with open(path) as f:
+                assert "hunter2" not in f.read(), path

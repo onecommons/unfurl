@@ -16,7 +16,8 @@ import tosca
 import unfurl
 from unfurl.configurator import TaskView
 from unfurl.configurators.prompt_outputs import access_flags, outputs_jsonschema
-from unfurl.util import which
+from unfurl.logs import is_sensitive
+from unfurl.util import which, wrap_sensitive_value
 
 # Command templates. ``implementation`` is the PromptArtifact.
 # Each gets the prompt on stdin, except agy, whose --print takes it as its value.
@@ -142,11 +143,13 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         schema_json = self.outputs_schema_json
         if not schema_json:
             return self.prompt
-        return (
+        text = (
             f"{self.prompt}\n\n"
             "Respond with only a JSON object that matches this JSON Schema:\n"
             f"{schema_json}\n"
         )
+        # formatting drops the prompt's sensitive marking, so carry it over
+        return wrap_sensitive_value(text) if is_sensitive(self.prompt) else text
 
     input: str = tosca.Computed(factory=_prompt_input)
 

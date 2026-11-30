@@ -11,6 +11,8 @@ import json
 from typing import Any, Dict, Optional, Union
 
 from ..configurator import TaskView
+from ..logs import is_sensitive
+from ..util import UnfurlTaskError
 from ..runtime import RelationshipInstance
 from .shell import ShellConfigurator
 
@@ -35,6 +37,12 @@ class PromptConfigurator(ShellConfigurator):
         if _caller_mode(task):
             # no provider command: the prompt goes to whoever ran the job
             return None
+        # check before the command and its input are evaluated, so neither is saved
+        if is_sensitive(task.inputs["prompt"]):
+            raise UnfurlTaskError(
+                task,
+                "this prompt contains a sensitive value, so it won't be sent to an agent",
+            )
         return super().render(task)
 
     def run(self, task: TaskView):
