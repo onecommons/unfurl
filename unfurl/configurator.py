@@ -1214,6 +1214,7 @@ class TaskView:
         self,
         instructions: Optional[str] = None,
         outputs_schema: Optional[dict] = None,
+        kind: str = "manual",
     ) -> ConfiguratorResult:
         """Return this to end the task without running its operation, waiting for a result from outside the job.
 
@@ -1223,7 +1224,8 @@ class TaskView:
 
         With ``instructions``, it records a pending step on the target, which ``unfurl steps``
         lists, and someone reports its result with ``--step-result``. ``outputs_schema`` is the
-        JSON Schema for the result's outputs.
+        JSON Schema for the result's outputs. ``kind`` says who carries the step out:
+        "manual" for a person, "prompt" for an AI agent.
         """
         if instructions is None:
             return ConfiguratorResult(False, False, waiting=True)
@@ -1234,6 +1236,7 @@ class TaskView:
             )
             return ConfiguratorResult(False, False)
         step = self._step(instructions, outputs_schema)
+        step["kind"] = kind
         pending = dict(self.target.pending_steps or {})
         previous = pending.get(self.configSpec.step_key)
         job = self.job

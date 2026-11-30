@@ -743,6 +743,10 @@
           "description": "What to do.",
           "type": "string"
         },
+        "kind": {
+          "description": "Who carries the step out: ``manual`` for a person, ``prompt`` for an AI agent.",
+          "type": "string"
+        },
         "outputs_schema": {
           "description": "The JSON Schema the result's outputs must match, or null.",
           "type": [

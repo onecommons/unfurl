@@ -62,7 +62,7 @@ class PromptConfigurator(ShellConfigurator):
         )
         result = task.step_result(prompt, schema)
         if result is None:
-            yield task.awaiting(prompt, schema)
+            yield task.awaiting(prompt, schema, kind="prompt")
         elif "error" in result:
             yield task.done(
                 False, modified=result.get("modified"), result=result["error"]

@@ -239,12 +239,12 @@ def test_a_waiting_job_says_what_to_report():
         _project(runner)
         result, job, summary = _deploy(runner, 1)
         step = summary["pending_steps"][0]
-        assert step["target"] == "manual"
+        assert step["target"] == "manual" and step["kind"] == "manual"
         assert len(step["step_id"]) == 8
 
         text = job.print_summary_table()
         assert "1 (waiting)" in text
-        assert f"configure on manual, step {step['step_id']}:" in text
+        assert f"configure on manual, manual step {step['step_id']}:" in text
         assert "Approve the DNS change, then report the ticket number." in text
         assert (
             f"""Result: --step-result {step['step_id']}='{{"outputs": {{"ticket": "..."}}}}'"""
@@ -258,7 +258,7 @@ def test_a_waiting_job_says_what_to_report():
         assert task["waiting"] is True and task["step"] == step
 
         result = run_cmd(runner, ["steps"])
-        assert f"configure on manual, step {step['step_id']}:" in result.output
+        assert f"configure on manual, manual step {step['step_id']}:" in result.output
 
 
 TWO_STEPS = MANIFEST.replace(

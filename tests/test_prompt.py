@@ -455,6 +455,7 @@ def test_caller_mode_hands_out_the_prompt_as_a_step():
     assert job.status.name == "pending"
     (step,) = job.json_summary()["pending_steps"]
     assert step["target"] == "test_node" and step["operation"] == "configure"
+    assert step["kind"] == "prompt"
     assert step["instructions"].startswith("What is 17 multiplied by 23?")
     assert step["outputs_schema"]["properties"] == {"product": {"type": "integer"}}
     # a rerun without caller mode runs the prompt instead, so the hint says to keep it

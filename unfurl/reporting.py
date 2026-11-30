@@ -532,7 +532,7 @@ def format_pending_steps(steps: List[Dict[str, Any]], caller_mode: bool = False)
         outputs = _placeholder(schema) if schema else {}
         result = json.dumps({"outputs": outputs})
         lines += [
-            f"  {step['operation']} on {step['target']}, step {step['step_id']}:",
+            f"  {step['operation']} on {step['target']}, {step.get('kind', 'manual')} step {step['step_id']}:",
             f"    {step['instructions']}",
             f"    Result: --step-result {step['step_id']}='{result}'",
         ]
