@@ -4915,3 +4915,50 @@ if __name__ == "__main__":
         """
     manifest = Manifest(path)
     _to_python(yaml_src, 7, tosca.WritePolicy.always, manifest)
+
+
+operation_outputs_yaml = """
+node_types:
+  Calculator:
+    derived_from: tosca.nodes.Root
+    attributes:
+      product:
+        type: integer
+        required: false
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation:
+              primary:
+                type: unfurl.artifacts.ShellExecutable
+                file: calculate.sh
+            outputs:
+              product:
+                type: integer
+                description: The product
+                mapping: [SELF, product]
+"""
+
+
+def test_operation_outputs():
+    # outputs declared on the operation, beside an artifact implementation
+    from unfurl.yamlmanifest import YamlManifest
+
+    ensemble = (
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n  service_template:\n"
+        + "\n".join("    " + line for line in operation_outputs_yaml.splitlines())
+    )
+    src, src_tpl = _to_python(operation_outputs_yaml, manifest=YamlManifest(ensemble))
+    assert "outputs=" in src
+    tosca_tpl = _to_yaml(src, False)
+    operations = tosca_tpl["node_types"]["Calculator"]["interfaces"]["Standard"][
+        "operations"
+    ]
+    assert operations["configure"]["outputs"] == {
+        "product": {
+            "type": "integer",
+            "description": "The product",
+            "mapping": ["SELF", "product"],
+        }
+    }

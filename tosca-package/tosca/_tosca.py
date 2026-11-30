@@ -437,7 +437,7 @@ class OperationFunc(Protocol):
     operation_host: Optional[str]
     environment: Optional[Dict[str, str]]
     dependencies: Optional[List[Union[str, Dict[str, Any]]]]
-    outputs: Optional[Dict[str, Optional[str]]]
+    outputs: Optional[Dict[str, JsonType]]
     entry_state: Optional[str]
     invoke: Optional[str]
     metadata: Optional[Dict[str, JsonType]]
@@ -453,7 +453,7 @@ def operation(
     operation_host: Optional[str] = None,
     environment: Optional[Dict[str, str]] = None,
     dependencies: Optional[List[Union[str, Dict[str, Any]]]] = None,
-    outputs: Optional[Dict[str, Optional[str]]] = None,
+    outputs: Optional[Dict[str, JsonType]] = None,
     entry_state: Optional[str] = None,
     invoke: Optional[str] = None,
     metadata: Optional[Dict[str, JsonType]] = None,
@@ -473,7 +473,7 @@ def operation(
     operation_host: Optional[str] = None,
     environment: Optional[Dict[str, str]] = None,
     dependencies: Optional[List[Union[str, Dict[str, Any]]]] = None,
-    outputs: Optional[Dict[str, Optional[str]]] = None,
+    outputs: Optional[Dict[str, JsonType]] = None,
     entry_state: Optional[str] = None,
     invoke: Optional[str] = None,
     metadata: Optional[Dict[str, JsonType]] = None,
@@ -487,7 +487,7 @@ def operation(
         operation_host (str, optional): The name of host where this operation will be executed. Defaults to None.
         environment (Dict[str, str], optional): A map of environment variables to use while executing the operation. Defaults to None.
         dependencies (List[Union[str, Dict[str, Any]]], optional): List of artifacts this operation depends on. Defaults to None.
-        outputs (Dict[str, str], optional): TOSCA outputs mapping. Defaults to None.
+        outputs (Dict[str, JSON], optional): The operation's TOSCA outputs: each output's attribute mapping, or its full output definition. Defaults to None.
         entry_state (str, optional): Node state required to invoke this operation. Defaults to None.
         invoke (str, optional): Name of operation to delegate this operation to. Defaults to None.
         metadata (Dict[str, JSON], optional): Dictionary of metadata to associate with the operation. Defaults to None.

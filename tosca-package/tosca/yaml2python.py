@@ -1474,6 +1474,9 @@ class Convert:
                 src = f"{indent}_{op.interfacename.split('.')[-1]}_default_inputs = {self.value2python_repr(op.input_defs or op.inputs)}"
                 return "", src
         configurator_decl, kw, inline_imports = self.get_configurator_decl(op)
+        if kw.get("outputs") is None and op.outputs:
+            # outputs declared on the operation, not inside its implementation
+            kw["outputs"] = dict(op.outputs)
         op_name, toscaname, _ = self._set_name(cast(str, op.name), "operation")
         if template_name:
             template_name, _ = self._get_name(template_name)
