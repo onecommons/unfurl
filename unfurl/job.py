@@ -83,6 +83,7 @@ from .planrequests import (
     get_success_status,
     task_id,
 )
+import click
 import tosca.loader
 from .plan import Plan
 from .localenv import LocalEnv
@@ -196,6 +197,7 @@ class JobOptions:
     step_result: Optional[Sequence[str]] = None
     run_until: Optional[str] = None
     step: bool = False
+    interactive: bool = False
     prompt_executor: str = "agent"
     out: Optional[StringIO] = None
 
@@ -226,6 +228,7 @@ class JobOptions:
         step_result=None,  # "STEP=JSON" or "STEP=@FILE" results for pending steps
         run_until=None,  # a task ID: stop after that task, pausing the rest
         step=False,  # run one task, then pause the rest
+        interactive=False,  # ask before each task
     )
 
     def __init__(self, **kw: Any) -> None:
@@ -875,6 +878,7 @@ class Job(ConfigChange):
         # set by --run-until and --step: the tasks that haven't started yet pause
         self._stopping = False
         self._run_until_reached = False
+        self._ask_before_tasks = bool(self.jobOptions.interactive)
         # reported steps whose instructions changed, which awaiting() already warned about
         self.superseded_steps: Set[str] = set()
         # every valid --step-result, including those for external jobs' steps
@@ -1212,6 +1216,38 @@ class Job(ConfigChange):
             finally:
                 self._time_elapsed = perf_counter() - start_counter
                 manifest.unlock()
+
+    def _should_ask(self) -> bool:
+        # installation jobs and child jobs run as part of the task that needs them
+        options = self.jobOptions
+        return (
+            self._ask_before_tasks
+            and not self._stopping
+            and not options.parentJob
+            and not options.masterJob
+        )
+
+    def _ask(self, req: TaskRequest) -> str:
+        """Ask whether to run ``req``'s task: y, n (pause it and the rest), s (skip it) or a (all)."""
+        operation = req.configSpec.operation or req.configSpec.name
+        click.echo(
+            f"{operation} on {req.target.name} (task {req.task_id}), reason: {req.reason}",
+            err=True,
+        )
+        try:
+            answer = click.prompt(
+                "continue? [y]es / [n]o / [s]kip / [a]ll",
+                type=click.Choice(["y", "n", "s", "a"]),
+                show_choices=False,
+                err=True,
+            )
+        except click.Abort:  # Ctrl-C or end of input
+            answer = "n"
+        if answer == "n":
+            self._stopping = True
+        elif answer == "a":
+            self._ask_before_tasks = False
+        return answer
 
     def warn_run_until(self) -> None:
         if self.jobOptions.run_until and not self._run_until_reached:
@@ -1753,6 +1789,14 @@ class Job(ConfigChange):
                     req.target.state,
                     req.target.status,
                     msg,
+                )
+                return None, True
+            if self._should_ask() and self._ask(req) == "s":
+                req.completed = True
+                logger.info(
+                    'Skipping operation "%s" on instance "%s": skipped at the prompt',
+                    req.configSpec.operation,
+                    req.target.name,
                 )
                 return None, True
 

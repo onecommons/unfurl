@@ -364,6 +364,12 @@ These job options stop the job part-way:
   :--run-until TASK_ID: Run tasks until the task with that ID finishes, then pause the tasks that haven't started.
                         If no task with that ID runs, the job runs to the end and logs "--run-until TASK_ID: no task with that ID ran".
   :--step: Run one task, then pause the rest.
+  :--interactive: Before each task, show it and ask ``continue? [y]es / [n]o / [s]kip / [a]ll``.
+                  ``y`` runs it. ``n`` (or Ctrl-D) pauses it and every task that hasn't started.
+                  ``s`` skips it without pausing it, so a rerun runs it only if planning selects it again.
+                  ``a`` runs it and every remaining task without asking.
+                  It replaces the "proceed with job?" question, so it doesn't need ``--approve``.
+                  It needs a terminal, and it can't be used with ``--output json``.
 
 A paused task ends as waiting, so the job's status is ``pending``, the tasks that depend on it wait, and ``--jobexitcode`` gives 65.
 The summary ends with "N tasks are paused. Rerun the same command to continue."

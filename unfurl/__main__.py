@@ -433,6 +433,12 @@ readonlyJobControlOptions = option_group(
         is_flag=True,
         help="Run one task, then pause the rest; rerunning the same command runs the next one.",
     ),
+    click.option(
+        "--interactive",
+        default=False,
+        is_flag=True,
+        help="Ask before each task whether to run it, pause the rest, skip it or run all the rest. Replaces the approval prompt; needs a terminal.",
+    ),
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(
@@ -885,6 +891,10 @@ def _print_summary(job: "Job", options) -> str:
     return text
 
 
+def _has_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
 def yesno(prompt):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -937,6 +947,13 @@ def _run_local(ensemble: Optional[str], options: dict):
     logger = logging.getLogger("unfurl")
     logger.verbose("Running command: %s", sys.argv[1:])  # type: ignore
     verbose = options.get("verbose", 0)
+    if options.get("interactive"):
+        if _json_output(options):
+            raise click.UsageError("--interactive can't be used with --output json")
+        if not _has_terminal():
+            raise click.UsageError(
+                "--interactive needs a terminal; use --run-until or --step"
+            )
     job, rendered, proceed = start_job(ensemble, options)
     _latestJobs.append(job)  # testing only
     summary = ""
@@ -944,7 +961,12 @@ def _run_local(ensemble: Optional[str], options: dict):
     if job:
         declined = False
         if not job.unexpectedAbort and not job.jobOptions.planOnly and proceed:
-            if options.get("approve") or yesno("proceed with job?"):
+            # --interactive asks before each task instead
+            if (
+                options.get("approve")
+                or options.get("interactive")
+                or yesno("proceed with job?")
+            ):
                 assert rendered
                 job.run(rendered)
             else:

@@ -124,7 +124,7 @@ Tasks that depend on a waiting task wait too, with no step of their own. They ru
 
 ## Running part of a job
 
-`unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. The tasks after it are paused: the job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
+`unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. (`--interactive` asks before each task, but it needs a terminal, so it's for a person, not for you.) The tasks after it are paused: the job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
 
 ## Inside a prompt operation
 

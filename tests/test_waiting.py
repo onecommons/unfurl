@@ -468,3 +468,89 @@ def test_a_rerun_runs_a_paused_operation_planning_would_skip():
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
         assert _outcomes(job).get(("a", "create")) == "ok", _tasks(job)
         assert not _paused(job)
+
+
+def _interactive(runner, answers: str, starttime: int, monkeypatch, *args):
+    import unfurl.__main__
+
+    monkeypatch.setattr(unfurl.__main__, "_has_terminal", lambda: True)
+    result = runner.invoke(
+        unfurl.__main__.cli,
+        ["deploy", "--interactive", "--starttime", str(starttime), *args],
+        input=answers,
+        env=dict(UNFURL_HOME=""),
+    )
+    assert result.exit_code == 0, result.output
+    return result, unfurl.__main__._latestJobs[-1]
+
+
+def test_interactive_yes_to_each_task_runs_them_all(monkeypatch):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        result, job = _interactive(runner, "y\ny\ny\ny\n", 1, monkeypatch)
+        assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
+        assert result.output.count("continue? [y]es / [n]o / [s]kip / [a]ll") == 4
+
+
+def test_interactive_no_pauses_the_rest(monkeypatch):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        result, job = _interactive(runner, "y\nn\n", 1, monkeypatch)
+        assert _outcomes(job)[("a", "create")] == "ok"
+        assert _outcomes(job)[("a", "configure")] == "waiting"
+        assert job.status == Status.pending
+        assert ("a", "configure") in _paused(job)
+        # a plain rerun continues
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
+
+
+def test_interactive_skip_leaves_no_pause_and_all_stops_asking(monkeypatch):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        result, job = _interactive(runner, "y\ns\na\n", 1, monkeypatch)
+        assert result.output.count("continue?") == 3
+        assert ("a", "configure") not in _tasks(job)
+        assert ("a", "configure") not in _paused(job)
+
+
+def test_interactive_needs_a_terminal_and_text_output():
+    import unfurl.__main__
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result = runner.invoke(unfurl.__main__.cli, ["deploy", "--interactive"], env=dict(UNFURL_HOME=""))
+        assert result.exit_code == 2
+        assert "--interactive needs a terminal" in result.output
+        result = runner.invoke(
+            unfurl.__main__.cli,
+            ["deploy", "--interactive", "--output", "json"],
+            env=dict(UNFURL_HOME=""),
+        )
+        assert result.exit_code == 2
+        assert "can't be used with --output json" in result.output
+
+
+def test_interactive_end_of_input_pauses_the_rest(monkeypatch):
+    import click
+
+    import unfurl.job
+
+    def abort(*args, **kw):
+        raise click.Abort()
+
+    monkeypatch.setattr(unfurl.job.click, "prompt", abort)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        result, job = _interactive(runner, "", 1, monkeypatch)
+        assert _outcomes(job)[("a", "create")] == "waiting"
+        assert ("a", "create") in _paused(job)
