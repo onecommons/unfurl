@@ -508,13 +508,13 @@ class ConfigTask(TaskView, ConfigChange):
         else:
             self.local_status = Status.ok if result.success else Status.error
             pending = self.target.pending_steps
-            operation = self.configSpec.operation
-            if pending and operation in pending and (
-                result.success or pending[operation]["step_id"] in self.job.applied_steps
+            key = self.configSpec.step_key
+            if pending and key in pending and (
+                result.success or pending[key]["step_id"] in self.job.applied_steps
             ):
                 # the operation ran, or its step's reported error was applied
                 self.target.pending_steps = {
-                    k: v for k, v in pending.items() if k != operation
+                    k: v for k, v in pending.items() if k != key
                 } or None
         self.modified_target = (
             targetChanged or self.target_status != self.target.local_status
@@ -1146,16 +1146,19 @@ class Job(ConfigChange):
                             )
                             return None
                 self._run(ready, notReady, errors)
-                for step_id in set(self.step_results) - self.applied_steps:
-                    logger.warning(
-                        "The result reported for step %s wasn't applied: this job didn't run its operation",
-                        step_id,
-                    )
+                self.warn_unapplied_steps()
                 if not jobOptions.skip_save or jobOptions.skip_save == "never":
                     manifest.commit_job(self)
             finally:
                 self._time_elapsed = perf_counter() - start_counter
                 manifest.unlock()
+
+    def warn_unapplied_steps(self) -> None:
+        for step_id in set(self.step_results) - self.applied_steps:
+            logger.warning(
+                "The result reported for step %s wasn't applied: this job didn't run its operation",
+                step_id,
+            )
 
     def _apply_workfolders(self) -> None:
         for task in self.workDone.values():
@@ -1193,6 +1196,7 @@ class Job(ConfigChange):
                 os.path.join(self.rootResource.base_dir, Folders.planned), "previous"
             )
         plan = WorkflowPlan(self.rootResource, self.manifest.tosca, joboptions)
+        plan.reported_steps = set(self.step_results)
         plan_requests = list(plan.execute_plan())
 
         request_artifacts: List[JobRequest] = []
@@ -1459,13 +1463,17 @@ class Job(ConfigChange):
         if not priority > Priority.ignore:
             return False, "configurator cancelled"
 
-        if task.reason == Reason.reconfigure:
+        if task.reason == Reason.reconfigure and not self._has_reported_result(task):
             if task.has_inputs_changed() or task.has_dependencies_changed():
                 return True, "change detected"
             else:
                 return False, "no change detected"
 
         return True, "proceed"
+
+    def _has_reported_result(self, task: ConfigTask) -> bool:
+        step = (task.target.pending_steps or {}).get(task.configSpec.step_key)
+        return bool(step and step["step_id"] in self.step_results)
 
     def _reads_a_waiting_instance(self, task: ConfigTask) -> bool:
         """Whether ``task`` read an attribute of an instance with a task waiting in this job."""
@@ -1567,6 +1575,8 @@ class Job(ConfigChange):
         )
         if self.jobOptions.force:  # always run
             return True, "passed"
+        if req.reason == Reason.step:
+            return True, "a result was reported for its step"
 
         if req.configSpec.operation == "check":
             missing, reason = _dependency_check(resource, operational=True)
@@ -2200,6 +2210,8 @@ def start_job(
     if errors:
         logger.error("Aborting job: there were errors during rendering: %s", errors)
         job.local_status = Status.error
+    elif not count and not job.jobOptions.planOnly:
+        job.warn_unapplied_steps()
     return job, rendered, bool(count and not errors)
 
 

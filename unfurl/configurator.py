@@ -1187,6 +1187,7 @@ class TaskView:
         return dict(
             step_id=base64.b32encode(digest).decode().lower()[:8],
             target=self.target.name,
+            interface=self.configSpec.interface,
             operation=operation,
             instructions=instructions,
             outputs_schema=outputs_schema,
@@ -1215,8 +1216,9 @@ class TaskView:
     ) -> ConfiguratorResult:
         """Return this to end the task without running its operation, waiting for a result from outside the job.
 
-        The target's status and state don't change, the rest of its workflow is skipped,
-        and tasks that depend on it wait too. A later job runs the operation again.
+        The target's status doesn't change, and its state stays at the operation's
+        in-progress state, as it does when an operation fails. The rest of its workflow
+        is skipped, and tasks that depend on it wait too. A later job runs the operation again.
 
         With ``instructions``, it records a pending step on the target, which ``unfurl steps``
         lists, and someone reports its result with ``--step-result``. ``outputs_schema`` is the
@@ -1232,7 +1234,7 @@ class TaskView:
             return ConfiguratorResult(False, False)
         step = self._step(instructions, outputs_schema)
         pending = dict(self.target.pending_steps or {})
-        pending[step["operation"]] = step
+        pending[self.configSpec.step_key] = step
         self.target.pending_steps = pending
         return ConfiguratorResult(False, False, result=step, waiting=True)
 

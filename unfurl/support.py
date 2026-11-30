@@ -213,6 +213,8 @@ class Reason(str, Enum):
     stop = "stop"
     connect = "connect"
     subtask = "subtask"
+    step = "step"
+    """A result was reported for the operation's pending step."""
     error = "error"
     """Synonym for repair. Deprecated."""
 

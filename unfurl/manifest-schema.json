@@ -410,7 +410,7 @@
           ]
         },
         "pending_steps": {
-          "description": "Steps that waiting operations handed out for someone outside the job to carry out, keyed by operation name. `unfurl steps` lists them, and a job's `--step-result` option reports their results.",
+          "description": "Steps that waiting operations handed out for someone outside the job to carry out, keyed by ``Interface.operation``. ``unfurl steps`` lists them, and a job's ``--step-result`` option reports their results.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/definitions/pendingStep"
@@ -719,6 +719,7 @@
     },
     "pendingStep": {
       "title": "pendingStep",
+      "$$target": "#/definitions/pendingStep",
       "description": "A step a waiting operation handed out.",
       "type": "object",
       "properties": {
@@ -728,6 +729,10 @@
         },
         "target": {
           "description": "The name of the instance the operation runs on.",
+          "type": "string"
+        },
+        "interface": {
+          "description": "The interface of the waiting operation.",
           "type": "string"
         },
         "operation": {

@@ -208,6 +208,11 @@ class ConfigurationSpec:
         args.update(mods)
         return ConfigurationSpec(**args)
 
+    @property
+    def step_key(self) -> str:
+        """The key of this operation's entry in an instance's ``pending_steps``."""
+        return f"{self.interface}.{self.operation}"
+
     def __eq__(self, other) -> bool:
         if not isinstance(other, ConfigurationSpec):
             return False
@@ -621,7 +626,7 @@ class TaskRequest(PlanRequest):
     @property
     def pending_step(self) -> Optional[Dict[str, Any]]:
         """The step this operation handed out in an earlier job, if it's still waiting for a result."""
-        return (self.target.pending_steps or {}).get(self.configSpec.operation)
+        return (self.target.pending_steps or {}).get(self.configSpec.step_key)
 
     def _summary_dict(self, include_rendered=True) -> Dict[str, Any]:
         summary: Dict[str, Any] = dict(

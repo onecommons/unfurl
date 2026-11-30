@@ -365,9 +365,75 @@ def test_a_pending_step_matches_the_manifest_schema():
         with open("ensemble/ensemble.yaml") as f:
             ensemble = load_yaml(yaml, f.read())
     status = ensemble["status"]["instances"]["manual"]
-    assert status["pending_steps"]["configure"]["step_id"]
+    assert status["pending_steps"]["Standard.configure"]["step_id"]
     schema_path = os.path.join(os.path.dirname(unfurl.__file__), "manifest-schema.json")
     with open(schema_path) as f:
         schema = json.load(f)
     schema = dict(schema, **{"$ref": "#/definitions/instance"})
     assert not find_schema_errors(json.loads(json.dumps(status)), schema)
+
+
+def _complete(runner, starttime, step, *extra):
+    value = json.dumps({"outputs": {"ticket": "T-42"}})
+    args = ["deploy", "--approve", *extra, "--step-result", f"{step['step_id']}={value}"]
+    return run_job_cmd(runner, args, starttime)
+
+
+def _step_from_forced_deploy(runner):
+    """Deploy and complete the step, then hand it out again with deploy --force."""
+    result, job, summary = _deploy(runner, 1)
+    (step,) = summary["pending_steps"]
+    _complete(runner, 2, step)
+    assert _steps(runner) == []
+    result, job, summary = run_job_cmd(runner, ["deploy", "--approve", "--force"], 3)
+    assert _outcome(job, "manual") == "waiting"
+    (step,) = summary["pending_steps"]
+    return step, job.rootResource.find_resource("manual").state.name
+
+
+def test_a_result_is_applied_when_change_detection_skips_the_operation():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        step, state = _step_from_forced_deploy(runner)
+        # nothing changed, so only the reported result selects configure
+        result, job, summary = _complete(runner, 4, step)
+        assert _outcome(job, "manual") == "ok"
+        assert _steps(runner) == []
+
+
+def test_a_result_is_applied_to_a_waiting_create_on_a_started_instance():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        manifest = (
+            MANIFEST.replace("CHANGE", "the DNS change")
+            .replace("INSTRUCTIONS", INSTRUCTIONS)
+            .replace(
+                "          Standard:\n            operations:\n              configure:",
+                "          Standard:\n            operations:\n              create:",
+                1,
+            )
+        )
+        assert "              create:" in manifest
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(manifest)
+        step, state = _step_from_forced_deploy(runner)
+        assert step["operation"] == "create" and step["interface"] == "Standard"
+        assert state == "creating"  # the forced create is in progress
+        result, job, summary = _complete(runner, 4, step)
+        assert _outcome(job, "manual") == "ok"
+        assert _steps(runner) == []
+
+
+def test_a_filtered_out_result_is_still_reported_as_unapplied(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        step, state = _step_from_forced_deploy(runner)
+        result, job, summary = _complete(runner, 4, step, "--instance", "after")
+        assert _outcome(job, "manual") is None
+        assert "wasn't applied" in caplog.text
+        assert [s["step_id"] for s in _steps(runner)] == [step["step_id"]]
+
+

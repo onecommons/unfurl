@@ -82,6 +82,7 @@ class Plan:
         self.tosca = toscaSpec
         self._checked_connection_task = False
         self._ran_workflow = False
+        self.reported_steps: Set[str] = set()  # step IDs with a --step-result
         assert self.tosca
         if jobOptions.template:
             filterTemplate = self.tosca.get_template(jobOptions.template)
@@ -957,7 +958,53 @@ class DeployPlan(Plan):
     def is_instance_read_only(self, instance):
         return instance.shadow or "discover" in instance.template.directives
 
+    def _reported_operations(self, instance: NodeInstance) -> List[str]:
+        """The "Interface.operation" names of ``instance``'s pending steps that have a reported result."""
+        return [
+            key
+            for key, step in (instance.pending_steps or {}).items()
+            if step["step_id"] in self.reported_steps
+        ]
+
     def _generate_workflow_configurations(
+        self, instance: NodeInstance, oldTemplate: Optional[NodeSpec]
+    ):
+        reported = self._reported_operations(instance)
+        if not reported:
+            yield from self._generate_instance_configurations(instance, oldTemplate)
+            return
+        requests = list(self._generate_instance_configurations(instance, oldTemplate))
+        covered = {
+            req.configSpec.step_key
+            for item in requests
+            for req in (item.children if isinstance(item, TaskRequestGroup) else [item])
+            if isinstance(req, TaskRequest) and req.target is instance
+        }
+        if filter_config(self.jobOptions, "", instance):
+            yield from requests  # filtered out: the job reports the result as unapplied
+            return
+        group = next(
+            (
+                item
+                for item in requests
+                if isinstance(item, TaskRequestGroup) and item.target is instance
+            ),
+            None,
+        )
+        if not group:
+            group = TaskRequestGroup(instance, self.workflow)
+            requests.append(group)
+        for key in reported:
+            if key in covered:
+                continue
+            req = create_task_request(self.jobOptions, key, instance, Reason.step)
+            if req:
+                group.add_request(req)
+                # run the operation that owns the step before the rest of the workflow
+                group.children.insert(0, group.children.pop())
+        yield from requests
+
+    def _generate_instance_configurations(
         self, instance: NodeInstance, oldTemplate: Optional[NodeSpec]
     ):
         filter_reason = filter_config(self.jobOptions, "", instance)
