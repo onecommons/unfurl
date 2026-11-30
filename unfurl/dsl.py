@@ -262,6 +262,12 @@ def get_allowed_modules():
 def get_module_name(path: str, repo_view: Optional[RepoView], base_dir: str) -> str:
     """The name of the module that ``convert_to_yaml()`` converts the Python file at ``path`` as."""
     path = os.path.abspath(path)
+    # the built-in "unfurl" repository can resolve without a repo_view
+    unfurl_dir = Path(__file__).parent
+    if Path(path).is_relative_to(unfurl_dir):
+        relpath = ".".join(Path(get_base_dir(path)).relative_to(unfurl_dir).parts)
+        package = "unfurl." + relpath if relpath else "unfurl"
+        return package + "." + Path(path).stem
     if repo_view and repo_view.repository:
         if repo_view.repo:
             root_path = repo_view.working_dir
