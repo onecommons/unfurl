@@ -437,3 +437,103 @@ def test_a_filtered_out_result_is_still_reported_as_unapplied(caplog):
         assert [s["step_id"] for s in _steps(runner)] == [step["step_id"]]
 
 
+
+
+
+ARTIFACT_MANIFEST = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    types:
+      ManualArtifact:
+        derived_from: unfurl.artifacts.TemplateOperation
+        interfaces:
+          Standard:
+            operations:
+              create:
+                implementation:
+                  className: tests.test_steps.ManualStepConfigurator
+                inputs:
+                  instructions: Install the tool, then report the ticket number.
+    topology_template:
+      node_templates:
+        localstore:
+          type: unfurl.nodes.LocalRepository
+          artifacts:
+            tool:
+              type: ManualArtifact
+              file: tool
+        node1:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: tool
+                  inputs:
+                    done:
+                      status: ok
+"""
+
+
+def test_an_artifact_installs_job_applies_a_result(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(ARTIFACT_MANIFEST)
+        result, job, summary = _deploy(runner, 1)
+        assert job.external_jobs, job.summary()
+        # node1 uses the artifact, so it waits for the installation
+        assert _outcome(job, "node1") is None
+        assert job.status.name == "pending"
+        assert summary["job"]["waiting"] == 2  # the artifact's create and its install subtask
+        (step,) = summary["pending_steps"]
+        assert _steps(runner) == [step]
+        assert step["target"] == "install"  # the instance that installs the artifact
+        result, job, summary = _complete(runner, 2, step)
+        assert _steps(runner) == [], job.summary()
+        assert _outcome(job, "node1") == "ok", job.summary()
+        assert "isn't pending" not in caplog.text
+
+
+def test_two_ensembles_give_the_same_step_different_ids():
+    import io
+
+    from unfurl.job import JobOptions, Runner
+    from unfurl.yamlmanifest import YamlManifest
+
+    manifest = MANIFEST.replace("CHANGE", "the DNS change").replace(
+        "INSTRUCTIONS", INSTRUCTIONS
+    )
+    ids = []
+    for name in ("staging", "production"):
+        ensemble = manifest.replace(
+            "kind: Ensemble\n",
+            f"kind: Ensemble\nmetadata:\n  uri: https://example.com/{name}.git#ensemble.yaml\n",
+        )
+        job = Runner(YamlManifest(ensemble)).run(JobOptions(startTime=1, out=io.StringIO()))
+        (step,) = job.json_summary()["pending_steps"]
+        ids.append(step["step_id"])
+    assert ids[0] != ids[1]
+
+
+def test_a_home_projects_installation_job_applies_a_result(caplog):
+    # with a home project, the artifact installs in the home ensemble
+    env = dict(UNFURL_HOME="./unfurl_home")
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner, env=env)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(ARTIFACT_MANIFEST)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1, env=env)
+        (external,) = job.external_jobs
+        assert "unfurl_home" in external.manifest.path
+        (step,) = summary["pending_steps"]
+        value = json.dumps({"outputs": {"ticket": "T-42"}})
+        args = ["deploy", "--approve", "--step-result", f"{step['step_id']}={value}"]
+        result, job, summary = run_job_cmd(runner, args, 2, env=env)
+        assert _outcome(job, "node1") == "ok", job.summary()
+        assert "pending_steps" not in summary
+        assert "isn't pending" not in caplog.text

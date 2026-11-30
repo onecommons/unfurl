@@ -52,6 +52,7 @@ from .util import (
 from .merge import merge_dicts
 from .runtime import (
     EntityInstance,
+    NodeInstance,
     RelationshipInstance,
     TopologyInstance,
     Operational,
@@ -838,6 +839,8 @@ class Job(ConfigChange):
         # results reported for pending steps, by step ID, and the IDs a task used
         self.step_results: Dict[str, Dict[str, Any]] = {}
         self.applied_steps: Set[str] = set()
+        # every valid --step-result, including those for external jobs' steps
+        self.step_results_reported: Dict[str, Dict[str, Any]] = {}
         # Exclusive path-lock map: keyed on an absolute path string.
         # Configurators that need sole access to a directory or file (e.g.
         # a subprocess's cwd) call `lock_path` / `unlock_path` via the
@@ -847,9 +850,21 @@ class Job(ConfigChange):
     def get_operational_dependencies(self) -> Iterable[ConfigTask]:
         # XXX3 this isn't right, root job might have too many and child job might not have enough
         # plus dynamic configurations probably shouldn't be included if yielded by a configurator
-        for task in self.workDone.values():
+        for task in self._reported_tasks():
             if task.status is not None and task.priority > Priority.ignore:
                 yield task
+
+    def _external_waiting_tasks(self) -> List[ConfigTask]:
+        return [
+            task
+            for external in self.external_jobs or []
+            for task in external.workDone.values()
+            if task.waiting
+        ]
+
+    def _reported_tasks(self) -> List[ConfigTask]:
+        """This job's tasks, plus the waiting tasks of the installation jobs it ran first."""
+        return list(self.workDone.values()) + self._external_waiting_tasks()
 
     def get_outputs(self) -> Any:
         return self.rootResource.attributes["outputs"]
@@ -909,6 +924,10 @@ class Job(ConfigChange):
         self.external_jobs = self.run_external(planOnly=False)
         if self.external_jobs and self.external_jobs[-1].status == Status.error:
             logger.error("Running local installation job failed, aborting render.")
+            return [], [], []
+        if self._external_waiting_tasks():
+            # what this job installs isn't ready, so nothing that uses it can run
+            logger.info("Local installation is waiting for a result, so this job stops here.")
             return [], [], []
 
         ready, notReady, errors = do_render_requests(self, ready)
@@ -1419,6 +1438,9 @@ class Job(ConfigChange):
             # currently external jobs only install artifacts needed for running the job so always disable dryrun
             jobOptions.dryrun = False
             external_job = create_job(manifest, jobOptions)
+            external_job.step_results = _results_for(
+                self.step_results_reported, external_job.rootResource
+            )
             external_jobs.append(external_job)
             rendered, count = _render(external_job)
             if not jobOptions.planOnly and count:
@@ -1965,7 +1987,7 @@ class Job(ConfigChange):
     def stats(self, asMessage: bool) -> Union[Dict[str, int], str]: ...
 
     def stats(self, asMessage: bool = False) -> Union[Dict[str, int], str]:
-        return JobReporter.stats(self.workDone.values(), asMessage)
+        return JobReporter.stats(self._reported_tasks(), asMessage)
 
     @staticmethod
     def format_stats(stats: Dict[str, int]) -> str:
@@ -2013,16 +2035,17 @@ class Job(ConfigChange):
             outputs=serialize_value(self.get_outputs()),
             tasks=[task.summary(True, add_rendered) for task in self.workDone.values()],
         )
-        pending_steps = [
-            task.result.result
-            for task in self.workDone.values()
+        # keyed by ID: a task and the subtask that ran its operation return the same step
+        pending_steps = {
+            task.result.result["step_id"]: task.result.result
+            for task in self._reported_tasks()
             if task.waiting
             and task.result
             and isinstance(task.result.result, dict)
             and "step_id" in task.result.result
-        ]
+        }
         if pending_steps:
-            summary["pending_steps"] = pending_steps
+            summary["pending_steps"] = list(pending_steps.values())
         if external:
             summary["ensemble"] = self.manifest.path
         if self.external_jobs:
@@ -2079,25 +2102,41 @@ def create_job(manifest, joboptions, previousId=None):
 
 
 def pending_steps(root: TopologyInstance) -> List[Dict[str, Any]]:
-    """The steps waiting operations have handed out, on ``root`` and its descendants."""
+    """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts."""
     return [
         step
         for instance in root.get_self_and_descendants()
-        for step in (instance.pending_steps or {}).values()
+        for entity in [
+            instance,
+            *(instance._artifacts if isinstance(instance, NodeInstance) else []),
+        ]
+        for step in (entity.pending_steps or {}).values()
     ]
 
 
-def _load_step_results(job: Job) -> Dict[str, Dict[str, Any]]:
-    """Parse and check the job's ``--step-result`` values against the pending steps.
+def _results_for(
+    results: Dict[str, Dict[str, Any]], root: TopologyInstance
+) -> Dict[str, Dict[str, Any]]:
+    """The results in ``results`` for steps pending in ``root``'s ensemble."""
+    pending = {step["step_id"] for step in pending_steps(root)}
+    return {step_id: result for step_id, result in results.items() if step_id in pending}
 
-    Raises :class:`UnfurlError` with every problem found, before the job plans anything.
+
+def _load_step_results(
+    job: Job, roots: Sequence[TopologyInstance], warn: bool = True
+) -> Dict[str, Dict[str, Any]]:
+    """Parse and check the job's ``--step-result`` values against the steps pending in ``roots``.
+
+    Raises :class:`UnfurlError` with every problem found, before the job runs anything.
     """
     values = job.jobOptions.step_result or []
     if isinstance(values, str):
         values = [values]
     if not values:
         return {}
-    pending = {step["step_id"]: step for step in pending_steps(job.rootResource)}
+    pending = {
+        step["step_id"]: step for root in roots for step in pending_steps(root)
+    }
     results: Dict[str, Dict[str, Any]] = {}
     errors: List[str] = []
     for value in values:
@@ -2114,7 +2153,8 @@ def _load_step_results(job: Job) -> Dict[str, Dict[str, Any]]:
             errors.append(f"step {step_id}: {e}")
             continue
         if step_id not in pending:
-            logger.warning("Step %s isn't pending, so its result is ignored", step_id)
+            if warn:
+                logger.warning("Step %s isn't pending, so its result is ignored", step_id)
             continue
         if not isinstance(result, dict) or ("outputs" in result) == ("error" in result):
             errors.append(
@@ -2148,8 +2188,14 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
         jobOptions,
         manifest.lastJob and manifest.lastJob["changeId"],
     )
-    job.step_results = _load_step_results(job)
+    # this ensemble's results select operations, so load them before planning
+    roots = [job.rootResource]
+    job.step_results = _load_step_results(job, roots, warn=False)
     job.create_plan()
+    if job.jobOptions.step_result:
+        # check them all now that the plan named the external ensembles
+        roots += [external.rootResource for external, _ in job.external_requests or []]
+        job.step_results_reported = _load_step_results(job, roots)
     if jobOptions.masterJob:
         msg = "Initial static plan for external job:"
     else:
@@ -2210,9 +2256,11 @@ def start_job(
     if errors:
         logger.error("Aborting job: there were errors during rendering: %s", errors)
         job.local_status = Status.error
-    elif not count and not job.jobOptions.planOnly:
+    elif not count and not job.jobOptions.planOnly and not job._external_waiting_tasks():
         job.warn_unapplied_steps()
-    return job, rendered, bool(count and not errors)
+    # a job whose installation is waiting still runs, to save the step it handed out
+    proceed = bool((count or job._external_waiting_tasks()) and not errors)
+    return job, rendered, proceed
 
 
 def run_job(

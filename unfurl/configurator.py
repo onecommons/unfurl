@@ -1182,7 +1182,8 @@ class TaskView:
     def _step(self, instructions: str, outputs_schema: Optional[dict]) -> Dict[str, Any]:
         """The step this task hands out: its ID is the same on every run until its content changes."""
         operation = self.configSpec.operation
-        content = [self.target.nested_key, operation, instructions, outputs_schema]
+        # the uri names the ensemble too, so two ensembles never share a step ID
+        content = [self.target.uri, operation, instructions, outputs_schema]
         digest = hashlib.sha1(json.dumps(content, sort_keys=True).encode()).digest()
         return dict(
             step_id=base64.b32encode(digest).decode().lower()[:8],
