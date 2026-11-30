@@ -135,6 +135,7 @@ class ConfiguratorResult:
         outputs: Optional[dict] = None,
         exception: Optional[UnfurlTaskError] = None,
         resume: bool = False,
+        waiting: bool = False,
     ) -> None:
         self.modified = modified
         self.status = to_enum(Status, status)
@@ -144,6 +145,8 @@ class ConfiguratorResult:
         self.exception = exception
         self.resume = resume
         self.resume_after: float = 0  # monotonic timestamp; 0 means resume immediately
+        # the operation didn't run and isn't an error: its result has to come from outside the job
+        self.waiting = waiting
 
     def __str__(self) -> str:
         result = (
@@ -1172,6 +1175,14 @@ class TaskView:
         if pause > 0:
             result.resume_after = time.monotonic() + pause
         return result
+
+    def awaiting(self, result: Optional[Union[dict, str]] = None) -> ConfiguratorResult:
+        """Return this to end the task without running its operation, waiting for a result from outside the job.
+
+        The target's status and state don't change, the rest of its workflow is skipped,
+        and tasks that depend on it wait too. A later job runs the operation again.
+        """
+        return ConfiguratorResult(False, False, result=result, waiting=True)
 
     def done(
         self,

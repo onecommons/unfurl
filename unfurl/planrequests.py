@@ -499,8 +499,9 @@ class TaskRequest(PlanRequest):
         task = self.task
         assert task
         assert task.completed  # task.finished() has been called
-        if task.local_status == Status.error:
+        if task.local_status == Status.error or task.waiting:
             # if failed then task._update_status() set error state on the target
+            # if waiting, the workflow hasn't finished
             return
         workflow = self.group and self.group.workflow
         if not workflow:  # not in a group or not in a mutable workflow
@@ -688,6 +689,12 @@ class TaskRequestGroup(PlanRequest):
     def has_errors(self) -> bool:
         for req in self.children:
             if req.error or req.task and req.task.local_status == Status.error:
+                return True
+        return False
+
+    def has_waiting(self) -> bool:
+        for req in self.children:
+            if req.task and req.task.waiting:
                 return True
         return False
 

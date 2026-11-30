@@ -252,7 +252,9 @@ class JobReporter:
     def stats(tasks: List["ConfigTask"], asMessage=False):
         # note: the status of the task, not the target resource
         key = lambda t: (
-            Status.absent
+            Status.pending
+            if t.waiting
+            else Status.absent
             if t.blocked
             else (
                 Status.error
@@ -267,6 +269,8 @@ class JobReporter:
                 stats["skipped"] = len(list(g))
             elif k == Status.absent:
                 stats["blocked"] = len(list(g))
+            elif k == Status.pending:
+                stats["waiting"] = len(list(g))
             else:
                 stats[k.name] = len(list(g))
         stats["changed"] = len([t for t in tasks if t.modified_target])
@@ -278,8 +282,10 @@ class JobReporter:
     def format_stats(stats: Dict[str, int]) -> str:
         if "blocked" not in stats:
             stats["blocked"] = 0
-        return "{total} tasks ({changed} changed, {ok} ok, {error} failed, {blocked} blocked, {unknown} unknown, {skipped} skipped)".format(
-            **stats
+        # only mention waiting tasks when there are some, so other jobs' summaries don't change
+        waiting = f", {stats['waiting']} waiting" if stats.get("waiting") else ""
+        return "{total} tasks ({changed} changed, {ok} ok, {error} failed, {blocked} blocked{waiting}, {unknown} unknown, {skipped} skipped)".format(
+            **{**stats, "waiting": waiting}
         )
 
     @staticmethod

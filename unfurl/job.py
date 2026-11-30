@@ -22,6 +22,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Union,
     cast,
@@ -283,6 +284,7 @@ class ConfigTask(TaskView, ConfigChange):
         self.target_status: Optional[Status] = target.local_status
         self.target_state: Optional[NodeState] = target.state
         self.blocked: bool = False
+        self.waiting: bool = False
         self._suspended: bool = False
         self._suspended_subtask_reqs: List[PlanRequest] = []
 
@@ -486,7 +488,12 @@ class ConfigTask(TaskView, ConfigChange):
         self._update_status(result)
         targetChanged = self._update_last_change(result)
         self.result = result
-        self.local_status = Status.ok if result.success else Status.error
+        if result.waiting:
+            self.waiting = True
+            self.local_status = Status.pending
+            self.job._waiting_targets.add(self.target.key)
+        else:
+            self.local_status = Status.ok if result.success else Status.error
         self.modified_target = (
             targetChanged or self.target_status != self.target.local_status
         )
@@ -796,6 +803,8 @@ class Job(ConfigChange):
         self.external_requests: Optional[List[Tuple[Any, List[JobRequest]]]] = None
         self.external_jobs: Optional[List["Job"]] = None
         self._deadline: float = 0.0  # monotonic timestamp; 0 means no deadline
+        # keys of instances with a task waiting for a result from outside the job
+        self._waiting_targets: Set[str] = set()
         # Exclusive path-lock map: keyed on an absolute path string.
         # Configurators that need sole access to a directory or file (e.g.
         # a subprocess's cwd) call `lock_path` / `unlock_path` via the
@@ -1267,6 +1276,19 @@ class Job(ConfigChange):
                         req,
                     )
                     continue
+            if req.group and req.group.has_waiting():
+                if req.task:
+                    req.task.finished(
+                        ConfiguratorResult(
+                            False,
+                            False,
+                            result="an earlier operation is waiting for a result",
+                            waiting=True,
+                        )
+                    )
+                    self.add_work(req.task)
+                logger.debug("Skipping task %s because an earlier operation is waiting", req)
+                continue
             if req.group and req.group.has_errors():
                 req.set_error("previous operation failed")
                 if req.task:
@@ -1406,6 +1428,23 @@ class Job(ConfigChange):
                 return False, "no change detected"
 
         return True, "proceed"
+
+    def _reads_a_waiting_instance(self, task: ConfigTask) -> bool:
+        """Whether ``task`` read an attribute of an instance with a task waiting in this job."""
+        return any(
+            dep.target is not None and dep.target.key in self._waiting_targets
+            for dep in task.get_operational_dependencies()
+            if isinstance(dep, Dependency)
+        )
+
+    def _waits_only_for_waiting(
+        self, task: ConfigTask, not_ready: Sequence[PlanRequest]
+    ) -> bool:
+        """Whether every dependency ``task`` is missing has a task waiting in this job."""
+        missing, _ = task.find_missing_dependencies(not_ready)
+        return bool(missing) and all(
+            getattr(dep, "key", None) in self._waiting_targets for dep in missing
+        )
 
     def can_run_task(
         self, task: ConfigTask, not_ready: Sequence[PlanRequest]
@@ -1631,7 +1670,15 @@ class Job(ConfigChange):
             local_status = f" Resource Local Status: {task.target.local_status.name}"
         else:
             local_status = ""
-        if task_success:
+        if task.waiting:
+            task.logger.info(
+                "Task is waiting for a result, Resource Status: %s%s%s",
+                status,
+                local_status,
+                state_status,
+                extra=extra,
+            )
+        elif task_success:
             task.logger.info(
                 "Task succeeded, Resource Status: %s%s%s",
                 status,
@@ -1762,9 +1809,22 @@ class Job(ConfigChange):
             task._suspended = False
         else:
             errors: Optional[str] = None
+            if self._reads_a_waiting_instance(task):
+                # don't run with a value the waiting task hasn't set yet
+                return task.finished(
+                    ConfiguratorResult(
+                        False,
+                        False,
+                        result="it reads an instance that is waiting for a result",
+                        waiting=True,
+                    )
+                )
             ok, errors = self.can_run_task(task, not_ready)
             if not ok:
-                return task.finished(ConfiguratorResult(False, False, result=errors))
+                waiting = task.blocked and self._waits_only_for_waiting(task, not_ready)
+                return task.finished(
+                    ConfiguratorResult(False, False, result=errors, waiting=waiting)
+                )
 
             if self._deadline:
                 time_remaining = self._deadline - time.time()

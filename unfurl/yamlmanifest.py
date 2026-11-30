@@ -181,6 +181,25 @@ def save_result(value):
         return value
 
 
+def _last_applied_digest(task: "ConfigTask") -> Dict[str, Any]:
+    """The digest of the last change record for ``task``'s operation on its target.
+
+    A waiting task didn't apply its configuration, so its record carries this digest,
+    and the next job still sees any change since then.
+    """
+    previous = cast("YamlManifest", task._manifest).find_last_operation(
+        task.target, task.configSpec.operation
+    )
+    if not previous:
+        return {}
+    digest = dict(previous.digest_extras or {})
+    for key in ("digestKeys", "digestValue", "digestPut"):
+        value = getattr(previous, key, "")
+        if value:
+            digest[key] = value
+    return digest
+
+
 def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
     """
     Convert dictionary suitable for serializing as yaml
@@ -235,7 +254,10 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
                 output["result"] = save_result(task.result.result)
         else:
             output["result"] = "skipped"
-        digest = task.configurator.save_digest(task)
+        if task.waiting:
+            digest = _last_applied_digest(task)
+        else:
+            digest = task.configurator.save_digest(task)
         for key in list(digest):
             # save these at top level for backwards compatibility
             if ChangeRecordRecord.is_digest_key(key):

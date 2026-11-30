@@ -381,7 +381,7 @@ readonlyJobControlOptions = option_group(
         "--jobexitcode",
         type=click.Choice(["error", "degraded", "never"]),
         default="never",
-        help="Set exit code to 64 if job ends at given status. (Default: never)",
+        help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. (Default: never)",
     ),
     click.option(
         "--timeout",
@@ -921,6 +921,13 @@ def _run_local(ensemble: Optional[str], options: dict):
 
 def _exit(job, options):
     # https://tldp.org/LDP/abs/html/exitcodes.html
+    if job and options.get("jobexitcode", "never") != "never":
+        stats = job.stats()
+        if stats.get("waiting") and not stats.get("error"):
+            # tasks are waiting for a result from outside the job
+            if options.get("standalone_mode") is False:
+                return 65
+            sys.exit(65)
     if not job or (
         "jobexitcode" in options
         and options["jobexitcode"] != "never"
