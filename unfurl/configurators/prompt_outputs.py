@@ -8,7 +8,7 @@ without file access.
 """
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..eval import RefContext
 from ..runtime import ArtifactInstance
@@ -133,3 +133,73 @@ def parse_outputs(ctx: RefContext) -> Dict[str, Any]:
     if response_format == "envelope":
         return _parse_envelope(stdout)
     return _parse_object(stdout, "output")
+
+
+ACCESS_LEVELS = ("none", "read", "write", "full")
+
+_READ_TOOLS = ["Read", "Grep", "Glob"]
+
+
+def access_flags(
+    provider: str,
+    access: str,
+    allowed_tools: Optional[List[str]],
+    max_access: Optional[str],
+) -> Tuple[List[str], List[str]]:
+    """Return the provider's command-line flags for ``access``, and any warnings.
+
+    ``max_access`` caps ``access``. ``allowed_tools`` names tools or commands to allow,
+    like "Bash(glab api *)"; only claude can enforce it.
+    """
+    for level in (access, max_access):
+        if level is not None and level not in ACCESS_LEVELS:
+            raise ValueError(
+                f"unknown prompt access level {level!r}, expected one of {ACCESS_LEVELS}"
+            )
+    warnings = []
+    if max_access and ACCESS_LEVELS.index(access) > ACCESS_LEVELS.index(max_access):
+        warnings.append(
+            f'prompt access "{access}" lowered to "{max_access}" by UNFURL_PROMPT_MAX_ACCESS'
+        )
+        access = max_access
+    tools = allowed_tools or []
+    if tools and provider != "claude":
+        warnings.append(
+            f"{provider} can't limit which tools a prompt uses, so allowed_tools "
+            f'is ignored and access "{access}" applies'
+        )
+    if provider == "claude":
+        if access in ("none", "read"):
+            available = _READ_TOOLS[:] if access == "read" else []
+            for tool in tools:
+                name = tool.partition("(")[0]
+                if name not in available:
+                    available.append(name)
+            flags = ["--tools", ",".join(available), "--strict-mcp-config"]
+        elif access == "write":
+            flags = ["--permission-mode", "acceptEdits"]
+        else:
+            flags = ["--dangerously-skip-permissions"]
+        if tools:
+            flags += ["--allowedTools", ",".join(tools)]
+    elif provider == "codex":
+        flags = dict(
+            none=["--sandbox", "read-only"],
+            read=["--sandbox", "read-only"],
+            write=["--sandbox", "workspace-write"],
+            full=["--dangerously-bypass-approvals-and-sandbox"],
+        )[access]
+        if access == "none":
+            warnings.append("codex can't turn off its tools, so it runs read-only")
+    elif provider == "agy":
+        flags = dict(
+            none=["--mode", "plan"],
+            read=["--mode", "plan"],
+            write=["--mode", "accept-edits", "--sandbox"],
+            full=["--dangerously-skip-permissions"],
+        )[access]
+        if access == "none":
+            warnings.append("agy can't turn off its tools, so it runs in plan mode")
+    else:
+        flags = []
+    return flags, warnings

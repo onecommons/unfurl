@@ -192,9 +192,11 @@ def mock_claude(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _multiply(provider: str, extra: str = "") -> str:
+def _multiply(provider: str, extra: str = "", properties: str = "") -> str:
     # each line of extra is indented to stay inside the prompt's folded scalar
     extra = "\n\n                        ".join(extra.splitlines())
+    if properties:
+        provider += "\n                      " + properties
     return ENSEMBLE_MULTIPLY.replace("PROVIDER", provider).replace(
         "PROMPT_EXTRA", extra
     )
@@ -232,6 +234,10 @@ def test_mock_provider_maps_structured_output(mock_claude):
         "additionalProperties": False,
     }
     assert "What is 17 multiplied by 23?" in call["stdin"]
+    # the default access is none
+    args = call["args"]
+    assert args[args.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in args
     assert json.dumps(schema) in call["stdin"]
 
 
@@ -327,6 +333,83 @@ def test_outputs_jsonschema_maps_types_and_constraints():
         "additionalProperties": False,
     }
     assert outputs_jsonschema({}) is None
+
+
+@pytest.mark.parametrize(
+    "provider,access,allowed_tools,max_access,flags,warned",
+    [
+        ("claude", "none", None, None, ["--tools", "", "--strict-mcp-config"], False),
+        (
+            "claude",
+            "read",
+            ["Bash(glab api *)"],
+            None,
+            [
+                "--tools",
+                "Read,Grep,Glob,Bash",
+                "--strict-mcp-config",
+                "--allowedTools",
+                "Bash(glab api *)",
+            ],
+            False,
+        ),
+        ("claude", "write", None, None, ["--permission-mode", "acceptEdits"], False),
+        (
+            "claude",
+            "full",
+            None,
+            "read",
+            ["--tools", "Read,Grep,Glob", "--strict-mcp-config"],
+            True,
+        ),
+        ("codex", "none", None, None, ["--sandbox", "read-only"], True),
+        ("codex", "write", None, None, ["--sandbox", "workspace-write"], False),
+        ("codex", "read", ["Bash(glab api *)"], None, ["--sandbox", "read-only"], True),
+        ("agy", "read", None, None, ["--mode", "plan"], False),
+        ("agy", "write", None, None, ["--mode", "accept-edits", "--sandbox"], False),
+        ("agy", "full", None, None, ["--dangerously-skip-permissions"], False),
+        ("custom", "full", None, None, [], False),
+    ],
+)
+def test_access_flags(provider, access, allowed_tools, max_access, flags, warned):
+    from unfurl.configurators.prompt_outputs import access_flags
+
+    got_flags, warnings = access_flags(provider, access, allowed_tools, max_access)
+    assert got_flags == flags
+    assert bool(warnings) == warned
+
+
+def test_access_flags_rejects_an_unknown_level():
+    from unfurl.configurators.prompt_outputs import access_flags
+
+    with pytest.raises(ValueError):
+        access_flags("claude", "read", None, "everything")
+
+
+def test_environment_caps_access(mock_claude, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}", "access: full"))
+    assert job.status.name == "ok"
+    args = json.loads(log.read_text())["args"]
+    assert "--dangerously-skip-permissions" not in args
+    assert args[args.index("--tools") + 1] == ""
+
+
+def test_mock_codex_access_flags(mock_claude):
+    log = mock_claude / "call.json"
+    ensemble = _multiply(
+        "codex",
+        f'LOG: {log}\nREPLY: {{"product": 391}}',
+        'access: write\n                      allowed_tools: ["Bash(glab *)"]',
+    )
+    job = _run(ensemble)
+    # codex can't enforce allowed_tools, so it warns and runs with the access level
+    assert job.status.name == "ok"
+    args = json.loads(log.read_text())["args"]
+    assert args[args.index("--sandbox") + 1] == "workspace-write"
+    assert args[-1] == "-"
 
 
 def test_missing_provider_fails_the_task():
