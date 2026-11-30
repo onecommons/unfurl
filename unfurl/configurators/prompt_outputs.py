@@ -10,7 +10,7 @@ without file access.
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..eval import RefContext
+from ..eval import RefContext, set_eval_func
 from ..runtime import ArtifactInstance
 from ..to_json import map_constraints
 
@@ -140,6 +140,8 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
 
 ACCESS_LEVELS = ("none", "read", "write", "full")
 
+PROVIDERS = ("claude", "codex", "agy")
+
 _READ_TOOLS = ["Read", "Grep", "Glob"]
 
 
@@ -206,3 +208,6 @@ def access_flags(
     else:
         flags = []
     return flags, warnings
+
+
+set_eval_func("prompt_outputs", lambda arg, ctx: parse_outputs(ctx))

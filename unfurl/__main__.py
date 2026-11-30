@@ -144,14 +144,28 @@ def option_group(*options, rich_group=None):
     )
 
 
+def _validate_prompt_executor(ctx, param, value: str) -> str:
+    from .configurators.prompt_outputs import PROVIDERS
+
+    if value in ("agent", "caller"):
+        return value
+    unknown = [name for name in value.split() if name not in PROVIDERS]
+    if unknown or not value.split():
+        raise click.BadParameter(
+            f'expected "agent", "caller" or providers from {", ".join(PROVIDERS)}, got {value!r}'
+        )
+    return value
+
+
 globalOptions = option_group(
     click.option(
         "--prompt-executor",
+        callback=_validate_prompt_executor,
         envvar="UNFURL_PROMPT_EXECUTOR",
         show_envvar=True,
-        type=click.Choice(["agent", "caller"]),
         default="agent",
-        help="Run prompt operations with an agent CLI, or hand each prompt to whoever ran the command as a pending step (see \"unfurl steps\"). (Default: agent)",
+        metavar="agent|caller|PROVIDERS",
+        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider list like "codex" or "agy claude" runs an agent CLI for prompts that don\'t name their own provider. (Default: agent)',
     ),
     click.option(
         "--home",

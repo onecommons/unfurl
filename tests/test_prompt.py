@@ -607,3 +607,42 @@ def test_agent_mode_refuses_a_prompt_with_a_sensitive_value(tmp_path):
         for path in glob.glob("ensemble/changes/*.yaml"):
             with open(path) as f:
                 assert "hunter2" not in f.read(), path
+
+
+def _mock_providers(tmp_path) -> str:
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    return f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+
+
+def test_the_executor_names_the_provider_for_prompts_without_one(tmp_path):
+    ensemble = _multiply("mock", properties=_mock_providers(tmp_path))
+    ensemble = ensemble.replace("                      provider: mock\n", "", 1)
+    assert "provider: mock" not in ensemble
+    job = _run(ensemble, prompt_executor="mock")
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+
+
+def test_a_prompts_own_provider_wins_over_the_executor(tmp_path):
+    ensemble = _multiply("mock", properties=_mock_providers(tmp_path))
+    job = _run(ensemble, prompt_executor="no-such-provider")
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+
+
+def test_an_unknown_prompt_executor_is_rejected():
+    from click.testing import CliRunner
+
+    from unfurl.__main__ import cli
+
+    runner = CliRunner()
+    for value in ("caler", "codex caler"):
+        result = runner.invoke(cli, ["--prompt-executor", value, "version"])
+        assert result.exit_code == 2, (value, result.output)
+        assert "caler" in result.output
+    for value in ("caller", "agent", "agy claude"):
+        result = runner.invoke(cli, ["--prompt-executor", value, "version"])
+        assert result.exit_code == 0, (value, result.output)
+    result = runner.invoke(cli, ["version"], env={"UNFURL_PROMPT_EXECUTOR": "caler"})
+    assert result.exit_code == 2, result.output

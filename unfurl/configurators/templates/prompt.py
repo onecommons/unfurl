@@ -15,7 +15,11 @@ import tosca
 
 import unfurl
 from unfurl.configurator import TaskView
-from unfurl.configurators.prompt_outputs import access_flags, outputs_jsonschema
+from unfurl.configurators.prompt_outputs import (
+    PROVIDERS,
+    access_flags,
+    outputs_jsonschema,
+)
 from unfurl.logs import is_sensitive
 from unfurl.util import which, wrap_sensitive_value
 
@@ -62,8 +66,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     _type_name = "unfurl.artifacts.PromptArtifact"
     className: str = "unfurl.configurators.prompt.PromptConfigurator"
 
-    provider: str = "claude codex agy"
-    "Providers to try, space-separated. The first one installed is used."
+    provider: Union[str, None] = None
+    """Providers to try, space-separated. The first one installed is used.
+    If unset, the providers --prompt-executor names, or "claude codex agy"."""
     providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
     "Command template for each provider."
     response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
@@ -83,20 +88,29 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
-        names = set(DEFAULT_PROVIDERS) | set(self.provider.split())
+        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
         return {name: self._access_flags(name)[0] for name in names}
 
     access_flags: Dict[str, List[str]] = tosca.Computed(factory=_all_access_flags)
     "Each provider's command-line flags for ``access`` and ``allowed_tools``."
 
+    def _provider_names(self) -> List[str]:
+        if self.provider:
+            return self.provider.split()
+        job = _task(self).job
+        executor = job.jobOptions.prompt_executor if job else "agent"
+        if executor not in ("agent", "caller"):
+            return executor.split()
+        return list(PROVIDERS)
+
     def _select_provider(self) -> str:
-        names = self.provider.split()
+        names = self._provider_names()
         if not names:
             raise ValueError("missing AI prompt provider")
         for name in names:
             if name in self.providers and _command_is_available(self.providers[name]):
                 return name
-        raise ValueError(f"none of these AI providers were found: {self.provider}")
+        raise ValueError(f"none of these AI providers were found: {' '.join(names)}")
 
     selected_provider: str = tosca.Computed(factory=_select_provider)
 
@@ -156,9 +170,7 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     # inert, like ShellExecutable's: it's only evaluated once the command has run
     outputsTemplate: object = tosca.Property(
         metadata={"inert": True},
-        default=tosca.Eval(
-            dict(eval={"python": "unfurl.configurators.prompt_outputs.parse_outputs"})
-        ),
+        default=tosca.Eval({"eval": {"prompt_outputs": None}}),
     )
 
 
