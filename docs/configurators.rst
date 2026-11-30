@@ -252,6 +252,194 @@ Inputs
   :overlays: A dictionary keyed by Kubernetes resource kind with values to merge into the generated resources of that kind. Applied after Kompose conversion.
 
 
+.. _prompt_artifact:
+
+Prompt
+======
+
+The ``unfurl.artifacts.PromptArtifact`` artifact type implements an operation with a prompt.
+Unfurl runs the prompt with an agent CLI: Claude Code (``claude``), Codex (``codex``) or Antigravity (``agy``).
+The operation's declared ``outputs`` become a JSON Schema that the agent's answer must match.
+Unfurl uses the answer as the operation's outputs, and an output's ``mapping`` can copy it to an attribute.
+
+To use it:
+
+1. Import ``configurators/templates/prompt.py`` from the ``unfurl`` repository.
+2. Set the operation's ``implementation`` to a ``primary`` artifact of type ``unfurl.artifacts.PromptArtifact``.
+3. Set the artifact's ``prompt`` property.
+4. Declare the operation's ``outputs`` with a type for each, and a ``mapping`` if you want an attribute set.
+
+Example
+-------
+
+This operation asks the agent for the product of two properties and stores the answer in the ``product`` attribute.
+In YAML, the output's ``mapping`` sets the attribute.
+In Python, the node class inherits a ``ToscaOutputs`` class, and an output sets the attribute of the same name.
+
+.. tab-set-code::
+
+  .. literalinclude:: ./examples/configurators-9.yaml
+    :language: yaml
+
+  .. literalinclude:: ./examples/configurators-9.py
+    :language: python
+
+When you run ``unfurl deploy``, Unfurl logs the command it runs.
+The ``--tools ""`` flag turns off all of the agent's tools, because ``access`` defaults to ``none``.
+
+.. code-block:: text
+
+  claude --print --output-format json --json-schema {"type": "object", "properties": {"product": {"type": "integer", "description": "The product of a and b"}}, "required": ["product"], "additionalProperties": false} --tools  --strict-mcp-config
+
+When the job finishes, the ensemble records the answer:
+
+.. code-block:: YAML
+
+  status:
+    instances:
+      calculator:
+        attributes:
+          product: 391
+
+Properties
+----------
+
+  :prompt: The text to send to the agent. It can contain Jinja2 templates, like ``{{ SELF.a }}``.
+  :provider: (*Default:* ``claude codex agy``) Space-separated provider names to try.
+             Unfurl uses the first one whose command is installed.
+             If none is installed, the task fails.
+             Inside a project, Unfurl puts the project's tool directories ahead of your ``PATH``:
+             the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
+             A project's pinned agent CLI therefore runs in preference to one elsewhere on ``PATH``.
+  :model: The model name. Unfurl passes it to the agent with ``--model``. If omitted, the agent chooses.
+  :extra_flags: A list of command-line arguments to append to the agent's command.
+  :access: (*Default:* ``none``) What the agent may do: ``none``, ``read``, ``write`` or ``full``. See `Prompt access`.
+  :allowed_tools: A list of tools or commands to allow in addition to ``access``, like ``Bash(glab api *)``.
+                  Only ``claude`` enforces it.
+  :providers: A map of provider names to command templates. See `Adding a provider`.
+  :response_formats: A map of provider names to how Unfurl reads the response. See `Adding a provider`.
+
+The agent receives the rendered ``prompt``.
+If the operation declares outputs, Unfurl adds a line that asks for only a JSON object and includes the schema.
+The ``claude`` and ``codex`` providers get the prompt on standard input.
+The ``agy`` provider gets it as the value of ``--print``.
+All three also get the schema as a flag.
+
+Outputs
+-------
+
+Unfurl builds the JSON Schema from the operation's ``outputs``:
+
+* The schema requires each output unless it sets ``required: false`` or has a ``default``.
+* The schema asks for no other output.
+* ``string``, ``integer``, ``float`` and ``boolean`` outputs get the matching JSON type.
+  ``list`` and ``map`` outputs also use their ``entry_schema``.
+* An output of another type has no JSON type in the schema. Unfurl checks it after the run.
+* An output's ``description`` and constraints, like ``valid_values`` and ``in_range``, go into the schema.
+
+The agent's answer must be exactly the outputs object.
+These replies fail the task and leave the mapped attributes unset:
+
+* a missing required output, or an output of the wrong type
+* prose, even prose that contains a JSON object
+* an empty reply
+* an error reported by the agent
+
+Unfurl accepts a JSON object wrapped in a Markdown code fence.
+For ``claude`` and ``agy``, Unfurl reads the answer from ``structured_output``, or else from the ``result`` (``claude``) or ``response`` (``agy``) text.
+For ``codex``, Unfurl reads the answer from the file that ``--output-last-message`` writes.
+
+During a dry run (``--dryrun``), Unfurl skips the operation and doesn't call the agent.
+
+.. _prompt_access:
+
+Prompt access
+-------------
+
+A prompt runs an agent with your credentials, and a blueprint can write any prompt.
+``access`` limits what the agent may do.
+Each level passes these flags:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``access``
+     - ``claude``
+     - ``codex``
+     - ``agy``
+   * - ``none``
+     - ``--tools "" --strict-mcp-config``
+     - ``--sandbox read-only``
+     - ``--mode plan``
+   * - ``read``
+     - ``--tools Read,Grep,Glob --strict-mcp-config``
+     - ``--sandbox read-only``
+     - ``--mode plan``
+   * - ``write``
+     - ``--permission-mode acceptEdits``
+     - ``--sandbox workspace-write``
+     - ``--mode accept-edits --sandbox``
+   * - ``full``
+     - ``--dangerously-skip-permissions``
+     - ``--dangerously-bypass-approvals-and-sandbox``
+     - ``--dangerously-skip-permissions``
+
+Some limits are weaker than they look:
+
+* ``codex`` and ``agy`` can't turn off their tools. At ``none`` they run read-only (``codex``) or in plan mode (``agy``), and Unfurl logs a warning.
+* ``read`` doesn't confine ``codex`` or ``agy`` to the project. Don't grant ``read`` to an untrusted blueprint on these providers.
+* Only ``claude`` enforces ``allowed_tools``. On the other providers Unfurl logs a warning, ignores the list and applies ``access``.
+* With ``claude``, ``allowed_tools`` adds each tool's name to the tools that ``none`` and ``read`` allow, and passes the list to ``--allowedTools``.
+
+To cap the access that blueprints can request, set ``UNFURL_PROMPT_MAX_ACCESS`` to ``none``, ``read``, ``write`` or ``full`` in an environment's ``variables``.
+If a prompt asks for more, Unfurl lowers its access to the cap and logs a warning.
+An unknown level in ``access`` or in the cap fails the task.
+
+.. code-block:: YAML
+
+  environments:
+    defaults:
+      variables:
+        UNFURL_PROMPT_MAX_ACCESS: read
+
+Adding a provider
+-----------------
+
+To run another agent CLI, add its name to ``providers`` and list it in ``provider``.
+The value in ``providers`` is a command template: a Jinja2 string or list that evaluates to a command line.
+Setting ``providers`` replaces the built-in templates, so the map must hold every provider you list.
+In the template, ``implementation`` is the artifact, and these properties are useful:
+
+  :implementation.input: The prompt, with the schema instruction added.
+  :implementation.outputs_schema_json: The schema as a JSON string, or null if the operation declares no outputs.
+  :implementation.outputs_schema_file: A file in the task's folder that holds the schema, or null.
+  :implementation.last_message_file: A file in the task's folder for the agent to write its answer to.
+  :implementation.model: The ``model`` property.
+  :implementation.extra_flags: The ``extra_flags`` property.
+
+Add ``| list`` to a list-valued property, like ``implementation.extra_flags | list``, before you join it to another list.
+Unfurl sends the prompt to the command on standard input.
+``response_formats`` tells Unfurl where to find the answer:
+
+  :json: (*Default*) The command's standard output is the outputs object.
+  :envelope: The command's standard output is a JSON object with the answer in ``structured_output``, ``result`` or ``response``.
+  :last_message: The command writes the answer to ``implementation.last_message_file``.
+
+This provider runs a script that prints the outputs object:
+
+.. code-block:: YAML
+
+  properties:
+    provider: my-agent
+    providers:
+      my-agent: "{{ ['my-agent', '--schema', implementation.outputs_schema_file] + (implementation.access_flags['my-agent'] | list) }}"
+    response_formats:
+      my-agent: json
+    prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
+
+``implementation.access_flags['my-agent']`` is an empty list, because Unfurl has no ``access`` flags for a provider it doesn't know.
+Your command template must limit the agent itself.
+
 .. _shell_configurator:
 
 Shell

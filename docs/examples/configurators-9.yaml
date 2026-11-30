@@ -1,0 +1,42 @@
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/prompt.py
+    node_types:
+      Calculator:
+        derived_from: tosca.nodes.Root
+        properties:
+          a:
+            type: integer
+          b:
+            type: integer
+        attributes:
+          product:
+            type: integer
+            required: false
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation:
+                  primary:
+                    type: unfurl.artifacts.PromptArtifact
+                    file: prompt
+                    properties:
+                      provider: claude
+                      prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
+                outputs:
+                  product:
+                    type: integer
+                    description: The product of a and b
+                    mapping: [SELF, product]
+    topology_template:
+      node_templates:
+        calculator:
+          type: Calculator
+          properties:
+            a: 17
+            b: 23
