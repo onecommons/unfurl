@@ -17,7 +17,7 @@ class WaitingConfigurator(Configurator):
     def run(self, task):
         task.inputs.get("version")  # read it, so changing it reconfigures
         if f"{task.target.name}:{task.configSpec.operation}" in WAITING:
-            yield task.awaiting(dict(step="test"))
+            yield task.awaiting()
         else:
             yield task.done(True, modified=True)
 

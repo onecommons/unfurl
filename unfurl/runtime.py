@@ -443,6 +443,8 @@ class EntityInstance(OperationalInstance, ResourceRef):
     created: Optional[Union[Literal[False], str]] = None
     protected: Optional[bool] = None
     customized: Optional[Union[bool, str]] = None
+    # steps handed out by waiting operations, keyed by operation name
+    pending_steps: Optional[Dict[str, Dict[str, Any]]] = None
     imports: Optional[Imports] = None
     imported: Optional[str] = None
     _baseDir = ""

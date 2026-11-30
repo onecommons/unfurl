@@ -41,7 +41,14 @@ from .support import (
     _Dependencies,
 )
 from .result import ResourceRef, ResultsItem, serialize_value, ChangeRecord
-from .util import UnfurlError, UnfurlTaskError, assert_not_none, to_enum, change_cwd
+from .util import (
+    UnfurlError,
+    UnfurlTaskError,
+    assert_not_none,
+    to_enum,
+    change_cwd,
+    find_schema_errors,
+)
 from .merge import merge_dicts
 from .runtime import (
     EntityInstance,
@@ -183,6 +190,7 @@ class JobOptions:
     readonly: bool = False
     instances: Optional[List[Union[str, Dict[str, Any]]]] = None
     vars: Optional[Dict[str, str]] = None
+    step_result: Optional[Sequence[str]] = None
     out: Optional[StringIO] = None
 
     defaults = dict(
@@ -209,6 +217,7 @@ class JobOptions:
         workflow=workflow,
         vars=None,
         use_environment=None,
+        step_result=None,  # "STEP=JSON" or "STEP=@FILE" results for pending steps
     )
 
     def __init__(self, **kw: Any) -> None:
@@ -223,6 +232,8 @@ class JobOptions:
             options["update"] = False
         if "skip_save" not in kw and os.getenv("UNFURL_SKIP_SAVE"):
             kw["skip_save"] = os.getenv("UNFURL_SKIP_SAVE")
+        if not kw.get("step_result"):
+            kw.pop("step_result", None)  # click passes an empty tuple
         instance = kw.pop("instance", None)
         if instance:
             if isinstance(instance, tuple):
@@ -494,6 +505,15 @@ class ConfigTask(TaskView, ConfigChange):
             self.job._waiting_targets.add(self.target.key)
         else:
             self.local_status = Status.ok if result.success else Status.error
+            pending = self.target.pending_steps
+            operation = self.configSpec.operation
+            if pending and operation in pending and (
+                result.success or pending[operation]["step_id"] in self.job.applied_steps
+            ):
+                # the operation ran, or its step's reported error was applied
+                self.target.pending_steps = {
+                    k: v for k, v in pending.items() if k != operation
+                } or None
         self.modified_target = (
             targetChanged or self.target_status != self.target.local_status
         )
@@ -697,6 +717,14 @@ class ConfigTask(TaskView, ConfigChange):
                     SensitiveFilter.redact(self.result.result)
                 )
 
+        if self.waiting:
+            summary["waiting"] = True
+            if (
+                self.result
+                and isinstance(self.result.result, dict)
+                and "step_id" in self.result.result
+            ):
+                summary["step"] = self.result.result
         if asJson:
             return summary
         else:
@@ -805,6 +833,9 @@ class Job(ConfigChange):
         self._deadline: float = 0.0  # monotonic timestamp; 0 means no deadline
         # keys of instances with a task waiting for a result from outside the job
         self._waiting_targets: Set[str] = set()
+        # results reported for pending steps, by step ID, and the IDs a task used
+        self.step_results: Dict[str, Dict[str, Any]] = {}
+        self.applied_steps: Set[str] = set()
         # Exclusive path-lock map: keyed on an absolute path string.
         # Configurators that need sole access to a directory or file (e.g.
         # a subprocess's cwd) call `lock_path` / `unlock_path` via the
@@ -1113,6 +1144,11 @@ class Job(ConfigChange):
                             )
                             return None
                 self._run(ready, notReady, errors)
+                for step_id in set(self.step_results) - self.applied_steps:
+                    logger.warning(
+                        "The result reported for step %s wasn't applied: this job didn't run its operation",
+                        step_id,
+                    )
                 if not jobOptions.skip_save or jobOptions.skip_save == "never":
                     manifest.commit_job(self)
             finally:
@@ -1965,6 +2001,16 @@ class Job(ConfigChange):
             outputs=serialize_value(self.get_outputs()),
             tasks=[task.summary(True, add_rendered) for task in self.workDone.values()],
         )
+        pending_steps = [
+            task.result.result
+            for task in self.workDone.values()
+            if task.waiting
+            and task.result
+            and isinstance(task.result.result, dict)
+            and "step_id" in task.result.result
+        ]
+        if pending_steps:
+            summary["pending_steps"] = pending_steps
         if external:
             summary["ensemble"] = self.manifest.path
         if self.external_jobs:
@@ -2020,6 +2066,69 @@ def create_job(manifest, joboptions, previousId=None):
     return job
 
 
+def pending_steps(root: TopologyInstance) -> List[Dict[str, Any]]:
+    """The steps waiting operations have handed out, on ``root`` and its descendants."""
+    return [
+        step
+        for instance in root.get_self_and_descendants()
+        for step in (instance.pending_steps or {}).values()
+    ]
+
+
+def _load_step_results(job: Job) -> Dict[str, Dict[str, Any]]:
+    """Parse and check the job's ``--step-result`` values against the pending steps.
+
+    Raises :class:`UnfurlError` with every problem found, before the job plans anything.
+    """
+    values = job.jobOptions.step_result or []
+    if isinstance(values, str):
+        values = [values]
+    if not values:
+        return {}
+    pending = {step["step_id"]: step for step in pending_steps(job.rootResource)}
+    results: Dict[str, Dict[str, Any]] = {}
+    errors: List[str] = []
+    for value in values:
+        step_id, sep, text = value.partition("=")
+        if not sep:
+            errors.append(f'"{value}": expected STEP=JSON or STEP=@FILE')
+            continue
+        try:
+            if text.startswith("@"):
+                with open(text[1:]) as f:
+                    text = f.read()
+            result = json.loads(text)
+        except (OSError, ValueError) as e:
+            errors.append(f"step {step_id}: {e}")
+            continue
+        if step_id not in pending:
+            logger.warning("Step %s isn't pending, so its result is ignored", step_id)
+            continue
+        if not isinstance(result, dict) or ("outputs" in result) == ("error" in result):
+            errors.append(
+                f'step {step_id}: expected {{"outputs": {{...}}}} or {{"error": "...", "modified": ...}}'
+            )
+            continue
+        if "outputs" in result:
+            schema = pending[step_id].get("outputs_schema")
+            outputs = result["outputs"]
+            if not isinstance(outputs, dict):
+                errors.append(f'step {step_id}: "outputs" must be an object')
+                continue
+            if schema:
+                schema_errors = find_schema_errors(outputs, schema)
+                if schema_errors:
+                    errors.append(f"step {step_id}: {schema_errors[0]}")
+                    continue
+        elif not isinstance(result["error"], str):
+            errors.append(f'step {step_id}: "error" must be a string')
+            continue
+        results[step_id] = result
+    if errors:
+        raise UnfurlError("invalid --step-result:\n  " + "\n  ".join(errors))
+    return results
+
+
 def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
     assert jobOptions
     job = create_job(
@@ -2027,6 +2136,7 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
         jobOptions,
         manifest.lastJob and manifest.lastJob["changeId"],
     )
+    job.step_results = _load_step_results(job)
     job.create_plan()
     if jobOptions.masterJob:
         msg = "Initial static plan for external job:"

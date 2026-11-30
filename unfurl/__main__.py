@@ -351,6 +351,14 @@ def detect_verbose_level(effective_log_level: Levels) -> int:
 job_control_group_label = "Job Control Options"
 job_filter_group_label = None  # "Filter options"
 
+stepResultOption = click.option(
+    "--step-result",
+    "step_result",
+    multiple=True,
+    metavar="STEP=JSON|STEP=@FILE",
+    help='Report the result of a pending step (see "unfurl steps"): {"outputs": {...}} or {"error": "...", "modified": true|false|null}. Repeatable.',
+)
+
 readonlyJobControlOptions = option_group(
     click.option(
         "--dryrun",
@@ -389,6 +397,7 @@ readonlyJobControlOptions = option_group(
         default=0,
         help="Abort the job after this many seconds. 0 means no timeout. (Default: 0)",
     ),
+    stepResultOption,
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(
@@ -1083,6 +1092,7 @@ def stop(ctx: Context, ensemble=None, **options):
     is_flag=True,
     help="Plan as a dryrun job.",
 )
+@stepResultOption
 def plan(ctx: Context, ensemble=None, **options):
     """Print the given deployment plan"""
     options.update(ctx.obj)
@@ -1894,6 +1904,47 @@ def status(ctx, ensemble, output="text", **options):
         assert manifest.rootResource
         result = manifest.rootResource.query(query, trace=trace)
         _print_query(query, result)
+
+
+@info_cli.command()
+@click.pass_context
+@click.argument("ensemble", default=".", type=click.Path(exists=False))
+@click.option(
+    "--use-environment",
+    default=None,
+    help="Use this environment.",
+    metavar="NAME",
+)
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
+)
+def steps(ctx, ensemble, output="text", **options):
+    """List the ensemble's pending steps.
+
+    A waiting operation hands out a step for someone outside the job to carry out.
+    Report its result with a job command's --step-result option."""
+    from .job import pending_steps
+    from .reporting import format_pending_steps
+
+    options.update(ctx.obj)
+    localEnv = LocalEnv(
+        ensemble,
+        options.get("home"),
+        override_environment=options.get("use_environment") or "",
+        readonly=True,
+    )
+    manifest = localEnv.get_manifest(skip_validation=True)
+    assert manifest.rootResource
+    found = pending_steps(manifest.rootResource)
+    if output == "json":
+        click.echo(json.dumps(found, indent=2))
+    elif found:
+        click.echo(format_pending_steps(found))
+    else:
+        click.echo("No steps are waiting for a result.")
 
 
 @info_cli.command(short_help="Show the git status for paths relevant to this ensemble.")

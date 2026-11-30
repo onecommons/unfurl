@@ -1046,6 +1046,8 @@ class YamlManifest(ReadOnlyManifest):
             status["protected"] = resource.protected
         if resource.customized is not None:
             status["customized"] = resource.customized
+        if resource.pending_steps:
+            status["pending_steps"] = resource.pending_steps
         return (resource.name, status)
 
     def save_artifact(self, resource: ArtifactInstance) -> Optional[Tuple[str, Dict]]:

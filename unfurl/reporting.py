@@ -4,6 +4,7 @@ import itertools
 import json
 from typing import (
     Any,
+    Collection,
     Dict,
     FrozenSet,
     Iterable,
@@ -167,6 +168,7 @@ class JobReporter:
         parent_summary_list: List[dict],
         include_rendered: bool,
         workflow: str,
+        step_results: Collection[str] = (),
     ) -> None:
         summary_list = parent_summary_list
         for request in requests:
@@ -190,11 +192,20 @@ class JobReporter:
                 group["sequence"] = sequence
                 summary_list.append(group)
                 JobReporter._list_plan_summary(
-                    request.children, target, sequence, include_rendered, workflow
+                    request.children,
+                    target,
+                    sequence,
+                    include_rendered,
+                    workflow,
+                    step_results,
                 )
             else:
                 if hasattr(request, "_summary_dict"):
-                    summary_list.append(request._summary_dict(include_rendered))
+                    item = request._summary_dict(include_rendered)
+                    step = item.get("pending_step")
+                    if step:
+                        item["result_reported"] = step["step_id"] in step_results
+                    summary_list.append(item)
 
     @staticmethod
     def json_plan_summary(
@@ -226,6 +237,7 @@ class JobReporter:
                 summary,
                 include_rendered,
                 job.jobOptions.workflow,
+                job.step_results,
             )
         if not pretty:
             return summary
@@ -355,6 +367,18 @@ class JobReporter:
                 else:
                     count += 1
                     output.append(" " * indent + f"- operation {request.name}")
+                    step = getattr(request, "pending_step", None)
+                    if step:
+                        if step["step_id"] in job.step_results:
+                            output.append(
+                                " " * indent
+                                + f"   result reported for step {step['step_id']}"
+                            )
+                        else:
+                            output.append(
+                                " " * indent
+                                + f"   waiting for step {step['step_id']}: {step['instructions']}"
+                            )
                     if request.task:
                         if request.task._workFolders:
                             for wf in request.task._workFolders.values():
@@ -423,7 +447,9 @@ class JobReporter:
         table.add_column("Changed", style="magenta")
 
         for i, task in enumerate(job.workDone.values()):
-            if task.result:
+            if task.waiting:
+                task_success = "[yellow]waiting[/]"
+            elif task.result:
                 if task.result.success:
                     task_success = "[green]success[/]"
                 elif task.blocked:
@@ -447,7 +473,9 @@ class JobReporter:
             changed = "[green]Yes[/]" if task.modified_target else "[white]No[/]"
             if task.result and task.result.result:
                 output = task.result.result
-                if isinstance(output, Mapping):
+                if isinstance(output, Mapping) and "step_id" in output:
+                    output = str(output.get("instructions", ""))
+                elif isinstance(output, Mapping):
                     # sort dict so that the longest values are last if a string, list, or dict otherwise preserve key order
                     if output.get("msg"):
                         output = output["msg"]
@@ -477,7 +505,38 @@ class JobReporter:
                 extra=result,
             )
         console.print(table)
+        steps = job.json_summary().get("pending_steps")
+        if steps:
+            console.print(escape(format_pending_steps(steps, job.jobOptions.workflow)))
         return console.export_text()
+
+
+def _placeholder(schema: Mapping) -> Any:
+    """An example value for ``schema``, to show the shape of a step's result."""
+    kind = str(schema.get("type", ""))
+    if kind == "object":
+        properties = schema.get("properties") or {}
+        return {name: _placeholder(prop) for name, prop in properties.items()}
+    return {"string": "...", "integer": 0, "number": 0, "boolean": False, "array": []}.get(
+        kind, "..."
+    )
+
+
+def format_pending_steps(steps: List[Dict[str, Any]], workflow: str = "deploy") -> str:
+    """Describe each pending step and how to report its result."""
+    command = "teardown" if workflow == "undeploy" else workflow
+    count = len(steps)
+    lines = [f"{count} step{'s are' if count > 1 else ' is'} waiting for a result:"]
+    for step in steps:
+        schema = step.get("outputs_schema")
+        outputs = _placeholder(schema) if schema else {}
+        result = json.dumps({"outputs": outputs})
+        lines += [
+            f"  {step['operation']} on {step['target']}, step {step['step_id']}:",
+            f"    {step['instructions']}",
+            f"    Report it with: unfurl {command} --step-result {step['step_id']}='{result}'",
+        ]
+    return "\n".join(lines)
 
 
 class InventedArtifact(Artifact):

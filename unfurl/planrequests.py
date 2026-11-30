@@ -618,11 +618,18 @@ class TaskRequest(PlanRequest):
             return name + " (reason: " + self.reason + ")"
         return name
 
+    @property
+    def pending_step(self) -> Optional[Dict[str, Any]]:
+        """The step this operation handed out in an earlier job, if it's still waiting for a result."""
+        return (self.target.pending_steps or {}).get(self.configSpec.operation)
+
     def _summary_dict(self, include_rendered=True) -> Dict[str, Any]:
         summary: Dict[str, Any] = dict(
             operation=self.configSpec.operation or self.configSpec.name,
             reason=self.reason,
         )
+        if self.pending_step:
+            summary["pending_step"] = self.pending_step
         rendered = {}
         if self.task and self.task._workFolders:
             for name, wf in self.task._workFolders.items():

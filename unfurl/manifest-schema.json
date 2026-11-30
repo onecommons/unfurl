@@ -408,6 +408,13 @@
               "type": "boolean"
             }
           ]
+        },
+        "pending_steps": {
+          "description": "Steps that waiting operations handed out for someone outside the job to carry out, keyed by operation name. `unfurl steps` lists them, and a job's `--step-result` option reports their results.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/pendingStep"
+          }
         }
       }
     },
@@ -717,6 +724,41 @@
           ]
         }
       }
+    },
+    "pendingStep": {
+      "title": "pendingStep",
+      "description": "A step a waiting operation handed out.",
+      "type": "object",
+      "properties": {
+        "step_id": {
+          "description": "The ID to report the step's result with.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The name of the instance the operation runs on.",
+          "type": "string"
+        },
+        "operation": {
+          "description": "The waiting operation.",
+          "type": "string"
+        },
+        "instructions": {
+          "description": "What to do.",
+          "type": "string"
+        },
+        "outputs_schema": {
+          "description": "The JSON Schema the result's outputs must match, or null.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "step_id",
+        "operation",
+        "instructions"
+      ]
     }
   },
   "type": "object",

@@ -1,6 +1,9 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
+import base64
+import hashlib
 import inspect
+import json
 import time
 from typing import (
     TYPE_CHECKING,
@@ -1176,13 +1179,62 @@ class TaskView:
             result.resume_after = time.monotonic() + pause
         return result
 
-    def awaiting(self, result: Optional[Union[dict, str]] = None) -> ConfiguratorResult:
+    def _step(self, instructions: str, outputs_schema: Optional[dict]) -> Dict[str, Any]:
+        """The step this task hands out: its ID is the same on every run until its content changes."""
+        operation = self.configSpec.operation
+        content = [self.target.nested_key, operation, instructions, outputs_schema]
+        digest = hashlib.sha1(json.dumps(content, sort_keys=True).encode()).digest()
+        return dict(
+            step_id=base64.b32encode(digest).decode().lower()[:8],
+            target=self.target.name,
+            operation=operation,
+            instructions=instructions,
+            outputs_schema=outputs_schema,
+        )
+
+    def step_result(
+        self, instructions: str, outputs_schema: Optional[dict] = None
+    ) -> Optional[Dict[str, Any]]:
+        """The result reported with ``--step-result`` for the step these instructions describe, if any.
+
+        It's either ``{"outputs": {...}}`` or ``{"error": "...", "modified": ...}``.
+        """
+        job = self.job
+        if not job or not job.step_results:
+            return None
+        step_id = self._step(instructions, outputs_schema)["step_id"]
+        result = job.step_results.get(step_id)
+        if result is not None:
+            job.applied_steps.add(step_id)
+        return result
+
+    def awaiting(
+        self,
+        instructions: Optional[str] = None,
+        outputs_schema: Optional[dict] = None,
+    ) -> ConfiguratorResult:
         """Return this to end the task without running its operation, waiting for a result from outside the job.
 
         The target's status and state don't change, the rest of its workflow is skipped,
         and tasks that depend on it wait too. A later job runs the operation again.
+
+        With ``instructions``, it records a pending step on the target, which ``unfurl steps``
+        lists, and someone reports its result with ``--step-result``. ``outputs_schema`` is the
+        JSON Schema for the result's outputs.
         """
-        return ConfiguratorResult(False, False, result=result, waiting=True)
+        if instructions is None:
+            return ConfiguratorResult(False, False, waiting=True)
+        if is_sensitive(instructions):
+            UnfurlTaskError(
+                self,
+                "these instructions contain a sensitive value, so they can't be handed out",
+            )
+            return ConfiguratorResult(False, False)
+        step = self._step(instructions, outputs_schema)
+        pending = dict(self.target.pending_steps or {})
+        pending[step["operation"]] = step
+        self.target.pending_steps = pending
+        return ConfiguratorResult(False, False, result=step, waiting=True)
 
     def done(
         self,

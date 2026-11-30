@@ -82,6 +82,8 @@ Sections
 
 .. jsonschema:: manifest-schema.json#/definitions/status
 
+.. jsonschema:: manifest-schema.json#/definitions/pendingStep
+
 .. jsonschema:: manifest-schema.json#/definitions/job
 
 .. jsonschema:: manifest-schema.json#/definitions/task

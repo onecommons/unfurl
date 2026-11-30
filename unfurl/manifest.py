@@ -697,6 +697,8 @@ class Manifest(AttributeManager):
             instance.protected = status["protected"]
         if "customized" in status:
             instance.customized = status["customized"]
+        if status.get("pending_steps"):
+            instance.pending_steps = dict(status["pending_steps"])
         if imported:
             assert isinstance(importName, str)
             instance.imported = importName
@@ -772,6 +774,12 @@ class Manifest(AttributeManager):
                     f"{' ' * indent}{instance_label} {vlabel}{computed_label}"
                 )
                 indent += 4
+            if instance.pending_steps:
+                obj.pending_steps = list(instance.pending_steps.values())
+                for step in obj.pending_steps:
+                    output.append(
+                        f"{' ' * indent}{step['operation']} is waiting for step {step['step_id']}: {step['instructions']}"
+                    )
             if isinstance(instance, HasInstancesInstance):
                 obj.children = []
                 for rel in instance.requirements:

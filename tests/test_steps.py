@@ -1,0 +1,373 @@
+"""Steps a waiting operation hands to someone outside the job, and --step-result."""
+
+import json
+
+from click.testing import CliRunner
+
+from unfurl.__main__ import cli
+from unfurl.configurator import Configurator
+from unfurl.testing import init_project, run_cmd, run_job_cmd
+
+
+class ManualStepConfigurator(Configurator):
+    """Waits for someone to carry out its instructions and report the result."""
+
+    def run(self, task):
+        instructions = task.inputs["instructions"]
+        schema = {
+            "type": "object",
+            "properties": {"ticket": {"type": "string"}},
+            "required": ["ticket"],
+            "additionalProperties": False,
+        }
+        result = task.step_result(instructions, schema)
+        if result is None:
+            yield task.awaiting(instructions, schema)
+        elif "error" in result:
+            yield task.done(False, modified=result.get("modified"), result=result["error"])
+        else:
+            task.target.attributes["ticket"] = result["outputs"]["ticket"]
+            yield task.done(True, modified=True)
+
+
+MANIFEST = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Manual:
+        derived_from: tosca:Root
+        properties:
+          change:
+            type: string
+          secret:
+            type: string
+            default: ""
+            metadata:
+              sensitive: true
+        attributes:
+          ticket:
+            type: string
+            required: false
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation:
+                  className: tests.test_steps.ManualStepConfigurator
+                inputs:
+                  instructions: "INSTRUCTIONS"
+    topology_template:
+      node_templates:
+        manual:
+          type: Manual
+          properties:
+            change: CHANGE
+            secret: hunter2
+        after:
+          type: tosca:Root
+          requirements:
+            - dependency: manual
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    run: after
+                    done:
+                      status: ok
+"""
+
+
+INSTRUCTIONS = "Approve {{ SELF.change }}, then report the ticket number."
+
+
+def _project(runner, change="the DNS change", instructions=INSTRUCTIONS):
+    init_project(runner)
+    manifest = MANIFEST.replace("CHANGE", change).replace("INSTRUCTIONS", instructions)
+    with open("ensemble/ensemble.yaml", "w") as f:
+        f.write(manifest)
+
+
+def _steps(runner):
+    result = run_cmd(runner, ["steps", "--output", "json"])
+    return json.loads(result.output[result.output.index("[") :])
+
+
+def _deploy(runner, starttime, *step_results):
+    args = ["deploy", "--approve"]
+    for value in step_results:
+        args += ["--step-result", value]
+    return run_job_cmd(runner, args, starttime)
+
+
+def _outcome(job, target):
+    for task in job.workDone.values():
+        if task.target.name == target:
+            return "waiting" if task.waiting else task.local_status.name
+    return None
+
+
+def test_a_step_is_reported_and_completed():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        assert _outcome(job, "manual") == "waiting"
+        assert _outcome(job, "after") == "waiting"
+        (step,) = summary["pending_steps"]
+        assert step["instructions"] == (
+            "Approve the DNS change, then report the ticket number."
+        )
+        assert _steps(runner) == [step]
+
+        # another job doesn't lose the pending step
+        run_cmd(runner, ["check"])
+        assert _steps(runner) == [step]
+
+        value = json.dumps({"outputs": {"ticket": "T-42"}})
+        result, job, summary = _deploy(runner, 2, f"{step['step_id']}={value}")
+        assert _outcome(job, "manual") == "ok"
+        assert _outcome(job, "after") == "ok"
+        assert job.rootResource.find_resource("manual").attributes["ticket"] == "T-42"
+        assert "pending_steps" not in summary
+        assert _steps(runner) == []
+
+
+def test_a_malformed_result_fails_before_the_job(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        step_id = summary["pending_steps"][0]["step_id"]
+        for bad in (
+            '{"outputs": {"ticket": 42}}',  # wrong type
+            '{"outputs": {}}',  # missing the required output
+            '{"result": "done"}',  # neither outputs nor error
+            "not json",
+        ):
+            caplog.clear()
+            result = runner.invoke(
+                cli,
+                ["deploy", "--approve", "--step-result", f"{step_id}={bad}"],
+                env=dict(UNFURL_HOME=""),
+            )
+            assert result.exit_code != 0, bad
+            messages = [r.getMessage() for r in caplog.records]
+            assert any("invalid --step-result" in m for m in messages), messages
+        # nothing ran, so the step is still pending
+        assert [s["step_id"] for s in _steps(runner)] == [step_id]
+
+
+def test_an_error_result_fails_the_task(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        step_id = summary["pending_steps"][0]["step_id"]
+        value = json.dumps({"error": "the registrar rejected it", "modified": False})
+        result, job, summary = _deploy(runner, 2, f"{step_id}={value}")
+        assert _outcome(job, "manual") == "error"
+        assert _steps(runner) == []
+
+        # a repeated report is ignored with a warning
+        caplog.clear()
+        _deploy(runner, 3, f"{step_id}={value}")
+        assert any("isn't pending" in r.getMessage() for r in caplog.records)
+
+
+def test_a_result_the_job_doesnt_apply_is_reported(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        step_id = summary["pending_steps"][0]["step_id"]
+        value = json.dumps({"outputs": {"ticket": "T-42"}})
+        caplog.clear()
+        # the job only runs "after", so manual's step isn't reached
+        run_job_cmd(
+            runner,
+            ["deploy", "--approve", "--instance", "after", "--step-result", f"{step_id}={value}"],
+            2,
+        )
+        assert any("wasn't applied" in r.getMessage() for r in caplog.records)
+        assert [s["step_id"] for s in _steps(runner)] == [step_id]
+
+
+def test_changed_instructions_issue_a_new_step(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        old_id = summary["pending_steps"][0]["step_id"]
+        with open("ensemble/ensemble.yaml") as f:
+            manifest = f.read()
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(manifest.replace("the DNS change", "the MX change"))
+
+        caplog.clear()
+        value = json.dumps({"outputs": {"ticket": "T-42"}})
+        result, job, summary = _deploy(runner, 2, f"{old_id}={value}")
+        # the old result doesn't match the new instructions, so it isn't applied
+        assert _outcome(job, "manual") == "waiting"
+        (step,) = summary["pending_steps"]
+        assert step["step_id"] != old_id
+        assert "the MX change" in step["instructions"]
+
+
+def test_instructions_with_a_sensitive_value_fail():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner, instructions="Approve {{ SELF.change }} with password {{ SELF.secret }}.")
+        result, job, summary = _deploy(runner, 1)
+        assert _outcome(job, "manual") == "error"
+        assert "pending_steps" not in summary
+        assert _steps(runner) == []
+        # only the blueprint itself holds the secret
+        with open("ensemble/ensemble.yaml") as f:
+            assert f.read().count("hunter2") == 1
+        assert "hunter2" not in json.dumps(summary)
+
+
+def test_a_waiting_job_says_what_to_report():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        step = summary["pending_steps"][0]
+        assert step["target"] == "manual"
+        assert len(step["step_id"]) == 8
+
+        text = job.print_summary_table()
+        assert "1 (waiting)" in text
+        assert f"configure on manual, step {step['step_id']}:" in text
+        assert "Approve the DNS change, then report the ticket number." in text
+        assert (
+            f"""Report it with: unfurl deploy --step-result {step['step_id']}='{{"outputs": {{"ticket": "..."}}}}'"""
+            in text
+        )
+        assert "step_result" not in text  # the empty option isn't in the plan header
+
+        task = summary["tasks"][0]
+        assert task["waiting"] is True and task["step"] == step
+
+        result = run_cmd(runner, ["steps"])
+        assert f"configure on manual, step {step['step_id']}:" in result.output
+
+
+TWO_STEPS = MANIFEST.replace(
+    """        after:
+          type: tosca:Root""",
+    """        second:
+          type: Manual
+          properties:
+            change: the MX change
+        after:
+          type: tosca:Root""",
+)
+
+
+def test_two_steps_are_pending_at_once():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(
+                TWO_STEPS.replace("CHANGE", "the DNS change").replace(
+                    "INSTRUCTIONS", INSTRUCTIONS
+                )
+            )
+        result, job, summary = _deploy(runner, 1)
+        steps = {s["target"]: s["step_id"] for s in summary["pending_steps"]}
+        assert set(steps) == {"manual", "second"}
+        assert len(_steps(runner)) == 2
+
+        # report one; the other stays pending
+        value = json.dumps({"outputs": {"ticket": "T-1"}})
+        result, job, summary = _deploy(runner, 2, f"{steps['second']}={value}")
+        assert job.rootResource.find_resource("second").attributes["ticket"] == "T-1"
+        assert [s["target"] for s in _steps(runner)] == ["manual"]
+
+        value = json.dumps({"outputs": {"ticket": "T-2"}})
+        result, job, summary = _deploy(runner, 3, f"{steps['manual']}={value}")
+        assert job.rootResource.find_resource("manual").attributes["ticket"] == "T-2"
+        assert _outcome(job, "after") == "ok"
+        assert _steps(runner) == []
+
+
+def _first_json(text, start):
+    """The first JSON value in ``text`` that begins with ``start``."""
+    return json.JSONDecoder().raw_decode(text[text.index(start) :])[0]
+
+
+def _find(node, name):
+    """The status summary entry for the instance ``name``."""
+    if node.get("name") == name:
+        return node
+    for child in node.get("children", []):
+        found = _find(child, name)
+        if found:
+            return found
+    return None
+
+
+def test_plan_and_status_show_a_pending_step(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        step = summary["pending_steps"][0]
+        step_id = step["step_id"]
+
+        caplog.clear()
+        result = run_cmd(runner, ["plan", "--output", "json"])
+        plan = _first_json(result.output, "[")
+        (manual,) = [node for node in plan if node["instance"] == "manual"]
+        (item,) = manual["plan"][0]["sequence"]
+        assert item["pending_step"] == step and item["result_reported"] is False
+        messages = "\n".join(r.getMessage() for r in caplog.records)
+        assert f"waiting for step {step_id}: Approve the DNS change" in messages
+
+        caplog.clear()
+        value = json.dumps({"outputs": {"ticket": "T-42"}})
+        result = run_cmd(
+            runner, ["plan", "--output", "json", "--step-result", f"{step_id}={value}"]
+        )
+        plan = _first_json(result.output, "[")
+        (manual,) = [node for node in plan if node["instance"] == "manual"]
+        assert manual["plan"][0]["sequence"][0]["result_reported"] is True
+        messages = "\n".join(r.getMessage() for r in caplog.records)
+        assert f"result reported for step {step_id}" in messages
+
+        caplog.clear()
+        result = run_cmd(runner, ["status", "--output", "json"])
+        status = _first_json(result.output, "{")
+        assert _find(status, "manual")["pending_steps"] == [step]
+        messages = "\n".join(r.getMessage() for r in caplog.records)
+        run_cmd(runner, ["status"])
+        messages += "\n".join(r.getMessage() for r in caplog.records)
+        assert f"configure is waiting for step {step_id}: Approve" in messages
+
+
+def test_a_pending_step_matches_the_manifest_schema():
+    import os
+
+    import unfurl
+    from unfurl.util import find_schema_errors
+    from unfurl.yamlloader import load_yaml, yaml
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        _deploy(runner, 1)
+        with open("ensemble/ensemble.yaml") as f:
+            ensemble = load_yaml(yaml, f.read())
+    status = ensemble["status"]["instances"]["manual"]
+    assert status["pending_steps"]["configure"]["step_id"]
+    schema_path = os.path.join(os.path.dirname(unfurl.__file__), "manifest-schema.json")
+    with open(schema_path) as f:
+        schema = json.load(f)
+    schema = dict(schema, **{"$ref": "#/definitions/instance"})
+    assert not find_schema_errors(json.loads(json.dumps(status)), schema)
