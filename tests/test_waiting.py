@@ -211,7 +211,8 @@ def test_a_rerun_completes_a_waiting_update():
             manifest = f.read()
         assert manifest.count("version: 1\n") == 1, manifest
         with open("ensemble/ensemble.yaml", "w") as f:
-            f.write(manifest.replace("version: 1\n", "version: 2\n"))
+            # a new size: the manifest cache only notices a change in the file's size
+            f.write(manifest.replace("version: 1\n", "version: 22\n"))
 
         WAITING.add("a:configure")
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
