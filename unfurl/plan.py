@@ -959,11 +959,11 @@ class DeployPlan(Plan):
         return instance.shadow or "discover" in instance.template.directives
 
     def _reported_operations(self, instance: NodeInstance) -> List[str]:
-        """The "Interface.operation" names of ``instance``'s pending steps that have a reported result."""
+        """The "Interface.operation" names of ``instance``'s paused operations and of its pending steps that have a reported result."""
         return [
             key
             for key, step in (instance.pending_steps or {}).items()
-            if step["step_id"] in self.reported_steps
+            if step["step_id"] in self.reported_steps or step.get("kind") == "pause"
         ]
 
     def _generate_workflow_configurations(

@@ -11,6 +11,8 @@ from unfurl.yamlmanifest import YamlManifest
 
 # "<target>:<operation>" for each operation that waits instead of running
 WAITING: Set[str] = set()
+# "<target>:<operation>" for each operation that fails
+FAILING: Set[str] = set()
 
 
 class WaitingConfigurator(Configurator):
@@ -18,6 +20,8 @@ class WaitingConfigurator(Configurator):
         task.inputs.get("version")  # read it, so changing it reconfigures
         if f"{task.target.name}:{task.configSpec.operation}" in WAITING:
             yield task.awaiting()
+        elif f"{task.target.name}:{task.configSpec.operation}" in FAILING:
+            yield task.done(False, modified=False)
         else:
             yield task.done(True, modified=True)
 
@@ -291,3 +295,176 @@ def test_a_check_doesnt_wait_for_a_waiting_check():
         result, job, summary = run_job_cmd(runner, ["check"], 2)
         assert _outcomes(job)[("a", "check")] == "waiting"
         assert _outcomes(job)[("b1", "check")] == "ok"
+
+
+def _plan_task_id(runner, instance: str, operation: str, args=()) -> str:
+    import json
+
+    result = run_cmd(runner, ["plan", "--output", "json", *args])
+    plan = json.loads(result.output[result.output.index("[") : result.output.rindex("]") + 1])
+    for node in plan:
+        if node.get("instance") == instance:
+            stack = list(node.get("plan", []))
+            while stack:
+                item = stack.pop()
+                if item.get("operation") == operation:
+                    return item["task_id"]
+                stack.extend(item.get("sequence", []))
+    raise AssertionError(f"{operation} on {instance} isn't in the plan")
+
+
+def _paused(job: Job):
+    return {
+        (key, step["operation"])
+        for key, step in (
+            (i.name, s)
+            for i in job.rootResource.get_self_and_descendants()
+            for s in (i.pending_steps or {}).values()
+        )
+        if step.get("kind") == "pause"
+    }
+
+
+def test_run_until_pauses_the_rest_and_a_rerun_continues():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        args = ["deploy", "--approve", "--run-until", task_id]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        assert _outcomes(job)[("a", "create")] == "ok"
+        assert _outcomes(job)[("a", "configure")] == "waiting"
+        assert job.status == Status.pending
+        assert ("a", "configure") in _paused(job)
+        assert "Rerun the same command to continue" in job.print_summary_table()
+
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        assert ("a", "create") not in _tasks(job)
+        assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
+        assert not _paused(job)
+
+
+def test_step_runs_one_task_at_a_time():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        ran = []
+        for i in range(1, 10):
+            result, job, summary = run_job_cmd(runner, ["deploy", "--approve", "--step"], i)
+            done = [t for t, outcome in _outcomes(job).items() if outcome == "ok"]
+            assert len(done) <= 1, _outcomes(job)
+            ran += done
+            if job.status == Status.ok:
+                break
+        assert set(ran) == {("a", "create"), ("a", "configure"), ("b1", "configure"), ("b2", "configure")}
+        assert not _paused(job)
+
+
+def test_a_rerun_resumes_dependents_that_waited_after_force():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        WAITING.add("a:configure")
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve", "--force"], 2)
+        assert _outcomes(job)[("b1", "configure")] == "waiting"
+
+        WAITING.clear()
+        # without --force, only the pause markers select these again
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 3)
+        assert _outcomes(job).get(("a", "configure")) == "ok", _tasks(job)
+        assert _outcomes(job).get(("b1", "configure")) == "ok", _tasks(job)
+        assert not _paused(job)
+
+
+def test_a_result_for_a_paused_task_is_rejected(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        run_job_cmd(runner, ["deploy", "--approve", "--run-until", task_id], 1)
+        paused_id = _plan_task_id(runner, "a", "configure")
+        result = runner.invoke(
+            __import__("unfurl.__main__", fromlist=["cli"]).cli,
+            ["deploy", "--approve", "--step-result", paused_id + '={"outputs": {}}'],
+            env=dict(UNFURL_HOME=""),
+        )
+        assert result.exit_code != 0
+        assert f"task {paused_id} is paused, not waiting for a result" in caplog.text
+
+
+def test_run_until_an_unknown_task_warns(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        args = ["deploy", "--approve", "--run-until", "zzzzzzzz"]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        assert job.status == Status.ok
+        assert "--run-until zzzzzzzz: no task with that ID ran" in caplog.text
+
+
+def test_a_teardown_paused_part_way_continues():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve", "--step"], 2)
+        deleted = [t for t, outcome in _outcomes(job).items() if outcome == "ok"]
+        assert len(deleted) == 1, _outcomes(job)
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 3)
+        assert job.rootResource.find_resource("a").status == Status.absent
+        assert not _paused(job)
+
+
+def test_a_paused_operation_that_then_fails_isnt_paused_any_more():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        FAILING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        run_job_cmd(runner, ["deploy", "--approve", "--run-until", task_id], 1)
+        FAILING.add("a:configure")
+        try:
+            result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        finally:
+            FAILING.clear()
+        assert _outcomes(job)[("a", "configure")] == "error"
+        assert ("a", "configure") not in _paused(job)
+
+
+def test_a_rerun_runs_a_paused_operation_planning_would_skip():
+    from unfurl.yamlloader import yaml
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        # a is configured, so planning alone never selects its create again
+        create_id = _plan_task_id(runner, "a", "create", ["--force"])
+        with open("ensemble/ensemble.yaml") as f:
+            ensemble = yaml.load(f)
+        status = ensemble["status"]["instances"]["a"]["readyState"]
+        assert status["state"] == "configured", status
+        ensemble["status"]["instances"]["a"]["pending_steps"] = {
+            "Standard.create": dict(
+                step_id=create_id,
+                kind="pause",
+                target="a",
+                interface="Standard",
+                operation="create",
+            )
+        }
+        with open("ensemble/ensemble.yaml", "w") as f:
+            yaml.dump(ensemble, f)
+
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        assert _outcomes(job).get(("a", "create")) == "ok", _tasks(job)
+        assert not _paused(job)

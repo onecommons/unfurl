@@ -724,7 +724,7 @@
       "type": "object",
       "properties": {
         "step_id": {
-          "description": "The ID to report the step's result with.",
+          "description": "The ID to report the step's result with, or for a pause, the task's ID.",
           "type": "string"
         },
         "target": {
@@ -744,7 +744,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "Who carries the step out: ``manual`` for a person, ``prompt`` for an AI agent.",
+          "description": "Who carries the step out: ``manual`` for a person, ``prompt`` for an AI agent. ``pause`` marks an operation that didn't run because the job stopped before it; it has no instructions, and rerunning the job runs it.",
           "type": "string"
         },
         "outputs_schema": {
@@ -757,8 +757,7 @@
       },
       "required": [
         "step_id",
-        "operation",
-        "instructions"
+        "operation"
       ]
     }
   },

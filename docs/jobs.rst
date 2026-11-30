@@ -347,6 +347,33 @@ With ``--output json``, the operation has a ``pending_step`` object, and ``resul
 
 A plan doesn't run the operation, so it doesn't apply the result.
 
+Running part of a job
+~~~~~~~~~~~~~~~~~~~~~
+
+You can run a job a few tasks at a time.
+``unfurl plan`` shows each task's ID, which stays the same in every plan:
+
+.. code-block:: text
+
+  - operation configure (reason: add) (task ggyqzies)
+
+``plan --output json`` gives the same ID as each operation's ``task_id``.
+
+These job options stop the job part-way:
+
+  :--run-until TASK_ID: Run tasks until the task with that ID finishes, then pause the tasks that haven't started.
+                        If no task with that ID runs, the job runs to the end and logs "--run-until TASK_ID: no task with that ID ran".
+  :--step: Run one task, then pause the rest.
+
+A paused task ends as waiting, so the job's status is ``pending``, the tasks that depend on it wait, and ``--jobexitcode`` gives 65.
+The summary ends with "N tasks are paused. Rerun the same command to continue."
+
+To continue, rerun the same command.
+Unfurl records each paused operation in the instance's ``pending_steps`` with ``kind: pause``, so the next job runs it even if planning alone wouldn't select it, for example after ``deploy --force``.
+A task that waited because something it needs was waiting is recorded the same way.
+``unfurl status`` lists paused operations; ``unfurl steps`` lists only the steps that need a result.
+A ``--step-result`` for a paused task's ID fails with "task ID is paused, not waiting for a result".
+
 JSON output
 ~~~~~~~~~~~
 

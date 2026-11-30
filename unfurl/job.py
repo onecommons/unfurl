@@ -81,6 +81,7 @@ from .planrequests import (
     set_fulfilled_stragglers,
     create_instance_from_spec,
     get_success_status,
+    task_id,
 )
 import tosca.loader
 from .plan import Plan
@@ -193,6 +194,8 @@ class JobOptions:
     instances: Optional[List[Union[str, Dict[str, Any]]]] = None
     vars: Optional[Dict[str, str]] = None
     step_result: Optional[Sequence[str]] = None
+    run_until: Optional[str] = None
+    step: bool = False
     prompt_executor: str = "agent"
     out: Optional[StringIO] = None
 
@@ -221,6 +224,8 @@ class JobOptions:
         vars=None,
         use_environment=None,
         step_result=None,  # "STEP=JSON" or "STEP=@FILE" results for pending steps
+        run_until=None,  # a task ID: stop after that task, pausing the rest
+        step=False,  # run one task, then pause the rest
     )
 
     def __init__(self, **kw: Any) -> None:
@@ -506,12 +511,16 @@ class ConfigTask(TaskView, ConfigChange):
             self.waiting = True
             self.local_status = Status.pending
             self.job._waiting_targets.add(self.target.key)
+            if not (isinstance(result.result, dict) and "step_id" in result.result):
+                self._record_pause()
         else:
             self.local_status = Status.ok if result.success else Status.error
             pending = self.target.pending_steps
             key = self.configSpec.step_key
             if pending and key in pending and (
-                result.success or pending[key]["step_id"] in self.job.applied_steps
+                result.success
+                or pending[key].get("kind") == "pause"
+                or pending[key]["step_id"] in self.job.applied_steps
             ):
                 # the operation ran, or its step's reported error was applied
                 self.target.pending_steps = {
@@ -678,6 +687,21 @@ class ConfigTask(TaskView, ConfigChange):
         if self.reason and self.reason not in name:
             return name + ":" + self.reason
         return name
+
+    def _record_pause(self) -> None:
+        """Record that this operation didn't run, so a plain rerun runs it."""
+        pending = dict(self.target.pending_steps or {})
+        key = self.configSpec.step_key
+        if key in pending and pending[key].get("kind") != "pause":
+            return  # its step is still pending
+        pending[key] = dict(
+            step_id=task_id(self.target, self.configSpec),
+            kind="pause",
+            target=self.target.name,
+            interface=self.configSpec.interface,
+            operation=self.configSpec.operation,
+        )
+        self.target.pending_steps = pending
 
     def summary(self, asJson=False, add_rendered=False):
         if self.target.name != self.target.template.name:
@@ -848,6 +872,9 @@ class Job(ConfigChange):
         # results reported for pending steps, by step ID, and the IDs a task used
         self.step_results: Dict[str, Dict[str, Any]] = {}
         self.applied_steps: Set[str] = set()
+        # set by --run-until and --step: the tasks that haven't started yet pause
+        self._stopping = False
+        self._run_until_reached = False
         # reported steps whose instructions changed, which awaiting() already warned about
         self.superseded_steps: Set[str] = set()
         # every valid --step-result, including those for external jobs' steps
@@ -1179,11 +1206,18 @@ class Job(ConfigChange):
                             return None
                 self._run(ready, notReady, errors)
                 self.warn_unapplied_steps()
+                self.warn_run_until()
                 if not jobOptions.skip_save or jobOptions.skip_save == "never":
                     manifest.commit_job(self)
             finally:
                 self._time_elapsed = perf_counter() - start_counter
                 manifest.unlock()
+
+    def warn_run_until(self) -> None:
+        if self.jobOptions.run_until and not self._run_until_reached:
+            logger.warning(
+                "--run-until %s: no task with that ID ran", self.jobOptions.run_until
+            )
 
     def warn_unapplied_steps(self) -> None:
         ran = {
@@ -1519,8 +1553,11 @@ class Job(ConfigChange):
         return True, "proceed"
 
     def _has_reported_result(self, task: ConfigTask) -> bool:
+        """Whether ``task``'s operation must run: it was paused, or its step has a reported result."""
         step = (task.target.pending_steps or {}).get(task.configSpec.step_key)
-        return bool(step and step["step_id"] in self.step_results)
+        return bool(
+            step and (step.get("kind") == "pause" or step["step_id"] in self.step_results)
+        )
 
     def _reads_a_waiting_instance(self, task: ConfigTask) -> bool:
         """Whether ``task`` read an attribute of an instance with a task waiting in this job."""
@@ -1742,6 +1779,13 @@ class Job(ConfigChange):
             end_collapsible(hash(req))
             return task, True
 
+        if not task.waiting:
+            if self.jobOptions.step:
+                self._stopping = True
+            elif self.jobOptions.run_until == task_id(task.target, task.configSpec):
+                self._stopping = True
+                self._run_until_reached = True
+
         task_success = task.result and task.result.success or False
         if task_success and resource.state == startingState:
             # task succeeded but didn't update nodestate
@@ -1918,6 +1962,10 @@ class Job(ConfigChange):
             task._suspended = False
         else:
             errors: Optional[str] = None
+            if self._stopping:
+                return task.finished(
+                    ConfiguratorResult(False, False, result="paused", waiting=True)
+                )
             if self._reads_a_waiting_instance(task):
                 # don't run with a value the waiting task hasn't set yet
                 return task.finished(
@@ -2149,7 +2197,9 @@ def create_job(manifest, joboptions, previousId=None):
     return job
 
 
-def pending_steps(root: TopologyInstance) -> List[Dict[str, Any]]:
+def pending_steps(
+    root: TopologyInstance, include_paused: bool = False
+) -> List[Dict[str, Any]]:
     """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts."""
     return [
         step
@@ -2159,6 +2209,7 @@ def pending_steps(root: TopologyInstance) -> List[Dict[str, Any]]:
             *(instance._artifacts if isinstance(instance, NodeInstance) else []),
         ]
         for step in (entity.pending_steps or {}).values()
+        if include_paused or step.get("kind") != "pause"
     ]
 
 
@@ -2183,7 +2234,9 @@ def _load_step_results(
     if not values:
         return {}
     pending = {
-        step["step_id"]: step for root in roots for step in pending_steps(root)
+        step["step_id"]: step
+        for root in roots
+        for step in pending_steps(root, include_paused=True)
     }
     results: Dict[str, Dict[str, Any]] = {}
     errors: List[str] = []
@@ -2199,6 +2252,9 @@ def _load_step_results(
             result = json.loads(text)
         except (OSError, ValueError) as e:
             errors.append(f"step {step_id}: {e}")
+            continue
+        if pending.get(step_id, {}).get("kind") == "pause":
+            errors.append(f"task {step_id} is paused, not waiting for a result")
             continue
         if step_id not in pending:
             if warn:
@@ -2311,6 +2367,7 @@ def start_job(
         job.local_status = Status.error
     elif not count and not job.jobOptions.planOnly and not job._external_waiting_tasks():
         job.warn_unapplied_steps()
+        job.warn_run_until()
     # a job whose installation is waiting still runs, to save the step it handed out
     proceed = bool((count or job._external_waiting_tasks()) and not errors)
     return job, rendered, proceed

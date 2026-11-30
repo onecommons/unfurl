@@ -122,6 +122,10 @@ Unfurl only logs these, so check `unfurl steps` after reporting:
 
 Tasks that depend on a waiting task wait too, with no step of their own. They run once the step they depend on is done.
 
+## Running part of a job
+
+`unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. The tasks after it are paused: the job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
+
 ## Inside a prompt operation
 
 If Unfurl started you to answer a prompt operation (the prompt says you're running as an automated step of an Unfurl job), you're already inside a running job, and that job holds the deployment's lock. Don't run `unfurl` commands that start a job. Answer the prompt as it asks.

@@ -421,6 +421,18 @@ readonlyJobControlOptions = option_group(
         help="Abort the job after this many seconds. 0 means no timeout. (Default: 0)",
     ),
     stepResultOption,
+    click.option(
+        "--run-until",
+        "run_until",
+        metavar="TASK_ID",
+        help='Stop after the task with this ID (see "unfurl plan"); the tasks after it are paused, and rerunning the same command continues.',
+    ),
+    click.option(
+        "--step",
+        default=False,
+        is_flag=True,
+        help="Run one task, then pause the rest; rerunning the same command runs the next one.",
+    ),
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(

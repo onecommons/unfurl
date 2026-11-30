@@ -370,7 +370,9 @@ class JobReporter:
                     label = f" (task {task_id})" if task_id else ""
                     output.append(" " * indent + f"- operation {request.name}{label}")
                     step = getattr(request, "pending_step", None)
-                    if step:
+                    if step and step.get("kind") == "pause":
+                        output.append(" " * indent + "   paused in an earlier job")
+                    elif step:
                         if step["step_id"] in job.step_results:
                             output.append(
                                 " " * indent
@@ -507,6 +509,15 @@ class JobReporter:
                 extra=result,
             )
         console.print(table)
+        paused = sum(
+            1
+            for task in job.workDone.values()
+            if task.waiting and task.result and task.result.result == "paused"
+        )
+        if paused:
+            console.print(
+                f"{paused} task{'s are' if paused > 1 else ' is'} paused. Rerun the same command to continue."
+            )
         steps = job.json_summary().get("pending_steps")
         if steps:
             caller_mode = job.jobOptions.prompt_executor == "caller"

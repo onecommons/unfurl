@@ -778,7 +778,9 @@ class Manifest(AttributeManager):
                 obj.pending_steps = list(instance.pending_steps.values())
                 for step in obj.pending_steps:
                     output.append(
-                        f"{' ' * indent}{step['operation']} is waiting for step {step['step_id']}: {step['instructions']}"
+                        f"{' ' * indent}{step['operation']} is paused (task {step['step_id']})"
+                        if step.get("kind") == "pause"
+                        else f"{' ' * indent}{step['operation']} is waiting for step {step['step_id']}: {step['instructions']}"
                     )
             if isinstance(instance, HasInstancesInstance):
                 obj.children = []
