@@ -221,3 +221,30 @@ def test_a_rerun_completes_a_waiting_update():
         WAITING.clear()
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 3)
         assert _outcomes(job).get(("a", "configure")) == "ok", _tasks(job)
+
+
+def test_a_job_log_with_tasks_that_couldnt_run_matches_the_schema():
+    import glob
+    import json
+    import os
+
+    import unfurl
+    from unfurl.util import find_schema_errors
+    from unfurl.yamlloader import load_yaml, yaml
+
+    schema_path = os.path.join(os.path.dirname(unfurl.__file__), "changelog-schema.json")
+    with open(schema_path) as f:
+        schema = json.load(f)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        WAITING.add("a:create")
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        (log,) = glob.glob("ensemble/jobs/*.yaml")
+        with open(log) as f:
+            changelog = json.loads(json.dumps(load_yaml(yaml, f.read())))
+    # b1 couldn't run, so its result is a message
+    results = [change.get("result") for change in changelog["changes"]]
+    assert any(isinstance(result, str) and "could not run" in result for result in results)
+    assert not find_schema_errors(changelog, schema, schema_path)

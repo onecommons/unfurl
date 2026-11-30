@@ -616,16 +616,8 @@
               "type": "array"
             },
             "result": {
-              "oneOf": [
-                {
-                  "enum": [
-                    "skipped"
-                  ]
-                },
-                {
-                  "type": "object"
-                }
-              ]
+              "description": "What the task returned: an object, a message such as why it couldn't run, or \"skipped\"",
+              "type": ["object", "string"]
             }
           },
           "required": [
