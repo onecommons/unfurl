@@ -711,6 +711,13 @@ def test_a_provider_without_access_controls_fails_under_a_cap(
     assert job.status.name != "ok"
 
 
+def test_a_reply_without_the_required_outputs_fails(mock_claude):
+    log = mock_claude / "call.json"
+    job = _run(_mock_ensemble(log, _envelope(structured_output={})))
+    assert job.status.name == "error"
+    assert not job.rootResource.find_resource("test_node").attributes.get("product")
+
+
 def test_an_unknown_prompt_executor_is_rejected():
     from click.testing import CliRunner
 

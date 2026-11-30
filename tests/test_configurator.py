@@ -452,3 +452,33 @@ def test_environ_restored_after_job():
             os.environ.pop("TEST_PERSISTENT_VAR", None)
             os.environ.pop("RESET_CREDENTIALS", None)
             os.environ.pop("ACCESS_TOKEN", None)
+
+
+class EmptyOutputsConfigurator(Configurator):
+    def run(self, task):
+        yield task.done(True, outputs={})
+
+
+def test_empty_outputs_skip_validation():
+    # Ansible reports {} when no facts match the declared outputs
+    manifest = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        node1:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_configurator.EmptyOutputsConfigurator
+                  outputs:
+                    result:
+                      type: string
+"""
+    job = Runner(YamlManifest(manifest)).run(JobOptions(startTime=1, skip_save=True))
+    assert job.status == Status.ok, job.summary()

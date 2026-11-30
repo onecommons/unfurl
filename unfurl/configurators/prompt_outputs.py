@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..eval import RefContext, set_eval_func
 from ..runtime import ArtifactInstance
 from ..to_json import map_constraints
+from ..util import find_schema_errors
 
 
 _SIMPLE_TYPES = {
@@ -129,13 +130,21 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
     )
     if response_format == "last_message":
         with open(implementation.attributes["last_message_file"]) as f:
-            return _parse_object(f.read(), "last message")
-    stdout = ctx.resolve_reference("stdout")
-    if not isinstance(stdout, str):
-        raise ValueError("the provider's output wasn't text")
-    if response_format == "envelope":
-        return _parse_envelope(stdout)
-    return _parse_object(stdout, "output")
+            outputs = _parse_object(f.read(), "last message")
+    else:
+        stdout = ctx.resolve_reference("stdout")
+        if not isinstance(stdout, str):
+            raise ValueError("the provider's output wasn't text")
+        if response_format == "envelope":
+            outputs = _parse_envelope(stdout)
+        else:
+            outputs = _parse_object(stdout, "output")
+    schema_json = implementation.attributes["outputs_schema_json"]
+    if schema_json:
+        errors = find_schema_errors(outputs, json.loads(schema_json))
+        if errors:
+            raise ValueError(f"the prompt's outputs don't match their schema: {errors[0]}")
+    return outputs
 
 
 ACCESS_LEVELS = ("none", "read", "write", "full")
