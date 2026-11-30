@@ -432,3 +432,39 @@ def test_real_provider(provider):
     job = _run(_multiply(provider))
     assert job.status.name == "ok", job.workDone and _task(job).result
     assert _task(job).outputs == {"product": 391}
+
+
+MOCK_AGENT = """\
+import json, sys
+sys.stdin.read()
+print(json.dumps({"product": 391}))
+"""
+
+
+def _mock_agent_project(runner, tmp_path):
+    from unfurl.testing import init_project
+
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+    init_project(runner)
+    with open("ensemble/ensemble.yaml", "w") as f:
+        f.write(_multiply("mock", properties=providers))
+
+
+def test_agent_mode_reruns_a_prompt_operation(tmp_path):
+    # a rerun reloads the artifact from the ensemble's status
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok"
+        result, job, summary = run_job_cmd(
+            runner, ["deploy", "--approve", "--force"], 2
+        )
+        assert job.status.name == "ok", summary
+        assert job.rootResource.find_resource("test_node").attributes["product"] == 391

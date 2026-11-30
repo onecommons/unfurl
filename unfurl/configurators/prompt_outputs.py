@@ -115,8 +115,11 @@ def _parse_envelope(stdout: str) -> Dict[str, Any]:
     return _parse_object(text, text_key)
 
 
-def parse_outputs(ctx: RefContext) -> Dict[str, Any]:
-    """Return the operation's outputs from the provider's response."""
+def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
+    """Return the operation's outputs from the provider's response, or None before the command has run."""
+    if "stdout" not in ctx.vars:
+        # evaluated with the artifact's other properties, e.g. when a rerun reloads it
+        return None
     implementation = ctx.resolve_reference("implementation")
     if not isinstance(implementation, ArtifactInstance):
         raise ValueError("parse_outputs needs a PromptArtifact implementation")

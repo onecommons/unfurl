@@ -149,8 +149,12 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
 
     input: str = tosca.Computed(factory=_prompt_input)
 
-    outputsTemplate: object = tosca.Eval(
-        dict(eval={"python": "unfurl.configurators.prompt_outputs.parse_outputs"})
+    # inert, like ShellExecutable's: it's only evaluated once the command has run
+    outputsTemplate: object = tosca.Property(
+        metadata={"inert": True},
+        default=tosca.Eval(
+            dict(eval={"python": "unfurl.configurators.prompt_outputs.parse_outputs"})
+        ),
     )
 
 
