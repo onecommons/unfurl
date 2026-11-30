@@ -1,0 +1,351 @@
+import json
+import os
+import sys
+
+import pytest
+
+from unfurl.configurators.templates.prompt import DEFAULT_PROVIDERS
+from unfurl.job import JobOptions, Runner
+from unfurl.util import which
+from unfurl.yamlmanifest import YamlManifest
+
+
+ENSEMBLE_PROMPT = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/prompt.py
+    topology_template:
+      node_templates:
+        test_node:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              operations:
+                create:
+                  implementation:
+                    primary:
+                      type: unfurl.artifacts.PromptArtifact
+                      file: prompt
+                      properties:
+                        provider: missing test
+                        providers:
+                          test: "{{ [__python_executable, '-c', 'import sys; print(sys.stdin.read())'] }}"
+                        prompt: '{"answer": 42}'
+"""
+
+
+ENSEMBLE_PROMPT_MODEL_FLAGS = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/prompt.py
+    topology_template:
+      node_templates:
+        test_node:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              operations:
+                create:
+                  implementation:
+                    primary:
+                      type: unfurl.artifacts.PromptArtifact
+                      file: prompt
+                      properties:
+                        provider: missing test
+                        providers:
+                          test: >-
+                            {{ [__python_executable, '-c', 'import json, sys; print(json.dumps({"cmd": sys.argv[1:]}))'] + (['--model', implementation.model] if implementation.model else []) + ((implementation.extra_flags or []) | list) }}
+                        prompt: ignored
+                        model: test-model
+                        extra_flags:
+                          - --flag
+                          - value
+"""
+
+
+def _run(ensemble: str, **options):
+    runner = Runner(YamlManifest(ensemble))
+    job = runner.run(
+        JobOptions(instance="test_node", startTime=1, skip_save=True, **options)
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    return job
+
+
+def test_prompt_artifact_json_outputs_with_real_job():
+    job = _run(ENSEMBLE_PROMPT)
+    assert job.status.name == "ok"
+    task = list(job.workDone.values())[0]
+    assert task.outputs == {"answer": 42}
+
+
+def test_prompt_artifact_provider_template_gets_arguments_with_real_job():
+    job = _run(ENSEMBLE_PROMPT_MODEL_FLAGS)
+    assert job.status.name == "ok"
+    task = list(job.workDone.values())[0]
+    assert task.outputs == {"cmd": ["--model", "test-model", "--flag", "value"]}
+
+
+def test_prompt_artifact_background_with_real_job():
+    ensemble = ENSEMBLE_PROMPT + (
+        "                  inputs:\n                    background: true\n"
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    task = list(job.workDone.values())[0]
+    assert task.outputs == {"answer": 42}
+
+
+# A self-contained example: the prompt needs no tools, and the operation
+# declares a typed output that maps to an attribute.
+ENSEMBLE_MULTIPLY = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/prompt.py
+    node_types:
+      test.Calculator:
+        derived_from: tosca.nodes.Root
+        properties:
+          a:
+            type: integer
+          b:
+            type: integer
+        attributes:
+          product:
+            type: integer
+            required: false
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation:
+                  primary:
+                    type: unfurl.artifacts.PromptArtifact
+                    file: prompt
+                    properties:
+                      provider: PROVIDER
+                      prompt: >-
+                        What is {{ SELF.a }} multiplied by {{ SELF.b }}?
+                        Return it as the integer output product.
+
+                        PROMPT_EXTRA
+                outputs:
+                  product:
+                    type: integer
+                    mapping: [SELF, product]
+    topology_template:
+      node_templates:
+        test_node:
+          type: test.Calculator
+          properties:
+            a: 17
+            b: 23
+"""
+
+MOCK_CLAUDE = """\
+import json, sys
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+log = reply = None
+for line in prompt.splitlines():
+    if line.startswith("LOG: "):
+        log = line[len("LOG: "):].strip()
+    elif line.startswith("REPLY: "):
+        reply = line[len("REPLY: "):]
+if log:
+    with open(log, "w") as f:
+        schema = None
+        if "--output-schema" in args:  # codex
+            with open(args[args.index("--output-schema") + 1]) as s:
+                schema = json.load(s)
+        json.dump({"args": args, "stdin": prompt, "schema_file": schema}, f)
+if "--output-last-message" in args:  # codex
+    with open(args[args.index("--output-last-message") + 1], "w") as f:
+        f.write(reply or "")
+else:
+    sys.stdout.write(reply or "")
+"""
+
+
+@pytest.fixture
+def mock_claude(tmp_path, monkeypatch):
+    """Put a fake ``claude`` on PATH that writes the reply given in its prompt."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("claude", "codex"):
+        script = bin_dir / name
+        script.write_text(f"#!{sys.executable}\n{MOCK_CLAUDE}")
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path
+
+
+def _multiply(provider: str, extra: str = "") -> str:
+    # each line of extra is indented to stay inside the prompt's folded scalar
+    extra = "\n\n                        ".join(extra.splitlines())
+    return ENSEMBLE_MULTIPLY.replace("PROVIDER", provider).replace(
+        "PROMPT_EXTRA", extra
+    )
+
+
+def _envelope(**fields) -> str:
+    envelope = {"type": "result", "subtype": "success", "is_error": False, "result": ""}
+    envelope.update(fields)
+    return json.dumps(envelope)
+
+
+def _mock_ensemble(log, reply: str) -> str:
+    return _multiply("claude", f"LOG: {log}\nREPLY: {reply}")
+
+
+def _task(job):
+    return list(job.workDone.values())[0]
+
+
+def test_mock_provider_maps_structured_output(mock_claude):
+    log = mock_claude / "call.json"
+    job = _run(_mock_ensemble(log, _envelope(structured_output={"product": 391})))
+
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+    node = job.rootResource.find_resource("test_node")
+    assert node.attributes["product"] == 391
+
+    call = json.loads(log.read_text())
+    schema = json.loads(call["args"][call["args"].index("--json-schema") + 1])
+    assert schema == {
+        "type": "object",
+        "properties": {"product": {"type": "integer"}},
+        "required": ["product"],
+        "additionalProperties": False,
+    }
+    assert "What is 17 multiplied by 23?" in call["stdin"]
+    assert json.dumps(schema) in call["stdin"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _envelope(result='{"product": 391}'),
+        # agy's shape: status and response instead of subtype and result
+        json.dumps({"status": "SUCCESS", "response": '{"product": 391}\n'}),
+    ],
+    ids=["claude", "agy"],
+)
+def test_mock_provider_result_string(mock_claude, reply):
+    # without structured_output, the result string must hold the outputs object
+    job = _run(_mock_ensemble(mock_claude / "call.json", reply))
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _envelope(structured_output={}),  # missing the required output
+        _envelope(structured_output={"product": "three hundred"}),  # wrong type
+        _envelope(is_error=True, subtype="error_during_execution", result="failed"),
+        json.dumps({"status": "ERROR", "structured_output": {"product": 391}}),
+        _envelope(result="The product is 391."),  # prose, not JSON
+        _envelope(result='A tool returned {"product": 391}, so that is the answer.'),
+        "Created the product 391",  # not an envelope
+        "",
+    ],
+    ids=[
+        "missing",
+        "wrong-type",
+        "provider-error",
+        "agy-error",
+        "prose-result",
+        "json-inside-prose",
+        "not-json",
+        "empty",
+    ],
+)
+def test_mock_provider_bad_reply_fails_the_task(mock_claude, reply):
+    job = _run(_mock_ensemble(mock_claude / "call.json", reply))
+    assert job.status.name != "ok"
+    assert _task(job).result.success is False
+    node = job.rootResource.find_resource("test_node")
+    assert node.attributes.get("product") is None
+
+
+def test_mock_codex_reads_last_message(mock_claude):
+    log = mock_claude / "call.json"
+    ensemble = _multiply("codex", f'LOG: {log}\nREPLY: {{"product": 391}}')
+    job = _run(ensemble)
+
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+    call = json.loads(log.read_text())
+    assert call["schema_file"]["required"] == ["product"]
+    assert call["args"][-1] == "-"
+
+
+def test_outputs_jsonschema_maps_types_and_constraints():
+    from toscaparser.properties import Property
+    from unfurl.configurators.prompt_outputs import outputs_jsonschema
+
+    defs = {
+        name: Property(name, None, schema)
+        for name, schema in dict(
+            size=dict(
+                type="string",
+                description="the size",
+                constraints=[dict(valid_values=["small", "large"])],
+            ),
+            count=dict(type="integer", constraints=[dict(in_range=[1, 10])]),
+            tags=dict(type="list", entry_schema=dict(type="string")),
+            note=dict(type="string", required=False),
+        ).items()
+    }
+    assert outputs_jsonschema(defs) == {
+        "type": "object",
+        "properties": {
+            "size": {
+                "type": "string",
+                "enum": ["small", "large"],
+                "description": "the size",
+            },
+            "count": {"type": "integer", "minimum": 1, "maximum": 10},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
+        },
+        "required": ["size", "count", "tags"],
+        "additionalProperties": False,
+    }
+    assert outputs_jsonschema({}) is None
+
+
+def test_missing_provider_fails_the_task():
+    job = _run(_multiply("no-such-provider"))
+    assert job.status.name != "ok"
+
+
+def test_dryrun_runs_no_prompt(mock_claude):
+    log = mock_claude / "call.json"
+    _run(
+        _mock_ensemble(log, _envelope(structured_output={"product": 391})), dryrun=True
+    )
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("provider", list(DEFAULT_PROVIDERS))
+def test_real_provider(provider):
+    if not which(provider):
+        pytest.skip(f"{provider} isn't installed")
+    job = _run(_multiply(provider))
+    assert job.status.name == "ok", job.workDone and _task(job).result
+    assert _task(job).outputs == {"product": 391}

@@ -1,0 +1,138 @@
+# Copyright (c) 2026 Adam Souzis
+# SPDX-License-Identifier: MIT
+"""
+An artifact type that implements an operation with a prompt run by an agent CLI.
+
+The operation's declared ``outputs`` become a JSON Schema that the provider is
+asked to satisfy, and the provider's response becomes the operation's outputs.
+"""
+
+import json
+import shlex
+from typing import Any, Dict, List, Optional, Union
+
+import tosca
+
+import unfurl
+from unfurl.configurator import TaskView
+from unfurl.configurators.prompt_outputs import outputs_jsonschema
+from unfurl.util import which
+
+# Command templates. ``implementation`` is the PromptArtifact.
+# Each gets the prompt on stdin, except agy, whose --print takes it as its value.
+DEFAULT_PROVIDERS: Dict[str, str] = {
+    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + ((implementation.extra_flags | default([]) or []) | list) }}",
+    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + ((implementation.extra_flags | default([]) or []) | list) + ['-'] }}",
+    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + ((implementation.extra_flags | default([]) or []) | list) }}",
+}
+
+# How to read each provider's response:
+#   "envelope": a JSON object on stdout with the answer in ``structured_output``, or as
+#               a JSON string in ``result`` (claude) or ``response`` (agy)
+#   "last_message": the answer is the JSON written to ``--output-last-message``
+#   "json": stdout is the outputs object itself
+DEFAULT_RESPONSE_FORMATS: Dict[str, str] = {
+    "claude": "envelope",
+    "agy": "envelope",
+    "codex": "last_message",
+}
+
+
+def _command_is_available(command: Union[str, List[Any]]) -> bool:
+    if isinstance(command, str):
+        cmd = shlex.split(command)
+    elif isinstance(command, list):
+        cmd = [str(part) for part in command]
+    else:
+        return False
+    return bool(cmd and which(cmd[0]))
+
+
+def _task(obj) -> TaskView:
+    from unfurl.tosca_plugins.expr import get_context
+
+    task = get_context(obj).task
+    if task is None:
+        raise ValueError("PromptArtifact can only be evaluated while running a task")
+    return task
+
+
+class PromptArtifact(unfurl.artifacts.ShellExecutable):
+    _type_name = "unfurl.artifacts.PromptArtifact"
+
+    provider: str = "claude codex agy"
+    "Providers to try, space-separated. The first one installed is used."
+    providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
+    "Command template for each provider."
+    response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
+    "How to read each provider's response: envelope, last_message or json (the default)."
+    prompt: str = ""
+    model: Union[str, None] = None
+    extra_flags: Union[List[str], None] = None
+
+    def _select_provider(self) -> str:
+        names = self.provider.split()
+        if not names:
+            raise ValueError("missing AI prompt provider")
+        for name in names:
+            if name in self.providers and _command_is_available(self.providers[name]):
+                return name
+        raise ValueError(f"none of these AI providers were found: {self.provider}")
+
+    selected_provider: str = tosca.Computed(factory=_select_provider)
+
+    def _build_command(self) -> Union[str, List[str]]:
+        command = self.providers[self.selected_provider]
+        if isinstance(command, str):
+            return command
+        if isinstance(command, list):
+            return [str(part) for part in command]
+        raise ValueError(
+            f"provider template for {self.selected_provider!r} must evaluate to a string or list"
+        )
+
+    command: object = tosca.Computed(factory=_build_command)
+
+    def _outputs_schema_json(self) -> Optional[str]:
+        schema = outputs_jsonschema(_task(self).configSpec.output_defs or {})
+        return json.dumps(schema) if schema else None
+
+    outputs_schema_json: Union[str, None] = tosca.Computed(factory=_outputs_schema_json)
+    "JSON Schema for the outputs the operation declares, or null if it declares none."
+
+    def _tmp_file(self, name: str, contents: Any = "") -> str:
+        """Write ``contents`` to the task's folder, serialized by ``name``'s extension."""
+        folder = _task(self).set_work_folder("tasks")
+        return folder.write_file(contents, name)
+
+    def _outputs_schema_file(self) -> Optional[str]:
+        schema_json = self.outputs_schema_json
+        if not schema_json:
+            return None
+        return self._tmp_file("outputs_schema.json", json.loads(schema_json))
+
+    outputs_schema_file: Union[str, None] = tosca.Computed(factory=_outputs_schema_file)
+
+    def _last_message_file(self) -> str:
+        return self._tmp_file("last_message.txt")
+
+    last_message_file: str = tosca.Computed(factory=_last_message_file)
+
+    def _prompt_input(self) -> str:
+        schema_json = self.outputs_schema_json
+        if not schema_json:
+            return self.prompt
+        return (
+            f"{self.prompt}\n\n"
+            "Respond with only a JSON object that matches this JSON Schema:\n"
+            f"{schema_json}\n"
+        )
+
+    input: str = tosca.Computed(factory=_prompt_input)
+
+    outputsTemplate: object = tosca.Eval(
+        dict(eval={"python": "unfurl.configurators.prompt_outputs.parse_outputs"})
+    )
+
+
+__all__ = ["PromptArtifact"]

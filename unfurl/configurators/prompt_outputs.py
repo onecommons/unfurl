@@ -1,0 +1,135 @@
+# Copyright (c) 2026 Adam Souzis
+# SPDX-License-Identifier: MIT
+"""The outputs contract of a PromptArtifact operation: the JSON Schema an agent CLI
+is asked to satisfy, and reading its response as the operation's outputs.
+
+This lives outside the DSL template module because the DSL loader runs that module
+without file access.
+"""
+
+import json
+from typing import Any, Dict, Optional
+
+from ..eval import RefContext
+from ..runtime import ArtifactInstance
+from ..to_json import map_constraints
+
+
+_SIMPLE_TYPES = {
+    "string": "string",
+    "integer": "integer",
+    "float": "number",
+    "boolean": "boolean",
+}
+
+
+def _type_to_jsonschema(
+    tosca_type: str, entry_schema: Optional[dict]
+) -> Dict[str, Any]:
+    if tosca_type in _SIMPLE_TYPES:
+        return {"type": _SIMPLE_TYPES[tosca_type]}
+    entry = (
+        _type_to_jsonschema(
+            entry_schema.get("type", "string"), entry_schema.get("entry_schema")
+        )
+        if entry_schema
+        else {}
+    )
+    if tosca_type == "list":
+        return {"type": "array", "items": entry} if entry else {"type": "array"}
+    if tosca_type == "map":
+        return {"type": "object", "additionalProperties": entry or True}
+    return {}  # other types aren't constrained here; Unfurl validates them after the run
+
+
+def outputs_jsonschema(output_defs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Convert an operation's declared outputs to a JSON Schema for its outputs object."""
+    if not output_defs:
+        return None
+    properties = {}
+    required = []
+    for name, prop in output_defs.items():
+        schema = _type_to_jsonschema(prop.type, prop.entry_schema)
+        if prop.constraints and "type" in schema:
+            json_type = "number" if schema["type"] == "integer" else schema["type"]
+            schema.update(map_constraints(json_type, prop.constraints, schema))
+        if prop.description:
+            schema["description"] = prop.description
+        properties[name] = schema
+        if prop.required and prop.default is None:
+            required.append(name)
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+def _strip_fence(text: str) -> str:
+    """Remove a markdown code fence that wraps the whole response."""
+    if text.startswith("```") and text.endswith("```"):
+        text = text[3:-3]
+        if text.startswith("json"):
+            text = text[4:]
+    return text.strip()
+
+
+def _parse_object(text: str, source: str) -> Dict[str, Any]:
+    text = _strip_fence((text or "").strip())
+    if not text:
+        raise ValueError(f"the prompt's {source} was empty")
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        preview = text[:200].replace("\n", " ")
+        raise ValueError(f"the prompt's {source} wasn't a JSON object: {preview}")
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"the prompt's {source} was a {type(value).__name__}, not a JSON object"
+        )
+    return value
+
+
+def _parse_envelope(stdout: str) -> Dict[str, Any]:
+    envelope = _parse_object(stdout, "response")
+    # claude reports is_error and subtype, agy reports status
+    text_key = "result" if "result" in envelope else "response"
+    if (
+        envelope.get("is_error")
+        or envelope.get("subtype", "success") != "success"
+        or envelope.get("status", "SUCCESS") != "SUCCESS"
+    ):
+        detail = (
+            envelope.get(text_key) or envelope.get("subtype") or envelope.get("status")
+        )
+        raise ValueError(f"the provider reported an error: {detail}")
+    structured = envelope.get("structured_output")
+    if structured is not None:
+        if not isinstance(structured, dict):
+            raise ValueError("the provider's structured_output wasn't a JSON object")
+        return structured
+    text = envelope.get(text_key, "")
+    if not isinstance(text, str):
+        raise ValueError(f"the provider's {text_key} wasn't a string")
+    return _parse_object(text, text_key)
+
+
+def parse_outputs(ctx: RefContext) -> Dict[str, Any]:
+    """Return the operation's outputs from the provider's response."""
+    implementation = ctx.resolve_reference("implementation")
+    if not isinstance(implementation, ArtifactInstance):
+        raise ValueError("parse_outputs needs a PromptArtifact implementation")
+    provider = implementation.attributes["selected_provider"]
+    response_format = implementation.attributes["response_formats"].get(
+        provider, "json"
+    )
+    if response_format == "last_message":
+        with open(implementation.attributes["last_message_file"]) as f:
+            return _parse_object(f.read(), "last message")
+    stdout = ctx.resolve_reference("stdout")
+    if not isinstance(stdout, str):
+        raise ValueError("the provider's output wasn't text")
+    if response_format == "envelope":
+        return _parse_envelope(stdout)
+    return _parse_object(stdout, "output")
