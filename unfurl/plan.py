@@ -960,10 +960,12 @@ class DeployPlan(Plan):
 
     def _reported_operations(self, instance: NodeInstance) -> List[str]:
         """The "Interface.operation" names of ``instance``'s paused operations and of its pending steps that have a reported result."""
+        # a teardown's paused delete is for the next teardown, not a deploy
         return [
             key
             for key, step in (instance.pending_steps or {}).items()
-            if step["step_id"] in self.reported_steps or step.get("kind") == "pause"
+            if step.get("workflow") in (None, self.workflow)
+            and (step["step_id"] in self.reported_steps or step.get("kind") == "pause")
         ]
 
     def _generate_workflow_configurations(

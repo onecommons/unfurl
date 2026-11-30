@@ -701,6 +701,7 @@ class ConfigTask(TaskView, ConfigChange):
             step_id=task_id(self.target, self.configSpec),
             kind="pause",
             target=self.target.name,
+            workflow=self.job.jobOptions.workflow if self.job else None,
             interface=self.configSpec.interface,
             operation=self.configSpec.operation,
         )

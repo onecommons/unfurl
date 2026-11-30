@@ -1185,6 +1185,7 @@ class TaskView:
         return dict(
             step_id=short_id(content),
             target=self.target.name,
+            workflow=self.job.jobOptions.workflow if self.job else None,
             interface=self.configSpec.interface,
             operation=operation,
             instructions=instructions,

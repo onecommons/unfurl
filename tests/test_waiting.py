@@ -554,3 +554,34 @@ def test_interactive_end_of_input_pauses_the_rest(monkeypatch):
         result, job = _interactive(runner, "", 1, monkeypatch)
         assert _outcomes(job)[("a", "create")] == "waiting"
         assert ("a", "create") in _paused(job)
+
+
+def test_a_paused_teardown_isnt_continued_by_a_deploy():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        # give b1 a delete, so a teardown --step deletes b1 and pauses a's delete
+        manifest = MANIFEST.replace(
+            f"""          interfaces:
+            Standard:
+              operations:{_op("configure")}
+        b2:""",
+            f"""          interfaces:
+            Standard:
+              operations:{_op("configure")}{_op("delete")}
+        b2:""",
+        )
+        assert manifest.count('delete:') == 2
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(manifest)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve", "--step"], 2)
+        assert ("a", "delete") in _paused(job)
+
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 3)
+        assert ("a", "delete") not in _tasks(job), _tasks(job)
+
+        # the next teardown continues it
+        result, job, summary = run_job_cmd(runner, ["teardown", "--approve"], 4)
+        assert _outcomes(job).get(("a", "delete")) == "ok", _tasks(job)
