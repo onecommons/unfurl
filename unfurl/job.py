@@ -1505,6 +1505,20 @@ class Job(ConfigChange):
             if isinstance(dep, Dependency)
         )
 
+    def _requires_a_waiting_instance(self, task: ConfigTask) -> bool:
+        """Whether ``task``'s target requires an instance with a task waiting in this job.
+
+        Checks and discovery only look at what exists, so they don't wait for one.
+        """
+        if self.jobOptions.workflow in ("check", "discover"):
+            return False
+        if not isinstance(task.target, NodeInstance):
+            return False
+        return any(
+            rel.target is not None and rel.target.key in self._waiting_targets
+            for rel in task.target.requirements
+        )
+
     def _waits_only_for_waiting(
         self, task: ConfigTask, not_ready: Sequence[PlanRequest]
     ) -> bool:
@@ -1886,6 +1900,15 @@ class Job(ConfigChange):
                         False,
                         False,
                         result="it reads an instance that is waiting for a result",
+                        waiting=True,
+                    )
+                )
+            if self._requires_a_waiting_instance(task):
+                return task.finished(
+                    ConfiguratorResult(
+                        False,
+                        False,
+                        result="it requires an instance that is waiting for a result",
                         waiting=True,
                     )
                 )

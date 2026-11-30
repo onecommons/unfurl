@@ -245,7 +245,49 @@ def test_a_job_log_with_tasks_that_couldnt_run_matches_the_schema():
         (log,) = glob.glob("ensemble/jobs/*.yaml")
         with open(log) as f:
             changelog = json.loads(json.dumps(load_yaml(yaml, f.read())))
-    # b1 couldn't run, so its result is a message
+    # b1 didn't run, so its result is a message
     results = [change.get("result") for change in changelog["changes"]]
-    assert any(isinstance(result, str) and "could not run" in result for result in results)
+    assert "it requires an instance that is waiting for a result" in results
     assert not find_schema_errors(changelog, schema, schema_path)
+
+
+def test_a_dependent_of_a_waiting_ok_instance_waits():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        # a is ok, and its configure waits: b1, which requires it, waits too
+        WAITING.add("a:configure")
+        args = ["deploy", "--approve", "--force"]
+        result, job, summary = run_job_cmd(runner, args, 2)
+        assert job.rootResource.find_resource("a").status == Status.ok
+        assert _outcomes(job)[("a", "configure")] == "waiting"
+        assert _outcomes(job)[("b1", "configure")] == "waiting"
+
+
+def test_a_check_doesnt_wait_for_a_waiting_check():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(
+                MANIFEST.replace(
+                    "            - dependency: a\n"
+                    "          interfaces:\n"
+                    "            Standard:\n"
+                    f"              operations:{_op('configure')}\n",
+                    "            - dependency: a\n"
+                    "          interfaces:\n"
+                    "            Standard:\n"
+                    f"              operations:{_op('configure')}\n"
+                    "            Install:\n"
+                    f"              operations:{_op('check')}\n",
+                )
+            )
+        WAITING.clear()
+        run_job_cmd(runner, ["deploy", "--approve"], 1)
+        WAITING.add("a:check")
+        result, job, summary = run_job_cmd(runner, ["check"], 2)
+        assert _outcomes(job)[("a", "check")] == "waiting"
+        assert _outcomes(job)[("b1", "check")] == "ok"
