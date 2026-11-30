@@ -141,6 +141,15 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
         else:
             outputs = _parse_object(stdout, "output")
     schema_json = implementation.attributes["outputs_schema_json"]
+    if (
+        schema_json
+        and isinstance(outputs, dict)
+        and set(outputs) == {"outputs", "error"}
+    ):
+        # the reply has the shape response_jsonschema() asks for
+        if outputs["error"]:
+            raise ValueError(f"the agent couldn't do it: {outputs['error']}")
+        outputs = outputs["outputs"]
     if schema_json:
         errors = find_schema_errors(outputs, json.loads(schema_json))
         if errors:
@@ -151,6 +160,36 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
 
 
 ACCESS_LEVELS = ("none", "read", "write", "full")
+
+ACCESS_DESCRIPTIONS = dict(
+    none="Answer from this prompt alone: don't use tools or change anything.",
+    read="You may read files, but don't change anything.",
+    write="You may read and change files in the working directory.",
+    full="You may run commands. This job holds the deployment's lock, so don't run"
+    " unfurl commands that start a job (deploy, teardown, check, discover, run);"
+    " `unfurl status --output json` shows the deployment's current state.",
+)
+
+
+def effective_access(access: str, max_access: Optional[str]) -> str:
+    """``access``, lowered to ``max_access`` if that's lower."""
+    if max_access and ACCESS_LEVELS.index(access) > ACCESS_LEVELS.index(max_access):
+        return max_access
+    return access
+
+
+def response_jsonschema(outputs_schema: Dict[str, Any]) -> Dict[str, Any]:
+    """The schema an agent's reply must match: ``{"outputs": ..., "error": ...}``, one of them null."""
+    return {
+        "type": "object",
+        "properties": {
+            "outputs": {"anyOf": [outputs_schema, {"type": "null"}]},
+            "error": {"type": ["string", "null"]},
+        },
+        "required": ["outputs", "error"],
+        "additionalProperties": False,
+    }
+
 
 PROVIDERS = ("claude", "codex", "agy")
 
@@ -188,11 +227,12 @@ def access_flags(
                 f"unknown prompt access level {level!r}, expected one of {ACCESS_LEVELS}"
             )
     warnings = []
-    if max_access and ACCESS_LEVELS.index(access) > ACCESS_LEVELS.index(max_access):
+    capped = effective_access(access, max_access)
+    if capped != access:
         warnings.append(
-            f'prompt access "{access}" lowered to "{max_access}" by UNFURL_PROMPT_MAX_ACCESS'
+            f'prompt access "{access}" lowered to "{capped}" by UNFURL_PROMPT_MAX_ACCESS'
         )
-        access = max_access
+        access = capped
     tools = allowed_tools or []
     if tools and provider != "claude":
         warnings.append(

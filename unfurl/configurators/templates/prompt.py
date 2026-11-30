@@ -16,8 +16,11 @@ import tosca
 import unfurl
 from unfurl.configurator import TaskView
 from unfurl.configurators.prompt_outputs import (
+    ACCESS_DESCRIPTIONS,
     access_flags,
+    effective_access,
     PROVIDERS,
+    response_jsonschema,
     enforce_max_access,
     outputs_jsonschema,
     parse_executor,
@@ -28,9 +31,9 @@ from unfurl.util import which, wrap_sensitive_value
 # Command templates. ``implementation`` is the PromptArtifact.
 # Each gets the prompt on stdin, except agy, whose --print takes it as its value.
 DEFAULT_PROVIDERS: Dict[str, str] = {
-    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
-    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.outputs_schema_file] if implementation.outputs_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
-    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.outputs_schema_json] if implementation.outputs_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
+    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
+    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.response_schema_file] if implementation.response_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
+    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
 }
 
 # How to read each provider's response:
@@ -83,6 +86,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     The environment variable UNFURL_PROMPT_MAX_ACCESS caps it."""
     allowed_tools: Union[List[str], None] = None
     'Tools or commands to allow as well, like "Bash(glab api *)". Only claude enforces it.'
+    preamble: Union[str, None] = None
+    """Text Unfurl puts before the prompt when an agent CLI runs it.
+    If unset, Unfurl describes the job, what the agent may do and how to report failure. "" leaves it out."""
 
     def _max_access(self) -> Optional[str]:
         # the target's environment: the environment's variables and the runner's,
@@ -193,28 +199,58 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         folder = _task(self).set_work_folder("tasks")
         return folder.write_file(contents, name)
 
-    def _outputs_schema_file(self) -> Optional[str]:
+    def _response_schema_json(self) -> Optional[str]:
         schema_json = self.outputs_schema_json
         if not schema_json:
             return None
-        return self._tmp_file("outputs_schema.json", json.loads(schema_json))
+        return json.dumps(response_jsonschema(json.loads(schema_json)))
 
-    outputs_schema_file: Union[str, None] = tosca.Computed(factory=_outputs_schema_file)
+    response_schema_json: Union[str, None] = tosca.Computed(
+        factory=_response_schema_json
+    )
+    """JSON Schema for an agent's reply: the outputs, or an error saying why it has none."""
+
+    def _response_schema_file(self) -> Optional[str]:
+        schema_json = self.response_schema_json
+        if not schema_json:
+            return None
+        return self._tmp_file("response_schema.json", json.loads(schema_json))
+
+    response_schema_file: Union[str, None] = tosca.Computed(
+        factory=_response_schema_file
+    )
 
     def _last_message_file(self) -> str:
         return self._tmp_file("last_message.txt")
 
     last_message_file: str = tosca.Computed(factory=_last_message_file)
 
+    def _standard_preamble(self) -> str:
+        task = _task(self)
+        target = task.target
+        lines = [
+            "You are running as an automated step of an Unfurl job: the"
+            f' "{task.configSpec.operation}" operation on "{target.name}" (type "{target.template.type}").'
+            " No one will answer questions, so don't ask any.",
+            ACCESS_DESCRIPTIONS[effective_access(self.access, self._max_access())],
+        ]
+        if self.outputs_schema_json:
+            lines.append(
+                "If you can't do what's asked, or can't observe a value you're asked for, set \"error\""
+                ' to the reason and "outputs" to null. Never guess a value.'
+            )
+        return "\n".join(lines)
+
     def _prompt_input(self) -> str:
-        schema_json = self.outputs_schema_json
-        if not schema_json:
-            return self.prompt
-        text = (
-            f"{self.prompt}\n\n"
-            "Respond with only a JSON object that matches this JSON Schema:\n"
-            f"{schema_json}\n"
-        )
+        preamble = self._standard_preamble() if self.preamble is None else self.preamble
+        parts = [preamble, self.prompt] if preamble else [self.prompt]
+        schema_json = self.response_schema_json
+        if schema_json:
+            parts.append(
+                "Respond with only a JSON object that matches this JSON Schema:\n"
+                f"{schema_json}\n"
+            )
+        text = "\n\n".join(parts)
         # formatting drops the prompt's sensitive marking, so carry it over
         return wrap_sensitive_value(text) if is_sensitive(self.prompt) else text
 

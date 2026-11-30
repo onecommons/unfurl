@@ -321,8 +321,12 @@ Properties
                   Only ``claude`` enforces it.
   :providers: A map of provider names to command templates. See `Adding a provider`.
   :response_formats: A map of provider names to how Unfurl reads the response. See `Adding a provider`.
+  :preamble: Text that Unfurl puts before the prompt. If you don't set it, Unfurl writes a standard one.
+             Set it to ``""`` to leave it out.
 
-The agent receives the rendered ``prompt``.
+The agent receives a preamble, then the rendered ``prompt``.
+The standard preamble tells the agent that it runs as a step of an Unfurl job, that no one will answer its questions, and what ``access`` lets it do.
+With ``full`` access, it also tells the agent not to run ``unfurl`` commands that start a job, because the running job holds the deployment's lock.
 If the operation declares outputs, Unfurl adds a line that asks for only a JSON object and includes the schema.
 The ``claude`` and ``codex`` providers get the prompt on standard input.
 The ``agy`` provider gets it as the value of ``--print``.
@@ -340,7 +344,11 @@ Unfurl builds the JSON Schema from the operation's ``outputs``:
 * An output of another type has no JSON type in the schema. Unfurl checks it after the run.
 * An output's ``description`` and constraints, like ``valid_values`` and ``in_range``, go into the schema.
 
-The agent's answer must be exactly the outputs object.
+The agent answers with ``{"outputs": {...}, "error": null}``.
+If it can't do what the prompt asks, it answers ``{"outputs": null, "error": "the reason"}`` instead of guessing.
+The task then fails with "the agent couldn't do it: the reason", and the task's entry in a job's ``--output json`` shows the message in its ``error`` field.
+Unfurl also accepts the outputs object on its own.
+
 These replies fail the task and leave the mapped attributes unset:
 
 * a missing required output, or an output of the wrong type
@@ -501,9 +509,10 @@ The value in ``providers`` is a command template: a Jinja2 string or list that e
 Setting ``providers`` replaces the built-in templates, so the map must hold every provider you list.
 In the template, ``implementation`` is the artifact, and these properties are useful:
 
-  :implementation.input: The prompt, with the schema instruction added.
-  :implementation.outputs_schema_json: The schema as a JSON string, or null if the operation declares no outputs.
-  :implementation.outputs_schema_file: A file in the task's folder that holds the schema, or null.
+  :implementation.input: The preamble and the prompt, with the schema instruction added.
+  :implementation.response_schema_json: The schema for the agent's answer, ``outputs`` or ``error``, as a JSON string, or null if the operation declares no outputs.
+  :implementation.response_schema_file: A file in the task's folder that holds that schema, or null.
+  :implementation.outputs_schema_json: The schema for the outputs alone, as a JSON string, or null.
   :implementation.last_message_file: A file in the task's folder for the agent to write its answer to.
   :implementation.model: The ``model`` property.
   :implementation.extra_flags: The ``extra_flags`` property.

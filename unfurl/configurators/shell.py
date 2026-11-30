@@ -28,7 +28,7 @@ from ..eval import map_value
 from ..logs import truncate, DEFAULT_TRUNCATE_LENGTH
 from ..util import wrap_sensitive_value
 from ..configurator import Cancel, ConfiguratorResult, Status, TaskView
-from ..util import which, clean_output
+from ..util import UnfurlTaskError, which, clean_output
 from . import TemplateConfigurator, TemplateInputs
 from ansible.utils.unsafe_proxy import AnsibleUnsafeText
 import os
@@ -533,6 +533,8 @@ class ShellConfigurator(TemplateConfigurator):
             return None, outputs
         except Exception as e:
             task.logger.warning("error processing outputsTemplate: %s", e)
+            # record it as the task's error too, without logging it a second time
+            UnfurlTaskError(task, f"error processing outputsTemplate: {e}", log=0)
             return e, None
 
     def _process_result(

@@ -35,6 +35,7 @@ spec:
                         providers:
                           test: "{{ [__python_executable, '-c', 'import sys; print(sys.stdin.read())'] }}"
                         prompt: '{"answer": 42}'
+                        preamble: ""  # the test provider echoes its input
 """
 
 
@@ -235,13 +236,24 @@ def test_mock_provider_maps_structured_output(mock_claude):
 
     call = json.loads(log.read_text())
     schema = json.loads(call["args"][call["args"].index("--json-schema") + 1])
-    assert schema == {
+    outputs = {
         "type": "object",
         "properties": {"product": {"type": "integer"}},
         "required": ["product"],
         "additionalProperties": False,
     }
+    # the agent may answer with its outputs, or with an error instead
+    assert schema == {
+        "type": "object",
+        "properties": {
+            "outputs": {"anyOf": [outputs, {"type": "null"}]},
+            "error": {"type": ["string", "null"]},
+        },
+        "required": ["outputs", "error"],
+        "additionalProperties": False,
+    }
     assert "What is 17 multiplied by 23?" in call["stdin"]
+    assert call["stdin"].startswith("You are running as an automated step of an Unfurl job")
     # the default access is none
     args = call["args"]
     assert args[args.index("--tools") + 1] == ""
@@ -304,7 +316,7 @@ def test_mock_codex_reads_last_message(mock_claude):
     assert job.status.name == "ok"
     assert _task(job).outputs == {"product": 391}
     call = json.loads(log.read_text())
-    assert call["schema_file"]["required"] == ["product"]
+    assert call["schema_file"]["required"] == ["outputs", "error"]
     assert call["args"][-1] == "-"
 
 
@@ -787,3 +799,31 @@ def test_executor_arguments_cant_lift_the_cap(mock_claude, monkeypatch):
     job, args = _executor_call(mock_claude, "claude --dangerously-skip-permissions")
     assert job.status.name != "ok"
     assert args is None  # the command never ran
+
+
+def test_an_agent_can_report_that_it_couldnt_do_it(mock_claude):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"outputs": None, "error": "no calculator"})
+    job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}"))
+    assert job.status.name == "error"
+    assert "the agent couldn't do it: no calculator" in json.dumps(job.json_summary())
+
+
+def test_an_agents_wrapped_outputs_are_unwrapped(mock_claude):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"outputs": {"product": 391}, "error": None})
+    job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}"))
+    assert job.status.name == "ok"
+    assert _task(job).outputs == {"product": 391}
+
+
+def test_the_preamble_can_be_replaced_or_left_out(mock_claude):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    for preamble, start in (
+        ('"Be brief."', "Be brief.\n\nWhat is 17"),
+        ('""', "What is 17"),
+    ):
+        job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}", f"preamble: {preamble}"))
+        assert job.status.name == "ok"
+        assert json.loads(log.read_text())["stdin"].startswith(start)
