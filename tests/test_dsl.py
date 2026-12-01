@@ -3483,6 +3483,22 @@ def test_safe_mode_reads_what_an_exposed_class_declares_over_a_host_base(host_no
     assert _refusals(calls) == []
 
 
+def test_a_proxy_isnt_reused_for_another_task(host_node):
+    from types import SimpleNamespace
+    from unfurl.dsl import proxy_instance
+    from unfurl.eval import RefContext
+
+    first, second = SimpleNamespace(), SimpleNamespace()
+
+    def proxy(task):
+        return proxy_instance(host_node, tosca.nodes.Root, RefContext(host_node, task=task))
+
+    cached = proxy(first)
+    assert proxy(first) is cached
+    # the two contexts' vars are equal, so only the task tells them apart
+    assert proxy(second)._context.task is second
+
+
 def test_safe_mode_reads_a_proxy_s_dsl_class(host_node):
     """On a DSL proxy, safe-mode code reads the fields and methods of the class
     it stands for, not the proxy's own."""

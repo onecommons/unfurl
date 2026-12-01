@@ -376,7 +376,9 @@ def find_template(template: EntitySpec) -> Optional[ToscaType]:
 def proxy_instance(
     instance: EntityInstance, cls: Optional[Type[ToscaType]], context: RefContext
 ):
-    if instance.proxy and instance.proxy._context.vars == context.vars:
+    cached = instance.proxy._context if instance.proxy else None
+    # another task's proxy would evaluate in that task, even with equal vars
+    if cached and cached.vars == context.vars and cached.task is context.task:
         # XXX better comparison of contexts
         return instance.proxy
     if instance.parent and isinstance(instance, (ArtifactInstance, CapabilityInstance)):
