@@ -9,6 +9,8 @@ Unfurl deploys the services a TOSCA blueprint describes and records what it did 
 
 Run `unfurl <command> --help` when you need an option not covered here. Options differ between commands; don't assume one command's option exists on another.
 
+If the project has an `AGENTS.md`, read it first: it says what's particular to the project. Update it when the user asks you to.
+
 ## Choose the command
 
 | The user wants to | Run | Notes |

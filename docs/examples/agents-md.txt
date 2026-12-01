@@ -1,0 +1,31 @@
+# Notes for AI agents in this Unfurl project
+
+This project uses [Unfurl](https://docs.unfurl.run) to deploy services described in TOSCA.
+If you're running a prompt operation inside an Unfurl job, follow your prompt and ignore this file.
+
+## Find your way around
+
+- `unfurl.yaml` lists this project's ensembles and environments.
+- An ensemble is an `ensemble.yaml` file: a deployment's blueprint and the status of what it deployed.
+- `unfurl status --output json` shows what's deployed. Run it instead of guessing.
+- New ensembles start from `ensemble-template.yaml`, which imports the blueprint in `service_template.py`.
+- Jobs write an ensemble's `status` section and the `jobs` and `changes` folders beside it. Don't edit them by hand.
+
+## Check your work
+
+- `unfurl validate` checks the project's configuration and blueprints.
+- `unfurl plan` shows what a job would do, without doing it.
+
+## Rules
+
+- Run `unfurl plan` before `unfurl deploy`, and show the user the plan.
+- Ask the user before you run `unfurl deploy` or `unfurl teardown`.
+- Never print the contents of `local/`, `secrets/`, keys or other secrets.
+
+## How to run Unfurl
+
+If the `use-unfurl` skill is installed, use it. Otherwise ask the user to run `unfurl ai skill install`.
+
+## Project notes
+
+Add what an agent should know about this project: what each environment is for, who owns it, what not to touch.

@@ -479,6 +479,46 @@ If the prompt fails, the command exits with 1 and shows why:
 
 With ``executor: caller`` there's nothing to call, so ``unfurl ai test`` needs a provider name.
 
+Help an AI agent work in this project
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``unfurl init`` writes an ``AGENTS.md`` file in a new project.
+AI agents that work in the project read it: Claude Code, Codex and others.
+It tells an agent where things are, the commands that check its work, and the rules to follow before it deploys.
+It points to commands instead of listing ensembles, so it doesn't go stale.
+After ``unfurl init`` writes it, the file is yours: add your project's notes at the end.
+``unfurl init --no-agents-md`` skips it.
+A skeleton can ship its own ``AGENTS.md.j2``; otherwise Unfurl uses its default.
+
+This is the file for a project created with ``unfurl init --mono``:
+
+.. literalinclude:: ./examples/agents-md.txt
+   :language: markdown
+
+``unfurl init`` doesn't write the file in your home project, or when it adds an ensemble to an existing project.
+``unfurl clone`` doesn't write one either: a cloned project's files are its authors'.
+
+For a project you already have, run ``unfurl ai agents.md``.
+It writes ``AGENTS.md`` if the project has none.
+If the project has one, the command leaves it alone and prints the new text, so you can merge what you want.
+``--force`` replaces the file.
+
+Claude Code reads ``AGENTS.md`` only when the project has no ``CLAUDE.md``.
+If your project has a ``CLAUDE.md``, add a line with ``@AGENTS.md`` to it, so Claude Code reads both.
+Older versions of Claude Code read only ``CLAUDE.md``.
+``unfurl ai agents.md`` warns you when the project's ``CLAUDE.md`` doesn't import ``AGENTS.md``.
+
+``unfurl ai agents.md --permissions CLIENT`` also adds the permission rules for running Unfurl to an agent's settings.
+The rules come from the use-unfurl skill's ``references/permissions.md``.
+The command adds the rules that are missing and removes none.
+
+:claude: Adds the rules to the project's ``.claude/settings.json``, and creates it if needed.
+  If ``env`` doesn't set ``UNFURL_PROMPT_EXECUTOR`` yet, the command sets it to ``caller``.
+  Then prompt operations hand their prompts back to Claude Code as steps.
+:codex: Adds the rules to the project's ``.codex/config.toml`` and ``.codex/rules/unfurl.rules``.
+  Codex reads them only in a project you trust.
+:agy: Prints the rules. Antigravity reads its settings from your home directory, so add them there yourself.
+
 lfs_lock
 ++++++++
 

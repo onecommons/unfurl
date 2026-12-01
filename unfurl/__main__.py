@@ -1196,6 +1196,12 @@ def plan(ctx: Context, ensemble=None, **options):
     "--empty", default=False, is_flag=True, help="Don't create a default ensemble."
 )
 @click.option(
+    "--no-agents-md",
+    default=False,
+    is_flag=True,
+    help="Don't write an AGENTS.md for AI agents in a new project.",
+)
+@click.option(
     "--skeleton",
     type=click.Path(exists=False),
     metavar="NAME or PATH",
@@ -2533,6 +2539,57 @@ def ai_test(
         click.echo(format_test(report))
     if not report["ok"]:
         ctx.exit(1)
+
+
+@ai.command("agents.md", short_help="Write this project's AGENTS.md for AI agents.")
+@click.pass_context
+@_ENSEMBLE_OPTION
+@click.option("--force", is_flag=True, help="Replace the project's AGENTS.md if it has one.")
+@click.option(
+    "--permissions",
+    "permissions_client",
+    type=click.Choice(["claude", "agy", "codex"]),
+    default=None,
+    help="Also add the rules for running Unfurl to this agent's settings.",
+)
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
+)
+def ai_agents_md(
+    ctx: Context, ensemble: str, force: bool, permissions_client: Optional[str], output: str
+) -> None:
+    """Write an AGENTS.md that tells AI agents how to work in this project.
+
+    If the project already has one, it leaves the file alone and prints the text to merge
+    by hand; --force replaces it. It warns if the project has a CLAUDE.md that doesn't
+    import @AGENTS.md, since Claude Code then reads only CLAUDE.md.
+
+    --permissions claude adds the permission rules for running Unfurl to the project's
+    .claude/settings.json, keeping the rules already there. codex gets them in the
+    project's .codex folder. agy's settings are in your home directory, so the command
+    prints the rules for you to add."""
+    from .agents_md import add_permissions, agents_md, check_permissions, client, format_report
+
+    local_env = LocalEnv(ensemble, ctx.obj.get("home"), readonly=True, can_be_empty=True)
+    project = local_env.project
+    if not project:
+        raise click.ClickException("there's no Unfurl project here")
+    try:
+        target = client(permissions_client) if permissions_client else None
+        if target:
+            check_permissions(project.projectRoot, target)
+        report = agents_md(project.projectRoot, force)
+        if target:
+            report["permissions"] = add_permissions(project.projectRoot, target)
+    except UnfurlError as err:
+        raise click.ClickException(str(err))
+    if output == "json":
+        click.echo(json.dumps(report, indent=2))
+    else:
+        click.echo(format_report(report))
 
 
 @ai.group(short_help="Manage the agent skill for running Unfurl.")

@@ -1762,6 +1762,7 @@ def _create_ensemble(
             parent_localenv.project.projectRoot,
             deployment_path,
             want_init=True,
+            no_agents_md=True,  # a deployment's project isn't a user's new project
             existing=True,
             mono=mono,
             render=was_dirty,  # don't commit if dirty
