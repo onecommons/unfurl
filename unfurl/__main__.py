@@ -24,7 +24,7 @@ import sys
 import traceback
 from pathlib import Path
 from types import FrameType
-from typing import Any, Callable, Dict, Optional, List, Union, TYPE_CHECKING
+from typing import Any, Callable, Dict, Optional, List, Tuple, Union, TYPE_CHECKING
 from click import Context
 from click.core import ParameterSource
 from rich_click.utils import OptionGroupDict, CommandGroupDict
@@ -2342,9 +2342,21 @@ def _ai_local_env(ctx: Context, ensemble: str, use_environment: Optional[str]) -
     )
 
 
-@ai.command("providers", short_help="List the AI providers prompts can use here.")
+_ENSEMBLE_OPTION = click.option(
+    "--ensemble",
+    default=".",
+    type=click.Path(exists=False),
+    help="The ensemble or project whose settings to use (default: the current directory)",
+)
+
+
+@ai.group(
+    "providers",
+    invoke_without_command=True,
+    short_help="List the AI providers prompts can use here, or set one up.",
+)
 @click.pass_context
-@click.argument("ensemble", default=".", type=click.Path(exists=False))
+@_ENSEMBLE_OPTION
 @click.option("--use-environment", default=None, help="Use this environment.", metavar="NAME")
 @click.option(
     "--output",
@@ -2364,6 +2376,8 @@ def ai_providers(
     It reads keys as a job does, from your environment with the project environment's
     variables rules and connections applied. It doesn't see a key that only an operation's
     environment sets. It never shows a key's value."""
+    if ctx.invoked_subcommand:
+        return
     from .configurators.prompt_check import format_providers, providers_report
 
     try:
@@ -2378,15 +2392,106 @@ def ai_providers(
         click.echo(format_providers(report))
 
 
+@ai_providers.command("set", short_help="Set up a provider for this project.")
+@click.pass_context
+@click.argument("provider")
+@click.argument("settings", nargs=-1, metavar="[KEY=VALUE]...")
+@_ENSEMBLE_OPTION
+@click.option(
+    "--use-environment",
+    default=None,
+    metavar="NAME",
+    help="Write to this environment's ai section. (Default: defaults)",
+)
+@click.option(
+    "--shared",
+    is_flag=True,
+    help="Write to the project's unfurl.yaml, which is committed, instead of local/unfurl.yaml.",
+)
+@click.option(
+    "--executor",
+    "executor_place",
+    type=click.Choice(["first", "only", "last"]),
+    default=None,
+    help="Also put PROVIDER in ai.executor: first, as the only provider, or last.",
+)
+@click.option("--no-install", is_flag=True, help="Don't install an api: provider's Python packages.")
+@click.option("--dryrun", is_flag=True, help="Show what would be written and installed, and change nothing.")
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
+)
+def ai_providers_set(
+    ctx: Context,
+    provider: str,
+    settings: Tuple[str, ...],
+    ensemble: str,
+    use_environment: Optional[str],
+    shared: bool,
+    executor_place: Optional[str],
+    no_install: bool,
+    dryrun: bool,
+    output: str,
+) -> None:
+    """Write PROVIDER's settings, like model=claude-opus-5-5, into this project's ai section, and install the Python packages an api: provider needs.
+
+    It writes to local/unfurl.yaml, which isn't committed, unless you give --shared. It
+    merges the settings into the provider's entry. A value can be YAML, like
+    extra_flags='[--model, opus]'. It refuses a setting that looks like a key or password:
+    keep those in the environment or the project's secrets.
+
+    An api: provider gets any-llm-sdk and its packages, installed with pipenv if the active
+    virtual environment has a Pipfile beside it, or else with pip. An agent CLI installs
+    nothing. It exits with 1 if a setting is invalid, or if writing or installing fails."""
+    from .configurators.prompt_check import provider_row
+    from .configurators.prompt_setup import (
+        SetupError,
+        executor_place as to_place,
+        format_set,
+        set_provider,
+    )
+
+    local_env = LocalEnv(ensemble, ctx.obj.get("home"), can_be_empty=True)
+    try:
+        report = set_provider(
+            local_env,
+            provider,
+            list(settings),
+            shared=shared,
+            environment=use_environment,
+            executor=to_place(executor_place),
+            install=not no_install,
+            dryrun=dryrun,
+        )
+    except SetupError as err:
+        raise click.ClickException(str(err))
+    if report["saved"] and not provider.startswith("api:"):
+        row = provider_row(
+            LocalEnv(
+                ensemble,
+                ctx.obj.get("home"),
+                override_environment=use_environment or "",
+                readonly=True,
+                can_be_empty=True,
+            ),
+            provider,
+        )
+        if row["reason"]:
+            report["warnings"].append(row["reason"])
+    if output == "json":
+        click.echo(json.dumps(report, indent=2))
+    else:
+        click.echo(format_set(report))
+    if report["install"]["status"] == "failed":
+        ctx.exit(1)
+
+
 @ai.command("test", short_help="Send a provider a small test prompt.")
 @click.pass_context
 @click.argument("provider", required=False)
-@click.option(
-    "--ensemble",
-    default=".",
-    type=click.Path(exists=False),
-    help="The ensemble or project whose settings to use (default: the current directory)",
-)
+@_ENSEMBLE_OPTION
 @click.option("--use-environment", default=None, help="Use this environment.", metavar="NAME")
 @click.option(
     "--output",

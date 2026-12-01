@@ -400,6 +400,43 @@ The rerun needs no ``--prompt-executor caller``, because the setting still appli
   $ unfurl deploy --approve --step-result 'yvmdcqil={"outputs": {"product": 391}}'
   Job A6C19rxL0000 completed in 1.048s: ok. 1 tasks (1 changed, 1 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
 
+Set up a provider
+~~~~~~~~~~~~~~~~~
+
+Run ``unfurl ai providers set`` to set a provider up for a project.
+Give it the provider and its settings as ``KEY=VALUE``:
+
+.. code-block:: text
+
+  $ unfurl ai providers set api:anthropic model=claude-opus-5-5 --executor first
+  Wrote api:anthropic's settings to local/unfurl.yaml, in the defaults environment:
+    model: claude-opus-5-5
+    executor: api:anthropic, claude, codex, agy
+  Its Python packages are already installed.
+  Run `unfurl ai providers` to check the setup.
+
+The command does these things:
+
+* It writes the settings into the provider's entry in ``providers``, keeping the entry's other settings and the rest of the file.
+* It writes to ``local/unfurl.yaml``, which isn't committed, because which providers work depends on the machine.
+  ``--shared`` writes to the project's `unfurl.yaml` instead.
+  If the project doesn't include a ``local/unfurl.yaml``, the command fails and suggests ``--shared``.
+* It writes to the ``defaults`` environment. ``--use-environment NAME`` writes to another one.
+* ``--executor first``, ``only`` or ``last`` also puts the provider in ``executor``: at the front, as the only provider, or at the end.
+  If the file has no ``executor`` list yet, the command starts from the order that applies now.
+* For an ``api:`` provider, it installs ``any-llm-sdk`` and the provider's ``packages``, unless they're already installed.
+  It uses ``pipenv`` if the Python environment Unfurl runs in has a ``Pipfile`` beside it, and ``pip`` otherwise.
+  ``--no-install`` skips this.
+  On Python 3.10 the command refuses an ``api:`` provider, because ``api:`` providers need Python 3.11 or later.
+* For an agent CLI, it installs nothing. If the CLI's command isn't on the ``PATH``, it warns you.
+
+A value can be YAML, like ``extra_flags='[--model, opus]'``.
+The command checks the settings before it writes anything, and writes nothing if one is wrong.
+It refuses a setting that looks like a key or a password, and an ``api_base`` with a user name or password in it.
+Keep keys in the environment or the project's secrets.
+``--dryrun`` shows what the command would write and install, and changes nothing.
+If installing fails, the command says that it saved the settings and exits with 1.
+
 Check your setup
 ~~~~~~~~~~~~~~~~
 

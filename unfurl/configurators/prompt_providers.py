@@ -575,8 +575,10 @@ def _needs_key(cls: Type["AnyLLM"]) -> Optional[str]:
 class ApiStatus(TypedDict):
     reason: Optional[str]
     "Why the provider can't run, or None if it can."
+    missing_packages: List[str]
+    "The Python packages it needs that aren't installed, as pip install arguments."
     pip_command: Optional[str]
-    "The command that installs its missing Python packages."
+    "The command that installs them."
     key_variable: Optional[str]
     "The variable its key is read from, if it needs one and its package says which."
     key_set: bool
@@ -584,7 +586,9 @@ class ApiStatus(TypedDict):
 
 def api_status(name: str, packages: List[str], environ: Mapping[str, str]) -> ApiStatus:
     """Whether an ``api:`` provider can run in ``environ``, and what it needs."""
-    status = ApiStatus(reason=None, pip_command=None, key_variable=None, key_set=False)
+    status = ApiStatus(
+        reason=None, missing_packages=[], pip_command=None, key_variable=None, key_set=False
+    )
     if python_too_old():
         version = ".".join(str(part) for part in sys.version_info[:2])
         minimum = ".".join(str(part) for part in MIN_PYTHON)
@@ -610,6 +614,7 @@ def api_status(name: str, packages: List[str], environ: Mapping[str, str]) -> Ap
             if key_name and not status["key_set"]:
                 status["reason"] = f"{name} needs {key_name} set in the environment"
     if missing:
+        status["missing_packages"] = missing
         install = "pip install " + " ".join(f"'{p}'" for p in missing)
         status["pip_command"] = install
         status["reason"] = f"{name} needs Python packages that aren't installed: run {install}"

@@ -443,7 +443,9 @@ An ``api:`` provider is available when its Python packages are installed and its
   On Python 3.10, Unfurl never uses them, and tries the next provider.
 * **The packages.** Every ``api:`` provider needs ``any-llm-sdk``.
   Some providers need more, listed in their ``packages`` setting. ``api:anthropic`` and ``api:openai`` need nothing more.
-  Unfurl doesn't install them. Install them into the Python environment Unfurl runs in, for example:
+  A job doesn't install them. ``unfurl ai providers set`` does, when you set the provider up.
+  See `Set up a provider`.
+  You can also install them yourself into the Python environment Unfurl runs in, for example:
 
   .. code-block:: shell
 

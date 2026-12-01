@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -264,3 +265,347 @@ def test_providers_says_a_cap_of_none_takes_tools_away(fake_any_llm, no_asdf):
         "A prompt that needs tools runs with: api:anthropic (the access cap takes its tools away)"
         in result.stdout.splitlines()
     )
+# unfurl ai providers set
+
+
+def _init(runner) -> None:
+    from unfurl.testing import init_project
+
+    init_project(runner)
+
+
+def _read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def _yaml(path: str):
+    from unfurl.yamlloader import yaml
+
+    with open(path) as f:
+        return yaml.load(f)
+
+
+def _ai(path: str, environment: str = "defaults"):
+    return ((_yaml(path).get("environments") or {}).get(environment) or {}).get("ai")
+
+
+@pytest.fixture
+def installs(monkeypatch):
+    """The installer calls, recorded instead of run."""
+    from unfurl.configurators import prompt_setup
+
+    calls = []
+    monkeypatch.setattr(
+        prompt_setup, "run_installer", lambda installer, packages: calls.append((installer, packages))
+    )
+    return calls
+
+
+def test_set_writes_the_local_file_and_providers_reads_it(fake_any_llm, no_asdf, installs):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        shared = _read("unfurl.yaml")
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=test-model"])
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert "Wrote api:anthropic's settings to local/unfurl.yaml, in the defaults environment" in result.stdout
+        assert "Run `unfurl ai providers` to check the setup." in result.stdout
+        assert _read("unfurl.yaml") == shared
+        assert _ai("local/unfurl.yaml") == {"providers": {"api:anthropic": {"model": "test-model"}}}
+        listing = _invoke(runner, ["ai", "providers", "--output", "json"])
+    rows = {row["name"]: row for row in json.loads(listing.stdout)["providers"]}
+    assert rows["api:anthropic"]["model"] == "test-model"
+    assert not installs  # the fake any-llm is installed
+
+
+def test_set_shared_writes_unfurl_yaml(fake_any_llm, no_asdf, installs):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        local = _read("local/unfurl.yaml")
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m", "--shared"])
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _read("local/unfurl.yaml") == local
+        assert _ai("unfurl.yaml") == {"providers": {"api:anthropic": {"model": "m"}}}
+
+
+def test_set_merges_and_keeps_the_rest_of_the_file(fake_any_llm, no_asdf, installs):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        assert _invoke(runner, ["ai", "providers", "set", "api:ollama", "model=llama3.3"]).exit_code == 0
+        text = _read("local/unfurl.yaml").replace(
+            "    ai:\n", "    # my ollama box\n    ai:\n", 1
+        ) + "  staging:\n    variables: {A: b}\n"
+        with open("local/unfurl.yaml", "w") as f:
+            f.write(text)
+        result = _invoke(
+            runner, ["ai", "providers", "set", "api:ollama", "api_base=http://gpu-box:11434"]
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        after = _read("local/unfurl.yaml")
+    assert "# my ollama box" in after
+    assert "vault_secrets" in after
+    assert _ai_entry(after) == {"model": "llama3.3", "api_base": "http://gpu-box:11434"}
+    assert "staging:\n    variables: {A: b}" in after
+
+
+def _ai_entry(text: str):
+    from unfurl.yamlloader import yaml
+
+    return yaml.load(text)["environments"]["defaults"]["ai"]["providers"]["api:ollama"]
+
+
+@pytest.mark.parametrize(
+    "place,written,expected",
+    [
+        ("first", None, ["mycli", "claude", "codex", "agy"]),
+        ("last", None, ["claude", "codex", "agy", "mycli"]),
+        ("only", None, ["mycli"]),
+        ("first", ["codex", "mycli"], ["mycli", "codex"]),
+        ("last", ["mycli", "codex"], ["codex", "mycli"]),
+    ],
+)
+def test_set_executor(no_asdf, tmp_path, place, written, expected):
+    mycli = _stub(tmp_path, "mycli", READY)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        if written:
+            assert _invoke(runner, ["ai", "providers", "set", "mycli", f"command={mycli}"]).exit_code == 0
+            text = _read("local/unfurl.yaml").replace(
+                "      providers:", f"      executor: {json.dumps(written)}\n      providers:", 1
+            )
+            with open("local/unfurl.yaml", "w") as f:
+                f.write(text)
+        result = _invoke(
+            runner, ["ai", "providers", "set", "mycli", f"command={mycli}", "--executor", place]
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _ai("local/unfurl.yaml")["executor"] == expected
+
+
+def test_set_use_environment(no_asdf, tmp_path):
+    mycli = _stub(tmp_path, "mycli", READY)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        result = _invoke(
+            runner,
+            ["ai", "providers", "set", "mycli", f"command={mycli}", "--use-environment", "staging"],
+        )
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert "in the staging environment" in result.stdout
+        assert _ai("local/unfurl.yaml", "staging") == {"providers": {"mycli": {"command": mycli}}}
+        assert _ai("local/unfurl.yaml") is None
+
+
+@pytest.mark.parametrize(
+    "settings,message",
+    [
+        (["claude", "response_format=xml"], "xml"),
+        (["claude", "model=opus"], "unknown setting 'model' for claude"),
+        (["api:anthropic", "packages=not-a-list"], "packages"),
+        (["claude", "command"], "expected KEY=VALUE"),
+        (["no-such-cli", "--executor", "first"], "no-such-cli"),
+    ],
+)
+def test_set_writes_nothing_when_a_setting_is_invalid(fake_any_llm, no_asdf, installs, settings, message):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", *settings])
+        assert _snapshot() == before
+    assert result.exit_code != 0
+    assert message in result.stderr
+    assert not installs
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        f"api_key={SECRET}",
+        f"ANTHROPIC_API_KEY={SECRET}",
+        f"api_base=https://user:{SECRET}@proxy.example",
+        f"client_args={{api_key: {SECRET}}}",
+    ],
+)
+def test_set_refuses_a_secret(fake_any_llm, no_asdf, installs, setting):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", setting])
+        assert _snapshot() == before
+    assert result.exit_code != 0
+    # the error panel wraps long lines
+    message = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.stderr).split())
+    assert "in the environment or the project's secrets, not in its settings" in message
+    assert SECRET not in result.stdout + result.stderr
+
+
+def test_python_installer_matches_the_python_package_artifact(tmp_path, monkeypatch):
+    # the three cases tests/test_artifacts.py checks for artifact.PythonPackage
+    from unfurl.configurators.prompt_setup import python_installer
+
+    project = tmp_path / "a project"
+    (project / ".venv").mkdir(parents=True)
+    (project / "Pipfile").touch()
+    (tmp_path / "Pipfile").touch()  # not a project's: a parent directory's
+    (tmp_path / "other" / "venv").mkdir(parents=True)
+    python = sys.executable
+
+    venv = str(project / ".venv")
+    pip = python_installer({}, python, venv)
+    assert (pip.name, pip.argv, pip.env) == ("pip", [python, "-m", "pip", "install"], {})
+    pipenv = python_installer({"VIRTUAL_ENV": venv}, python, venv)
+    assert pipenv.name == "pipenv"
+    assert pipenv.argv == ["pipenv", "--bare", "install"]
+    assert pipenv.env == {"PIPENV_PIPFILE": str(project / "Pipfile")}
+    other = str(tmp_path / "other" / "venv")
+    assert python_installer({"VIRTUAL_ENV": other}, python, other).name == "pip"
+    # a virtual environment that isn't the one running Unfurl
+    assert python_installer({"VIRTUAL_ENV": venv}, python, other).name == "pip"
+
+
+def _missing_packages(monkeypatch):
+    from unfurl.configurators import prompt_providers
+
+    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: False)
+
+
+def test_set_installs_the_missing_packages(fake_any_llm, no_asdf, installs, monkeypatch, tmp_path):
+    _missing_packages(monkeypatch)
+    project = tmp_path / "venvproject"
+    (project / ".venv").mkdir(parents=True)
+    (project / "Pipfile").touch()
+    monkeypatch.setenv("VIRTUAL_ENV", str(project / ".venv"))
+    monkeypatch.setattr(sys, "prefix", str(project / ".venv"))
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        result = _invoke(
+            runner,
+            ["ai", "providers", "set", "api:ollama", "model=llama3.3", "packages=[ollama-client]", "--output", "json"],
+        )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    ((installer, packages),) = installs
+    assert installer.name == "pipenv"
+    assert installer.env == {"PIPENV_PIPFILE": str(project / "Pipfile")}
+    assert packages == ["any-llm-sdk", "ollama-client"]
+    report = json.loads(result.stdout)
+    assert report["install"]["status"] == "installed"
+
+
+@pytest.mark.parametrize("option", ["--no-install", "--dryrun"])
+def test_set_can_skip_installing(fake_any_llm, no_asdf, installs, monkeypatch, option):
+    _missing_packages(monkeypatch)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m", option])
+        changed = _snapshot() != before
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert not installs
+    if option == "--dryrun":
+        assert not changed
+        assert "Would write" in result.stdout and "Would install any-llm-sdk" in result.stdout
+    else:
+        assert changed
+        assert "Didn't install any-llm-sdk (--no-install)." in result.stdout
+
+
+def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, monkeypatch):
+    from unfurl.configurators import prompt_setup
+
+    def fail(installer, packages):
+        raise prompt_setup.SetupError("pip install failed with exit code 1: no network")
+
+    monkeypatch.setattr(prompt_setup, "run_installer", fail)
+    _missing_packages(monkeypatch)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m"])
+        assert _ai("local/unfurl.yaml") == {"providers": {"api:anthropic": {"model": "m"}}}
+    assert result.exit_code == 1
+    assert "The settings were saved, but installing any-llm-sdk failed: pip install failed" in result.stdout
+
+
+def test_set_refuses_an_api_provider_on_old_python(no_asdf, installs, monkeypatch):
+    from unfurl.configurators import prompt_providers, prompt_setup
+
+    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: True)
+    monkeypatch.setattr(prompt_setup, "python_too_old", lambda: True)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m"])
+        assert _snapshot() == before
+    assert result.exit_code != 0
+    assert "api:anthropic needs Python 3.11 or later" in result.stderr
+    assert not installs
+
+
+def test_set_a_cli_installs_nothing_and_warns_when_it_isnt_found(no_asdf, installs, tmp_path):
+    runner = CliRunner(mix_stderr=False)
+    missing = str(tmp_path / "missing" / "mycli")
+    with runner.isolated_filesystem():
+        _init(runner)
+        result = _invoke(runner, ["ai", "providers", "set", "mycli", f"command={missing} --x"])
+        assert _ai("local/unfurl.yaml") == {"providers": {"mycli": {"command": f"{missing} --x"}}}
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert f"Warning: {missing} isn't on PATH" in result.stdout
+    assert not installs
+
+
+def test_set_without_a_local_file_fails_and_suggests_shared(no_asdf, tmp_path):
+    mycli = _stub(tmp_path, "mycli", READY)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        os.remove("local/unfurl.yaml")
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", "mycli", f"command={mycli}"])
+        assert _snapshot() == before
+    assert result.exit_code != 0
+    assert "use --shared" in result.stderr
+
+
+def test_set_keeps_string_settings_as_text_and_reports_bad_yaml(fake_any_llm, no_asdf, installs):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        result = _invoke(runner, ["ai", "providers", "set", "api:ollama", "model=5.5"])
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _ai("local/unfurl.yaml")["providers"]["api:ollama"]["model"] == "5.5"
+        jinja = "{{ ['mycli'] + (implementation.extra_args['mycli'] | list) }}"
+        result = _invoke(runner, ["ai", "providers", "set", "mycli", f"command={jinja}"])
+        assert result.exit_code == 0, result.stdout + result.stderr
+        assert _ai("local/unfurl.yaml")["providers"]["mycli"]["command"] == jinja
+        before = _snapshot()
+        result = _invoke(runner, ["ai", "providers", "set", "claude", "extra_flags=[--model, opus"])
+        assert _snapshot() == before
+    assert result.exit_code == 1
+    assert "extra_flags's value isn't valid YAML" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_set_refuses_a_nested_secret_in_client_args(fake_any_llm, no_asdf, installs):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _init(runner)
+        before = _snapshot()
+        result = _invoke(
+            runner,
+            ["ai", "providers", "set", "api:anthropic", f"client_args={{default_headers: {{Authorization: {SECRET}}}}}"],
+        )
+        assert _snapshot() == before
+    assert result.exit_code != 0
+    message = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.stderr).split())
+    assert "client_args.default_headers.Authorization looks like a credential" in message
+    assert SECRET not in result.stdout + result.stderr

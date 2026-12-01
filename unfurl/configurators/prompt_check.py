@@ -429,3 +429,13 @@ def format_test(report: TestReport) -> str:
     else:
         lines.append(f"Failed: {report['error']}")
     return "\n".join(lines)
+
+
+def provider_row(local_env: LocalEnv, name: str) -> ProviderRow:
+    """Whether provider ``name`` is available to a prompt in this project, and why."""
+    settings = local_ai_settings(local_env)
+    with tempfile.TemporaryDirectory(prefix="unfurl-ai-") as directory:
+        executor, _ = choose_executor(None, settings)
+        with _quiet_tasks():
+            task, _ = _probe(local_env, directory, _probe_executor(name, executor), "none")
+            return _provider_row(task, name, settings)

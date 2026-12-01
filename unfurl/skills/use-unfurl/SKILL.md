@@ -76,7 +76,7 @@ Some operations can't finish inside the job. They hand out a **step**: instructi
 - **Prompt operations** run an AI prompt. By default Unfurl runs the prompt itself, through an agent CLI or a model's API, with the credentials of whoever runs the job. In **caller mode** it hands the rendered prompt to you as a step instead, and you carry it out with your own tools.
 - **Manual steps** from other configurators ask for work only a person can do, such as an approval or a change in an external console. Relay these instructions to the user and ask for the result. Don't carry them out yourself unless the user asks you to and you can.
 
-If a prompt operation fails with `none of these AI providers were found` or `this prompt needs tools`, run `unfurl ai providers` in the project: it lists each provider and why it isn't available, such as a CLI that isn't installed or a key that isn't set. Don't run `unfurl ai test` unless the user asks: it makes a real, possibly billed call.
+If a prompt operation fails with `none of these AI providers were found` or `this prompt needs tools`, run `unfurl ai providers` in the project: it lists each provider and why it isn't available, such as a CLI that isn't installed or a key that isn't set. Don't run `unfurl ai test` unless the user asks: it makes a real, possibly billed call. Don't run `unfurl ai providers set` unless the user asks either: it edits the project's settings and installs Python packages.
 
 Each step has a `kind`: `prompt` for a prompt operation, `manual` for work a person does. If a step has no `kind`, it came from an older Unfurl: show the instructions to the user and ask.
 
