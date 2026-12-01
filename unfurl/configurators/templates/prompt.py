@@ -16,26 +16,28 @@ import tosca
 import unfurl
 from unfurl.configurator import TaskView
 from unfurl.eval import map_value
-from unfurl.configurators.prompt_outputs import (
+from unfurl.configurators.prompt_providers import (
     ACCESS_DESCRIPTIONS,
     access_flags,
+    DEFAULT_PROVIDERS,
+    DEFAULT_MAX_TOKENS,
     effective_access,
+    Effort,
+    effort_flags,
+    enforce_max_access,
+    is_api_provider,
+    JsonValue,
+    LAST_MESSAGE_FILE,
+    outputs_jsonschema,
+    packages_for,
+    parse_executor,
     PROVIDERS,
     response_jsonschema,
-    enforce_max_access,
-    outputs_jsonschema,
-    parse_executor,
+    RESPONSE_SCHEMA_FILE,
+    unavailable_reason,
 )
 from unfurl.logs import is_sensitive
 from unfurl.util import which, wrap_sensitive_value
-
-# Command templates. ``implementation`` is the PromptArtifact.
-# Each gets the prompt on stdin, except agy, whose --print takes it as its value.
-DEFAULT_PROVIDERS: Dict[str, str] = {
-    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
-    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.response_schema_file] if implementation.response_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
-    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
-}
 
 # How to read each provider's response:
 #   "envelope": a JSON object on stdout with the answer in ``structured_output``, or as
@@ -73,15 +75,19 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     className: str = "unfurl.configurators.prompt.PromptConfigurator"
 
     provider: Union[str, None] = None
-    """Providers to try, space-separated. The first one installed is used.
-    If unset, the providers --prompt-executor names, or "claude codex agy"."""
+    """Providers to try, space-separated. The first one available is used.
+    If unset, the provider --prompt-executor names, or "claude codex agy"."""
     providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
-    """Command template for each provider.
+    """Command template for each agent CLI, and a map of settings for each api: provider.
     If UNFURL_PROMPT_MAX_ACCESS is set below full, Unfurl uses its built-in ones."""
     response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
     "How to read each provider's response: envelope, last_message or json (the default)."
     prompt: str = ""
     model: Union[str, None] = None
+    effort: Union[Effort, None] = None
+    "How hard the model thinks: low, medium, high, xhigh or max. If unset, the provider chooses."
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    "The most tokens an api: provider's reply may use."
     extra_flags: Union[List[str], None] = None
     access: Literal["none", "read", "write", "full"] = "none"
     """What the agent may do: none, read files, write files in its workspace, or anything.
@@ -142,6 +148,13 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     access_flags: Dict[str, List[str]] = tosca.Computed(factory=_all_access_flags)
     "Each provider's command-line flags for ``access`` and ``allowed_tools``."
 
+    def _all_effort_flags(self) -> Dict[str, List[str]]:
+        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
+        return {name: effort_flags(name, self.effort) or [] for name in names}
+
+    effort_flags: Dict[str, List[str]] = tosca.Computed(factory=_all_effort_flags)
+    "Each provider's command-line flags for ``effort``."
+
     def _provider_names(self) -> List[str]:
         if self.provider:
             return self.provider.split()
@@ -154,25 +167,48 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         names = self._provider_names()
         if not names:
             raise ValueError("missing AI prompt provider")
+        reasons = []
         for name in names:
             template = self._provider_template(name)
-            if template is not None and _command_is_available(template):
+            if is_api_provider(name):
+                try:
+                    reason = unavailable_reason(
+                        name, packages_for(name, template), _task(self).environ
+                    )
+                except ValueError as err:  # a malformed providers entry
+                    reason = str(err)
+                if reason is None:
+                    return name
+                reasons.append(reason)
+            elif isinstance(template, (str, list)) and _command_is_available(template):
                 return name
-        raise ValueError(f"none of these AI providers were found: {' '.join(names)}")
+        message = f"none of these AI providers were found: {' '.join(names)}"
+        raise ValueError("; ".join([message] + reasons))
 
     selected_provider: str = tosca.Computed(factory=_select_provider)
 
-    def _provider_template(self, name: str) -> Union[str, List[Any], None]:
-        """The provider's evaluated command template; the built-in one if access is capped."""
+    def _provider_template(
+        self, name: str
+    ) -> Union[str, List[Any], Dict[str, JsonValue], None]:
+        """The provider's evaluated command template or settings; the built-in one if access is capped."""
+        from unfurl.tosca_plugins.expr import get_context
+
         if not self._capped():
+            if is_api_provider(name):
+                # a plain map rather than the evaluated ResultsMap
+                return map_value(self.providers.get(name), get_context(self))
             return self.providers.get(name)
         if name not in DEFAULT_PROVIDERS:
             return None
-        from unfurl.tosca_plugins.expr import get_context
-
         return map_value(DEFAULT_PROVIDERS[name], get_context(self))
 
     def _build_command(self) -> Union[str, List[str]]:
+        if is_api_provider(self.selected_provider):
+            return []  # Unfurl calls the API itself
+        if self.effort and effort_flags(self.selected_provider, self.effort) is None:
+            _task(self).logger.warning(
+                "%s has no effort setting, so effort is ignored", self.selected_provider
+            )
         for warning in self._access_flags(self.selected_provider)[1]:
             _task(self).logger.warning(warning)
         executor = self._executor()
@@ -219,10 +255,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     outputs_schema_json: Union[str, None] = tosca.Computed(factory=_outputs_schema_json)
     "JSON Schema for the outputs the operation declares, or null if it declares none."
 
-    def _tmp_file(self, name: str, contents: Any = "") -> str:
-        """Write ``contents`` to the task's folder, serialized by ``name``'s extension."""
-        folder = _task(self).set_work_folder("tasks")
-        return folder.write_file(contents, name)
+    def _tmp_path(self, name: str) -> str:
+        """The path of ``name`` in the task's folder; the configurator writes it before a CLI runs."""
+        return _task(self).set_work_folder("tasks").get_current_path(name)
 
     def _response_schema_json(self) -> Optional[str]:
         schema_json = self.outputs_schema_json
@@ -239,25 +274,25 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         schema_json = self.response_schema_json
         if not schema_json:
             return None
-        return self._tmp_file("response_schema.json", json.loads(schema_json))
+        return self._tmp_path(RESPONSE_SCHEMA_FILE)
 
     response_schema_file: Union[str, None] = tosca.Computed(
         factory=_response_schema_file
     )
 
     def _last_message_file(self) -> str:
-        return self._tmp_file("last_message.txt")
+        return self._tmp_path(LAST_MESSAGE_FILE)
 
     last_message_file: str = tosca.Computed(factory=_last_message_file)
 
-    def _standard_preamble(self) -> str:
+    def _standard_preamble(self, access: str) -> str:
         task = _task(self)
         target = task.target
         lines = [
             "You are running as an automated step of an Unfurl job: the"
             f' "{task.configSpec.operation}" operation on "{target.name}" (type "{target.template.type}").'
             " No one will answer questions, so don't ask any.",
-            ACCESS_DESCRIPTIONS[effective_access(self.access, self._max_access())],
+            ACCESS_DESCRIPTIONS[access],
         ]
         if self.outputs_schema_json:
             lines.append(
@@ -266,22 +301,38 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             )
         return "\n".join(lines)
 
-    def _prompt_input(self) -> str:
-        preamble = self._standard_preamble() if self.preamble is None else self.preamble
-        parts = [preamble, self.prompt] if preamble else [self.prompt]
+    def _prompt_parts(self, api: bool) -> Tuple[str, str]:
+        """The preamble for an agent CLI or, if ``api``, a model's API, and the prompt with the reply's schema."""
+        access = "none" if api else effective_access(self.access, self._max_access())
+        preamble = (
+            self._standard_preamble(access) if self.preamble is None else self.preamble
+        )
+        parts = [self.prompt]
         schema_json = self.response_schema_json
-        if schema_json:
+        # an API gets the schema as its response format, in a form that differs from this one
+        if schema_json and not api:
             parts.append(
                 "Respond with only a JSON object that matches this JSON Schema:\n"
                 f"{schema_json}\n"
             )
-        text = "\n\n".join(parts)
+        return preamble, "\n\n".join(parts)
+
+    def _prompt_input(self) -> str:
+        preamble, body = self._prompt_parts(api=False)
+        text = f"{preamble}\n\n{body}" if preamble else body
         # formatting drops the prompt's sensitive marking, so carry it over
         if is_sensitive(self.prompt) or is_sensitive(self.preamble):
             return wrap_sensitive_value(text)
         return text
 
     input: str = tosca.Computed(factory=_prompt_input)
+
+    def _messages(self) -> Dict[str, str]:
+        preamble, body = self._prompt_parts(api=True)
+        return {"system": preamble, "user": body}
+
+    messages: Dict[str, str] = tosca.Computed(factory=_messages)
+    "What an api: provider is sent: the preamble as the system message and the prompt as the user message."
 
     # inert, like ShellExecutable's: it's only evaluated once the command has run
     outputsTemplate: object = tosca.Property(

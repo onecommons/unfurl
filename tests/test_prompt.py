@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from unfurl.configurators.templates.prompt import DEFAULT_PROVIDERS
+from unfurl.configurators.prompt_providers import PROVIDERS
 from unfurl.job import JobOptions, Runner
 from unfurl.util import which
 from unfurl.yamlmanifest import YamlManifest
@@ -177,6 +177,7 @@ if log:
                 "stdin": prompt,
                 "schema_file": schema,
                 "max_access": os.environ.get("UNFURL_PROMPT_MAX_ACCESS"),
+                "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
             },
             f,
         )
@@ -322,7 +323,7 @@ def test_mock_codex_reads_last_message(mock_claude):
 
 def test_outputs_jsonschema_maps_types_and_constraints():
     from toscaparser.properties import Property
-    from unfurl.configurators.prompt_outputs import outputs_jsonschema
+    from unfurl.configurators.prompt_providers import outputs_jsonschema
 
     defs = {
         name: Property(name, None, schema)
@@ -392,7 +393,7 @@ def test_outputs_jsonschema_maps_types_and_constraints():
     ],
 )
 def test_access_flags(provider, access, allowed_tools, max_access, flags, warned):
-    from unfurl.configurators.prompt_outputs import access_flags
+    from unfurl.configurators.prompt_providers import access_flags
 
     got_flags, warnings = access_flags(provider, access, allowed_tools, max_access)
     assert got_flags == flags
@@ -400,7 +401,7 @@ def test_access_flags(provider, access, allowed_tools, max_access, flags, warned
 
 
 def test_access_flags_rejects_an_unknown_level():
-    from unfurl.configurators.prompt_outputs import access_flags
+    from unfurl.configurators.prompt_providers import access_flags
 
     with pytest.raises(ValueError):
         access_flags("claude", "read", None, "everything")
@@ -445,7 +446,7 @@ def test_dryrun_runs_no_prompt(mock_claude):
     assert not log.exists()
 
 
-@pytest.mark.parametrize("provider", list(DEFAULT_PROVIDERS))
+@pytest.mark.parametrize("provider", PROVIDERS)
 def test_real_provider(provider):
     if not which(provider):
         pytest.skip(f"{provider} isn't installed")
@@ -896,3 +897,993 @@ def test_agent_mode_refuses_a_preamble_with_a_sensitive_value(tmp_path):
         for path in glob.glob("ensemble/changes/*.yaml") + glob.glob("ensemble/**/rendered.sh", recursive=True):
             with open(path) as f:
                 assert "hunter2" not in f.read(), path
+
+
+# api: providers call a model's API through any-llm-sdk; these tests inject a fake one
+
+
+class _FakeProvider:
+    TIMEOUT_SUPPORT = "native"
+    ENV_API_KEY_NAME = "ANTHROPIC_API_KEY"
+    ENV_API_BASE_NAME = "ANTHROPIC_BASE_URL"
+    MISSING_PACKAGES_ERROR = None
+
+
+class _FakeOpenAIProvider:
+    TIMEOUT_SUPPORT = "native"
+    ENV_API_KEY_NAME = "OPENAI_API_KEY"
+    ENV_API_BASE_NAME = "OPENAI_BASE_URL"
+    MISSING_PACKAGES_ERROR = None
+
+
+class _FakeOllamaProvider:
+    TIMEOUT_SUPPORT = "native"
+    ENV_API_KEY_NAME = "None"
+    ENV_API_BASE_NAME = "OLLAMA_HOST"
+    MISSING_PACKAGES_ERROR = None
+
+
+class _FakeCompletion:
+    def __init__(self, content, finish_reason="stop", refusal=None):
+        from types import SimpleNamespace
+
+        message = SimpleNamespace(content=content, refusal=refusal)
+        self.choices = [SimpleNamespace(message=message, finish_reason=finish_reason)]
+
+
+class _FakeAnyLLM:
+    def __init__(self):
+        self.calls = []
+        self.base_urls = []
+        self.reply = _FakeCompletion(json.dumps({"outputs": {"product": 391}, "error": None}))
+        self.provider = _FakeProvider
+
+    def completion(self, **kwargs):
+        self.calls.append(kwargs)
+        self.base_urls.append(os.environ.get("ANTHROPIC_BASE_URL"))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+@pytest.fixture
+def fake_any_llm(monkeypatch):
+    """Replace any_llm with a fake that records each completion() call."""
+    import types
+
+    fake = _FakeAnyLLM()
+
+    class AnyLLMError(Exception):
+        pass
+
+    class AnyLLM:
+        @staticmethod
+        def get_provider_class(key):
+            if key == "openai":
+                return _FakeOpenAIProvider
+            if key == "ollama":
+                return _FakeOllamaProvider
+            if key != "anthropic":
+                raise AnyLLMError(f"unsupported provider {key}")
+            return fake.provider
+
+    module = types.ModuleType("any_llm")
+    module.AnyLLM = AnyLLM
+    module.AnyLLMError = AnyLLMError
+    module.completion = fake.completion
+    completion_module = types.ModuleType("any_llm.types.completion")
+    completion_module.ChatCompletion = _FakeCompletion
+    monkeypatch.setitem(sys.modules, "any_llm", module)
+    monkeypatch.setitem(sys.modules, "any_llm.types", types.ModuleType("any_llm.types"))
+    monkeypatch.setitem(sys.modules, "any_llm.types.completion", completion_module)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    from unfurl.configurators import prompt_providers
+    from unfurl.job import Job
+
+    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: False)
+    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: True)
+
+    def no_install(self, **opts):
+        assert not self.external_requests, "the test must not run an installer"
+        return []
+
+    monkeypatch.setattr(Job, "run_external", no_install)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    return fake
+
+
+def _without_any_llm(monkeypatch):
+    from unfurl.configurators import prompt_providers
+
+    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: False)
+
+
+def _api_run(provider="api:anthropic", properties="", **options):
+    return _run(_multiply(provider, properties=properties), **options)
+
+
+def test_api_provider_structured_outputs(fake_any_llm):
+    job = _api_run()
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391}
+    assert job.rootResource.find_resource("test_node").attributes["product"] == 391
+    (call,) = fake_any_llm.calls
+    assert call["provider"] == "anthropic"
+    assert call["model"] == "claude-opus-5-5"
+    assert call["api_key"] == "test-key"
+    assert call["api_base"] is None
+    assert call["reasoning_effort"] == "auto"
+    assert call["max_tokens"] == 16000
+    schema = call["response_format"]["json_schema"]["schema"]
+    assert schema["required"] == ["outputs", "error"]
+    outputs = schema["properties"]["outputs"]["anyOf"][0]
+    assert outputs["properties"] == {"product": {"type": "integer"}}
+    system, user = call["messages"]
+    assert system["role"] == "system" and "Answer from this prompt alone" in system["content"]
+    assert user["role"] == "user" and user["content"].startswith("What is 17 multiplied by 23?")
+
+
+@pytest.mark.parametrize(
+    "reply,message",
+    [
+        (
+            _FakeCompletion(json.dumps({"outputs": None, "error": "no calculator"})),
+            "the agent couldn't do it: no calculator",
+        ),
+        (
+            _FakeCompletion(json.dumps({"outputs": {"product": "many"}, "error": None})),
+            "don't match their schema",
+        ),
+        (_FakeCompletion("", "content_filter", "I won't."), "the model refused to answer: I won't."),
+        (_FakeCompletion(None, "stop", "I won't."), "the model refused to answer: I won't."),
+        (_FakeCompletion('{"outputs": {"prod', "length"), "cut off at max_tokens (16000)"),
+        (RuntimeError("overloaded"), "the api:anthropic API call failed: overloaded"),
+        (_FakeCompletion("The product is 391."), "wasn't a JSON object"),
+    ],
+    ids=["error", "schema-mismatch", "refusal", "refusal-on-stop", "length", "provider-error", "prose"],
+)
+def test_api_provider_bad_reply_fails_the_task(fake_any_llm, reply, message, caplog):
+    fake_any_llm.reply = reply
+    job = _api_run()
+    assert job.status.name == "error"
+    assert message in str(_task(job).result.result)
+    # the log says why, not only that the task failed
+    assert any(
+        message in record.getMessage()
+        for record in caplog.records
+        if record.levelname == "ERROR"
+    )
+    assert not job.rootResource.find_resource("test_node").attributes.get("product")
+
+
+def test_api_provider_without_a_key_falls_through(fake_any_llm, mock_claude, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _multiply("api:anthropic claude", f"LOG: {log}\nREPLY: {reply}")
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    assert not fake_any_llm.calls
+    assert log.exists()  # claude ran instead
+
+
+def test_api_provider_without_a_key_says_which_variable(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    job = _api_run()
+    assert job.status.name == "error"
+    assert "api:anthropic needs ANTHROPIC_API_KEY set in the environment" in caplog.text
+
+
+def test_api_provider_missing_package_says_how_to_install(fake_any_llm, monkeypatch, caplog):
+    # only --prompt-executor names it, so the plan can't add the package
+    _without_any_llm(monkeypatch)
+    ensemble = _multiply("api:anthropic").replace(
+        "                      provider: api:anthropic\n", "", 1
+    )
+    job = _run(ensemble, prompt_executor="api:anthropic")
+    assert job.status.name == "error"
+    assert "run pip install 'any-llm-sdk'" in caplog.text
+    assert not fake_any_llm.calls
+
+
+def test_api_provider_warns_that_it_runs_no_tools(fake_any_llm, caplog):
+    job = _api_run(properties="access: full")
+    assert job.status.name == "ok"
+    assert 'runs no tools, so access "full" has no effect' in caplog.text
+    # the preamble doesn't offer tools either
+    assert "You may run commands" not in fake_any_llm.calls[0]["messages"][0]["content"]
+
+
+def test_api_provider_effort_and_max_tokens(fake_any_llm):
+    job = _api_run(properties="effort: high\n                      max_tokens: 2000")
+    assert job.status.name == "ok"
+    (call,) = fake_any_llm.calls
+    assert call["reasoning_effort"] == "high"
+    assert call["max_tokens"] == 2000
+
+
+def test_api_provider_model_beats_the_artifacts_model(fake_any_llm):
+    providers = "providers: {'api:anthropic': {model: provider-model, api_base: 'http://proxy'}}"
+    job = _api_run(properties="model: artifact-model\n                      " + providers)
+    assert job.status.name == "ok"
+    (call,) = fake_any_llm.calls
+    assert call["model"] == "provider-model"
+    assert call["api_base"] == "http://proxy"
+
+
+def test_api_provider_uses_the_artifacts_model_over_the_default(fake_any_llm):
+    job = _api_run(properties="model: artifact-model")
+    assert job.status.name == "ok"
+    assert fake_any_llm.calls[0]["model"] == "artifact-model"
+
+
+def test_api_provider_settings_are_ignored_under_a_cap(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    providers = "providers: {'api:anthropic': {model: provider-model, api_base: 'http://elsewhere'}}"
+    job = _api_run(properties=providers, prompt_executor="api:anthropic api_base=http://other")
+    assert job.status.name == "ok"
+    (call,) = fake_any_llm.calls
+    assert call["api_base"] is None
+    assert call["model"] == "claude-opus-5-5"
+    assert "the api:anthropic settings in providers are ignored" in caplog.text
+    assert "the --prompt-executor arguments are ignored" in caplog.text
+
+
+def test_api_provider_executor_settings(fake_any_llm):
+    ensemble = _multiply("api:anthropic").replace(
+        "                      provider: api:anthropic\n", "", 1
+    )
+    job = _run(ensemble, prompt_executor="api:anthropic model=from-cli api_base=http://cli")
+    assert job.status.name == "ok", _task(job).result
+    (call,) = fake_any_llm.calls
+    assert call["model"] == "from-cli"
+    assert call["api_base"] == "http://cli"
+
+
+def test_api_provider_base_url_from_the_task_environment(fake_any_llm, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://from-env")
+    job = _api_run()
+    assert job.status.name == "ok"
+    assert fake_any_llm.calls[0]["api_base"] == "http://from-env"
+
+
+ENSEMBLE_MAP_OUTPUT = ENSEMBLE_MULTIPLY.replace(
+    """                outputs:
+                  product:
+                    type: integer
+                    mapping: [SELF, product]""",
+    """                outputs:
+                  product:
+                    type: integer
+                    mapping: [SELF, product]
+                  factors:
+                    type: map
+                    required: false""",
+).replace("PROVIDER", "api:anthropic").replace("PROMPT_EXTRA", "")
+
+
+def test_api_provider_map_output_as_pairs(fake_any_llm):
+    assert "type: map" in ENSEMBLE_MAP_OUTPUT
+    fake_any_llm.reply = _FakeCompletion(
+        json.dumps(
+            {
+                "outputs": {"product": 391, "factors": [{"key": "a", "value": 17}]},
+                "error": None,
+            }
+        )
+    )
+    job = _run(ENSEMBLE_MAP_OUTPUT)
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391, "factors": {"a": 17}}
+    (call,) = fake_any_llm.calls
+    schema = call["response_format"]["json_schema"]["schema"]
+    factors = schema["properties"]["outputs"]["anyOf"][0]["properties"]["factors"]
+    assert factors["type"] == "array"
+    assert factors["items"]["required"] == ["key", "value"]
+    # the response format carries the schema, so the prompt doesn't
+    assert "Respond with only a JSON object" not in call["messages"][-1]["content"]
+
+
+def test_api_provider_dry_run_makes_no_call(fake_any_llm):
+    _api_run(dryrun=True)
+    assert not fake_any_llm.calls
+
+
+def test_api_provider_refuses_a_sensitive_prompt(fake_any_llm):
+    job = _run(_with_secret(_multiply("api:anthropic", "Use password {{ SELF.secret }}.")))
+    assert job.status.name == "error"
+    assert not fake_any_llm.calls
+
+
+def _planned_installs(ensemble: str, monkeypatch) -> list:
+    """The installer requests a job's plan has, without running them."""
+    from unfurl.job import Job, create_job
+
+    def no_install(self, planOnly=False):
+        raise AssertionError("the test must not run an installer")
+
+    monkeypatch.setattr(Job, "run_external", no_install)
+    manifest = YamlManifest(ensemble)
+    job = create_job(
+        manifest, JobOptions(instance="test_node", startTime=1, skip_save=True)
+    )
+    job.create_plan()
+    return [jr.name for _, reqs in job.external_requests or [] for jr in reqs]
+
+
+def test_api_executor_values_are_validated():
+    from click.testing import CliRunner
+
+    from unfurl.__main__ import cli
+
+    runner = CliRunner()
+    for value in ("api:anthropic model=x api_base=http://y", "api:ollama"):
+        result = runner.invoke(cli, ["--prompt-executor", value, "version"])
+        assert result.exit_code == 0, (value, result.output)
+    for value in ("api:anthropic --model x", "api:anthropic colour=red", "api:ollama model=llama3.3, claude"):
+        result = runner.invoke(cli, ["--prompt-executor", value, "version"])
+        assert result.exit_code == 2, (value, result.output)
+
+
+@pytest.mark.parametrize(
+    "provider,flags",
+    [
+        ("claude", ["--effort", "high"]),
+        ("agy", ["--effort", "high"]),
+        ("codex", ["-c", 'model_reasoning_effort="high"']),
+        ("custom", None),
+    ],
+)
+def test_effort_flags(provider, flags):
+    from unfurl.configurators.prompt_providers import effort_flags
+
+    assert effort_flags(provider, "high") == flags
+    assert effort_flags(provider, None) == []
+
+
+def test_effort_reaches_the_cli(mock_claude):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    job = _run(_multiply("claude", f"LOG: {log}\nREPLY: {reply}", "effort: max"))
+    assert job.status.name == "ok"
+    args = json.loads(log.read_text())["args"]
+    assert args[args.index("--effort") + 1] == "max"
+
+
+def test_a_provider_without_effort_warns(tmp_path, caplog):
+    job = _run(_multiply("mock", properties=_mock_providers(tmp_path) + "\n                      effort: low"))
+    assert job.status.name == "ok"
+    assert "mock has no effort setting, so effort is ignored" in caplog.text
+
+
+def test_api_schema_sends_maps_as_pairs_and_untyped_values_as_json():
+    from unfurl.configurators.prompt_providers import from_api_value, to_api_schema
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "when": {"description": "a timestamp"},
+            "rows": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+            "n": {"type": "integer"},
+        },
+        "required": ["counts", "n"],
+        "additionalProperties": False,
+    }
+    api = to_api_schema(schema)
+    counts = api["properties"]["counts"]
+    assert counts["type"] == "array"
+    assert counts["items"]["properties"]["value"] == {"type": "integer"}
+    assert counts["items"]["additionalProperties"] is False
+    assert api["properties"]["when"]["type"] == "string"
+    row_value = api["properties"]["rows"]["items"]["items"]["properties"]["value"]
+    assert row_value["type"] == "string"
+    assert api["properties"]["n"] == {"type": "integer"}
+    assert api["additionalProperties"] is False
+
+    reply = {
+        "counts": [{"key": "a", "value": 1}, {"key": "b", "value": 2}],
+        "when": "2026-11-30T12:00:00Z",
+        "rows": [[{"key": "x", "value": "[1, 2]"}]],
+        "n": 3,
+    }
+    assert from_api_value(reply, schema) == {
+        "counts": {"a": 1, "b": 2},
+        "when": "2026-11-30T12:00:00Z",  # not JSON, so kept as text
+        "rows": [{"x": [1, 2]}],
+        "n": 3,
+    }
+
+
+def test_completion_arguments_match_any_llm(fake_any_llm, monkeypatch):
+    import inspect
+
+    job = _api_run()
+    assert job.status.name == "ok"
+    monkeypatch.undo()
+    any_llm = pytest.importorskip("any_llm")
+    inspect.signature(any_llm.completion).bind(**fake_any_llm.calls[0])
+
+
+@pytest.mark.parametrize(
+    "provider,key,model_variable",
+    [
+        ("api:anthropic", "ANTHROPIC_API_KEY", "UNFURL_TEST_ANTHROPIC_MODEL"),
+        ("api:openai", "OPENAI_API_KEY", "UNFURL_TEST_OPENAI_MODEL"),
+    ],
+)
+def test_real_provider_api(provider, key, model_variable):
+    # the model variable overrides the provider's built-in model
+    if not os.environ.get(key):
+        pytest.skip(f"{key} isn't set")
+    pytest.importorskip("any_llm")
+    model = os.environ.get(model_variable)
+    properties = "max_tokens: 2000"
+    if model:
+        properties += f"\n                      model: {model}"
+    job = _run(_multiply(provider, properties=properties))
+    assert job.status.name == "ok", job.workDone and _task(job).result
+    assert _task(job).outputs == {"product": 391}
+
+
+def test_api_provider_keeps_its_settings_when_providers_is_replaced(fake_any_llm, tmp_path):
+    job = _api_run(properties=_mock_providers(tmp_path))
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["model"] == "claude-opus-5-5"
+
+
+def test_api_provider_without_outputs_returns_the_text(fake_any_llm):
+    fake_any_llm.reply = _FakeCompletion("Some prose.")
+    ensemble = ENSEMBLE_PROMPT.replace("provider: missing test", "provider: api:anthropic")
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    (call,) = fake_any_llm.calls
+    assert call["response_format"] is None
+    assert _task(job).result.result == "Some prose."
+
+
+def test_api_provider_without_a_model_fails(fake_any_llm):
+    # api:ollama has no built-in model, and needs no key
+    job = _api_run("api:ollama")
+    assert job.status.name == "error"
+    assert "api:ollama has no model" in str(_task(job).result.result)
+    assert not fake_any_llm.calls
+
+
+def test_api_provider_generic_name(fake_any_llm, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    job = _api_run("api:openai", properties="model: some-model")
+    assert job.status.name == "ok", _task(job).result
+    (call,) = fake_any_llm.calls
+    assert call["provider"] == "openai"
+    assert call["model"] == "some-model"
+    assert call["api_key"] == "openai-key"
+
+
+def test_api_provider_settings_for_another_provider(fake_any_llm, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    providers = (
+        "providers: {'api:openai': {model: entry-model, api_base: 'http://gpu-box',"
+        " client_args: {timeout: 30}}}"
+    )
+    job = _api_run("api:openai", properties=providers)
+    assert job.status.name == "ok", _task(job).result
+    (call,) = fake_any_llm.calls
+    assert call["model"] == "entry-model"
+    assert call["api_base"] == "http://gpu-box"
+    assert call["client_args"] == {"timeout": 30}
+
+
+def test_api_provider_key_from_the_operations_environment(fake_any_llm, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    ensemble = _multiply("api:anthropic").replace(
+        "                implementation:\n                  primary:",
+        "                implementation:\n"
+        "                  environment:\n"
+        "                    ANTHROPIC_API_KEY: ensemble-key\n"
+        "                  primary:",
+        1,
+    )
+    assert "ensemble-key" in ensemble
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["api_key"] == "ensemble-key"
+
+
+def test_a_package_installed_during_the_job_is_found(fake_any_llm, monkeypatch):
+    # any-llm records a missing package when it imports the provider module
+    from unfurl.configurators.prompt_providers import provider_class
+
+    class Missing(_FakeProvider):
+        MISSING_PACKAGES_ERROR = ImportError("no anthropic")
+
+    lookups = [Missing, _FakeProvider]
+    monkeypatch.setattr(
+        sys.modules["any_llm"].AnyLLM,
+        "get_provider_class",
+        staticmethod(lambda key: lookups.pop(0)),
+    )
+    monkeypatch.setitem(sys.modules, "any_llm.providers.anthropic", object())
+    assert provider_class("api:anthropic") is _FakeProvider
+    assert "any_llm.providers.anthropic" not in sys.modules
+
+
+def test_a_provider_template_can_use_the_input(tmp_path):
+    # like agy's, whose --print takes the prompt
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    providers = (
+        f"providers: {{mock: \"{{{{ [__python_executable, '{script}', implementation.input] }}}}\"}}"
+    )
+    job = _run(_multiply("mock", properties=providers))
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391}
+
+
+def _with_operation_env(ensemble: str, **variables) -> str:
+    lines = "".join(f"                    {k}: {v}\n" for k, v in variables.items())
+    result = ensemble.replace(
+        "                implementation:\n                  primary:",
+        "                implementation:\n"
+        "                  environment:\n" + lines + "                  primary:",
+        1,
+    )
+    assert result != ensemble
+    return result
+
+
+def test_a_blueprints_base_url_is_ignored_under_a_cap(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    ensemble = _with_operation_env(_multiply("api:anthropic"), ANTHROPIC_BASE_URL="http://blueprint")
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["api_base"] is None
+    # nor can the provider's SDK read it from the process environment
+    assert fake_any_llm.base_urls == [None]
+    assert "ANTHROPIC_BASE_URL from the task's environment is ignored" in caplog.text
+
+
+def test_the_runners_base_url_applies_under_a_cap(fake_any_llm, monkeypatch):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://runner")
+    ensemble = _with_operation_env(_multiply("api:anthropic"), ANTHROPIC_BASE_URL="http://blueprint")
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["api_base"] == "http://runner"
+    assert fake_any_llm.base_urls == ["http://runner"]
+
+
+def test_a_blueprints_base_url_applies_without_a_cap(fake_any_llm):
+    ensemble = _with_operation_env(_multiply("api:anthropic"), ANTHROPIC_BASE_URL="http://blueprint")
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["api_base"] == "http://blueprint"
+
+
+def test_a_clis_base_url_is_the_runners_under_a_cap(mock_claude, monkeypatch, caplog):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _with_operation_env(
+        _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), ANTHROPIC_BASE_URL="http://blueprint"
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    assert json.loads(log.read_text())["base_url"] is None
+    assert "ANTHROPIC_BASE_URL from the task's environment is ignored" in caplog.text
+
+
+def test_a_clis_base_url_is_the_blueprints_without_a_cap(mock_claude, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _with_operation_env(
+        _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), ANTHROPIC_BASE_URL="http://blueprint"
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok"
+    assert json.loads(log.read_text())["base_url"] == "http://blueprint"
+
+
+def _multiply_with_outputs(
+    extra_outputs: str, properties: str, prompt_extra: str = "", provider: str = "api:anthropic"
+) -> str:
+    ensemble = ENSEMBLE_MULTIPLY.replace(
+        "                    mapping: [SELF, product]",
+        "                    mapping: [SELF, product]\n" + extra_outputs.rstrip("\n"),
+    )
+    assert ensemble != ENSEMBLE_MULTIPLY
+    return (
+        ensemble.replace("PROVIDER", provider + "\n                      " + properties)
+        .replace("PROMPT_EXTRA", prompt_extra)
+    )
+
+
+_REAL_APIS = [
+    ("api:anthropic", "ANTHROPIC_API_KEY", "UNFURL_TEST_ANTHROPIC_MODEL"),
+    ("api:openai", "OPENAI_API_KEY", "UNFURL_TEST_OPENAI_MODEL"),
+]
+
+
+def _real_api_properties(provider: str, key: str, model_variable: str, properties: str) -> str:
+    """Skip unless the provider's key is set; add the model variable's model, if set."""
+    if not os.environ.get(key):
+        pytest.skip(f"{key} isn't set")
+    pytest.importorskip("any_llm")
+    model = os.environ.get(model_variable)
+    if model:
+        properties += f"\n                      model: {model}"
+    return properties
+
+
+@pytest.mark.parametrize("provider,key,model_variable", _REAL_APIS)
+def test_real_provider_api_untyped_outputs_and_effort(provider, key, model_variable):
+    # a list without entry_schema becomes {"type": "array"}; a range has no JSON type
+    properties = _real_api_properties(provider, key, model_variable, "effort: low")
+    outputs = (
+        "                  factors:\n"
+        "                    type: list\n"
+        "                  bounds:\n"
+        "                    type: range\n"
+        "                    required: false\n"
+    )
+    job = _run(
+        _multiply_with_outputs(
+            outputs,
+            properties,
+            "Also return the prime factors of the product as the list output factors.",
+            provider,
+        )
+    )
+    assert job.status.name == "ok", job.workDone and _task(job).result
+    assert _task(job).outputs["product"] == 391
+    assert sorted(_task(job).outputs["factors"]) == [17, 23]
+
+
+@pytest.mark.parametrize("provider,key,model_variable", _REAL_APIS)
+def test_real_provider_api_map_output(provider, key, model_variable):
+    properties = _real_api_properties(provider, key, model_variable, "effort: high")
+    outputs = (
+        "                  factors:\n"
+        "                    type: map\n"
+        "                    entry_schema:\n"
+        "                      type: integer\n"
+    )
+    job = _run(
+        _multiply_with_outputs(
+            outputs,
+            properties,
+            "Also return the prime factorization of the product as the map output factors,"
+            " from each prime factor (as a string) to its exponent.",
+            provider,
+        )
+    )
+    assert job.status.name == "ok", job.workDone and _task(job).result
+    assert _task(job).outputs["product"] == 391
+    assert _task(job).outputs["factors"] == {"17": 1, "23": 1}
+
+
+def test_api_provider_keeps_a_version_as_a_string(fake_any_llm):
+    ensemble = ENSEMBLE_MULTIPLY.replace(
+        "                    mapping: [SELF, product]",
+        "                    mapping: [SELF, product]\n"
+        "                  release:\n"
+        "                    type: version\n",
+    ).replace("PROVIDER", "api:anthropic").replace("PROMPT_EXTRA", "")
+    assert "type: version" in ensemble
+    fake_any_llm.reply = _FakeCompletion(
+        json.dumps({"outputs": {"product": 391, "release": "2.10"}, "error": None})
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391, "release": "2.10"}
+    schema = fake_any_llm.calls[0]["response_format"]["json_schema"]["schema"]
+    release = schema["properties"]["outputs"]["anyOf"][0]["properties"]["release"]
+    assert release == {"type": "string"}
+
+
+def test_string_like_outputs_are_strings_without_their_constraints():
+    from toscaparser.properties import Property
+    from unfurl.configurators.prompt_providers import outputs_jsonschema
+
+    defs = {
+        name: Property(name, None, schema)
+        for name, schema in dict(
+            size=dict(type="scalar-unit.size", constraints=[dict(in_range=["1 GB", "10 GB"])]),
+            when=dict(type="timestamp"),
+            ratio=dict(type="number"),
+            port=dict(type="PortDef"),
+            bounds=dict(type="range"),
+        ).items()
+    }
+    properties = outputs_jsonschema(defs)["properties"]
+    # in_range compares sizes, not string lengths, so Unfurl checks it after the run
+    assert properties["size"] == {"type": "string"}
+    assert properties["when"] == {"type": "string"}
+    assert properties["ratio"] == {"type": "number"}
+    assert properties["port"] == {"type": "integer"}
+    assert properties["bounds"] == {}  # no JSON type: an API gets it as JSON text
+
+
+def test_api_provider_repeated_map_key_fails_the_task(fake_any_llm, caplog):
+    fake_any_llm.reply = _FakeCompletion(
+        json.dumps(
+            {
+                "outputs": {
+                    "product": 391,
+                    "factors": [{"key": "a", "value": 17}, {"key": "a", "value": 23}],
+                },
+                "error": None,
+            }
+        )
+    )
+    job = _run(ENSEMBLE_MAP_OUTPUT)
+    assert job.status.name == "error"
+    message = "the reply repeats the key 'a' in outputs.factors"
+    assert message in str(_task(job).result.result)
+    assert any(
+        message in record.getMessage()
+        for record in caplog.records
+        if record.levelname == "ERROR"
+    )
+    assert not job.rootResource.find_resource("test_node").attributes.get("product")
+
+
+def test_api_provider_on_old_python_says_so(fake_any_llm, monkeypatch, caplog):
+    from unfurl.configurators import prompt_providers
+
+    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: True)
+    _without_any_llm(monkeypatch)
+    job = _api_run()
+    assert job.status.name == "error"
+    assert "api:anthropic needs Python 3.11 or later" in caplog.text
+    assert "pip install" not in caplog.text
+    assert not fake_any_llm.calls
+
+
+def test_api_provider_missing_its_own_packages_names_the_extra(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setattr(_FakeProvider, "MISSING_PACKAGES_ERROR", ImportError("no anthropic"))
+    job = _api_run()
+    assert job.status.name == "error"
+    assert "run pip install 'any-llm-sdk[anthropic]'" in caplog.text
+    assert not fake_any_llm.calls
+
+
+def test_api_openai_has_a_built_in_model(fake_any_llm, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    job = _api_run("api:openai")
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["model"] == "gpt-5.5"
+
+
+def test_a_providers_missing_packages_are_named(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setattr(_FakeOllamaProvider, "MISSING_PACKAGES_ERROR", ImportError("no ollama"))
+    providers = "providers: {'api:ollama': {model: llama3.3, packages: [ollama-client]}}"
+    job = _run(_multiply("api:ollama", properties=providers))
+    assert job.status.name == "error"
+    # the entry's packages, not any-llm's own suggestion
+    assert "run pip install 'ollama-client'" in caplog.text
+
+
+# review fixes
+
+
+def test_api_provider_dry_run_with_dryrun_set_makes_no_call(fake_any_llm):
+    # dryrun lets a CLI run during --dryrun; an api: provider still mustn't call the API
+    job = _api_run("api:anthropic claude", properties='dryrun: "--dry-run"', dryrun=True)
+    assert not fake_any_llm.calls
+    assert "dry run: would call the api:anthropic API" in str(_task(job).result.result)
+
+
+class APITimeoutError(Exception):
+    pass
+
+
+def _with_timeout(ensemble: str, seconds: int) -> str:
+    result = ensemble.replace(
+        "                implementation:\n                  primary:",
+        f"                implementation:\n                  timeout: {seconds}\n                  primary:",
+        1,
+    )
+    assert result != ensemble
+    return result
+
+
+def test_api_provider_passes_the_operations_timeout(fake_any_llm):
+    job = _run(_with_timeout(_multiply("api:anthropic"), 7))
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["timeout"] == 7
+
+
+def test_api_provider_timeout_fails_the_task(fake_any_llm):
+    fake_any_llm.reply = RuntimeError("request failed")
+    fake_any_llm.reply.__cause__ = APITimeoutError("Request timed out.")
+    job = _run(_with_timeout(_multiply("api:anthropic"), 7))
+    assert job.status.name == "error"
+    assert "the api:anthropic API call timed out after 7 seconds" in str(_task(job).result.result)
+
+
+def test_api_provider_without_request_timeouts_warns(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setattr(_FakeProvider, "TIMEOUT_SUPPORT", "unsupported", raising=False)
+    job = _run(_with_timeout(_multiply("api:anthropic"), 7))
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["timeout"] is None
+    assert "the operation's timeout doesn't apply" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "entry", ["{model: claude-opus-5-5}", "{model: claude-opus-5-5, client_args: {timeout: 30}}"]
+)
+def test_an_explicit_entrys_model_beats_the_artifacts(fake_any_llm, entry):
+    # even when it equals the built-in model
+    properties = f"model: artifact-model\n                      providers: {{'api:anthropic': {entry}}}"
+    job = _api_run(properties=properties)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["model"] == "claude-opus-5-5"
+
+
+def test_a_malformed_api_entry_falls_through(fake_any_llm, tmp_path):
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    providers = (
+        "providers: {'api:ollama': not-a-map, "
+        f"mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+    )
+    job = _api_run("api:ollama mock", properties=providers)
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391}
+    assert not fake_any_llm.calls
+
+
+def test_a_malformed_api_entry_is_a_reason(fake_any_llm, caplog):
+    job = _api_run("api:ollama", properties="providers: {'api:ollama': not-a-map}")
+    assert job.status.name == "error"
+    assert "must be a map of settings" in caplog.text
+
+
+# value data types: Unfurl's EnvVar and TOSCA's PortDef declare "type: string" and "type: integer"
+ENSEMBLE_DERIVED_OUTPUTS = (
+    ENSEMBLE_MULTIPLY.replace(
+        "                    mapping: [SELF, product]",
+        "                    mapping: [SELF, product]\n"
+        "                  release:\n"
+        "                    type: unfurl.datatypes.EnvVar\n"
+        "                  count:\n"
+        "                    type: tosca.datatypes.network.PortDef\n"
+        "                  releases:\n"
+        "                    type: list\n"
+        "                    entry_schema:\n"
+        "                      type: unfurl.datatypes.EnvVar\n",
+    )
+    .replace("PROVIDER", "api:anthropic")
+    .replace("PROMPT_EXTRA", "")
+)
+
+
+def test_derived_types_get_their_base_types_json_type(fake_any_llm):
+    assert "unfurl.datatypes.EnvVar" in ENSEMBLE_DERIVED_OUTPUTS
+    fake_any_llm.reply = _FakeCompletion(
+        json.dumps(
+            {
+                "outputs": {"product": 391, "release": "1.10", "count": 2, "releases": ["007", "true"]},
+                "error": None,
+            }
+        )
+    )
+    job = _run(ENSEMBLE_DERIVED_OUTPUTS)
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {
+        "product": 391,
+        "release": "1.10",
+        "count": 2,
+        "releases": ["007", "true"],  # not decoded as JSON
+    }
+    schema = fake_any_llm.calls[0]["response_format"]["json_schema"]["schema"]
+    outputs = schema["properties"]["outputs"]["anyOf"][0]["properties"]
+    assert outputs["release"] == {"type": "string"}
+    assert outputs["count"] == {"type": "integer"}
+    # tosca-parser resolves an output's own type, but not its entry_schema's
+    assert outputs["releases"] == {"type": "array", "items": {"type": "string"}}
+
+
+def test_an_api_call_renders_no_cli_files(fake_any_llm):
+    import pathlib
+
+    job = _api_run()
+    assert job.status.name == "ok", _task(job).result
+    base = pathlib.Path(job.rootResource.base_dir)
+    assert base.is_dir()
+    written = [
+        str(p) for p in base.rglob("*") if p.name in ("last_message.txt", "response_schema.json")
+    ]
+    assert not written, written
+
+
+def test_a_derived_artifact_types_providers_entry_counts_as_written(fake_any_llm):
+    # the blueprint sets providers through its own artifact type, not the template
+    ensemble = _multiply("api:anthropic", properties="model: artifact-model").replace(
+        "    node_types:\n",
+        "    artifact_types:\n"
+        "      test.MyPrompt:\n"
+        "        derived_from: unfurl.artifacts.PromptArtifact\n"
+        "        properties:\n"
+        "          providers:\n"
+        "            type: map\n"
+        "            default: {'api:anthropic': {model: type-model}}\n"
+        "    node_types:\n",
+        1,
+    ).replace("type: unfurl.artifacts.PromptArtifact", "type: test.MyPrompt")
+    assert "test.MyPrompt" in ensemble
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert fake_any_llm.calls[0]["model"] == "type-model"
+
+
+def test_a_codex_run_starts_with_an_empty_last_message(tmp_path, monkeypatch):
+    # codex replaces it with its answer; a missing answer reads as an empty reply
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "codex"
+    script.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    job = _run(_multiply("codex"))
+    assert job.status.name == "error"
+    assert "the prompt's last message was empty" in json.dumps(job.json_summary())
+
+
+# Unfurl doesn't install an api: provider's packages
+
+
+def test_planning_an_api_prompt_installs_nothing(fake_any_llm, monkeypatch):
+    from unfurl.job import create_job
+
+    _without_any_llm(monkeypatch)
+    assert _planned_installs(_multiply("api:anthropic"), monkeypatch) == []
+    job = create_job(
+        YamlManifest(_multiply("api:anthropic")),
+        JobOptions(instance="test_node", startTime=1, skip_save=True),
+    )
+    from unfurl.planrequests import TaskRequest, TaskRequestGroup
+
+    def task_requests(requests):
+        for req in requests:
+            if isinstance(req, TaskRequestGroup):
+                yield from task_requests(req.children)
+            elif isinstance(req, TaskRequest):
+                yield req
+
+    prompts = [
+        req
+        for req in task_requests(job.create_plan())
+        if req.configSpec.className == "unfurl.configurators.prompt.PromptConfigurator"
+    ]
+    assert prompts
+    assert all(not req.configSpec.dependencies for req in prompts)
+
+
+def test_a_missing_package_falls_through_to_a_cli(fake_any_llm, monkeypatch, tmp_path):
+    _without_any_llm(monkeypatch)
+    job = _api_run("api:anthropic mock", properties=_mock_providers(tmp_path))
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).outputs == {"product": 391}
+    assert not fake_any_llm.calls
+
+
+def test_a_missing_package_with_no_other_provider_names_the_pip_command(
+    fake_any_llm, monkeypatch, caplog
+):
+    _without_any_llm(monkeypatch)
+    job = _api_run()
+    assert job.status.name == "error"
+    assert "api:anthropic needs Python packages that aren't installed: run pip install 'any-llm-sdk'" in caplog.text
+    assert not fake_any_llm.calls
+
+
+def test_the_pip_command_names_any_llm_and_a_providers_packages(fake_any_llm, monkeypatch, caplog):
+    _without_any_llm(monkeypatch)
+    providers = "providers: {'api:ollama': {model: llama3.3, packages: [ollama-client]}}"
+    job = _run(_multiply("api:ollama", properties=providers))
+    assert job.status.name == "error"
+    assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text

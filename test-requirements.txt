@@ -14,3 +14,5 @@ types-redis
 types-waitress
 debugpy
 pipdeptree
+# for the api: prompt providers (anthropic and openai are its base dependencies)
+any-llm-sdk>=1.55; python_version >= "3.11"

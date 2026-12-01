@@ -73,7 +73,7 @@ If a create or delete may have acted before a failure, find out what exists (`un
 
 Some operations can't finish inside the job. They hand out a **step**: instructions for someone outside the job to carry out, and an `outputs_schema` for the result. The task waits, and a later run of the same command takes the result with `--step-result`. Two kinds of operation do this:
 
-- **Prompt operations** run an AI prompt. By default Unfurl runs an agent CLI itself, with the credentials of whoever runs the job. In **caller mode** it hands the rendered prompt to you as a step instead, and you carry it out with your own tools.
+- **Prompt operations** run an AI prompt. By default Unfurl runs the prompt itself, through an agent CLI or a model's API, with the credentials of whoever runs the job. In **caller mode** it hands the rendered prompt to you as a step instead, and you carry it out with your own tools.
 - **Manual steps** from other configurators ask for work only a person can do, such as an approval or a change in an external console. Relay these instructions to the user and ask for the result. Don't carry them out yourself unless the user asks you to and you can.
 
 Each step has a `kind`: `prompt` for a prompt operation, `manual` for work a person does. If a step has no `kind`, it came from an older Unfurl: show the instructions to the user and ask.

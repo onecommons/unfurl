@@ -146,15 +146,23 @@ def option_group(*options, rich_group=None):
 
 
 def _validate_prompt_executor(ctx, param, value: str) -> str:
-    from .configurators.prompt_outputs import PROVIDERS, parse_executor
+    from .configurators.prompt_providers import (
+        PROVIDERS,
+        executor_settings,
+        is_api_provider,
+        parse_executor,
+    )
 
     try:
         executor = parse_executor(value)
+        if executor and is_api_provider(executor[0]) and executor[0] != "api:":
+            executor_settings(executor[0], executor[1])
+            return value
     except ValueError as err:
         raise click.BadParameter(str(err))
     if executor and executor[0] not in PROVIDERS:
         raise click.BadParameter(
-            f'expected "agent", "caller", or one of {", ".join(PROVIDERS)} followed by its arguments, got {value!r}'
+            f'expected "agent", "caller", one of {", ".join(PROVIDERS)} followed by its arguments, or an api: provider like api:anthropic, got {value!r}'
         )
     return value
 
@@ -167,7 +175,7 @@ globalOptions = option_group(
         show_envvar=True,
         default="agent",
         metavar="agent|caller|PROVIDER [ARGS]",
-        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider with optional arguments, like "codex" or "claude --model opus", runs that agent CLI for prompts that don\'t name their own provider, and adds the arguments whenever that provider runs. (Default: agent)',
+        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider with optional arguments, like "codex" or "claude --model opus", runs that agent CLI for prompts that don\'t name their own provider, and adds the arguments whenever that provider runs. An api: provider, like "api:anthropic model=claude-opus-5-5", calls the model\'s API, and takes model= and api_base= settings. (Default: agent)',
     ),
     click.option(
         "--home",

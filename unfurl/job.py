@@ -872,6 +872,14 @@ class Job(ConfigChange):
             if outer
             else os.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
         )
+        # under a cap, where a prompt's provider sends requests comes from here too
+        self.prompt_runner_environ: Dict[str, str] = (
+            outer.prompt_runner_environ
+            if outer
+            else dict(os.environ)
+            if self.prompt_max_access and self.prompt_max_access != "full"
+            else {}
+        )
         self.jobRequestQueue: List[JobRequest] = []
         self.unexpectedAbort: Optional[UnfurlError] = None
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()

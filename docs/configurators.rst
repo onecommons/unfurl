@@ -259,6 +259,7 @@ Prompt
 
 The ``unfurl.artifacts.PromptArtifact`` artifact type implements an operation with a prompt.
 Unfurl runs the prompt with an agent CLI: Claude Code (``claude``), Codex (``codex``) or Antigravity (``agy``).
+It can also call a model's API directly, without tools. See `Calling a model's API`.
 The operation's declared ``outputs`` become a JSON Schema that the agent's answer must match.
 Unfurl uses the answer as the operation's outputs, and an output's ``mapping`` can copy it to an attribute.
 Instead of running an agent, Unfurl can hand the prompt to whoever ran the command. See `Caller mode`.
@@ -307,7 +308,8 @@ Properties
 
   :prompt: The text to send to the agent. It can contain Jinja2 templates, like ``{{ SELF.a }}``.
   :provider: Space-separated provider names to try.
-             Unfurl uses the first one whose command is installed.
+             Unfurl uses the first one that is available: an agent CLI whose command is installed,
+             or an ``api:`` provider whose Python package is installed and whose key is set.
              If unset, Unfurl uses the provider that ``--prompt-executor`` names, or else ``claude codex agy``.
              See `Choosing who runs a prompt`.
              If none is installed, the task fails.
@@ -315,6 +317,13 @@ Properties
              the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
              A project's pinned agent CLI therefore runs in preference to one elsewhere on ``PATH``.
   :model: The model name. Unfurl passes it to the agent with ``--model``. If omitted, the agent chooses.
+          An ``api:`` provider's own ``model`` setting wins over this property.
+  :effort: How hard the model thinks: ``low``, ``medium``, ``high``, ``xhigh`` or ``max``.
+           If omitted, the provider chooses.
+           Unfurl passes it to ``claude`` and ``agy`` with ``--effort``, and to ``codex`` with ``-c model_reasoning_effort=...``.
+           For a provider you add, Unfurl logs a warning and ignores it.
+  :max_tokens: (*Default:* ``16000``) The most tokens a reply from an ``api:`` provider may use.
+               Agent CLIs ignore it.
   :extra_flags: A list of command-line arguments to append to the agent's command.
   :access: (*Default:* ``none``) What the agent may do: ``none``, ``read``, ``write`` or ``full``. See `Prompt access`.
   :allowed_tools: A list of tools or commands to allow in addition to ``access``, like ``Bash(glab api *)``.
@@ -339,8 +348,12 @@ Unfurl builds the JSON Schema from the operation's ``outputs``:
 
 * The schema requires each output unless it sets ``required: false`` or has a ``default``.
 * The schema asks for no other output.
-* ``string``, ``integer``, ``float`` and ``boolean`` outputs get the matching JSON type.
-  ``list`` and ``map`` outputs also use their ``entry_schema``.
+* ``string``, ``integer``, ``float``, ``number`` and ``boolean`` outputs get the matching JSON type.
+  ``PortDef`` outputs get ``integer``.
+* ``version``, ``timestamp`` and ``scalar-unit`` outputs get ``string``.
+  Their constraints compare versions, times and sizes, not text, so Unfurl leaves them out of the schema.
+* A data type based on one of these types, like ``unfurl.datatypes.EnvVar``, gets that type's JSON type.
+* ``list`` and ``map`` outputs also use their ``entry_schema``.
 * An output of another type has no JSON type in the schema. Unfurl checks it after the run.
 * An output's ``description`` and constraints, like ``valid_values`` and ``in_range``, go into the schema.
 
@@ -375,6 +388,9 @@ Put the option before the command name: ``unfurl --prompt-executor caller deploy
              like ``codex`` or ``claude --model opus``.
              Unfurl runs that agent CLI for each prompt that doesn't set its own ``provider``.
              It adds the arguments to that provider's command whenever that provider runs.
+  :api provider: An ``api:`` provider, optionally followed by ``model=`` and ``api_base=`` settings,
+                 like ``api:anthropic model=claude-opus-5-5``.
+                 See `Calling a model's API`.
 
 Any other value fails the command with exit code 2.
 A prompt's own ``provider`` property wins.
@@ -384,6 +400,135 @@ Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl leaves the arguments o
 Unfurl refuses to send a prompt that contains a sensitive value to an agent.
 The task fails with "this prompt contains a sensitive value, so it won't be sent to an agent".
 Caller mode refuses the same prompts.
+
+.. _prompt_api_provider:
+
+Calling a model's API
+---------------------
+
+An ``api:`` provider sends the prompt to a model's API instead of running an agent CLI.
+The model runs no tools, and no agent CLI needs to be installed.
+Use it for a prompt that the model can answer from the prompt alone.
+A prompt that needs tools, such as a prompt that acts in GitLab, still needs an agent CLI or caller mode.
+
+An ``api:`` provider's name is ``api:`` followed by the name of a provider in the `any-llm <https://github.com/mozilla-ai/any-llm>`_ Python library.
+Unfurl has built-in settings for ``api:anthropic`` (Anthropic's API) and ``api:openai`` (OpenAI's API).
+
+.. code-block:: YAML
+
+  properties:
+    provider: api:anthropic claude
+    prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
+
+Here Unfurl calls Anthropic's API if it can, and otherwise runs ``claude``.
+
+An ``api:`` provider is available when its Python packages are installed and its key is set.
+
+* **Python.** ``api:`` providers need Python 3.11 or later.
+  On Python 3.10, Unfurl never uses them, and tries the next provider.
+* **The packages.** Every ``api:`` provider needs ``any-llm-sdk``.
+  Some providers need more, listed in their ``packages`` setting. ``api:anthropic`` and ``api:openai`` need nothing more.
+  Unfurl doesn't install them. Install them into the Python environment Unfurl runs in, for example:
+
+  .. code-block:: shell
+
+    pip install any-llm-sdk
+
+  If a package is missing, Unfurl tries the next provider.
+  If no provider is available, the task fails, and its error names the ``pip install`` command to run.
+* **The key.** Unfurl reads the key from the task's environment, so the ensemble's environment rules and secrets apply.
+  ``api:anthropic`` reads ``ANTHROPIC_API_KEY``, and ``api:openai`` reads ``OPENAI_API_KEY``.
+  If the key isn't set, Unfurl tries the next provider in ``provider``.
+  It also tries the next provider if the provider's entry in ``providers`` isn't a valid map of settings.
+  If no provider is available, the task fails and lists why each one isn't.
+* **The endpoint.** Unfurl sends the request to the provider's standard endpoint.
+  ``ANTHROPIC_BASE_URL`` in the task's environment changes it, like the ``api_base`` setting.
+  Under ``UNFURL_PROMPT_MAX_ACCESS``, only the value from the environment you run Unfurl in applies. See `Prompt access`.
+
+Settings
+^^^^^^^^
+
+In ``providers``, an ``api:`` provider's entry is a map of settings, not a command template:
+
+.. code-block:: YAML
+
+  properties:
+    provider: api:anthropic
+    providers:
+      api:anthropic: {model: claude-opus-5-5, api_base: "https://llm-proxy.example.com"}
+
+  :model: The model to call. If no setting or ``model`` property names one,
+          ``api:anthropic`` uses ``claude-opus-5-5`` and ``api:openai`` uses ``gpt-5.5``.
+          Other providers have no built-in model, so the task fails if nothing names one.
+  :api_base: The URL to send requests to.
+  :client_args: A map of options for the provider's client library.
+  :packages: The Python packages the provider needs besides ``any-llm-sdk``, as ``pip install`` arguments,
+             like ``["any-llm-sdk[ollama]"]``.
+             Unfurl doesn't install them; it names them in the ``pip install`` command it reports.
+             Unfurl ignores this setting for ``api:anthropic`` and ``api:openai``.
+             Without it, the command for a provider's missing packages is any-llm's suggestion,
+             like ``pip install 'any-llm-sdk[ollama]'``.
+
+Unfurl looks for the model in this order:
+the ``--prompt-executor`` setting, the ``model`` in the provider's entry in a ``providers`` map you set,
+the artifact's ``model`` property, then the built-in setting.
+An entry you write wins even if its model matches the built-in one.
+If you set ``providers`` and leave out ``api:anthropic`` or ``api:openai``, Unfurl still uses its built-in settings for them.
+
+On the command line, put the settings after the provider:
+
+.. code-block:: shell
+
+  unfurl --prompt-executor "api:anthropic model=claude-opus-5-5" deploy
+
+The command accepts only ``model=`` and ``api_base=``, and fails with exit code 2 for anything else.
+
+How Unfurl calls the API
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Unfurl sends the preamble as the system message and the prompt as the user message.
+The operation's outputs schema becomes the API's response format, so the model answers ``{"outputs": {...}, "error": null}``.
+Unfurl then checks the outputs against the full schema, as it does for an agent CLI.
+If the operation declares no outputs, the reply's text becomes the task's result.
+
+The API's structured outputs allow no keys that the schema doesn't name, and need a type for every value.
+So Unfurl changes two kinds of output in the response format, and changes the answer back:
+
+* A ``map`` output becomes a list of ``{"key": ..., "value": ...}`` pairs.
+  If the answer repeats a key, the task fails.
+* An output with no JSON type, like a ``range``, becomes a string that holds the value as JSON.
+  If the string isn't JSON, Unfurl keeps the string.
+
+The prompt itself doesn't include the schema, because the response format carries it.
+
+These fail the task:
+
+* an ``error`` in the reply, or outputs that don't match the schema
+* a refusal from the model
+* a reply cut off at ``max_tokens``
+* an error from the API, such as a wrong key
+* a request that takes longer than the operation's ``timeout``
+
+The operation's ``timeout``, in seconds, limits each request.
+The provider's library retries a request that times out, twice for Anthropic and OpenAI, so a call can take up to three times as long.
+If a provider can't limit how long a request takes, Unfurl logs a warning and sends the request without a limit.
+
+Unfurl doesn't call the API during a dry run, even if the artifact sets ``dryrun``.
+The task's result says which API and model it would call.
+Unfurl also doesn't call the API for a prompt that contains a sensitive value.
+An API call writes no files to the task's folder.
+
+Access
+^^^^^^
+
+The model runs no tools, so ``access`` has no effect.
+If ``access`` is above ``none``, Unfurl logs a warning and calls the API.
+The preamble tells the model to answer from the prompt alone.
+Unfurl also ignores ``allowed_tools`` and ``extra_flags``, and logs a warning.
+
+Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl calls the API with its built-in settings and the artifact's ``model``.
+It ignores the provider's entry in ``providers`` and the ``--prompt-executor`` settings, and logs a warning.
+It also takes the provider's base URL variable, like ``ANTHROPIC_BASE_URL``, only from the environment you run Unfurl in.
 
 .. _prompt_caller_mode:
 
@@ -491,6 +636,10 @@ Under a cap below ``full``:
 * Unfurl ignores ``allowed_tools``, ``extra_flags`` and the ``--prompt-executor`` arguments, and logs a warning.
 * Unfurl runs ``claude``, ``codex`` and ``agy`` with its built-in command templates.
   If ``providers`` overrides one, Unfurl ignores the override and logs a warning.
+* Unfurl calls an ``api:`` provider with its built-in settings. See `Calling a model's API`.
+* Unfurl takes ``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL`` and ``GOOGLE_GEMINI_BASE_URL`` only from the environment you run Unfurl in.
+  These variables set where a provider sends its requests, along with your key or login.
+  If the task's environment sets a different value, Unfurl ignores it and logs a warning.
 * The task fails for any other provider, because Unfurl can't limit it.
 
 .. code-block:: shell
@@ -511,6 +660,7 @@ In the template, ``implementation`` is the artifact, and these properties are us
   :implementation.outputs_schema_json: The schema for the outputs alone, as a JSON string, or null.
   :implementation.last_message_file: A file in the task's folder for the agent to write its answer to.
   :implementation.model: The ``model`` property.
+  :implementation.effort_flags: A map from provider name to the flags for ``effort``. It's empty for a provider you add.
   :implementation.extra_flags: The ``extra_flags`` property.
   :implementation.extra_args: A map from provider name to a list: the arguments from ``--prompt-executor`` (for that provider only), then ``extra_flags``.
 
