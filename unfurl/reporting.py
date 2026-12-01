@@ -303,7 +303,7 @@ class JobReporter:
     @staticmethod
     def plan_summary(
         job: "Job",
-        plan_requests: List[PlanRequest],
+        plan_requests: Sequence[PlanRequest],
         external_requests: Iterable[Tuple[Any, Any]],
         verbose=False,
     ) -> Tuple[str, int]:

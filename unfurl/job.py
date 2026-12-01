@@ -200,6 +200,7 @@ class JobOptions:
     interactive: bool = False
     prompt_executor: str = "agent"
     out: Optional[StringIO] = None
+    startTime: Union[datetime, str, int, None] = None
 
     defaults = dict(
         global_defaults,
@@ -1516,7 +1517,7 @@ class Job(ConfigChange):
         jobOptions = self.jobOptions.copy(parentJob=self, instances=instance_specs)
         childJob = create_job(self.manifest, jobOptions)
         childJob.set_task_id(self.increment_task_count())
-        assert childJob.parentJob is self
+        assert childJob.jobOptions.parentJob is self
         if self._deadline:
             childJob._deadline = self._deadline
         childJob._run_requests()
@@ -2173,7 +2174,7 @@ class Job(ConfigChange):
 
     def _plan_summary(
         self,
-        plan_requests: List[PlanRequest],
+        plan_requests: Sequence[PlanRequest],
         external_requests: Iterable[Tuple[Any, Any]],
     ) -> Tuple[str, int]:
         return JobReporter.plan_summary(self, plan_requests, external_requests)
@@ -2254,12 +2255,14 @@ class Job(ConfigChange):
         return line1 + tasks + outputString
 
 
-def create_job(manifest, joboptions, previousId=None):
+def create_job(
+    manifest: "YamlManifest", joboptions: JobOptions, previousId: Optional[str] = None
+) -> Job:
     """
     Selects task to run based on the workflow and job options
     """
     root = manifest.get_root_resource()
-    assert manifest.tosca
+    assert root and manifest.tosca
     job = Job(manifest, root, joboptions, previousId)
 
     if manifest.localEnv and not joboptions.parentJob and not joboptions.startTime:
@@ -2365,7 +2368,7 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
     job = create_job(
         manifest,
         jobOptions,
-        manifest.lastJob and manifest.lastJob["changeId"],
+        manifest.lastJob["changeId"] if manifest.lastJob else None,
     )
     # this ensemble's results select operations, so load them before planning
     roots = [job.rootResource]
@@ -2384,7 +2387,9 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
         msg = "Initial static plan for external job:"
     else:
         msg = "Initial static plan:"
-    plan_msg, count = job._plan_summary(job.plan_requests, job.external_requests)
+    plan_msg, count = job._plan_summary(
+        job.plan_requests or [], job.external_requests or []
+    )
     logger.debug(msg + "\n%s", plan_msg, extra=dict(truncate=0))
     return job
 

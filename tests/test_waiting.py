@@ -482,36 +482,40 @@ def test_a_rerun_runs_a_paused_operation_planning_would_skip():
         assert not _paused(job)
 
 
-def _interactive(runner, answers: str, starttime: int, monkeypatch, *args):
+class _TerminalInput(io.BytesIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _interactive(runner, answers: str, starttime: int, *args):
     import unfurl.__main__
 
-    monkeypatch.setattr(unfurl.__main__, "_has_terminal", lambda: True)
     result = runner.invoke(
         unfurl.__main__.cli,
         ["deploy", "--interactive", "--starttime", str(starttime), *args],
-        input=answers,
+        input=_TerminalInput(answers.encode()),
         env=dict(UNFURL_HOME=""),
     )
     assert result.exit_code == 0, result.output
     return result, unfurl.__main__._latestJobs[-1]
 
 
-def test_interactive_yes_to_each_task_runs_them_all(monkeypatch):
+def test_interactive_yes_to_each_task_runs_them_all():
     runner = CliRunner()
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
-        result, job = _interactive(runner, "y\ny\ny\ny\n", 1, monkeypatch)
+        result, job = _interactive(runner, "y\ny\ny\ny\n", 1)
         assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
         assert result.output.count("continue? [y]es / [n]o / [s]kip / [a]ll") == 4
 
 
-def test_interactive_no_pauses_the_rest(monkeypatch):
+def test_interactive_no_pauses_the_rest():
     runner = CliRunner()
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
-        result, job = _interactive(runner, "y\nn\n", 1, monkeypatch)
+        result, job = _interactive(runner, "y\nn\n", 1)
         assert _outcomes(job)[("a", "create")] == "ok"
         assert _outcomes(job)[("a", "configure")] == "waiting"
         assert job.status == Status.pending
@@ -521,12 +525,12 @@ def test_interactive_no_pauses_the_rest(monkeypatch):
         assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
 
 
-def test_interactive_skip_leaves_no_pause_and_all_stops_asking(monkeypatch):
+def test_interactive_skip_leaves_no_pause_and_all_stops_asking():
     runner = CliRunner()
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
-        result, job = _interactive(runner, "y\ns\na\n", 1, monkeypatch)
+        result, job = _interactive(runner, "y\ns\na\n", 1)
         assert result.output.count("continue?") == 3
         assert ("a", "configure") not in _tasks(job)
         assert ("a", "configure") not in _paused(job)
@@ -563,7 +567,7 @@ def test_interactive_end_of_input_pauses_the_rest(monkeypatch):
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
-        result, job = _interactive(runner, "", 1, monkeypatch)
+        result, job = _interactive(runner, "", 1)
         assert _outcomes(job)[("a", "create")] == "waiting"
         assert ("a", "create") in _paused(job)
 
@@ -727,14 +731,14 @@ def test_step_runs_a_tasks_subtasks():
     }
 
 
-def test_interactive_doesnt_ask_before_subtasks(monkeypatch):
+def test_interactive_doesnt_ask_before_subtasks():
     runner = CliRunner()
     with runner.isolated_filesystem():
         init_project(runner)
         with open("ensemble/ensemble.yaml", "w") as f:
             f.write(SUBTASKS_MANIFEST)
         WAITING.clear()
-        result, job = _interactive(runner, "y\ny\ny\ny\n", 1, monkeypatch)
+        result, job = _interactive(runner, "y\ny\ny\ny\n", 1)
         assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
         assert result.output.count("continue? [y]es / [n]o / [s]kip / [a]ll") == 2
 
@@ -799,11 +803,11 @@ def test_a_dry_run_keeps_the_pauses():
         assert ("a", "configure") in _paused(job)
 
 
-def test_interactive_skip_drops_a_pause(monkeypatch):
+def test_interactive_skip_drops_a_pause():
     runner = CliRunner()
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
         run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
-        result, job = _interactive(runner, "s\ns\ns\n", 2, monkeypatch)
+        result, job = _interactive(runner, "s\ns\ns\n", 2)
         assert ("a", "configure") not in _paused(job)

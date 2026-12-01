@@ -432,7 +432,7 @@ readonlyJobControlOptions = option_group(
         "--step",
         default=False,
         is_flag=True,
-        help="Run one task, then pause the rest; rerunning the same command runs the next one.",
+        help="Run the next uncompleted task, then pause the job.",
     ),
     click.option(
         "--interactive",
@@ -892,10 +892,6 @@ def _print_summary(job: "Job", options) -> str:
     return text
 
 
-def _has_terminal() -> bool:
-    return sys.stdin.isatty()
-
-
 def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -952,7 +948,7 @@ def _run_local(ensemble: Optional[str], options: dict):
     if options.get("interactive"):
         if _json_output(options):
             raise click.UsageError("--interactive can't be used with --output json")
-        if not _has_terminal():
+        if not sys.stdin.isatty():
             raise click.UsageError(
                 "--interactive needs a terminal; use --run-until or --step"
             )
