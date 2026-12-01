@@ -60,6 +60,7 @@ from .runtime import (
 )
 from .logs import SensitiveFilter, end_collapsible, start_collapsible, getLogger
 from .configurator import (
+    listed_step,
     Cancel,
     Dependency,
     TaskView,
@@ -525,7 +526,9 @@ class ConfigTask(TaskView, ConfigChange):
             self.waiting = True
             self.local_status = Status.pending
             self.job._waiting_targets.add(self.target.key)
-            if not (isinstance(result.result, dict) and "step_id" in result.result):
+            if isinstance(result.result, dict) and "step_id" in result.result:
+                self._record_change_id(result.result)
+            else:
                 self._record_pause()
         else:
             self.local_status = Status.ok if result.success else Status.error
@@ -710,13 +713,25 @@ class ConfigTask(TaskView, ConfigChange):
             return  # its step is still pending
         pending[key] = dict(
             step_id=task_id(self.target, self.configSpec),
+            changeId=self.changeId,
             kind="pause",
-            target=self.target.name,
             workflow=self.job.jobOptions.workflow if self.job else None,
-            interface=self.configSpec.interface,
-            operation=self.configSpec.operation,
         )
         self.target.pending_steps = pending
+
+    def _record_change_id(self, listed: Dict[str, Any]) -> None:
+        """Add this task's change ID to the step it handed out, unless the subtask that handed it out did."""
+        pending = dict(self.target.pending_steps or {})
+        key = self.configSpec.step_key
+        step = pending.get(key)
+        if not step or step["step_id"] != listed["step_id"]:
+            return
+        if "changeId" not in step:
+            stamped = dict(step, changeId=self.changeId)
+            order = ("step_id", "changeId", "kind", "workflow", "instructions", "outputs_schema")
+            pending[key] = {name: stamped[name] for name in order if name in stamped}
+            self.target.pending_steps = pending
+        listed["changeId"] = pending[key]["changeId"]
 
     def summary(self, asJson=False, add_rendered=False):
         if self.target.name != self.target.template.name:
@@ -2321,15 +2336,18 @@ def create_job(
 def pending_steps(
     root: TopologyInstance, include_paused: bool = False
 ) -> List[Dict[str, Any]]:
-    """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts."""
+    """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts.
+
+    Each names its target, interface and operation, which the stored step leaves to where it is.
+    """
     return [
-        step
+        listed_step(entity.name, key, step)
         for instance in root.get_self_and_descendants()
         for entity in [
             instance,
             *(instance._artifacts if isinstance(instance, NodeInstance) else []),
         ]
-        for step in (entity.pending_steps or {}).values()
+        for key, step in (entity.pending_steps or {}).items()
         if include_paused or step.get("kind") != "pause"
     ]
 

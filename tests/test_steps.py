@@ -657,3 +657,82 @@ def test_json_output_is_only_json_with_command_output_and_without_approval():
         )
         assert json.loads(result.stdout)["job"]["ok"] == 1
         assert "hello-from-shell" in result.stderr
+
+
+# what the manifest stores for a pending step, and what commands list
+
+
+def _stored(instance="manual"):
+    from unfurl.yamlloader import load_yaml, yaml
+
+    with open("ensemble/ensemble.yaml") as f:
+        ensemble = load_yaml(yaml, f.read())
+    return ensemble["status"]["instances"][instance].get("pending_steps")
+
+
+def _logged_change_id(target, operation):
+    """The change ID jobs.tsv records for the last task that ran ``operation`` on ``target``."""
+    found = None
+    with open("ensemble/jobs.tsv") as f:
+        for line in f:
+            fields = line.rstrip("\n").split("\t")
+            attrs = dict(field.partition("=")[::2] for field in fields[1:])
+            if attrs.get("target", "").endswith(target) and attrs.get("operation") == operation:
+                found = fields[0]
+    return found
+
+
+def test_a_stored_step_holds_only_what_its_place_doesnt_say():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        stored = _stored()
+        (listed,) = summary["pending_steps"]
+        (steps_listed,) = _steps(runner)
+        change_id = _logged_change_id("manual", "configure")
+    (key,) = stored
+    assert key == "Standard.configure"
+    step = stored[key]
+    assert list(step) == ["step_id", "changeId", "kind", "workflow", "instructions", "outputs_schema"]
+    assert step["changeId"] == change_id
+    # commands still name the target and operation, and add the change ID
+    for shown in (listed, steps_listed):
+        assert shown["target"] == "manual"
+        assert (shown["interface"], shown["operation"]) == ("Standard", "configure")
+        assert shown["step_id"] == step["step_id"]
+        assert shown["changeId"] == change_id
+    assert set(listed) - {"changeId"} == {
+        "step_id", "target", "workflow", "interface", "operation", "instructions", "outputs_schema", "kind"
+    }
+
+
+def test_a_stored_step_round_trips_to_completion():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        (step,) = summary["pending_steps"]
+        assert _stored()["Standard.configure"]["step_id"] == step["step_id"]
+        result, job, summary = _complete(runner, 2, step)
+        assert _outcome(job, "manual") == "ok"
+        assert not _stored()
+        assert _steps(runner) == []
+
+
+def test_step_and_task_ids_dont_depend_on_the_stored_step():
+    from unfurl.planrequests import task_id
+    from unfurl.planrequests import short_id
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        result, job, summary = _deploy(runner, 1)
+        (step,) = summary["pending_steps"]
+        (task,) = [t for t in job.workDone.values() if t.target.name == "manual"]
+        instructions = step["instructions"]
+        expected = short_id(
+            [task.target.uri, "configure", instructions, step["outputs_schema"]]
+        )
+        assert step["step_id"] == expected
+        assert task_id(task.target, task.configSpec) == short_id([task.target.uri, "Standard.configure"])

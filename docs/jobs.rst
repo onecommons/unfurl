@@ -114,11 +114,11 @@ Unfurl saves the step in the instance's status in ``ensemble.yaml``, under ``pen
       dns:
         pending_steps:
           Standard.configure:
-            step_id: dpeaq47d
-            target: dns
-            interface: Standard
-            operation: configure
-            instructions: Approve the DNS change, then report the ticket number.
+            step_id: i4cywoes
+            changeId: A6C1DiqX0001
+            kind: manual
+            workflow: deploy
+            instructions: "Approve the DNS change, then report the ticket number."
             outputs_schema:
               type: object
               properties:
@@ -126,7 +126,12 @@ Unfurl saves the step in the instance's status in ``ensemble.yaml``, under ``pen
                   type: string
               required:
               - ticket
-            kind: manual
+              additionalProperties: false
+
+``changeId`` is the change ID of the task that handed out the step, as the job's change records give it.
+``workflow`` is the workflow of that job.
+The step doesn't repeat its instance, interface or operation: its place says them.
+``unfurl steps``, ``unfurl status`` and a job's summary add them back when they list the step.
 
 The step's ``kind`` says who carries it out: ``manual`` for a person, or ``prompt`` for an agent.
 A `prompt operation in caller mode<Caller mode>` hands out a ``prompt`` step.
@@ -157,16 +162,20 @@ Unfurl prints the step, and with ``--jobexitcode error`` the command exits with 
 .. code-block:: text
 
   $ unfurl deploy ensemble.yaml --approve --jobexitcode error
-  Job A6BU7u2b0000 completed in 0.106s: pending. 2 tasks (0 changed, 0 ok, 0 failed, 0 blocked, 2 waiting, 0 unknown, 0 skipped):
+  Job A6C1DiqX0000 completed in 0.052s: pending. 2 tasks (0 changed, 0 ok, 0 failed, 0 blocked, 2 waiting, 0 unknown, 0 skipped):
+   ────────────────────────────────────────────────────────────────────────────── 
            Task   Resource   Operation   Reason   Status    State        Changed  
+   ────────────────────────────────────────────────────────────────────────────── 
     1 (waiting)   dns        configure   add      PENDING   configuri…   No    
    Output: Approve the DNS change, then report the ticket number.                   
+   ────────────────────────────────────────────────────────────────────────────── 
     2 (waiting)   site       configure   add      PENDING   configuri…   No    
    Output: it requires an instance that is waiting for a result                     
+   ────────────────────────────────────────────────────────────────────────────── 
   1 step is waiting for a result:
-    configure on dns, manual step dpeaq47d:
+    configure on dns, manual step i4cywoes:
       Approve the DNS change, then report the ticket number.
-      Result: --step-result dpeaq47d='{"outputs": {"ticket": "..."}}'
+      Result: --step-result i4cywoes='{"outputs": {"ticket": "..."}}'
   To report a result, rerun the command that handed out the step, with the same ensemble and options, and add its --step-result.
 
 The summary tells you how to report the result.
@@ -184,8 +193,9 @@ With ``--output json`` it prints a list of the steps:
   $ unfurl steps ensemble.yaml --output json
   [
     {
-      "step_id": "dpeaq47d",
+      "step_id": "i4cywoes",
       "target": "dns",
+      "workflow": "deploy",
       "interface": "Standard",
       "operation": "configure",
       "instructions": "Approve the DNS change, then report the ticket number.",
@@ -198,9 +208,11 @@ With ``--output json`` it prints a list of the steps:
         },
         "required": [
           "ticket"
-        ]
+        ],
+        "additionalProperties": false
       },
-      "kind": "manual"
+      "kind": "manual",
+      "changeId": "A6C1DiqX0001"
     }
   ]
 
@@ -214,8 +226,9 @@ With ``--output json``, the instance has a ``pending_steps`` list.
   $ unfurl status ensemble.yaml
   TopologyInstance('root')  computed 
       NodeInstance('dns') pending configuring 
-          configure is waiting for step dpeaq47d: Approve the DNS change, then report the ticket number.
+          configure is waiting for step i4cywoes: Approve the DNS change, then report the ticket number.
       NodeInstance('site') pending configuring 
+          configure is paused (task 52dzrfi2)
 
 Reporting a result
 ~~~~~~~~~~~~~~~~~~
@@ -237,12 +250,16 @@ A filter such as ``--instance`` can still leave the operation out.
 .. code-block:: text
 
   $ echo '{"outputs": {"ticket": "T-42"}}' > result.json
-  $ unfurl deploy ensemble.yaml --approve --jobexitcode error --step-result dpeaq47d=@result.json
-  Job A6BU7uFb0000 completed in 0.102s: ok. 2 tasks (2 changed, 2 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
+  $ unfurl deploy ensemble.yaml --approve --jobexitcode error --step-result i4cywoes=@result.json
+  Job A6C1DiwK0000 completed in 0.053s: ok. 2 tasks (2 changed, 2 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
+   ────────────────────────────────────────────────────────────────────────────── 
             Task   Resource   Operation   Reason   Status   State        Changed  
+   ────────────────────────────────────────────────────────────────────────────── 
      1 (success)   dns        configure   add      OK       configured   Yes   
+   ────────────────────────────────────────────────────────────────────────────── 
      2 (success)   site       configure   add      OK       configured   Yes   
-   Output: {'run': None, 'outputs': None}                                           
+   Output: {'outputs': None, 'run': 'site'}                                         
+   ────────────────────────────────────────────────────────────────────────────── 
 
 The job runs the operation that owns the step and applies the result.
 The configurator sets the ``ticket`` attribute from the outputs.
@@ -263,15 +280,15 @@ A malformed value stops the command before the job runs and names each problem:
 
 .. code-block:: text
 
-  $ unfurl deploy ensemble.yaml --approve --step-result 'dpeaq47d={"outputs": {}}'
+  $ unfurl deploy ensemble.yaml --approve --step-result 'i4cywoes={"outputs": {}}'
     ERROR   UNFURL Could not create job: invalid --step-result:
-    step dpeaq47d: 'ticket' is a required property in
+    step i4cywoes: 'ticket' is a required property in 
   Unable to create job
 
 Other cases log a warning and run the job:
 
-* The step isn't pending, for example because you already reported its result: "Step dpeaq47d isn't pending, so its result is ignored".
-* The job doesn't reach the step's operation, for example because ``--instance`` selects another instance, or because the job has nothing to run: "The result reported for step dpeaq47d wasn't applied: this job didn't run its operation".
+* The step isn't pending, for example because you already reported its result: "Step i4cywoes isn't pending, so its result is ignored".
+* The job doesn't reach the step's operation, for example because ``--instance`` selects another instance, or because the job has nothing to run: "The result reported for step i4cywoes wasn't applied: this job didn't run its operation".
 * The operation ran without the result.
   A prompt step reported in a job that isn't in caller mode runs with an agent CLI.
   The warning says "its operation ran without it (a prompt runs with an agent CLI unless the job is in caller mode)".
@@ -288,21 +305,22 @@ Previewing with plan
 
 :cli:`unfurl plan<unfurl-plan>` shows pending steps and accepts ``--step-result``.
 The text output lists the step under its operation.
-After a ``--step-result``, it adds "result reported for step dpeaq47d".
+After a ``--step-result``, it adds "result reported for step i4cywoes".
 With ``--output json``, the operation has a ``pending_step`` object, and ``result_reported`` is ``true`` when you passed a result for it:
 
 .. code-block:: text
 
-  $ unfurl plan ensemble.yaml --step-result dpeaq47d=@result.json
+  $ unfurl plan ensemble.yaml --step-result i4cywoes=@result.json
   Node "dns" (pending, configuring):
-  - operation configure (reason: add)
-     result reported for step dpeaq47d
+  - operation configure (reason: add) (task cosd5nxg)
+     result reported for step i4cywoes
   Node "site" (pending, configuring):
-  - operation configure (reason: add)
+  - operation configure (reason: add) (task 52dzrfi2)
+     paused in an earlier job
 
 .. code-block:: text
 
-  $ unfurl plan ensemble.yaml --output json --step-result dpeaq47d=@result.json
+  $ unfurl plan ensemble.yaml --output json --step-result i4cywoes=@result.json
   [
     {
       "instance": "dns",
@@ -316,9 +334,11 @@ With ``--output json``, the operation has a ``pending_step`` object, and ``resul
             {
               "operation": "configure",
               "reason": "add",
+              "task_id": "cosd5nxg",
               "pending_step": {
-                "step_id": "dpeaq47d",
+                "step_id": "i4cywoes",
                 "target": "dns",
+                "workflow": "deploy",
                 "interface": "Standard",
                 "operation": "configure",
                 "instructions": "Approve the DNS change, then report the ticket number.",
@@ -331,9 +351,11 @@ With ``--output json``, the operation has a ``pending_step`` object, and ``resul
                   },
                   "required": [
                     "ticket"
-                  ]
+                  ],
+                  "additionalProperties": false
                 },
-                "kind": "manual"
+                "kind": "manual",
+                "changeId": "A6C1DiqX0001"
               },
               "rendered": {},
               "result_reported": true
@@ -375,7 +397,7 @@ A paused task ends as waiting, so the job's status is ``pending``, the tasks tha
 The summary ends with "N tasks are paused. Rerun the same command to continue."
 
 To continue, rerun the same command.
-Unfurl records each paused operation in the instance's ``pending_steps`` with ``kind: pause``, so the next job runs it even if planning alone wouldn't select it, for example after ``deploy --force``.
+Unfurl records each paused operation in the instance's ``pending_steps`` with ``kind: pause`` and the paused task's ``changeId``, so the next job runs it even if planning alone wouldn't select it, for example after ``deploy --force``.
 A task that waited because something it needs was waiting is recorded the same way.
 ``unfurl status`` lists paused operations; ``unfurl steps`` lists only the steps that need a result.
 A ``--step-result`` for a paused task's ID fails with "task ID is paused, not waiting for a result".

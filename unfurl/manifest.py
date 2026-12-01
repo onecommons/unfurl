@@ -775,7 +775,12 @@ class Manifest(AttributeManager):
                 )
                 indent += 4
             if instance.pending_steps:
-                obj.pending_steps = list(instance.pending_steps.values())
+                from .configurator import listed_step
+
+                obj.pending_steps = [
+                    listed_step(instance.name, key, step)
+                    for key, step in instance.pending_steps.items()
+                ]
                 for step in obj.pending_steps:
                     output.append(
                         f"{' ' * indent}{step['operation']} is paused (task {step['step_id']})"

@@ -326,12 +326,13 @@ def _plan_task_id(runner, instance: str, operation: str, args=()) -> str:
 
 
 def _paused(job: Job):
+    """The (instance, operation) of each paused operation; an entry's key is "Interface.operation"."""
     return {
-        (key, step["operation"])
-        for key, step in (
-            (i.name, s)
+        (name, key.rpartition(".")[2])
+        for name, key, step in (
+            (i.name, k, s)
             for i in job.rootResource.get_self_and_descendants()
-            for s in (i.pending_steps or {}).values()
+            for k, s in (i.pending_steps or {}).items()
         )
         if step.get("kind") == "pause"
     }
@@ -350,6 +351,21 @@ def test_run_until_pauses_the_rest_and_a_rerun_continues():
         assert job.status == Status.pending
         assert ("a", "configure") in _paused(job)
         assert "Rerun the same command to continue" in job.print_summary_table()
+        # the manifest stores the pause under its key, with the paused task's change ID
+        from unfurl.yamlloader import load_yaml, yaml
+
+        with open("ensemble/ensemble.yaml") as f:
+            stored = load_yaml(yaml, f.read())["status"]["instances"]["a"]["pending_steps"]
+        pause = stored["Standard.configure"]
+        assert list(pause) == ["step_id", "changeId", "kind", "workflow"]
+        assert pause["step_id"] == _plan_task_id(runner, "a", "configure")
+        (paused_task,) = [
+            t for t in job.workDone.values()
+            if (t.target.name, t.configSpec.operation) == ("a", "configure")
+        ]
+        assert pause["changeId"] == paused_task.changeId
+        with open("ensemble/jobs.tsv") as f:
+            assert any(line.startswith(paused_task.changeId + "\t") for line in f)
 
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
         assert ("a", "create") not in _tasks(job)
@@ -468,10 +484,9 @@ def test_a_rerun_runs_a_paused_operation_planning_would_skip():
         ensemble["status"]["instances"]["a"]["pending_steps"] = {
             "Standard.create": dict(
                 step_id=create_id,
+                changeId="A01110000000",
                 kind="pause",
-                target="a",
-                interface="Standard",
-                operation="create",
+                workflow="deploy",
             )
         }
         with open("ensemble/ensemble.yaml", "w") as f:

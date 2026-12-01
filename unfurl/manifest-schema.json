@@ -812,35 +812,27 @@
     "pendingStep": {
       "title": "pendingStep",
       "$$target": "#/definitions/pendingStep",
-      "description": "A step a waiting operation handed out.",
+      "description": "A step a waiting operation handed out, under its ``Interface.operation`` key in its instance's ``pending_steps``.",
       "type": "object",
       "properties": {
         "step_id": {
           "description": "The ID to report the step's result with, or for a pause, the task's ID.",
           "type": "string"
         },
-        "target": {
-          "description": "The name of the instance the operation runs on.",
+        "changeId": {
+          "description": "The change ID of the task that handed out the step or paused the operation.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Who carries the step out: ``manual`` for a person, ``prompt`` for an AI agent. ``pause`` marks an operation that didn't run because the job stopped before it; it has no instructions, and rerunning the job runs it.",
           "type": "string"
         },
         "workflow": {
           "description": "The workflow of the job that handed out the step or paused the operation, like ``deploy`` or ``undeploy``. Only a job running the same workflow runs the operation again for it.",
           "type": ["string", "null"]
         },
-        "interface": {
-          "description": "The interface of the waiting operation.",
-          "type": "string"
-        },
-        "operation": {
-          "description": "The waiting operation.",
-          "type": "string"
-        },
         "instructions": {
           "description": "What to do.",
-          "type": "string"
-        },
-        "kind": {
-          "description": "Who carries the step out: ``manual`` for a person, ``prompt`` for an AI agent. ``pause`` marks an operation that didn't run because the job stopped before it; it has no instructions, and rerunning the job runs it.",
           "type": "string"
         },
         "outputs_schema": {
@@ -853,7 +845,8 @@
       },
       "required": [
         "step_id",
-        "operation"
+        "changeId",
+        "kind"
       ]
     }
   },

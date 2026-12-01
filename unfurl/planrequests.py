@@ -628,8 +628,12 @@ class TaskRequest(PlanRequest):
 
     @property
     def pending_step(self) -> Optional[Dict[str, Any]]:
-        """The step this operation handed out in an earlier job, if it's still waiting for a result."""
-        return (self.target.pending_steps or {}).get(self.configSpec.step_key)
+        """The step this operation handed out in an earlier job, if it's still waiting for a result, as commands list it."""
+        from .configurator import listed_step
+
+        key = self.configSpec.step_key
+        step = (self.target.pending_steps or {}).get(key)
+        return listed_step(self.target.name, key, step) if step else None
 
     @property
     def task_id(self) -> str:

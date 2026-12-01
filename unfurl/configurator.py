@@ -623,6 +623,21 @@ class TaskLoggerAdapter(logging.LoggerAdapter, LogExtraLevels):
 _initializing_environ = object()
 
 
+def listed_step(target: str, key: str, step: Mapping[str, Any]) -> Dict[str, Any]:
+    """A stored pending step as commands list it: with the name of its ``target`` and the interface and operation its ``key`` names."""
+    interface, _, operation = key.rpartition(".")
+    listed: Dict[str, Any] = dict(step_id=step["step_id"])
+    if step.get("kind") == "pause":
+        listed["kind"] = "pause"
+    listed.update(target=target, workflow=step.get("workflow"), interface=interface, operation=operation)
+    for name in ("instructions", "outputs_schema", "kind"):
+        if name in step and name not in listed:
+            listed[name] = step[name]
+    if "changeId" in step:
+        listed["changeId"] = step["changeId"]
+    return listed
+
+
 class TaskView:
     """The interface presented to configurators.
 
@@ -1178,16 +1193,12 @@ class TaskView:
         return result
 
     def _step(self, instructions: str, outputs_schema: Optional[dict]) -> Dict[str, Any]:
-        """The step this task hands out: its ID is the same on every run until its content changes."""
-        operation = self.configSpec.operation
+        """The step this task hands out, as its instance stores it: its ID is the same on every run until its content changes."""
         # the uri names the ensemble too, so two ensembles never share a step ID
-        content = [self.target.uri, operation, instructions, outputs_schema]
+        content = [self.target.uri, self.configSpec.operation, instructions, outputs_schema]
         return dict(
             step_id=short_id(content),
-            target=self.target.name,
             workflow=self.job.jobOptions.workflow if self.job else None,
-            interface=self.configSpec.interface,
-            operation=operation,
             instructions=instructions,
             outputs_schema=outputs_schema,
         )
@@ -1253,7 +1264,9 @@ class TaskView:
             )
         pending[self.configSpec.step_key] = step
         self.target.pending_steps = pending
-        return ConfiguratorResult(False, False, result=step, waiting=True)
+        # finished() adds the task's change ID to both, once the task has its final one
+        listed = listed_step(self.target.name, self.configSpec.step_key, step)
+        return ConfiguratorResult(False, False, result=listed, waiting=True)
 
     def done(
         self,
