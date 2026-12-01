@@ -786,7 +786,7 @@ def test_get_record_by_cloudmap_url(tmp_path, open_store: OpenStore):
 
 # XXX more tests:
 # add readonly public test of --import (doesn't need UNFURL_TEST_CLOUDMAP_URL)
-# add local test: unfurl cloudmap --sync local --clone-root local-repos
+# add local test: unfurl cloudmap sync local --clone-root local-repos
 # add commit in local repo and add a project to upstream cloudmap
 # verify that sync updates testProvider properly (and delete the created project)
 
@@ -887,7 +887,7 @@ def test_create(runner: CliRunner, caplog):
     run_cmd(
         runner,
         ["--home", ""]
-        + "cloudmap --commit --sync testProvider --namespace feb20a".split(),
+        + "cloudmap sync testProvider --commit --namespace feb20a".split(),
         print_result=True,
     )
     with change_cwd("cloudmap"):
@@ -912,7 +912,7 @@ def test_sync(runner, caplog):
     run_cmd(
         runner,
         ["--home", ""]
-        + "cloudmap --sync testProvider --commit --namespace feb20a".split(),
+        + "cloudmap sync testProvider --commit --namespace feb20a".split(),
     )
     assert UNFURL_TEST_CLOUDMAP_URL
     for msg in [
@@ -955,11 +955,10 @@ def test_a_sync_through_a_host_branch_needs_commit(
 @pytest.mark.parametrize(
     "args, refused",
     [
-        (["--sync", "h"], True),
-        (["--import", "h", "--export", "h"], True),
-        (["--sync", "h", "--commit"], False),
-        (["--import", "h"], False),
-        (["--export", "h"], False),
+        (["sync", "h"], True),
+        (["sync", "h", "--commit"], False),
+        (["import", "h"], False),
+        (["export", "h"], False),
     ],
 )
 def test_the_cli_syncs_through_a_host_branch_only_with_commit(
@@ -2472,11 +2471,11 @@ def test_collect_returns_only_what_it_removed(caplog: pytest.LogCaptureFixture) 
 
 
 def test_gc_on_the_command_line(tmp_path: Path) -> None:
-    """``--gc`` on a configured cloudmap repository, and what it refuses."""
+    """``cloudmap gc`` on a configured cloudmap repository, and what it refuses."""
     runner = CliRunner()
 
     def gc(*args: str) -> Tuple[int, str]:
-        result = runner.invoke(cli, ["--home", "", "cloudmap", "--gc", *args])
+        result = runner.invoke(cli, ["--home", "", "cloudmap", "gc", *args])
         # rich-click styles its errors when GITHUB_ACTIONS is set
         output = click.unstyle(result.output)
         if isinstance(result.exception, SystemExit) or not result.exception:
@@ -2509,9 +2508,7 @@ def test_gc_on_the_command_line(tmp_path: Path) -> None:
             with open("unfurl.yaml", "w") as f:
                 f.write(GC_PROJECT)
             code, output = gc()
-            assert code == 2 and "--gc needs --commit" in output
-            code, output = gc("--commit", "--add", "pkg:generic/x")
-            assert code == 2 and "can't be combined with --add" in output
+            assert code == 2 and "gc needs --commit" in output
 
             code, output = gc("--dryrun")
             assert code == 0 and "would remove Artifact pkg:generic/orphan" in output
@@ -2580,7 +2577,7 @@ _PIPELINES = [
 
 
 def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
-    """``unfurl search`` on the project in ``tmp_path``, whose cloudmap is a
+    """``unfurl cloudmap search`` on the project in ``tmp_path``, whose cloudmap is a
     copy of ``expected_cloudmap.yaml``: its exit code and unstyled output."""
     project = tmp_path / "project"
     if not project.exists():
@@ -2591,7 +2588,7 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
             SEARCH_PROJECT.format(url=tmp_path / "cloudmap.yaml")
         )
     result = CliRunner().invoke(
-        cli, ["--home", "", "search", "--project", str(project), *args]
+        cli, ["--home", "", "cloudmap", "search", "--project", str(project), *args]
     )
     # rich-click styles its errors when GITHUB_ACTIONS is set
     return result.exit_code, click.unstyle(result.output)

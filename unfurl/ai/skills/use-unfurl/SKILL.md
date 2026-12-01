@@ -23,7 +23,7 @@ If the project has an `AGENTS.md`, read it first: it says what's particular to t
 | Create or update the deployment | `unfurl deploy [ENSEMBLE] --output json` | Needs the user's approval (see below). |
 | Remove the deployment | `unfurl teardown [ENSEMBLE] --output json` | Runs the undeploy workflow. Needs approval. |
 | See which steps a job is waiting on | `unfurl steps [ENSEMBLE] --output json` | Read-only. |
-| Find a type, artifact or service in a cloud map | `unfurl search [CLOUDMAP] --type NAME --output json` | Also `--kind`, `--text`, `--filter`, `--limit`. |
+| Find a type, artifact or service in a cloud map | `unfurl cloudmap search [--cloudmap NAME] --type NAME --output json` | Also `--kind`, `--text`, `--filter`, `--limit`. |
 
 With `--output json`, stdout holds only the JSON document, so parse it whole. Job commands (`plan`, `check`, `discover`, `deploy`, `teardown`) print `Done, full log written to <path>` on stderr; keep that path. Avoid the global `-q`: it drops that line and also hides the warnings and error details this skill tells you to look for (for example, an invalid `--step-result` then prints only `Unable to create job`).
 

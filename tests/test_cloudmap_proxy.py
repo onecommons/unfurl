@@ -1445,7 +1445,7 @@ def test_configured_server_replaces_the_local_cloudmap(tmp_path) -> None:
 
 
 def test_the_cloudmap_command_graphs_a_configured_server(tmp_path, monkeypatch) -> None:
-    """``unfurl cloudmap --graph`` draws the cloudmap a configured server
+    """``unfurl cloudmap graph`` draws the cloudmap a configured server
     holds, without cloning one."""
     from click.testing import CliRunner
     from unfurl.__main__ import cli
@@ -1478,7 +1478,7 @@ def test_the_cloudmap_command_graphs_a_configured_server(tmp_path, monkeypatch) 
     monkeypatch.setattr(CloudMap, "_checkout_cloudmap", clone)
     result = CliRunner().invoke(
         cli,
-        ["--home", "", "cloudmap", "--project", str(tmp_path), "--graph", "--graph-format", "json"],
+        ["--home", "", "cloudmap", "graph", "--project", str(tmp_path), "--output", "json"],
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
@@ -1517,7 +1517,7 @@ def test_search_asks_for_a_page_when_it_s_reached() -> None:
 
 
 def test_the_search_command_searches_a_configured_server(tmp_path, monkeypatch) -> None:
-    """``unfurl search`` sends its options to a configured server, and
+    """``unfurl cloudmap search`` sends its options to a configured server, and
     ``--path`` as the file it reads."""
     import json
     from click.testing import CliRunner
@@ -1561,7 +1561,7 @@ def test_the_search_command_searches_a_configured_server(tmp_path, monkeypatch) 
     ]
     result = CliRunner().invoke(
         cli,
-        ["--home", "", "search", "--project", str(tmp_path), *options],
+        ["--home", "", "cloudmap", "search", "--project", str(tmp_path), *options],
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output

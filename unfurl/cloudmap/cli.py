@@ -1,18 +1,21 @@
 # Copyright (c) 2026 Adam Souzis
 # SPDX-License-Identifier: MIT
-"""The ``unfurl cloudmap`` and ``unfurl search`` commands."""
+"""The ``unfurl cloudmap`` commands."""
 
 import json
 import os
-from typing import Optional, Tuple
+import re
+import tempfile
+from typing import Callable, Optional, Tuple, TypeVar
 
 import rich_click as click
+from click import Context
 from typing_extensions import Literal
 
 from ..localenv import LocalEnv
 from ..tosca_plugins.cloudmap_defs import RECORD_SECTIONS, section_of
 from ..util import UnfurlValidationError
-from . import CloudMap
+from . import CloudMap, _backend
 
 _SECTIONS = [section for _, section in RECORD_SECTIONS]
 
@@ -24,7 +27,7 @@ def _cloudmap_gc(
     commit: bool,
     dryrun: bool,
 ) -> None:
-    """``unfurl cloudmap --gc``."""
+    """``unfurl cloudmap gc``."""
     from .db import CloudMapDB
     from .gc import collect, find_garbage
     from .gitsync_db import GitSyncCloudMapDB
@@ -74,200 +77,147 @@ def _cloudmap_gc(
         cloud_map.save(f"Collect {len(garbage)} orphaned dependencies: {keys}{more}")
 
 
+F = TypeVar("F", bound=Callable[..., object])
 
-@click.command(short_help="Manage a cloud map.")
-@click.pass_context
-@click.argument("cloudmap", default="cloudmap")
-@click.option(
-    "--sync",
-    default=None,
-    help='Sync (import then export) the given repository host ("local", name, or url).',
-    metavar="HOST",
-)
-@click.option(
-    "--import",
-    default=None,
-    help='Update the cloudmap with the given repository host ("local", name, or url).',
-    metavar="HOST",
-)
-@click.option(
-    "--export",
-    default=None,
-    help='Update the given repository host ("local", name, or url) with the local repositories recorded in the cloudmap.',
-    metavar="HOST",
-)
-@click.option(
-    "--namespace",
-    default=None,
-    help="Apply command only to repositories in this folder or group.",
-)
-@click.option(
-    "--repository",
-    default="",
-    help="Apply command only to this one repository (matches key).",
-)
-@click.option(
-    "--clone-root",
-    type=click.Path(exists=False),
-    help='Directory to clone repositories to (use "" to override config and disable cloning).',
-)
-@click.option(
-    "--visibility",
-    type=click.Choice(["public", "any"]),
-    help="Only filter projects by visibility (overrides config).",
-)
-@click.option(
-    "--project",
-    type=click.Path(exists=True),
-    help='Unfurl project to use. (Default: ".")',
-)
-@click.option(
-    "--skip-analysis",
-    default=False,
-    is_flag=True,
-    help="Don't analyze files in repositories",
-    hidden=True,
-)
-@click.option(
-    "--analyze",
-    default="default",
-    type=click.Choice(["default", "yes", "no", "save-only", "metadata"]),
-    help='Analyze files. "save-only": save locally but don\'t analyze; "metadata": analyze but don\'t save; default is "yes" with --import, "no" with --add',
-)
-@click.option(
-    "--force",
-    default=False,
-    is_flag=True,
-    help="Force push to repository host",
-)
-@click.option(
-    "--dryrun",
-    default=False,
-    is_flag=True,
-    help="Do not modify the repository host, just do a dry run.",
-)
-@click.option(
-    "--commit",
-    default=False,
-    is_flag=True,
-    help="Commit changes to the cloud map repository.",
-)
-@click.option(
-    "--add",
-    multiple=True,
-    metavar="URL",
-    help="Add a record for the given URL to the cloudmap. Repeatable. With "
-    "--analyze yes, a URL already there is analyzed again, and the records it "
-    "no longer produces stay but no longer list it as a source.",
-)
-@click.option(
-    "--gc",
-    default=False,
-    is_flag=True,
-    help="Remove records marked as dependent and no longer referenced by other records.",
-)
-@click.option(
-    "--graph",
-    default=None,
-    metavar="URL",
-    is_flag=False,
-    flag_value="",
-    help="Print a graph of cloudmap records starting from URL (or all if empty).",
-)
-@click.option(
-    "--graph-format",
-    default="text",
-    type=click.Choice(["text", "json"]),
-    help="Output format for --graph (default: text).",
-)
-@click.option(
-    "--local-cloudmap",
-    default=None,
-    metavar="PATH",
-    is_flag=False,
-    flag_value="",
-    help="Record local clones with uncommitted changes or branches that differ "
-    "from their remotes' in the cloudmap file at PATH.",
-)
-def cloudmap(
-    ctx,
-    cloudmap: str,
-    sync: str,
-    project: Optional[str],
-    namespace: Optional[str] = None,
-    clone_root: Optional[str] = None,
-    visibility: Optional[str] = None,
-    skip_analysis: bool = False,
-    force: bool = False,
-    dryrun: bool = False,
-    repository: str = "",
-    commit: bool = False,
-    add: Tuple[str, ...] = (),
-    analyze: Literal["yes", "no", "save-only", "default", "metadata"] = "default",
-    graph: Optional[str] = None,
-    graph_format: str = "text",
-    gc: bool = False,
-    local_cloudmap: Optional[str] = None,
-    **options,
-):
-    """Manage a cloud map.
 
-    [CLOUDMAP] is either a named cloudmap, a git url, or a local path.
-    (Default: "cloudmap")
-    """
-    options.update(ctx.obj)
-    local_env = LocalEnv(
+def _local_env(ctx: Context, project: Optional[str]) -> LocalEnv:
+    return LocalEnv(
         project,
-        options.get("home"),
+        ctx.obj.get("home"),
         can_be_empty=True,
         readonly=True,
         create_if_missing=True,
     )
-    if gc:
-        others = dict(
-            add=add,
-            sync=sync,
-            graph=graph is not None,
-            local_cloudmap=local_cloudmap is not None,
-            repository=repository,
-            namespace=namespace,
-            visibility=visibility,
-            force=force,
-            analyze=analyze != "default",
-            skip_analysis=skip_analysis,
-            **{name: options.get(name) for name in ("import", "export")},
-        )
-        combined = [f"--{n.replace('_', '-')}" for n, value in others.items() if value]
-        if combined:
-            raise click.UsageError(f"--gc can't be combined with {', '.join(combined)}")
-        _cloudmap_gc(local_env, cloudmap, clone_root, commit, dryrun)
-        return
-    if graph is not None:
-        cloud_map = CloudMap.from_name(
-            local_env, cloudmap, clone_root, "", True, False, use_server=True
-        )
-        ctx.call_on_close(cloud_map.close)
-        from ..reporting import cloudmap_graph_json, cloudmap_graph_console
 
-        if graph_format == "json":
-            result = cloudmap_graph_json(cloud_map.directory.store, graph)
-            click.echo(json.dumps(result, indent=2))
-        else:
-            cloudmap_graph_console(cloud_map.directory.store, graph)
-        return
-    # --sync, --import, --export set the name of the repository host
-    host_name = sync or options.get("import", "") or options.get("export", "")
-    # `--commit` on its own commits records an earlier run left staged on a
-    # cloudmap server (see CloudMap.flush)
-    flushing = commit and not add and not host_name
-    importing = add or sync or options.get("import")
+
+def _cloudmap_options(f: F) -> F:
+    """The options that say which cloud map and project a command uses."""
+    f = click.option(
+        "--project",
+        type=click.Path(exists=True),
+        help='Unfurl project to use. (Default: ".")',
+    )(f)
+    return click.option(
+        "--cloudmap",
+        "cloudmap_name",
+        default="cloudmap",
+        metavar="NAME",
+        help='A named cloud map, a git url, or a local path. (Default: "cloudmap")',
+    )(f)
+
+
+def _clone_root_option(f: F) -> F:
+    return click.option(
+        "--clone-root",
+        type=click.Path(exists=False),
+        help='Directory to clone repositories to (use "" to override config and disable cloning).',
+    )(f)
+
+
+def _commit_option(f: F) -> F:
+    return click.option(
+        "--commit",
+        default=False,
+        is_flag=True,
+        help="Commit changes to the cloud map repository.",
+    )(f)
+
+
+def _local_cloudmap_option(f: F) -> F:
+    return click.option(
+        "--local-cloudmap",
+        default=None,
+        metavar="PATH",
+        is_flag=False,
+        flag_value="",
+        help="Record local clones with uncommitted changes or branches that differ "
+        "from their remotes' in the cloud map file at PATH.",
+    )(f)
+
+
+def _analyze_options(f: F) -> F:
+    f = click.option(
+        "--skip-analysis",
+        default=False,
+        is_flag=True,
+        help="Don't analyze files in repositories",
+        hidden=True,
+    )(f)
+    return click.option(
+        "--analyze",
+        default="default",
+        type=click.Choice(["default", "yes", "no", "save-only", "metadata"]),
+        help='Analyze files. "save-only": save locally but don\'t analyze; "metadata": analyze but don\'t save; default is "yes" for import and sync, "no" for analyze',
+    )(f)
+
+
+def _host_options(f: F) -> F:
+    """The options that choose which repositories on a host a command applies to."""
+    f = click.option(
+        "--visibility",
+        type=click.Choice(["public", "any"]),
+        help="Only filter projects by visibility (overrides config).",
+    )(f)
+    f = click.option(
+        "--repository",
+        default="",
+        help="Apply command only to this one repository (matches key).",
+    )(f)
+    return click.option(
+        "--namespace",
+        default=None,
+        help="Apply command only to repositories in this folder or group.",
+    )(f)
+
+
+@click.group(
+    short_help="Query, update, or sync a cloud map.",
+    epilog='Run "unfurl help cloudmap COMMAND" for help on one of these commands.',
+)
+def cloudmap() -> None:
+    """Manage a cloud map: sync it with a repository host, analyze urls, search and clean it up."""
+
+
+def _sync_with_host(
+    ctx: Context,
+    mode: Literal["import", "export", "sync"],
+    host_name: str,
+    cloudmap_name: str,
+    project: Optional[str],
+    namespace: Optional[str],
+    repository: str,
+    clone_root: Optional[str],
+    visibility: Optional[str],
+    analyze: str,
+    skip_analysis: bool,
+    force: bool,
+    dryrun: bool,
+    commit: bool,
+    local_cloudmap: Optional[str],
+) -> None:
+    local_env = _local_env(ctx, project)
     if local_cloudmap:
         # relative to where it's run, not the project
         local_cloudmap = os.path.abspath(os.path.expanduser(local_cloudmap))
-    if local_cloudmap is not None and not importing:
-        # nothing to compare forks after: save the local clones now
-        cloud_map = CloudMap.from_name(local_env, cloudmap, clone_root, "", True, False)
-        ctx.call_on_close(cloud_map.close)
+    # get the host first so we know branch to use in the cloud map repository
+    host = CloudMap.get_host(
+        local_env, host_name, namespace or "", clone_root or "", visibility, repository
+    )
+    cloud_map = CloudMap.from_name(
+        local_env,
+        cloudmap_name,
+        clone_root,
+        host.host_branch,
+        skip_analysis or analyze in ("no", "metadata"),
+        commit,
+    )
+    ctx.call_on_close(cloud_map.close)
+    if local_cloudmap:
+        # saved where the import compares forks
+        cloud_map.directory.local_cloudmap = local_cloudmap
+    host.dryrun = dryrun
+    if mode == "export" and local_cloudmap is not None:
+        # an export has no import to compare forks after
         path = local_cloudmap or cloud_map.directory.local_cloudmap
         if not path:
             raise click.UsageError(
@@ -275,87 +225,208 @@ def cloudmap(
             )
         cloud_map.directory.save_local_repositories(path)
         click.echo(f"saved local clones to {path}")
-        if not flushing and not host_name:  # --export carries on
-            return
-    if not add and not host_name and not flushing:
-        click.echo(
-            "nothing to do (use one of --export, --import, --add, --graph,"
-            " --gc, --local-cloudmap, --commit, or --sync)"
-        )
-        return
-    # get the host first so we know branch to use in the cloud map repository
-    if add or flushing:
-        host = None
-    else:
-        host = CloudMap.get_host(
-            local_env,
-            host_name,
-            namespace or "",
-            clone_root or "",
-            visibility,
-            repository,
-        )
+    if mode == "sync":
+        cloud_map.check_sync()
+    changed = cloud_map.from_host(host) if mode != "export" else False
+    if mode != "import":
+        cloud_map.to_host(host, changed, force, mode == "sync")
+
+
+def _host_command(
+    mode: Literal["import", "export", "sync"], short_help: str
+) -> Callable[[Callable[..., None]], click.Command]:
+    """Declare ``cloudmap import``, ``export`` or ``sync``, which share their options."""
+
+    def declare(f: Callable[..., None]) -> click.Command:
+        f = _local_cloudmap_option(f)
+        f = _commit_option(f)
+        f = click.option(
+            "--dryrun",
+            default=False,
+            is_flag=True,
+            help="Do not modify the repository host, just do a dry run.",
+        )(f)
+        if mode != "import":
+            f = click.option(
+                "--force",
+                default=False,
+                is_flag=True,
+                help="Force push to repository host",
+            )(f)
+        f = _analyze_options(f)
+        f = _clone_root_option(f)
+        f = _host_options(f)
+        f = _cloudmap_options(f)
+        f = click.argument("host_name", metavar="HOST")(f)
+        return cloudmap.command(mode, short_help=short_help)(click.pass_context(f))
+
+    return declare
+
+
+@_host_command("import", "Update the cloud map from a repository host.")
+def cloudmap_import(ctx: Context, host_name: str, **options) -> None:
+    """Update the cloud map with the repositories on HOST ("local", name, or url)."""
+    _sync_with_host(ctx, "import", host_name, force=False, **options)
+
+
+@_host_command("export", "Update a repository host from the cloud map.")
+def cloudmap_export(ctx: Context, host_name: str, **options) -> None:
+    """Update HOST ("local", name, or url) with the local repositories recorded in the cloud map."""
+    _sync_with_host(ctx, "export", host_name, **options)
+
+
+@_host_command("sync", "Sync repositories with a host.")
+def cloudmap_sync(ctx: Context, host_name: str, **options) -> None:
+    """Sync (import then export) repositories in a cloud map with HOST ("local", name, or url)."""
+    _sync_with_host(ctx, "sync", host_name, **options)
+
+
+@cloudmap.command("analyze", short_help="Add records for URLs to the cloud map.")
+@click.pass_context
+@click.argument("urls", nargs=-1, required=True, metavar="URL...")
+@_cloudmap_options
+@_clone_root_option
+@_analyze_options
+@_commit_option
+@_local_cloudmap_option
+def cloudmap_analyze(
+    ctx: Context,
+    urls: Tuple[str, ...],
+    cloudmap_name: str,
+    project: Optional[str],
+    clone_root: Optional[str],
+    analyze: Literal["yes", "no", "save-only", "default", "metadata"],
+    skip_analysis: bool,
+    commit: bool,
+    local_cloudmap: Optional[str],
+) -> None:
+    """Add a record for each URL to the cloud map.
+
+    With --analyze yes, a URL already there is analyzed again, and the records it
+    no longer produces stay but no longer list it as a source.
+    """
+    local_env = _local_env(ctx, project)
+    if local_cloudmap:
+        local_cloudmap = os.path.abspath(os.path.expanduser(local_cloudmap))
     cloud_map = CloudMap.from_name(
         local_env,
-        cloudmap,
+        cloudmap_name,
         clone_root,
-        host.host_branch if host else "",
+        "",
         skip_analysis or analyze in ("no", "metadata"),
         commit,
-        # adding records can go straight to a cloudmap server; syncing with a
-        # repository host can't, since that merges and commits a local clone
-        use_server=bool(add or flushing),
+        # adding records can go straight to a cloudmap server
+        use_server=True,
     )
     ctx.call_on_close(cloud_map.close)
     if local_cloudmap:
-        # saved where the import compares forks
         cloud_map.directory.local_cloudmap = local_cloudmap
-    if flushing:
-        if cloud_map.flush("Commit pending cloudmap records"):
-            click.echo("committed pending records")
+    added = []
+    failed = []
+    for url in urls:
+        r = cloud_map.analyze_url(url, analyze)
+        if r:
+            added.append(r)
         else:
-            click.echo("nothing to commit")
-        return
-    if add:
-        added = []
-        failed = []
-        for url in add:
-            r = cloud_map.analyze_url(url, analyze)
-            if r:
-                added.append(r)
-            else:
-                failed.append(url)
-        cloud_map.directory.compare_forks()
-        if added:
-            names = ", ".join(f"{r.__class__.__name__}({r.key})" for r in added)
-            cloud_map.save(f"Added {len(added)} record(s): {names}")
-        for url in failed:
-            click.echo(f"{url} skipped: already added or failed to add record")
-        return
-    assert host
-    host.dryrun = dryrun
-    if (options.get("import") or sync) and (options.get("export") or sync):
-        cloud_map.check_sync()
-    if options.get("import") or sync:
-        changed = cloud_map.from_host(host)
-    else:
-        changed = False
-    if options.get("export") or sync:
-        cloud_map.to_host(host, changed, force, bool(sync))
-
-    # elif clone_root:
-    #     cloud_map = CloudMap.from_name(localEnv, cloudmap, "local")
-    #     cloud_map.from_provider(namespace, download)
+            failed.append(url)
+    cloud_map.directory.compare_forks()
+    if added:
+        names = ", ".join(f"{r.__class__.__name__}({r.key})" for r in added)
+        cloud_map.save(f"Added {len(added)} record(s): {names}")
+    for url in failed:
+        click.echo(f"{url} skipped: already added or failed to add record")
 
 
-@click.command(short_help="Search a cloud map's records.")
+@cloudmap.command("commit", short_help="Commit records an earlier run left pending.")
 @click.pass_context
-@click.argument("cloudmap", default="cloudmap")
+@_cloudmap_options
+@_clone_root_option
+def cloudmap_commit(
+    ctx: Context, cloudmap_name: str, project: Optional[str], clone_root: Optional[str]
+) -> None:
+    """Commit the records an earlier run left staged on a cloud map server."""
+    cloud_map = CloudMap.from_name(
+        _local_env(ctx, project),
+        cloudmap_name,
+        clone_root,
+        "",
+        True,
+        True,
+        use_server=True,
+    )
+    ctx.call_on_close(cloud_map.close)
+    if cloud_map.flush("Commit pending cloudmap records"):
+        click.echo("committed pending records")
+    else:
+        click.echo("nothing to commit")
+
+
+@cloudmap.command("graph", short_help="Print a graph of the cloud map's records.")
+@click.pass_context
+@click.argument("url", required=False, default="", metavar="[URL]")
+@_cloudmap_options
+@_clone_root_option
 @click.option(
-    "--project",
-    type=click.Path(exists=True),
-    help='Unfurl project to use. (Default: ".")',
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
 )
+def cloudmap_graph(
+    ctx: Context,
+    url: str,
+    cloudmap_name: str,
+    project: Optional[str],
+    clone_root: Optional[str],
+    output: str,
+) -> None:
+    """Print a graph of the cloud map's records starting from URL (or all if omitted)."""
+    cloud_map = CloudMap.from_name(
+        _local_env(ctx, project),
+        cloudmap_name,
+        clone_root,
+        "",
+        True,
+        False,
+        use_server=True,
+    )
+    ctx.call_on_close(cloud_map.close)
+    from ..reporting import cloudmap_graph_console, cloudmap_graph_json
+
+    if output == "json":
+        click.echo(
+            json.dumps(cloudmap_graph_json(cloud_map.directory.store, url), indent=2)
+        )
+    else:
+        cloudmap_graph_console(cloud_map.directory.store, url)
+
+
+@cloudmap.command("gc", short_help="Remove records nothing refers to any more.")
+@click.pass_context
+@_cloudmap_options
+@_clone_root_option
+@_commit_option
+@click.option(
+    "--dryrun",
+    default=False,
+    is_flag=True,
+    help="List the records it would remove and change nothing.",
+)
+def cloudmap_gc(
+    ctx: Context,
+    cloudmap_name: str,
+    project: Optional[str],
+    clone_root: Optional[str],
+    commit: bool,
+    dryrun: bool,
+) -> None:
+    """Remove records marked as dependent and no longer referenced by other records."""
+    _cloudmap_gc(_local_env(ctx, project), cloudmap_name, clone_root, commit, dryrun)
+
+
+@cloudmap.command(short_help="Search a cloud map's records.")
+@click.pass_context
+@_cloudmap_options
 @click.option(
     "--path",
     default="",
@@ -428,12 +499,12 @@ def cloudmap(
     type=click.Choice(["text", "json", "yaml"]),
     default="text",
     help="text: each record found and what it references, as `unfurl cloudmap "
-    "--graph` prints it; json or yaml: the records found, as a cloud map "
+    "graph` prints it; json or yaml: the records found, as a cloud map "
     "document. (Default: text)",
 )
 def search(
-    ctx,
-    cloudmap: str,
+    ctx: Context,
+    cloudmap_name: str,
     project: Optional[str],
     path: str,
     kind: Optional[str],
@@ -445,26 +516,17 @@ def search(
     key: str,
     limit: Optional[int],
     output: str,
-    **options,
 ):
     """Print the records in a cloud map that match every option given.
 
-    [CLOUDMAP] is either a named cloudmap, a git url, or a local path; one
-    configured with a server is searched there. (Default: "cloudmap")
+    A cloud map configured with a server is searched there.
     """
     from .db import CloudMapDB
     from .proxy import CloudMapProxyError
 
-    options.update(ctx.obj)
-    local_env = LocalEnv(
-        project,
-        options.get("home"),
-        can_be_empty=True,
-        readonly=True,
-        create_if_missing=True,
-    )
+    local_env = _local_env(ctx, project)
     cloud_map = CloudMap.from_name(
-        local_env, cloudmap, None, "", True, False, use_server=True, path=path
+        local_env, cloudmap_name, None, "", True, False, use_server=True, path=path
     )
     ctx.call_on_close(cloud_map.close)
     store = cloud_map.directory.store
@@ -511,3 +573,50 @@ def search(
         stream = StringIO()
         yaml.dump(doc, stream)
         click.echo(stream.getvalue(), nl=False)
+
+
+def validate_cloudmap(path: str, local_env: Optional[LocalEnv]) -> None:
+    """Load the cloud map at ``path`` as Unfurl would, with the ``backend`` of
+    the cloudmap configured for it in ``local_env``'s project, if there is one,
+    and its git-sync database in a temporary directory, whatever ``db_dir``
+    says, so nothing is left beside it."""
+    from ..logs import getLogger
+    from .db import CloudMapDB
+    from .gitsync_db import Backend, GitSyncCloudMapDB, open_cloudmap_db
+
+    if not path.endswith(".md"):
+        CloudMapDB(path)  # validates the document against the schema
+    project_root = (
+        local_env.project.projectRoot if local_env and local_env.project else None
+    )
+    backend: Backend = "git-sync"
+    configured = CloudMap._configured_for(local_env, path) if local_env else None
+    if configured:
+        backend = _backend(*configured)
+    with tempfile.TemporaryDirectory() as db_dir:
+        db = open_cloudmap_db(
+            os.path.abspath(path),
+            project_root,
+            getLogger("unfurl"),
+            db_dir=db_dir,
+            backend=backend,
+        )
+        if isinstance(db, GitSyncCloudMapDB) and db.invalid:
+            raise UnfurlValidationError(f"git-sync rejected records in {path}")
+
+
+def is_literate_cloudmap(path: str) -> bool:
+    """Whether ``path`` is a markdown cloudmap: front matter, opening the
+    file, naming it one."""
+    if not path.endswith(".md") or not os.path.isfile(path):
+        return False
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        lines = f.read(4096).splitlines()
+    if not lines or lines[0] != "---":
+        return False
+    for line in lines[1:]:
+        if line in ("---", "..."):
+            return False
+        if re.match(r"literate-yaml:\s*cloudmap@", line):
+            return True
+    return False

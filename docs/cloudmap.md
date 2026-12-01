@@ -27,31 +27,31 @@ Unfurl will then search the cloud map for a repository whose key matches ``<pack
 
 ### Update a cloud map
 
-``unfurl cloudmap --import HOST`` will update the cloudmap with latest from the given repository host.  ``HOST`` can be an url, the name of the host (as declared in the {ref}`cloudmaps/hosts<configuration>` section of the project's default environment), or "local" to update from the local files system.
+``unfurl cloudmap import HOST`` will update the cloudmap with latest from the given repository host.  ``HOST`` can be an url, the name of the host (as declared in the {ref}`cloudmaps/hosts<configuration>` section of the project's default environment), or "local" to update from the local files system.
 
 For example, this command will update the cloudmap with metadata from local clones of git repositories:
 
-`unfurl cloudmap --import local --clone-root ../my-repos`
+`unfurl cloudmap import local --clone-root ../my-repos`
 
 where `../my-repos` is the path to a directory containing one or more git repositories.
 
 If repository host is remote, the import option will also pull the latest upstream changes into local git clones if the ``clone_root`` option is specified.
 
-Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use the `--sync` option described below.
+Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use `unfurl cloudmap sync` described below.
 
-``unfurl cloudmap --add URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. Each URL in a record's ``metadata.discovery.sources`` lists, under ``instantiated_by``, the analyzers that produced the record from it. If an analyzer that ran no longer produces the record, Unfurl removes that analyzer from the URL's list. Unfurl removes the URL once the list is empty and the analysis neither read nor wrote the record. Unfurl keeps the record either way. An analyzer that failed, or that the project doesn't have, stays on the list.
+``unfurl cloudmap analyze URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. Each URL in a record's ``metadata.discovery.sources`` lists, under ``instantiated_by``, the analyzers that produced the record from it. If an analyzer that ran no longer produces the record, Unfurl removes that analyzer from the URL's list. Unfurl removes the URL once the list is empty and the analysis neither read nor wrote the record. Unfurl keeps the record either way. An analyzer that failed, or that the project doesn't have, stays on the list.
 
 ### Update a repository host with a cloud map
 
-You can update a gitlab or unfurl cloud instance with latest in the cloud map using the ``--export`` option of the {cli}`unfurl cloudmap<unfurl-cloudmap>` command.
+You can update a gitlab or unfurl cloud instance with latest in the cloud map using the {cli}`unfurl cloudmap export<unfurl-cloudmap-export>` command.
 
 For each matching repository in the cloudmap, a new project will be created if missing or existing project metadata will be updated. Then local git clones of the projects will be use to merge and push git changes to the host. The ``--force`` flag can be used to force push changes instead of merging.
 
-For example: `unfurl cloudmap --export my_gitlab --namespace my_group`
+For example: `unfurl cloudmap export my_gitlab --namespace my_group`
 
 ### Syncing
 
-The ``--sync`` option of the {cli}`unfurl cloudmap<unfurl-cloudmap>` command synchronizes the cloud map with the given the repository host.  It imports the latest changes from the host, merges those changes into the main branch of the cloud map, and then exports the cloud map back to the host. The specific steps taken are as follows:
+The {cli}`unfurl cloudmap sync<unfurl-cloudmap-sync>` command synchronizes the cloud map with the given the repository host.  It imports the latest changes from the host, merges those changes into the main branch of the cloud map, and then exports the cloud map back to the host. The specific steps taken are as follows:
 
 1. Update a branch named "hosts/{host_name}/{namespace}" with the latest from the repository host.
 
@@ -61,7 +61,7 @@ For example, if a repository branch or tags was changed in both branches there w
 
 3. Update the repository host with any changes it needs to match the cloud map.
 
-Unless the host is configured to use the main branch itself, `--sync` (or `--import` with `--export`) needs `--commit`: the import is committed to the host branch before "main" is checked out.
+Unless the host is configured to use the main branch itself, `unfurl cloudmap sync` needs `--commit`: the import is committed to the host branch before "main" is checked out.
 
 The user is responsible for pushing any changes to the upstream cloud map repository, for example:
 
@@ -75,21 +75,17 @@ You can use the cloudmap to synchronize their contents by setting the ``canonica
 
 ```bash
 # first sync latest on staging with the cloud map
-unfurl cloudmap --sync staging --commit --namespace onecommons/blueprints
+unfurl cloudmap sync staging --commit --namespace onecommons/blueprints
 
 # now sync the cloud map with production
-unfurl cloudmap --sync production --commit --namespace onecommons/blueprints
+unfurl cloudmap sync production --commit --namespace onecommons/blueprints
 ```
 
 In addition to updating those instances, the repository will have branches for each repository host recording their last known state and the main branch will have the latest from both staging and production. This way the main branch serves as the "source of truth".
 
 ### Track local clones
 
-To see which of your local clones have work to push or pull, set `local_cloudmap` in the cloud map's configuration (see Configuration below) to a cloud map file. Each time Unfurl imports repositories (`--import`, `--sync` or `--add`), it records in that file each local clone with uncommitted changes, or with branches or tags out of step with its remotes, ahead or behind. To update the file on its own, run:
-
-`unfurl cloudmap --local-cloudmap [PATH]`
-
-With a `PATH` the file is written there instead of the configured `local_cloudmap`; given with `--import`, `--sync` or `--add` it's used as `local_cloudmap` for that run. The clones are the repositories in `clone_root` and those the project references, and the file's own clones are checked again each time, wherever they are. A clone that's committed and in step with its remotes is removed from the file, as is one whose directory is gone. Nothing is fetched.
+To see which of your local clones have work to push or pull, set `local_cloudmap` in the cloud map's configuration (see Configuration below) to a cloud map file. Each time Unfurl imports repositories (`import`, `sync` or `analyze`), it records in that file each local clone with uncommitted changes, or with branches or tags out of step with its remotes, ahead or behind. Give those commands `--local-cloudmap PATH` to write the file at `PATH` instead of the configured `local_cloudmap` for that run; `export` saves it before it exports. The clones are the repositories in `clone_root` and those the project references, and the file's own clones are checked again each time, wherever they are. A clone that's committed and in step with its remotes is removed from the file, as is one whose directory is gone. Nothing is fetched.
 
 Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
@@ -103,17 +99,17 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
 Unfurl marks each record an analysis creates with `dependent: true` in its `metadata.discovery`. It doesn't mark the record of the URL you asked to analyze, or records that exist on their own, such as container images. Re-analyzing never removes a record. To remove the marked records nothing leads to any more:
 
-`unfurl cloudmap --gc --commit`
+`unfurl cloudmap gc --commit`
 
-`--gc` keeps a marked record while an unmarked record leads to it, directly or through other records. One record leads to another when one of its values names that record, or names a URL whose analysis produced that record. With `--dryrun`, `--gc` lists the records instead of removing them.
+`gc` keeps a marked record while an unmarked record leads to it, directly or through other records. One record leads to another when one of its values names that record, or names a URL whose analysis produced that record. With `--dryrun`, `gc` lists the records instead of removing them.
 
-It works on the local clone of the cloud map's repository, which it first fast-forwards from its remote, and refuses to run if the clone has uncommitted changes, can't be fast-forwarded, or has records git-sync rejected. The commit isn't pushed: push it yourself, and a cloud map server picks it up when it next pulls. Records written to a server without `--commit` aren't in the repository yet, so a record they refer to can be removed: commit them first with `unfurl cloudmap --commit`.
+It works on the local clone of the cloud map's repository, which it first fast-forwards from its remote, and refuses to run if the clone has uncommitted changes, can't be fast-forwarded, or has records git-sync rejected. The commit isn't pushed: push it yourself, and a cloud map server picks it up when it next pulls. Records written to a server without `--commit` aren't in the repository yet, so a record they refer to can be removed: commit them first with `unfurl cloudmap commit`.
 
 To keep a record, delete its `dependent` mark. Any change Unfurl writes to the record outside analysis also clears the mark.
 
 ### Search a cloud map
 
-The {cli}`unfurl search<unfurl-search>` command prints the records that match every option given. `--kind` limits it to one section, and `--type` to records of a type or of any type that extends it. `--filter` tests a value at a JSON Pointer path, and each `--any` takes a comma-separated list of filters, at least one of which has to match. By default each record is printed with what it references; `--output json` or `--output yaml` prints the records themselves. The search reads the cloud map you name (default `cloudmap`), on its server if it has one.
+The {cli}`unfurl cloudmap search<unfurl-cloudmap-search>` command prints the records that match every option given. `--kind` limits it to one section, and `--type` to records of a type or of any type that extends it. `--filter` tests a value at a JSON Pointer path, and each `--any` takes a comma-separated list of filters, at least one of which has to match. By default each record is printed with what it references; `--output json` or `--output yaml` prints the records themselves. The search reads the cloud map you name with `--cloudmap` (default `cloudmap`), on its server if it has one.
 
 The searches below are the ones Unfurl Cloud's interface makes.
 
@@ -122,7 +118,7 @@ Two filter operators compare type names through the types' `extends`: `PATH<:TYP
 **Types that can fill a requirement.** Types that extend the requirement's type, are deployable, and either need no provider or need one the environment's connections provide. List the environment's connection types, by their full names, after `:>`. For an environment with no connections, use `unfurl.relationships.ConnectsTo.ComputeMachines`. In an environment with an AWS account:
 
 ```
-$ unfurl search --kind types --filter '/name<:PostgresDB@unfurl.cloud/onecommons/std:generic_types' \
+$ unfurl cloudmap search --kind types --filter '/name<:PostgresDB@unfurl.cloud/onecommons/std:generic_types' \
     --filter /unfurl.tosca.metadata/deployable=true \
     --any '!/dependencies/implementation_requirements,/dependencies/implementation_requirements:>["unfurl.relationships.ConnectsTo.AWSAccount"]'
 Type AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
@@ -138,7 +134,7 @@ Google Cloud SQL's PostgreSQL type isn't listed: it needs a Google Cloud project
 **Services to connect a requirement to.** The services of the requirement's type or a subtype, each printed with the deployment that created it (its `instantiated_by`):
 
 ```
-$ unfurl search --kind services --type 'unfurl.nodes.WebApp@unfurl.cloud/onecommons/std:generic_types'
+$ unfurl cloudmap search --kind services --type 'unfurl.nodes.WebApp@unfurl.cloud/onecommons/std:generic_types'
 Service https://discourse.example.com
 │       (DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse)
 └── instantiated_by
@@ -150,13 +146,13 @@ Service https://discourse.example.com
 **A blueprint's deployments.** First the `source` of the blueprint's root type, the service template it's defined in:
 
 ```
-unfurl search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' --output yaml
+unfurl cloudmap search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' --output yaml
 ```
 
 Then the ensembles deployed from that service template:
 
 ```
-$ unfurl search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble \
+$ unfurl cloudmap search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble \
     --filter '/source="git://unfurl.cloud/onecommons/blueprints/discourse.git#:ensemble-template.yaml%23spec/service_template"'
 Instantiation git://unfurl.cloud/cy-connect/dashboard.git#:environments/aws/onec
 │             (cloudmap.artifacts.unfurl.Ensemble)
@@ -169,9 +165,9 @@ Instantiation git://unfurl.cloud/cy-connect/dashboard.git#:environments/aws/onec
 To chain the two, take the `source` from the first search's JSON with `jq`; without `-r`, it prints the value as a JSON string, which `--filter` reads as quoted:
 
 ```
-SOURCE=$(unfurl search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' \
+SOURCE=$(unfurl cloudmap search --kind types --key 'DiscourseApp@unfurl.cloud/onecommons/blueprints/discourse' \
            --output json | jq '.types[].source')
-unfurl search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble --filter "/source=$SOURCE"
+unfurl cloudmap search --kind instantiations --type cloudmap.artifacts.unfurl.Ensemble --filter "/source=$SOURCE"
 ```
 
 Each one's key is the URL of its `ensemble.yaml`, which names the project and the path it was deployed to. Its `instantiated` lists the services it runs, at their public URLs, and its `inputs` name the cloud it runs in under `implementation_requirements`. A deployment without a URL output has no service.

@@ -811,7 +811,7 @@ def test_a_yaml_and_a_markdown_cloudmap_side_by_side(tmp_path: Path) -> None:
 
 
 def test_only_front_matter_makes_a_literate_cloudmap(tmp_path: Path) -> None:
-    from unfurl.__main__ import _is_literate_cloudmap
+    from unfurl.cloudmap.cli import is_literate_cloudmap
 
     for name, text, expected in [
         ("front.md", LITERATE, True),
@@ -819,7 +819,7 @@ def test_only_front_matter_makes_a_literate_cloudmap(tmp_path: Path) -> None:
         ("no-front.md", "# notes\n---\nliterate-yaml: cloudmap@1.0\n", False),
     ]:
         (tmp_path / name).write_text(text)
-        assert _is_literate_cloudmap(str(tmp_path / name)) == expected, name
+        assert is_literate_cloudmap(str(tmp_path / name)) == expected, name
 
 
 LITERATE = (Path(__file__).parent.parent / "rust/git-sync/tests/fixtures/literate_cloudmap.md").read_text()
@@ -1095,14 +1095,14 @@ environments:
 
 class _Validated:
     """What ``unfurl validate`` did: the environment it reached
-    ``_validate_cloudmap`` with and the git-sync stores it built."""
+    ``validate_cloudmap`` with and the git-sync stores it built."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import unfurl.__main__ as main
+        import unfurl.cloudmap.cli as cloudmap_cli
 
         self.local_envs: List[Optional[LocalEnv]] = []
         self.git_sync_stores = 0
-        validate = main._validate_cloudmap
+        validate = cloudmap_cli.validate_cloudmap
         init = GitSyncCloudMapDB.__init__
 
         def spy_validate(path: str, local_env: Optional[LocalEnv]) -> None:
@@ -1119,7 +1119,7 @@ class _Validated:
             self.git_sync_stores += 1
             init(db, repo_root, file_path, db_path, on)
 
-        monkeypatch.setattr(main, "_validate_cloudmap", spy_validate)
+        monkeypatch.setattr(cloudmap_cli, "validate_cloudmap", spy_validate)
         monkeypatch.setattr(GitSyncCloudMapDB, "__init__", spy_init)
 
     def run(self, path: Path) -> Result:
@@ -1961,10 +1961,10 @@ def test_a_cloudmap_closes_only_the_store_it_opened(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "args",
     [
-        ["--local-cloudmap", "{tmp}/local-cloudmap.yaml"],
-        ["--graph"],
-        ["--gc", "--dryrun"],
-        ["--commit"],
+        ["analyze", "pkg:generic/x", "--analyze", "no", "--local-cloudmap", "{tmp}/local-cloudmap.yaml"],
+        ["graph"],
+        ["gc", "--dryrun"],
+        ["commit"],
     ],
 )
 def test_a_cloudmap_command_closes_the_stores_it_opens(
@@ -2001,9 +2001,10 @@ def test_a_cloudmap_command_closes_the_stores_it_opens(
             "--home",
             "",
             "cloudmap",
+            args[0],
             "--project",
             str(tmp_path / "project"),
-            *(arg.format(tmp=tmp_path) for arg in args),
+            *(arg.format(tmp=tmp_path) for arg in args[1:]),
         ],
         catch_exceptions=False,
     )

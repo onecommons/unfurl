@@ -902,7 +902,7 @@ class Discovery:
     of a source no longer in ``sources`` is dormant: only that source reads it,
     if it produces the record again."""
     dependent: bool = False
-    """Created by analysis; ``unfurl cloudmap --gc`` removes it once no record
+    """Created by analysis; ``unfurl cloudmap gc`` removes it once no record
     without this mark leads to it. A write through Unfurl that isn't from
     analysis clears it."""
 
@@ -2094,7 +2094,7 @@ class CloudMapWriter(CloudMapView):
 
         ``dependent=False`` says the record exists on its own, such as an
         image in a registry: analysis leaves it unmarked
-        (``metadata.discovery.dependent``), so ``unfurl cloudmap --gc`` never
+        (``metadata.discovery.dependent``), so ``unfurl cloudmap gc`` never
         removes it. It can only remove the mark, never add it.
         """
 
@@ -2141,7 +2141,7 @@ class AnalyzerContext(CloudMapWriter):
         added or already existed.
 
         The records the analysis creates are marked ``dependent``, and
-        ``unfurl cloudmap --gc`` removes them once no record refers to them:
+        ``unfurl cloudmap gc`` removes them once no record refers to them:
         record ``url`` in the record that uses it.
         """
 
@@ -2292,7 +2292,7 @@ class URLAnalyzer(Analyzer):
 
         Key the returned record by the URL, or have it reference the records
         this analysis creates (in ``references`` or ``contains``). Otherwise
-        ``unfurl cloudmap --gc`` can remove them, and the next analysis
+        ``unfurl cloudmap gc`` can remove them, and the next analysis
         recreates them.
         """
         return None

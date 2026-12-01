@@ -65,7 +65,6 @@ from .support import Status
 from .util import (
     UnfurlBadDocumentError,
     UnfurlError,
-    UnfurlValidationError,
     filter_env,
     get_package_digest,
     is_relative_to,
@@ -381,7 +380,7 @@ stepResultOption = click.option(
     "step_result",
     multiple=True,
     metavar="STEP=JSON|STEP=@FILE",
-    help='Report the result of a pending step (see "unfurl steps"): {"outputs": {...}} or {"error": "...", "modified": true|false|null}. Repeatable.',
+    help='Report the result of a pending step as JSON (see "unfurl steps"). Repeatable.',
 )
 
 def _validate_budget(ctx, param, value: Tuple[str, ...]) -> Tuple[str, ...]:
@@ -402,7 +401,7 @@ budgetOption = click.option(
     envvar="UNFURL_BUDGET",
     show_envvar=True,
     metavar="METER=AMOUNT",
-    help='Pause the tasks that report usage on METER once the job has used AMOUNT of it, e.g. "input_tokens=40000" or "cost_usd=2". Rerun the same command to continue. Repeatable; overrides the environment\'s budgets setting for that meter.',
+    help='Pause tasks that consume METER once the job reaches AMOUNT of it, e.g. "input_tokens=40000" or "cost_usd=2". Repeatable.',
 )
 
 readonlyJobControlOptions = option_group(
@@ -461,7 +460,7 @@ readonlyJobControlOptions = option_group(
         "--interactive",
         default=False,
         is_flag=True,
-        help="Ask before each task whether to run it, pause the rest, skip it or run all the rest. Replaces the approval prompt; needs a terminal.",
+        help="Ask before each task whether to run it, pause the rest, skip it or run all the rest.",
     ),
     rich_group=job_control_group_label,
 )
@@ -2023,7 +2022,7 @@ def status(ctx, ensemble, output="text", **options):
 def steps(ctx, ensemble, output="text", **options):
     """List the ensemble's pending steps.
 
-    A waiting operation hands out a step for someone outside the job to carry out.
+    A waiting operation reports a step to manually carry out.
     Report its result with a job command's --step-result option."""
     from .ai.providers import choose_executor
     from .job import pending_steps, read_ai_settings
@@ -2121,7 +2120,7 @@ def validate(ctx, path, **options):
         elif e.doc and e.doc.get("kind") == "CloudMap":
             doc = e.doc
             doc_type = "CloudMap"
-        elif _is_literate_cloudmap(path):
+        elif cloudmap_cli.is_literate_cloudmap(path):
             doc_type = "CloudMap"
         else:
             raise
@@ -2150,7 +2149,7 @@ def validate(ctx, path, **options):
                 resolver=_stub_resolver(doc),
             )
     elif doc_type == "CloudMap":
-        _validate_cloudmap(path, localEnv or _cloudmap_local_env(path, options, overrides))
+        cloudmap_cli.validate_cloudmap(path, localEnv or _cloudmap_local_env(path, options, overrides))
 
 
 def _cloudmap_local_env(path: str, options: dict, overrides: dict) -> Optional[LocalEnv]:
@@ -2160,53 +2159,6 @@ def _cloudmap_local_env(path: str, options: dict, overrides: dict) -> Optional[L
         return LocalEnv(path, options.get("home"), overrides=overrides, can_be_empty=True)
     except UnfurlError:
         return None
-
-
-def _is_literate_cloudmap(path: str) -> bool:
-    """Whether ``path`` is a markdown cloudmap: front matter, opening the
-    file, naming it one."""
-    if not path.endswith(".md") or not os.path.isfile(path):
-        return False
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        lines = f.read(4096).splitlines()
-    if not lines or lines[0] != "---":
-        return False
-    for line in lines[1:]:
-        if line in ("---", "..."):
-            return False
-        if re.match(r"literate-yaml:\s*cloudmap@", line):
-            return True
-    return False
-
-
-def _validate_cloudmap(path: str, localEnv: Optional[LocalEnv]) -> None:
-    """Load the cloudmap at ``path`` as Unfurl would, with the ``backend`` of
-    the cloudmap configured for it in ``localEnv``'s project, if there is one,
-    and its git-sync database in a temporary directory, whatever ``db_dir``
-    says, so nothing is left beside it."""
-    import tempfile
-
-    from .cloudmap import CloudMap, CloudMapDB, _backend
-    from .cloudmap.gitsync_db import Backend, GitSyncCloudMapDB, open_cloudmap_db
-    from .logs import getLogger
-
-    if not path.endswith(".md"):
-        CloudMapDB(path)  # validates the document against the schema
-    project_root = localEnv.project.projectRoot if localEnv and localEnv.project else None
-    backend: Backend = "git-sync"
-    configured = CloudMap._configured_for(localEnv, path) if localEnv else None
-    if configured:
-        backend = _backend(*configured)
-    with tempfile.TemporaryDirectory() as db_dir:
-        db = open_cloudmap_db(
-            os.path.abspath(path),
-            project_root,
-            getLogger("unfurl"),
-            db_dir=db_dir,
-            backend=backend,
-        )
-        if isinstance(db, GitSyncCloudMapDB) and db.invalid:
-            raise UnfurlValidationError(f"git-sync rejected records in {path}")
 
 
 def _get_local_env(path, options, overrides):
@@ -2367,7 +2319,6 @@ def serve(
 
 utility_cli.add_command(ai_cli.ai)
 utility_cli.add_command(cloudmap_cli.cloudmap)
-utility_cli.add_command(cloudmap_cli.search)
 
 
 cli = click.RichCommandCollection(

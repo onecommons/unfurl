@@ -1610,7 +1610,7 @@ def test_server_cloudmap(server_env):
             ], hit
             assert exists(sources + "pkg:oci~1x?repository_url=docker.io~1y") == {}
 
-            # 9. POST /cloudmap/analyze mirrors `unfurl cloudmap --add`; a
+            # 9. POST /cloudmap/analyze mirrors `unfurl cloudmap analyze`; a
             #    service url produces a record without touching the network.
             analyze_url = f"http://{HOST}:{port}/cloudmap/analyze"
             service_url = "https://analyze.example.com/app"

@@ -42,10 +42,10 @@ So following commands will push all the projects in "onecommons/blueprints" name
 
 ```bash
 # first sync latest on staging with the cloudmap
-unfurl cloudmap --sync staging --namespace onecommons/blueprints
+unfurl cloudmap sync staging --namespace onecommons/blueprints
 
 # now sync the cloudmap with production
-unfurl cloudmap --sync production --namespace onecommons/blueprints
+unfurl cloudmap sync production --namespace onecommons/blueprints
 ```
 
 These commands commit any changes to cloudmap.yaml to its local clone of the cloudmap git repository.

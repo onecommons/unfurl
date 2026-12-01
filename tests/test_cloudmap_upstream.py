@@ -533,7 +533,7 @@ def test_the_cli_saves_local_clones(work_clone, tmp_path):
     for args, path in (([str(given)], given), ([], configured)):
         result = runner.invoke(
             cli,
-            ["cloudmap", "--project", str(project), "--local-cloudmap", *args],
+            ["cloudmap", "analyze", upstream.working_dir, "--project", str(project), "--local-cloudmap", *args],
             catch_exceptions=False,
         )
         assert result.exit_code == 0, result.output
@@ -549,10 +549,10 @@ def test_the_cli_uses_the_path_for_an_import(work_clone, tmp_path):
         cli,
         [
             "cloudmap",
+            "analyze",
+            upstream.working_dir,
             "--project",
             str(project),
-            "--add",
-            upstream.working_dir,
             "--local-cloudmap",
             str(given),
         ],
@@ -786,10 +786,10 @@ def test_the_cli_saves_local_clones_before_an_export(work_clone, tmp_path):
             cli,
             [
                 "cloudmap",
+                "export",
+                "somehost",
                 "--project",
                 str(project),
-                "--export",
-                "somehost",
                 "--local-cloudmap",
                 str(given),
             ],

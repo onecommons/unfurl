@@ -1542,7 +1542,7 @@ def _changed_sections(
 def _analyze_urls(
     cloud_map: "CloudMap", body: CloudMapAnalyzeRequest
 ) -> Tuple[List[Dict[str, str]], List[str], str]:
-    """Analyze each url in ``body.add`` as ``unfurl cloudmap --add`` does,
+    """Analyze each url in ``body.add`` as ``unfurl cloudmap analyze`` does,
     then record the ``deleted``, ``private`` and ``moved`` repositories.
     Returns the records added or updated, the urls skipped and a commit message."""
     from ..tosca_plugins.cloudmap_defs import section_of
@@ -1578,7 +1578,7 @@ def _analyze_urls(
 @app.doc(
     summary="Add records to the CloudMap by analyzing URLs",
     description=(
-        "Like ``unfurl cloudmap --add``: analyze each URL and add the records it "
+        "Like ``unfurl cloudmap analyze``: analyze each URL and add the records it "
         "produces to ``cloudmap.yaml``; with ``analyze: yes``, a URL already "
         "there is analyzed again, and the records it no longer produces stay "
         "but no longer list it as a source. Records are written the "

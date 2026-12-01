@@ -1075,7 +1075,7 @@ class RepositoryMove(BaseModel):
 
 
 class CloudMapAnalyzeRequest(BaseModel):
-    """Request body for ``POST /cloudmap/analyze``; mirrors ``unfurl cloudmap --add``."""
+    """Request body for ``POST /cloudmap/analyze``; mirrors ``unfurl cloudmap analyze``."""
 
     add: List[str] = Field(
         default_factory=list,

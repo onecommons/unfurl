@@ -46,7 +46,7 @@ Add to `~/.gemini/antigravity-cli/settings.json` (macOS/Linux) or `%USERPROFILE%
       "command(unfurl status)",
       "command(unfurl steps)",
       "command(unfurl validate)",
-      "command(unfurl search)"
+      "command(unfurl cloudmap search)"
     ],
     "ask": [
       "command(unfurl deploy)",
