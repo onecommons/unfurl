@@ -52,6 +52,7 @@ from .util import (
 from .result import Result, ResultsList, serialize_value
 from .support import Defaults, NodeState, Priority, Status, DEBUG_EX
 from .runtime import (
+    ListedStep,
     EntityInstance,
     InstanceKey,
     HasInstancesInstance,
@@ -627,7 +628,7 @@ class TaskRequest(PlanRequest):
         return name
 
     @property
-    def pending_step(self) -> Optional[Dict[str, Any]]:
+    def pending_step(self) -> Optional[ListedStep]:
         """The step this operation handed out in an earlier job, if it's still waiting for a result, as commands list it."""
         from .configurator import listed_step
 

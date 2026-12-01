@@ -52,6 +52,8 @@ from .util import (
 )
 from .merge import merge_dicts
 from .runtime import (
+    ListedStep,
+    StoredStep,
     EntityInstance,
     NodeInstance,
     RelationshipInstance,
@@ -69,6 +71,7 @@ from .configurator import (
     Configurator,
     Usage,
     add_usage,
+    is_listed_step,
     usage_error,
 )
 from .projectpaths import Folders, move_dirs
@@ -561,7 +564,7 @@ class ConfigTask(TaskView, ConfigChange):
             self.waiting = True
             self.local_status = Status.pending
             self.job._waiting_targets.add(self.target.key)
-            if isinstance(result.result, dict) and "step_id" in result.result:
+            if is_listed_step(result.result):
                 self._record_change_id(result.result)
             else:
                 self._record_pause()
@@ -750,7 +753,7 @@ class ConfigTask(TaskView, ConfigChange):
         key = self.configSpec.step_key
         if key in pending and pending[key].get("kind") != "pause":
             return  # its step is still pending
-        pending[key] = dict(
+        pending[key] = StoredStep(
             step_id=task_id(self.target, self.configSpec),
             changeId=self.changeId,
             kind="pause",
@@ -758,7 +761,7 @@ class ConfigTask(TaskView, ConfigChange):
         )
         self.target.pending_steps = pending
 
-    def _record_change_id(self, listed: Dict[str, Any]) -> None:
+    def _record_change_id(self, listed: ListedStep) -> None:
         """Add this task's change ID to the step it handed out, unless the subtask that handed it out did."""
         pending = dict(self.target.pending_steps or {})
         key = self.configSpec.step_key
@@ -766,9 +769,17 @@ class ConfigTask(TaskView, ConfigChange):
         if not step or step["step_id"] != listed["step_id"]:
             return
         if "changeId" not in step:
-            stamped = dict(step, changeId=self.changeId)
-            order = ("step_id", "changeId", "kind", "workflow", "instructions", "outputs_schema")
-            pending[key] = {name: stamped[name] for name in order if name in stamped}
+            # the change ID goes second, after the step's ID
+            stamped = StoredStep(step_id=step["step_id"], changeId=self.changeId)
+            if "kind" in step:
+                stamped["kind"] = step["kind"]
+            if "workflow" in step:
+                stamped["workflow"] = step["workflow"]
+            if "instructions" in step:
+                stamped["instructions"] = step["instructions"]
+            if "outputs_schema" in step:
+                stamped["outputs_schema"] = step["outputs_schema"]
+            pending[key] = stamped
             self.target.pending_steps = pending
         listed["changeId"] = pending[key]["changeId"]
 
@@ -1057,7 +1068,7 @@ class Job(ConfigChange):
         # every valid --step-result, including those for external jobs' steps
         self.step_results_reported: Dict[str, Dict[str, Any]] = {}
         # the pending steps those results are for, as they were before the job ran
-        self.reported_steps: Dict[str, Dict[str, Any]] = {}
+        self.reported_steps: Dict[str, ListedStep] = {}
         # Exclusive path-lock map: keyed on an absolute path string.
         # Configurators that need sole access to a directory or file (e.g.
         # a subprocess's cwd) call `lock_path` / `unlock_path` via the
@@ -1937,7 +1948,8 @@ class Job(ConfigChange):
         """Remove the pause marker for ``req``'s operation, which turned out not to need to run."""
         pending = req.target.pending_steps
         key = req.configSpec.step_key
-        if not self.dry_run and pending and pending.get(key, {}).get("kind") == "pause":
+        paused = pending.get(key) if pending else None
+        if not self.dry_run and pending and paused and paused.get("kind") == "pause":
             req.target.pending_steps = {
                 k: v for k, v in pending.items() if k != key
             } or None
@@ -2534,7 +2546,7 @@ def create_job(
 
 def pending_steps(
     root: TopologyInstance, include_paused: bool = False
-) -> List[Dict[str, Any]]:
+) -> List[ListedStep]:
     """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts.
 
     Each names its target, interface and operation, which the stored step leaves to where it is.
@@ -2591,7 +2603,8 @@ def _load_step_results(
         except (OSError, ValueError) as e:
             errors.append(f"step {step_id}: {e}")
             continue
-        if pending.get(step_id, {}).get("kind") == "pause":
+        listed = pending.get(step_id)
+        if listed and listed.get("kind") == "pause":
             errors.append(f"task {step_id} is paused, not waiting for a result")
             continue
         if step_id not in pending:

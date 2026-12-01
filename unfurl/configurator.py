@@ -19,6 +19,7 @@ from typing import (
     cast,
     MutableSequence,
 )
+from typing_extensions import TypeGuard
 from collections.abc import Mapping
 import os
 import copy
@@ -76,6 +77,8 @@ from .util import (
 from . import merge
 from .eval import Ref, SafeRefContext, _map_value, map_value, RefContext
 from .runtime import (
+    ListedStep,
+    StoredStep,
     ArtifactInstance,
     EntityInstance,
     HasInstancesInstance,
@@ -659,19 +662,41 @@ class TaskLoggerAdapter(logging.LoggerAdapter, LogExtraLevels):
 _initializing_environ = object()
 
 
-def listed_step(target: str, key: str, step: Mapping[str, Any]) -> Dict[str, Any]:
+def listed_step(target: str, key: str, step: StoredStep) -> ListedStep:
     """A stored pending step as commands list it: with the name of its ``target`` and the interface and operation its ``key`` names."""
     interface, _, operation = key.rpartition(".")
-    listed: Dict[str, Any] = dict(step_id=step["step_id"])
-    if step.get("kind") == "pause":
-        listed["kind"] = "pause"
-    listed.update(target=target, workflow=step.get("workflow"), interface=interface, operation=operation)
-    for name in ("instructions", "outputs_schema", "kind"):
-        if name in step and name not in listed:
-            listed[name] = step[name]
+    step_id, workflow = step["step_id"], step.get("workflow")
+    if step.get("kind") == "pause":  # a pause shows its kind right after its ID
+        listed = ListedStep(
+            step_id=step_id,
+            kind="pause",
+            target=target,
+            workflow=workflow,
+            interface=interface,
+            operation=operation,
+        )
+    else:
+        listed = ListedStep(
+            step_id=step_id,
+            target=target,
+            workflow=workflow,
+            interface=interface,
+            operation=operation,
+        )
+    if "instructions" in step:
+        listed["instructions"] = step["instructions"]
+    if "outputs_schema" in step:
+        listed["outputs_schema"] = step["outputs_schema"]
+    if "kind" in step and "kind" not in listed:
+        listed["kind"] = step["kind"]
     if "changeId" in step:
         listed["changeId"] = step["changeId"]
     return listed
+
+
+def is_listed_step(result: Union[dict, str, None]) -> TypeGuard[ListedStep]:
+    """Whether a task's ``result`` is the step it handed out."""
+    return isinstance(result, dict) and "step_id" in result and "operation" in result
 
 
 class TaskView:
@@ -1244,11 +1269,11 @@ class TaskView:
             result.resume_after = time.monotonic() + pause
         return result
 
-    def _step(self, instructions: str, outputs_schema: Optional[dict]) -> Dict[str, Any]:
+    def _step(self, instructions: str, outputs_schema: Optional[dict]) -> StoredStep:
         """The step this task hands out, as its instance stores it: its ID is the same on every run until its content changes."""
         # the uri names the ensemble too, so two ensembles never share a step ID
         content = [self.target.uri, self.configSpec.operation, instructions, outputs_schema]
-        return dict(
+        return StoredStep(
             step_id=short_id(content),
             workflow=self.job.jobOptions.workflow if self.job else None,
             instructions=instructions,
@@ -1318,7 +1343,7 @@ class TaskView:
         self.target.pending_steps = pending
         # finished() adds the task's change ID to both, once the task has its final one
         listed = listed_step(self.target.name, self.configSpec.step_key, step)
-        return ConfiguratorResult(False, False, result=listed, waiting=True)
+        return ConfiguratorResult(False, False, result=dict(listed), waiting=True)
 
     def done(
         self,

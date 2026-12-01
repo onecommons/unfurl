@@ -21,7 +21,7 @@ from typing import (
 )
 from typing_extensions import Literal
 from .result import Results
-from .runtime import EntityInstance, NodeInstance
+from .runtime import EntityInstance, ListedStep, NodeInstance
 from .planrequests import (
     PlanRequest,
     TaskRequestGroup,
@@ -565,7 +565,7 @@ def _placeholder(schema: Mapping) -> Any:
     )
 
 
-def format_pending_steps(steps: List[Dict[str, Any]], caller: Optional[str] = None) -> str:
+def format_pending_steps(steps: List[ListedStep], caller: Optional[str] = None) -> str:
     """Describe each pending step and how to report its result.
 
     ``caller`` names what put prompts in caller mode, if anything did.

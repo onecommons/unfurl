@@ -24,6 +24,7 @@ from typing import (
     NewType,
     AnyStr,
 )
+from typing_extensions import Required, TypedDict
 from collections.abc import Mapping
 
 from ansible.parsing.dataloader import DataLoader
@@ -401,6 +402,25 @@ class _ChildResources(Mapping):
         return len(tuple(self.resource.get_self_and_descendants()))
 
 
+class StoredStep(TypedDict, total=False):
+    """A pending step as its instance stores it, under its operation's ``Interface.operation`` key."""
+
+    step_id: Required[str]
+    changeId: str
+    kind: str
+    workflow: Optional[str]
+    instructions: str
+    outputs_schema: Optional[dict]
+
+
+class ListedStep(StoredStep, total=False):
+    """A pending step as commands list it: it names its target, interface and operation."""
+
+    target: Required[str]
+    interface: Required[str]
+    operation: Required[str]
+
+
 class EntityInstance(OperationalInstance, ResourceRef):
     # Operational's status, then an instance's own
     _query_properties = ResourceRef._query_properties | frozenset(
@@ -444,7 +464,7 @@ class EntityInstance(OperationalInstance, ResourceRef):
     protected: Optional[bool] = None
     customized: Optional[Union[bool, str]] = None
     # steps handed out by waiting operations, keyed by "Interface.operation"
-    pending_steps: Optional[Dict[str, Dict[str, Any]]] = None
+    pending_steps: Optional[Dict[str, StoredStep]] = None
     imports: Optional[Imports] = None
     imported: Optional[str] = None
     _baseDir = ""

@@ -34,6 +34,7 @@ from typing import (
 
 from toscaparser.elements.datatype import DataType
 from toscaparser.elements.entity_type import Namespace
+from toscaparser.properties import Property
 from typing_extensions import TypedDict, TypeGuard
 
 from ..configurator import Usage
@@ -107,7 +108,7 @@ def _type_to_jsonschema(
     return {}  # other types aren't constrained here; Unfurl validates them after the run
 
 
-def outputs_jsonschema(output_defs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def outputs_jsonschema(output_defs: Mapping[str, Property]) -> Optional[Dict[str, Any]]:
     """Convert an operation's declared outputs to a JSON Schema for its outputs object."""
     if not output_defs:
         return None
