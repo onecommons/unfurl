@@ -739,16 +739,27 @@ def test_an_unknown_prompt_executor_is_rejected():
 
     from unfurl.__main__ import cli
 
+    from unfurl.testing import init_project
+
     runner = CliRunner()
-    for value in ("caler", "caler --model x"):
+    # the option checks its form at once; a name, once the project's settings are read
+    for value in ("api:", "api:anthropic --model x"):
         result = runner.invoke(cli, ["--prompt-executor", value, "version"])
         assert result.exit_code == 2, (value, result.output)
-        assert "caler" in result.output
-    for value in ("caller", "agent", "codex", "claude --resume abc --model opus"):
+    for value in ("caller", "agent", "codex", "claude --resume abc --model opus", "caler"):
         result = runner.invoke(cli, ["--prompt-executor", value, "version"])
         assert result.exit_code == 0, (value, result.output)
-    result = runner.invoke(cli, ["version"], env={"UNFURL_PROMPT_EXECUTOR": "caler"})
+    result = runner.invoke(cli, ["version"], env={"UNFURL_PROMPT_EXECUTOR": "api:"})
     assert result.exit_code == 2, result.output
+    with runner.isolated_filesystem():
+        init_project(runner)
+        for args, env in (
+            (["--prompt-executor", "caler --model x", "ai", "providers"], {}),
+            (["ai", "providers"], {"UNFURL_PROMPT_EXECUTOR": "caler"}),
+        ):
+            result = runner.invoke(cli, args, env=dict(env, UNFURL_HOME=""))
+            assert result.exit_code == 1, (args, result.output)
+            assert "invalid --prompt-executor" in result.output and "caler" in result.output
 
 
 def test_a_result_reported_in_agent_mode_says_the_agent_ran(tmp_path, caplog):
@@ -2060,8 +2071,11 @@ def test_ai_executor_caller_hands_out_a_step(tmp_path, no_asdf):
         assert job.status.name == "pending"
         (step,) = summary["pending_steps"]
         # ai.executor stays in force, so the rerun needs no --prompt-executor
-        assert "Keep --prompt-executor caller" not in result.output
-        assert "Keep --prompt-executor caller" not in run_cmd(runner, ["steps"]).output
+        hint = "The environment's ai.executor is caller, so the rerun hands prompts out as steps too."
+        steps = run_cmd(runner, ["steps"]).output
+        for output in (result.output, steps):
+            assert "Keep --prompt-executor caller" not in output
+            assert hint in output
         value = json.dumps({"outputs": {"product": 391}})
         result, job, summary = run_job_cmd(
             runner, ["deploy", "--approve", "--step-result", f"{step['step_id']}={value}"], 2
@@ -2310,3 +2324,46 @@ def test_the_pip_command_names_the_packages_in_ai_providers(fake_any_llm, no_asd
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
         assert job.status.name == "error"
     assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text
+
+
+# an agent CLI is found where the task runs it, not on Unfurl's own PATH
+
+
+def _with_variables(ensemble: str, variables: str) -> str:
+    return ensemble.replace(
+        "kind: Ensemble\n", f"kind: Ensemble\nenvironment:\n  variables:\n{variables}", 1
+    )
+
+
+def test_a_cli_on_the_tasks_path_is_selected_and_runs(tmp_path, monkeypatch):
+    import shutil
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    stub = tools / "claude"
+    stub.write_text(f"#!{sys.executable}\n{MOCK_CLAUDE}")
+    stub.chmod(0o755)
+    # Unfurl's own PATH has no claude; the task's PATH starts with tools
+    path = [p for p in os.environ["PATH"].split(os.pathsep) if not shutil.which("claude", path=p)]
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    log = tmp_path / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    ensemble = _with_variables(
+        _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), f"    ^PATH: {tools}\n"
+    )
+    job = _run(ensemble)
+    assert job.status.name == "ok", _task(job).result
+    assert log.exists()  # the stub ran
+
+
+def test_a_cli_only_on_unfurls_path_isnt_selected(mock_claude, caplog):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    # the task's PATH replaces Unfurl's, which mock_claude put the stub on
+    ensemble = _with_variables(
+        _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), "    PATH: /usr/bin:/bin\n"
+    )
+    job = _run(ensemble)
+    assert job.status.name != "ok"
+    assert not log.exists()
+    assert "none of these AI providers were found: claude; claude isn't on PATH" in caplog.text

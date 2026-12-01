@@ -314,9 +314,10 @@ Properties
              or else ``claude codex agy``.
              See `Choosing who runs a prompt`.
              If none is installed, the task fails.
-             Inside a project, Unfurl puts the project's tool directories ahead of your ``PATH``:
+             Unfurl looks for an agent CLI on the ``PATH`` the task runs it with.
+             Inside a project, that ``PATH`` starts with the project's tool directories:
              the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
-             A project's pinned agent CLI therefore runs in preference to one elsewhere on ``PATH``.
+             So Unfurl finds a CLI the project installs, and runs it in preference to one elsewhere on ``PATH``.
   :model: The model name. Unfurl passes it to the agent with ``--model``. If omitted, the agent chooses.
           An ``api:`` provider's own ``model`` setting wins over this property.
   :effort: How hard the model thinks: ``low``, ``medium``, ``high``, ``xhigh`` or ``max``.

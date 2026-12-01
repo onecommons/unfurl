@@ -339,6 +339,46 @@ The rerun needs no ``--prompt-executor caller``, because the setting still appli
   $ unfurl deploy --approve --step-result 'yvmdcqil={"outputs": {"product": 391}}'
   Job A6C19rxL0000 completed in 1.048s: ok. 1 tasks (1 changed, 1 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
 
+Check your setup
+~~~~~~~~~~~~~~~~
+
+Run ``unfurl ai providers`` in a project to see which providers its prompts can use.
+It shows the ``executor`` and ``max_access`` that apply and where each comes from.
+For each provider it says whether the provider is available, and why not.
+It shows an agent CLI's location, or an API provider's model and key variable.
+It never shows a key's value.
+
+.. code-block:: text
+
+  $ unfurl ai providers
+  Environment: defaults
+  Executor: api:anthropic, codex (from ai.executor)
+  Max access: read (from ai.max_access)
+  A prompt that names no provider runs with: codex
+
+  codex          agent CLI  available    /opt/homebrew/bin/codex
+  api:anthropic  API        unavailable  api:anthropic needs ANTHROPIC_API_KEY set in the environment
+  api:openai     API        unavailable  api:openai needs OPENAI_API_KEY set in the environment
+
+Unfurl looks for an agent CLI on the ``PATH`` a task runs it with, so it finds the tools the project installs.
+It reads keys from the environment a task gets: your environment, with this environment's ``variables`` rules and its connections applied.
+It doesn't see a key that only an operation's ``environment`` sets, or a connection that only an operation's node uses.
+
+Run ``unfurl ai test`` to send a small prompt through the provider a prompt that names none runs with.
+Name a provider to test that one instead: ``unfurl ai test api:anthropic``.
+The prompt runs as a job's prompt operation does, and Unfurl saves nothing.
+It makes a real call, which an API provider may bill.
+If the prompt fails, the command exits with 1 and shows why:
+
+.. code-block:: text
+
+  $ unfurl ai test api:anthropic
+  Provider: none available
+  Time: 1.1s
+  Failed: api:anthropic needs ANTHROPIC_API_KEY set in the environment
+
+With ``executor: caller`` there's nothing to call, so ``unfurl ai test`` needs a provider name.
+
 lfs_lock
 ++++++++
 

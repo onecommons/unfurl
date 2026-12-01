@@ -93,6 +93,9 @@ from .configurators.prompt_providers import (
     AiSettings,
     PromptExecutor,
     ai_settings,
+    check_executor,
+    choose_executor,
+    known_providers,
     lowest_access,
     prompt_executor,
 )
@@ -849,14 +852,19 @@ def _dependency_check(
     return missing, reason
 
 
-def read_ai_settings(manifest: "YamlManifest") -> AiSettings:
-    """The ``ai`` settings of the environment the manifest's project gives it, if any."""
-    if not manifest.localEnv:
+def local_ai_settings(local_env: Optional[LocalEnv]) -> AiSettings:
+    """The ``ai`` settings of ``local_env``'s environment, if any."""
+    if not local_env:
         return {}
     try:
-        return ai_settings(manifest.localEnv.get_context().get("ai"))
+        return ai_settings(local_env.get_context().get("ai"))
     except ValueError as err:
         raise UnfurlError(f"invalid ai settings in the environment: {err}")
+
+
+def read_ai_settings(manifest: "YamlManifest") -> AiSettings:
+    """The ``ai`` settings of the environment the manifest's project gives it, if any."""
+    return local_ai_settings(manifest.localEnv)
 
 
 class Job(ConfigChange):
@@ -887,13 +895,20 @@ class Job(ConfigChange):
         if outer:
             self.ai_settings: AiSettings = outer.ai_settings
             self.prompt_executor_setting: PromptExecutor = outer.prompt_executor_setting
+            self.prompt_executor_source: str = outer.prompt_executor_source
             self.prompt_max_access: Optional[str] = outer.prompt_max_access
             self.prompt_cap_source: str = outer.prompt_cap_source
         else:
             self.ai_settings = read_ai_settings(manifest)
-            # an explicit --prompt-executor or UNFURL_PROMPT_EXECUTOR wins over ai.executor
-            executor = jobOptions.userConfig.get("prompt_executor") or self.ai_settings.get(
-                "executor", "agent"
+            user_executor = jobOptions.userConfig.get("prompt_executor")
+            if user_executor:
+                # the option's own check can't see the agent CLIs ai.providers defines
+                try:
+                    check_executor(user_executor, known_providers(self.ai_settings))
+                except ValueError as err:
+                    raise UnfurlError(f"invalid --prompt-executor: {err}")
+            executor, self.prompt_executor_source = choose_executor(
+                user_executor, self.ai_settings
             )
             self.prompt_executor_setting = prompt_executor(executor)
             self.prompt_max_access, self.prompt_cap_source = lowest_access(

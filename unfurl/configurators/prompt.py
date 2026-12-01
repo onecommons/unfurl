@@ -10,7 +10,7 @@ result reported for it with ``--step-result``.
 
 import json
 from collections.abc import Mapping
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ..configurator import ConfiguratorResult, TaskView
 from ..result import Results
@@ -96,21 +96,20 @@ def _blueprint_entry(task: TaskView, name: str) -> JsonValue:
     return providers.get(name) if isinstance(providers, Mapping) else None
 
 
-def _api_settings(task: TaskView, name: str) -> ApiSettings:
-    """The settings for calling ``name``'s API, logging what Unfurl leaves out or ignores."""
+def api_settings(task: TaskView, name: str) -> Tuple[ApiSettings, List[str]]:
+    """The settings for calling ``name``'s API, and warnings about what Unfurl leaves out or ignores."""
     job = task.job
     capped = bool(job and job.prompt_max_access and job.prompt_max_access != "full")
     executor = job.prompt_executor_setting.arguments if job else None
     operator = job.ai_settings.get("api_providers", {}).get(name, {}) if job else {}
     settings_args: Dict[str, str] = {}
+    mismatch: List[str] = []
     if executor and executor[1]:
         if executor[0] == name:
             settings_args = executor_settings(name, executor[1])
         else:
-            task.logger.warning(
-                "the --prompt-executor arguments are for %s, so they aren't passed to %s",
-                executor[0],
-                name,
+            mismatch.append(
+                f"the --prompt-executor arguments are for {executor[0]}, so they aren't passed to {name}"
             )
     settings, warnings = merge_settings(
         name,
@@ -128,6 +127,12 @@ def _api_settings(task: TaskView, name: str) -> ApiSettings:
     for unused in ("allowed_tools", "extra_flags"):
         if task.inputs.get(unused):
             warnings.append(f"{unused} is ignored because {name} runs no command")
+    return settings, mismatch + warnings
+
+
+def _api_settings(task: TaskView, name: str) -> ApiSettings:
+    """The settings for calling ``name``'s API, logging what Unfurl leaves out or ignores."""
+    settings, warnings = api_settings(task, name)
     for warning in warnings:
         task.logger.warning(warning)
     return settings

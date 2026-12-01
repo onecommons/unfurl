@@ -520,8 +520,8 @@ class JobReporter:
             )
         steps = job.json_summary().get("pending_steps")
         if steps:
-            caller_mode = job.jobOptions.prompt_executor == "caller"
-            console.print(escape(format_pending_steps(steps, caller_mode)))
+            caller = job.prompt_executor_source if job.prompt_executor_setting.caller else None
+            console.print(escape(format_pending_steps(steps, caller)))
         return console.export_text()
 
 
@@ -536,8 +536,13 @@ def _placeholder(schema: Mapping) -> Any:
     )
 
 
-def format_pending_steps(steps: List[Dict[str, Any]], caller_mode: bool = False) -> str:
-    """Describe each pending step and how to report its result."""
+def format_pending_steps(steps: List[Dict[str, Any]], caller: Optional[str] = None) -> str:
+    """Describe each pending step and how to report its result.
+
+    ``caller`` names what put prompts in caller mode, if anything did.
+    """
+    from .configurators.prompt_providers import EXECUTOR_SETTING
+
     count = len(steps)
     lines = [f"{count} step{'s are' if count > 1 else ' is'} waiting for a result:"]
     for step in steps:
@@ -553,7 +558,11 @@ def format_pending_steps(steps: List[Dict[str, Any]], caller_mode: bool = False)
         "To report a result, rerun the command that handed out the step,"
         " with the same ensemble and options, and add its --step-result."
     )
-    if caller_mode:
+    if caller == EXECUTOR_SETTING:
+        lines.append(
+            "The environment's ai.executor is caller, so the rerun hands prompts out as steps too."
+        )
+    elif caller:
         lines.append(
             "Keep --prompt-executor caller (or UNFURL_PROMPT_EXECUTOR=caller),"
             " or the rerun runs a prompt step with an agent CLI instead."

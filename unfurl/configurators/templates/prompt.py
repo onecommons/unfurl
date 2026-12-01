@@ -32,13 +32,14 @@ from unfurl.configurators.prompt_providers import (
     LAST_MESSAGE_FILE,
     outputs_jsonschema,
     packages_for,
+    program_path,
     PROVIDERS,
     response_jsonschema,
     RESPONSE_SCHEMA_FILE,
     unavailable_reason,
 )
 from unfurl.logs import is_sensitive
-from unfurl.util import which, wrap_sensitive_value
+from unfurl.util import wrap_sensitive_value
 
 # How to read each provider's response:
 #   "envelope": a JSON object on stdout with the answer in ``structured_output``, or as
@@ -52,14 +53,13 @@ DEFAULT_RESPONSE_FORMATS: Dict[str, str] = {
 }
 
 
-def _command_is_available(command: Union[str, List[Any]]) -> bool:
+def command_words(command: Union[str, List[Any], None]) -> List[str]:
+    """A provider's evaluated command template as a list of arguments."""
     if isinstance(command, str):
-        cmd = shlex.split(command)
-    elif isinstance(command, list):
-        cmd = [str(part) for part in command]
-    else:
-        return False
-    return bool(cmd and which(cmd[0]))
+        return shlex.split(command)
+    if isinstance(command, list):
+        return [str(part) for part in command]
+    return []
 
 
 def _task(obj) -> TaskView:
@@ -204,8 +204,14 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
                 if reason is None:
                     return name
                 reasons.append(reason)
-            elif isinstance(template, (str, list)) and _command_is_available(template):
-                return name
+            elif not isinstance(template, dict):
+                words = command_words(template)
+                # where the task will run it, which may differ from Unfurl's own PATH
+                if program_path(words, _task(self).environ.get("PATH")):
+                    return name
+                reasons.append(
+                    f"{words[0]} isn't on PATH" if words else f"{name} has no command"
+                )
         message = f"none of these AI providers were found: {' '.join(names)}"
         raise ValueError("; ".join([message] + reasons))
 

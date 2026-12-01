@@ -1995,7 +1995,8 @@ def steps(ctx, ensemble, output="text", **options):
 
     A waiting operation hands out a step for someone outside the job to carry out.
     Report its result with a job command's --step-result option."""
-    from .job import pending_steps
+    from .configurators.prompt_providers import choose_executor
+    from .job import pending_steps, read_ai_settings
     from .reporting import format_pending_steps
 
     options.update(ctx.obj)
@@ -2011,7 +2012,8 @@ def steps(ctx, ensemble, output="text", **options):
     if output == "json":
         click.echo(json.dumps(found, indent=2))
     elif found:
-        click.echo(format_pending_steps(found, options.get("prompt_executor") == "caller"))
+        executor, source = choose_executor(options.get("prompt_executor"), read_ai_settings(manifest))
+        click.echo(format_pending_steps(found, source if executor == "caller" else None))
     else:
         click.echo("No steps are waiting for a result.")
 
@@ -2328,6 +2330,104 @@ def serve(
 @utility_cli.group(short_help="Set up AI agents and providers.")
 def ai():
     """Set up the AI agents that run Unfurl, and the AI providers its prompts use."""
+
+
+def _ai_local_env(ctx: Context, ensemble: str, use_environment: Optional[str]) -> LocalEnv:
+    return LocalEnv(
+        ensemble,
+        ctx.obj.get("home"),
+        override_environment=use_environment or "",
+        readonly=True,
+        can_be_empty=True,
+    )
+
+
+@ai.command("providers", short_help="List the AI providers prompts can use here.")
+@click.pass_context
+@click.argument("ensemble", default=".", type=click.Path(exists=False))
+@click.option("--use-environment", default=None, help="Use this environment.", metavar="NAME")
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
+)
+def ai_providers(
+    ctx: Context, ensemble: str, use_environment: Optional[str], output: str
+) -> None:
+    """List the AI providers a prompt operation can use in this project, and why each is or isn't available.
+
+    It shows the executor and access cap that apply, and for each provider whether its
+    command is installed, or its Python packages are installed and its key is set. It
+    names the provider a prompt that names none runs with.
+
+    It reads keys as a job does, from your environment with the project environment's
+    variables rules and connections applied. It doesn't see a key that only an operation's
+    environment sets. It never shows a key's value."""
+    from .configurators.prompt_check import format_providers, providers_report
+
+    try:
+        report = providers_report(
+            _ai_local_env(ctx, ensemble, use_environment), ctx.obj.get("prompt_executor")
+        )
+    except UnfurlError as err:
+        raise click.ClickException(str(err))
+    if output == "json":
+        click.echo(json.dumps(report, indent=2))
+    else:
+        click.echo(format_providers(report))
+
+
+@ai.command("test", short_help="Send a provider a small test prompt.")
+@click.pass_context
+@click.argument("provider", required=False)
+@click.option(
+    "--ensemble",
+    default=".",
+    type=click.Path(exists=False),
+    help="The ensemble or project whose settings to use (default: the current directory)",
+)
+@click.option("--use-environment", default=None, help="Use this environment.", metavar="NAME")
+@click.option(
+    "--output",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Format of the output (default: text)",
+)
+def ai_test(
+    ctx: Context,
+    provider: Optional[str],
+    ensemble: str,
+    use_environment: Optional[str],
+    output: str,
+) -> None:
+    """Send a small prompt through PROVIDER, or the provider a prompt that names none runs with, and show the reply.
+
+    The prompt runs as a job's prompt operation does, with this project's settings,
+    access cap and keys. Nothing is saved. It makes a real call, which an API provider
+    may bill. It exits with 1 if the prompt fails."""
+    from .configurators.prompt_check import (
+        CallerModeError,
+        format_test,
+        run_test,
+    )
+
+    try:
+        report = run_test(
+            _ai_local_env(ctx, ensemble, use_environment),
+            provider,
+            ctx.obj.get("prompt_executor"),
+        )
+    except (CallerModeError, UnfurlError) as err:
+        raise click.ClickException(str(err))
+    except ValueError as err:
+        raise click.BadParameter(str(err), param_hint="PROVIDER")
+    if output == "json":
+        click.echo(json.dumps(report, indent=2))
+    else:
+        click.echo(format_test(report))
+    if not report["ok"]:
+        ctx.exit(1)
 
 
 @ai.group(short_help="Manage the agent skill for running Unfurl.")

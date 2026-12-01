@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import sys
 from contextlib import contextmanager
 from typing import (
@@ -268,6 +269,11 @@ PROVIDERS = ("claude", "codex", "agy")
 # files in the task's folder that a CLI's command template can name
 RESPONSE_SCHEMA_FILE = "response_schema.json"
 LAST_MESSAGE_FILE = "last_message.txt"
+
+
+def program_path(words: List[str], path: Optional[str]) -> Optional[str]:
+    """Where a command's program is found on ``path``, a PATH value, or None."""
+    return shutil.which(words[0], path=path) if words else None
 
 
 def parse_executor(value: str) -> Optional[Tuple[str, List[str]]]:
@@ -590,29 +596,55 @@ def _needs_key(cls: Type["AnyLLM"]) -> Optional[str]:
     return key_name if key_name and key_name != "None" else None
 
 
+class ApiStatus(TypedDict):
+    reason: Optional[str]
+    "Why the provider can't run, or None if it can."
+    pip_command: Optional[str]
+    "The command that installs its missing Python packages."
+    key_variable: Optional[str]
+    "The variable its key is read from, if it needs one and its package says which."
+    key_set: bool
+
+
+def api_status(name: str, packages: List[str], environ: Mapping[str, str]) -> ApiStatus:
+    """Whether an ``api:`` provider can run in ``environ``, and what it needs."""
+    status = ApiStatus(reason=None, pip_command=None, key_variable=None, key_set=False)
+    if python_too_old():
+        version = ".".join(str(part) for part in sys.version_info[:2])
+        minimum = ".".join(str(part) for part in MIN_PYTHON)
+        status["reason"] = (
+            f"{name} needs Python {minimum} or later, but Unfurl is running on Python {version}"
+        )
+        return status
+    if not any_llm_installed():
+        missing = [ANY_LLM_PACKAGE] + packages
+    else:
+        try:
+            cls = provider_class(name)
+        except ValueError as err:
+            status["reason"] = f"{name}: {err}"
+            return status
+        if cls is None:
+            missing = packages or [f"{ANY_LLM_PACKAGE}[{name[len(API_PREFIX) :]}]"]
+        else:
+            missing = []
+            key_name = _needs_key(cls)
+            status["key_variable"] = key_name
+            status["key_set"] = bool(key_name and environ.get(key_name))
+            if key_name and not status["key_set"]:
+                status["reason"] = f"{name} needs {key_name} set in the environment"
+    if missing:
+        install = "pip install " + " ".join(f"'{p}'" for p in missing)
+        status["pip_command"] = install
+        status["reason"] = f"{name} needs Python packages that aren't installed: run {install}"
+    return status
+
+
 def unavailable_reason(
     name: str, packages: List[str], environ: Mapping[str, str]
 ) -> Optional[str]:
     """Why an ``api:`` provider can't run in ``environ``, or None if it can."""
-    if python_too_old():
-        version = ".".join(str(part) for part in sys.version_info[:2])
-        minimum = ".".join(str(part) for part in MIN_PYTHON)
-        return f"{name} needs Python {minimum} or later, but Unfurl is running on Python {version}"
-    if not any_llm_installed():
-        install = " ".join(f"'{p}'" for p in [ANY_LLM_PACKAGE] + packages)
-        return f"{name} needs Python packages that aren't installed: run pip install {install}"
-    try:
-        cls = provider_class(name)
-    except ValueError as err:
-        return f"{name}: {err}"
-    if cls is None:
-        missing = packages or [f"{ANY_LLM_PACKAGE}[{name[len(API_PREFIX) :]}]"]
-        install = " ".join(f"'{p}'" for p in missing)
-        return f"{name} needs Python packages that aren't installed: run pip install {install}"
-    key_name = _needs_key(cls)
-    if key_name and not environ.get(key_name):
-        return f"{name} needs {key_name} set in the environment"
-    return None
+    return api_status(name, packages, environ)["reason"]
 
 
 def merge_settings(
@@ -687,17 +719,30 @@ class PromptExecutor(NamedTuple):
     "A provider and the arguments to pass whenever it runs."
 
 
-def check_executor(value: str, known: Collection[str] = PROVIDERS) -> None:
-    """Raise ValueError unless ``value`` is "agent", "caller", or a provider and its arguments."""
+def known_providers(settings: "AiSettings") -> List[str]:
+    """The agent CLIs a prompt can name: the built-in ones and those ``ai.providers`` gives a command."""
+    return list(PROVIDERS) + [
+        name
+        for name, cli in settings.get("cli_providers", {}).items()
+        if "command" in cli and name not in PROVIDERS
+    ]
+
+
+def check_executor(value: str, known: Optional[Collection[str]] = None) -> None:
+    """Raise ValueError unless ``value`` is "agent", "caller", or a provider and its arguments.
+
+    Without ``known``, the agent CLIs a project can define, any name passes.
+    """
     executor = parse_executor(value)
     if not executor:
         return
     name, words = executor
     if is_api_provider(name) and name != API_PREFIX:
         executor_settings(name, words)
-    elif name not in known:
+    elif name == API_PREFIX or (known is not None and name not in known):
+        names = known if known is not None else PROVIDERS
         raise ValueError(
-            f'expected "agent", "caller", one of {", ".join(known)} followed by its arguments,'
+            f'expected "agent", "caller", one of {", ".join(names)} followed by its arguments,'
             f" or an api: provider like api:anthropic, got {value!r}"
         )
 
@@ -767,9 +812,7 @@ def ai_settings(value: JsonValue) -> AiSettings:
         settings["api_providers"] = api_providers
     if cli_providers:
         settings["cli_providers"] = cli_providers
-    known = list(PROVIDERS) + [
-        name for name, cli in cli_providers.items() if "command" in cli
-    ]
+    known = known_providers(settings)
     executor = value.get("executor")
     if isinstance(executor, str):
         check_executor(executor, known)
@@ -788,6 +831,21 @@ def ai_settings(value: JsonValue) -> AiSettings:
     if max_access:
         settings["max_access"] = max_access
     return settings
+
+
+EXECUTOR_OPTION = "--prompt-executor or UNFURL_PROMPT_EXECUTOR"
+EXECUTOR_SETTING = "ai.executor"
+
+
+def choose_executor(
+    user_value: Optional[str], settings: AiSettings
+) -> Tuple[Union[str, List[str]], str]:
+    """The executor that applies and where it came from: the user's value, ``ai.executor``, or "agent"."""
+    if user_value:
+        return user_value, EXECUTOR_OPTION
+    if "executor" in settings:
+        return settings["executor"], EXECUTOR_SETTING
+    return "agent", "default"
 
 
 def prompt_executor(value: Union[str, List[str]]) -> PromptExecutor:
