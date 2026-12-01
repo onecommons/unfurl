@@ -17,7 +17,7 @@ from typing import Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Uni
 
 from typing_extensions import TypedDict
 
-from ..job import ConfigTask, JobOptions, Runner, create_job, read_ai_settings
+from ..job import ConfigTask, JobOptions, Runner, create_job, local_ai_settings
 from ..localenv import LocalEnv
 from ..planrequests import PlanRequest, TaskRequest, TaskRequestGroup
 from ..yamlmanifest import YamlManifest
@@ -28,6 +28,7 @@ from .prompt_providers import (
     AiSettings,
     api_status,
     check_executor,
+    known_providers,
     choose_executor,
     is_api_provider,
     JsonValue,
@@ -60,9 +61,12 @@ class ProvidersReport(TypedDict):
     max_access: Optional[str]
     max_access_source: Optional[str]
     selected: Optional[str]
-    "The provider a prompt that names none runs with, or None."
+    "The provider a prompt with access none runs with, or None."
     selected_reason: Optional[str]
     "Why there is none, if there isn't."
+    selected_with_tools: Optional[str]
+    "The provider a prompt whose access is above none runs with: an agent CLI, or None."
+    selected_with_tools_reason: Optional[str]
     providers: List[ProviderRow]
 
 
@@ -76,14 +80,14 @@ class TestReport(TypedDict):
 
 
 TEST_PROMPT = "This is a test of your connection. Set ready to true."
-_SELECTED = "selected"
+_NODE = "check"
 
 
 class CallerModeError(ValueError):
     """Raised when there is no provider to test because prompts are handed out as steps."""
 
 
-def _node(name: str, provider: Optional[str], prompt: str, outputs: Dict[str, str]) -> str:
+def _node(name: str, access: str, prompt: str, outputs: Dict[str, str]) -> str:
     lines = [
         f"        {name}:",
         "          type: tosca.nodes.Root",
@@ -96,7 +100,7 @@ def _node(name: str, provider: Optional[str], prompt: str, outputs: Dict[str, st
         "                      type: unfurl.artifacts.PromptArtifact",
         "                      file: prompt",
         "                      properties:",
-        f"                        provider: {json.dumps(provider)}",
+        f"                        access: {access}",
         f"                        prompt: {json.dumps(prompt)}",
         # keep a command's output off stdout, where the command's own output goes
         "                  inputs:",
@@ -189,7 +193,7 @@ def _provider_row(task: ConfigTask, name: str, settings: AiSettings) -> Provider
     if api:
         operator = settings.get("api_providers", {}).get(name)
         try:
-            status = api_status(name, packages_for(name, None, operator), environ)
+            status = api_status(name, packages_for(name, operator), environ)
         except ValueError as err:
             row["reason"] = str(err)
             return row
@@ -235,63 +239,86 @@ def provider_names(settings: AiSettings) -> List[str]:
     return names
 
 
+def _probe(
+    local_env: LocalEnv, directory: str, executor: Optional[str], access: str
+) -> Tuple[ConfigTask, bool]:
+    """A prompt task with ``access`` in a dry run job with ``executor``, and whether prompts run in caller mode.
+
+    Evaluate the task before probing again: an artifact reads its task from the job that last created one.
+    """
+    manifest = _manifest(local_env, [_node(_NODE, access, TEST_PROMPT, {})], directory)
+    job = create_job(manifest, _job_options(executor, startTime=1, dryrun=True))
+    (request,) = _task_requests(job.create_plan())
+    task = job.create_task(request.configSpec, request.target)
+    return task, job.prompt_executor_setting.caller
+
+
+def _selected(task: ConfigTask) -> Tuple[Optional[str], Optional[str]]:
+    try:
+        return task.inputs["selected_provider"], None
+    except Exception as err:
+        return None, _reason(err)
+
+
+def _probe_executor(name: str, executor: Union[str, List[str]]) -> str:
+    """The executor that tries only ``name``, with the arguments the executor gives it."""
+    if isinstance(executor, str):
+        words = executor.split(maxsplit=1)
+        if words and words[0] == name:
+            return executor
+    return name
+
+
 def providers_report(local_env: LocalEnv, user_executor: Optional[str]) -> ProvidersReport:
     """Each provider a prompt in this project can use, whether it's available, and why."""
+    settings = local_ai_settings(local_env)
     with tempfile.TemporaryDirectory(prefix="unfurl-ai-") as directory:
-        # the settings come from the project, so read them before choosing the nodes
-        probe = _manifest(local_env, [], directory)
-        settings = read_ai_settings(probe)
-        names = provider_names(settings)
-        nodes = [
-            _node(f"p{index}", name, TEST_PROMPT, {}) for index, name in enumerate(names)
-        ]
-        nodes.append(_node(_SELECTED, None, TEST_PROMPT, {}))
-        manifest = _manifest(local_env, nodes, directory)
-        job = create_job(manifest, _job_options(user_executor, startTime=1, dryrun=True))
         executor, executor_source = choose_executor(user_executor, settings)
-        report = ProvidersReport(
-            environment=local_env.manifest_environment_name,
-            executor=executor,
-            executor_source=executor_source,
-            max_access=job.prompt_max_access,
-            max_access_source=job.prompt_cap_source if job.prompt_max_access else None,
-            selected=None,
-            selected_reason=None,
-            providers=[],
-        )
-        rows: Dict[str, ProviderRow] = {}
+        names = provider_names(settings)
         with _quiet_tasks():
-            for request in _task_requests(job.create_plan()):
-                task = job.create_task(request.configSpec, request.target)
-                node = request.target.name
-                if node != _SELECTED:
-                    name = names[int(node[1:])]
-                    rows[name] = _provider_row(task, name, settings)
-                elif job.prompt_executor_setting.caller:
-                    report["selected_reason"] = "prompts are handed out as steps (caller mode)"
-                else:
-                    try:
-                        report["selected"] = task.inputs["selected_provider"]
-                    except Exception as err:
-                        report["selected_reason"] = _reason(err)
-        report["providers"] = [rows[name] for name in names if name in rows]
+            task, caller = _probe(local_env, directory, user_executor, "none")
+            job = task.job
+            assert job
+            report = ProvidersReport(
+                environment=local_env.manifest_environment_name,
+                executor=executor,
+                executor_source=executor_source,
+                max_access=job.prompt_max_access,
+                max_access_source=job.prompt_cap_source if job.prompt_max_access else None,
+                selected=None,
+                selected_reason=None,
+                selected_with_tools=None,
+                selected_with_tools_reason=None,
+                providers=[],
+            )
+            if caller:
+                reason = "prompts are handed out as steps (caller mode)"
+                report["selected_reason"] = report["selected_with_tools_reason"] = reason
+            else:
+                report["selected"], report["selected_reason"] = _selected(task)
+                tools, _ = _probe(local_env, directory, user_executor, "read")
+                (
+                    report["selected_with_tools"],
+                    report["selected_with_tools_reason"],
+                ) = _selected(tools)
+            for name in names:
+                probe, _ = _probe(local_env, directory, _probe_executor(name, executor), "none")
+                report["providers"].append(_provider_row(probe, name, settings))
         return report
 
 
 def _test_executor(
     local_env: LocalEnv, provider: Optional[str], user_executor: Optional[str]
 ) -> Tuple[Optional[str], AiSettings]:
-    with tempfile.TemporaryDirectory(prefix="unfurl-ai-") as directory:
-        settings = read_ai_settings(_manifest(local_env, [], directory))
-    if provider:
-        known = list(PROVIDERS) + [
-            name
-            for name, cli in settings.get("cli_providers", {}).items()
-            if "command" in cli and name not in PROVIDERS
-        ]
-        check_executor(provider, known)
-        return provider, settings
+    settings = local_ai_settings(local_env)
     executor, _ = choose_executor(user_executor, settings)
+    if provider:
+        if provider in ("agent", "caller"):
+            raise ValueError(f"name a provider to test, not {provider!r}")
+        # the provider with the arguments the executor that applies gives it, if any
+        value = _probe_executor(provider, executor) if " " not in provider else provider
+        check_executor(value, known_providers(settings))
+        return value, settings
     if executor == "caller":
         raise CallerModeError(
             "prompts run in caller mode here, so there's no provider to test: name one, like unfurl ai test claude"
@@ -306,7 +333,7 @@ def run_test(
     executor, settings = _test_executor(local_env, provider, user_executor)
     with tempfile.TemporaryDirectory(prefix="unfurl-ai-") as directory:
         manifest = _manifest(
-            local_env, [_node("check", None, TEST_PROMPT, {"ready": "boolean"})], directory
+            local_env, [_node("check", "none", TEST_PROMPT, {"ready": "boolean"})], directory
         )
         start = time.monotonic()
         runner = Runner(manifest)
@@ -371,8 +398,14 @@ def format_providers(report: ProvidersReport) -> str:
             if report["max_access"]
             else "not capped"
         ),
-        "A prompt that names no provider runs with: "
+        "A prompt with access none runs with: "
         + (report["selected"] or f"none ({report['selected_reason']})"),
+        "A prompt that needs tools runs with: "
+        + (
+            report["selected_with_tools"]
+            or f"none ({report['selected_with_tools_reason']})"
+        )
+        + (" (the access cap takes its tools away)" if report["max_access"] == "none" else ""),
         "",
     ]
     rows = report["providers"]

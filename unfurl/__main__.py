@@ -164,7 +164,7 @@ globalOptions = option_group(
         show_envvar=True,
         default="agent",
         metavar="agent|caller|PROVIDER [ARGS]",
-        help='How to run prompt operations. "agent" runs each with an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider with optional arguments, like "codex" or "claude --model opus", runs that agent CLI for prompts that don\'t name their own provider, and adds the arguments whenever that provider runs. An api: provider, like "api:anthropic model=claude-opus-5-5", calls the model\'s API, and takes model= and api_base= settings. (Default: agent)',
+        help='How to run prompt operations. "agent" runs each with the first available provider in the environment\'s ai.executor list, or else an agent CLI; "caller" hands each prompt to whoever ran the command as a pending step (see "unfurl steps"); a provider with optional arguments, like "codex" or "claude --model opus", runs that agent CLI for every prompt, with the arguments added to its command. An api: provider, like "api:anthropic model=claude-opus-5-5", calls the model\'s API, and takes model= and api_base= settings. (Default: agent)',
     ),
     click.option(
         "--home",
@@ -2359,7 +2359,7 @@ def ai_providers(
 
     It shows the executor and access cap that apply, and for each provider whether its
     command is installed, or its Python packages are installed and its key is set. It
-    names the provider a prompt that names none runs with.
+    names the provider a prompt with access none runs with, and the agent CLI a prompt that needs tools runs with.
 
     It reads keys as a job does, from your environment with the project environment's
     variables rules and connections applied. It doesn't see a key that only an operation's
@@ -2401,7 +2401,7 @@ def ai_test(
     use_environment: Optional[str],
     output: str,
 ) -> None:
-    """Send a small prompt through PROVIDER, or the provider a prompt that names none runs with, and show the reply.
+    """Send a small prompt through PROVIDER, or the provider a prompt with access none runs with, and show the reply.
 
     The prompt runs as a job's prompt operation does, with this project's settings,
     access cap and keys. Nothing is saved. It makes a real call, which an API provider

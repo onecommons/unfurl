@@ -9,27 +9,23 @@ result reported for it with ``--step-result``.
 """
 
 import json
-from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ..configurator import ConfiguratorResult, TaskView
-from ..result import Results
 from ..logs import is_sensitive
 from ..util import UnfurlTaskError
 from ..runtime import RelationshipInstance
 from .prompt_providers import (
+    access_flags,
     ApiSettings,
-    base_url_variable,
-    BASE_URL_VARIABLES,
+    CAP_VARIABLE,
     complete,
     DEFAULT_MAX_TOKENS,
-    DEFAULT_PROVIDERS,
     Effort,
     EFFORTS,
     executor_settings,
     from_api_value,
     is_api_provider,
-    JsonValue,
     LAST_MESSAGE_FILE,
     merge_settings,
     outputs_from_reply,
@@ -52,27 +48,6 @@ def _api_provider(task: TaskView) -> Optional[str]:
     return name if is_api_provider(name) else None
 
 
-def _runner_base_urls(task: TaskView, env: Dict[str, str], names: List[str]) -> Dict[str, str]:
-    """``env``, with ``names`` set as where Unfurl runs, if the prompt access cap is below full."""
-    job = task.job
-    if not job or not job.prompt_max_access or job.prompt_max_access == "full":
-        return env
-    runner = job.prompt_runner_environ
-    pinned = dict(env)
-    for name in names:
-        if env.get(name) != runner.get(name):
-            task.logger.warning(
-                "%s from the task's environment is ignored because %s is set",
-                name,
-                job.prompt_cap_source,
-            )
-        if name in runner:
-            pinned[name] = runner[name]
-        else:
-            pinned.pop(name, None)
-    return pinned
-
-
 def _effort(value: Optional[str]) -> Optional[Effort]:
     for effort in EFFORTS:
         if effort == value:
@@ -84,50 +59,22 @@ def _effort(value: Optional[str]) -> Optional[Effort]:
     return None
 
 
-def _blueprint_entry(task: TaskView, name: str) -> JsonValue:
-    """``name``'s entry in the ``providers`` map the blueprint sets, evaluating only that entry."""
-    artifact = task.configSpec.artifact
-    # the blueprint can set it in the artifact or in a type derived from PromptArtifact
-    if not artifact or artifact.properties.get("providers") == DEFAULT_PROVIDERS:
-        return None
-    providers = task.inputs.get("providers")
-    if isinstance(providers, Results):
-        return providers.get_copy(name)
-    return providers.get(name) if isinstance(providers, Mapping) else None
-
-
 def api_settings(task: TaskView, name: str) -> Tuple[ApiSettings, List[str]]:
     """The settings for calling ``name``'s API, and warnings about what Unfurl leaves out or ignores."""
     job = task.job
-    capped = bool(job and job.prompt_max_access and job.prompt_max_access != "full")
     executor = job.prompt_executor_setting.arguments if job else None
     operator = job.ai_settings.get("api_providers", {}).get(name, {}) if job else {}
-    settings_args: Dict[str, str] = {}
-    mismatch: List[str] = []
-    if executor and executor[1]:
-        if executor[0] == name:
-            settings_args = executor_settings(name, executor[1])
-        else:
-            mismatch.append(
-                f"the --prompt-executor arguments are for {executor[0]}, so they aren't passed to {name}"
-            )
-    settings, warnings = merge_settings(
-        name,
-        _blueprint_entry(task, name),
-        task.inputs.get("model"),
-        settings_args,
-        operator,
-        job.prompt_cap_source if job and capped else None,
+    settings_args = (
+        executor_settings(name, executor[1]) if executor and executor[0] == name else {}
     )
+    warnings: List[str] = []
+    # the same warning an agent CLI's access flags give when a cap lowers the access
     access = task.inputs.get("access") or "none"
-    if access != "none":
-        warnings.append(
-            f'{name} calls the model\'s API, which runs no tools, so access "{access}" has no effect'
-        )
-    for unused in ("allowed_tools", "extra_flags"):
-        if task.inputs.get(unused):
-            warnings.append(f"{unused} is ignored because {name} runs no command")
-    return settings, mismatch + warnings
+    cap = job.prompt_max_access if job else None
+    warnings += access_flags(name, access, None, cap, job.prompt_cap_source if job else CAP_VARIABLE)[1]
+    if task.inputs.get("allowed_tools"):
+        warnings.append(f"allowed_tools is ignored because {name} runs no command")
+    return merge_settings(name, settings_args, operator), warnings
 
 
 def _api_settings(task: TaskView, name: str) -> ApiSettings:
@@ -158,10 +105,6 @@ def _call_api(task: TaskView, name: str, settings: ApiSettings) -> ConfiguratorR
         for role in ("system", "user")
         if texts.get(role)
     ]
-    base_variable = base_url_variable(name)
-    names = list(BASE_URL_VARIABLES)
-    if base_variable and base_variable not in names:
-        names.append(base_variable)
     text = complete(
         name,
         settings,
@@ -169,7 +112,7 @@ def _call_api(task: TaskView, name: str, settings: ApiSettings) -> ConfiguratorR
         response_schema,
         _effort(task.inputs.get("effort")),
         int(task.inputs.get("max_tokens") or DEFAULT_MAX_TOKENS),
-        _runner_base_urls(task, task.environ, names),
+        task.environ,
         timeout,
     )
     if not outputs_schema:
@@ -187,11 +130,6 @@ class PromptConfigurator(ShellConfigurator):
         if isinstance(task.target, RelationshipInstance):
             return "a relationship's operation can't hand out a prompt step (--prompt-executor caller)"
         return True
-
-    def _resolve_run_inputs(self, task: TaskView):
-        cmd, cwd, shell, keeplines, input, env = super()._resolve_run_inputs(task)
-        env = _runner_base_urls(task, env, list(BASE_URL_VARIABLES))
-        return cmd, cwd, shell, keeplines, input, env
 
     def can_dry_run(self, task: TaskView) -> bool:
         return _caller_mode(task) or super().can_dry_run(task)

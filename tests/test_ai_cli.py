@@ -77,7 +77,7 @@ def project_ai(tmp_path, fake_any_llm, no_asdf, monkeypatch):
     monkeypatch.setattr(_FakeOllamaProvider, "MISSING_PACKAGES_ERROR", "missing")
     claude = _stub(tmp_path, "claude", READY)
     return {
-        "executor": ["mycli", "claude", "api:anthropic"],
+        "executor": ["mycli", "api:anthropic", "claude"],
         "max_access": "full",
         "providers": {
             "claude": {"command": f"{claude} --token {SECRET}"},
@@ -98,10 +98,11 @@ def test_providers_lists_each_provider_and_why(project_ai, tmp_path):
         report = json.loads(result.stdout)
         text = _invoke(runner, ["ai", "providers"])
         assert text.exit_code == 0, text.stderr
-    assert report["executor"] == ["mycli", "claude", "api:anthropic"]
+    assert report["executor"] == ["mycli", "api:anthropic", "claude"]
     assert report["executor_source"] == "ai.executor"
     assert (report["max_access"], report["max_access_source"]) == ("full", "ai.max_access")
-    assert report["selected"] == "claude"
+    # an API runs no tools, so a prompt that needs them skips it
+    assert report["selected"] == "api:anthropic"
     rows = {row["name"]: row for row in report["providers"]}
     assert rows["claude"]["available"] and rows["claude"]["program"] == claude
     assert not rows["mycli"]["available"]
@@ -118,7 +119,9 @@ def test_providers_lists_each_provider_and_why(project_ai, tmp_path):
     assert not ollama["available"]
     assert ollama["pip_command"] == "pip install 'ollama-client'"
     lines = text.stdout.splitlines()
-    assert "A prompt that names no provider runs with: claude" in lines
+    assert "A prompt with access none runs with: api:anthropic" in lines
+    assert "A prompt that needs tools runs with: claude" in lines
+    assert report["selected_with_tools"] == "claude"
     assert any(line.split()[:3] == ["claude", "agent", "CLI"] and claude in line for line in lines)
     assert any(line.startswith("mycli") and "unavailable" in line for line in lines)
     # neither output shows a key, nor anything a command or URL carries
@@ -233,3 +236,31 @@ def test_prompt_executor_can_name_a_cli_that_ai_providers_defines(tmp_path, no_a
     assert unknown.exit_code == 1
     assert "invalid --prompt-executor" in unknown.stderr
     assert syntax.exit_code == 2
+
+
+def test_ai_test_keeps_the_executors_arguments_for_the_named_provider(fake_any_llm, no_asdf):
+    fake_any_llm.reply = _FakeCompletion(json.dumps({"outputs": {"ready": True}, "error": None}))
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _project(runner, {"executor": "api:anthropic model=exec-model"})
+        result = _invoke(runner, ["ai", "test", "api:anthropic", "--output", "json"])
+        refused = _invoke(runner, ["ai", "test", "caller"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["model"] == "exec-model"
+    (call,) = fake_any_llm.calls
+    assert call["model"] == "exec-model"
+    assert refused.exit_code == 2
+    assert "name a provider to test" in refused.stderr
+
+
+def test_providers_says_a_cap_of_none_takes_tools_away(fake_any_llm, no_asdf):
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _project(runner, {"executor": ["api:anthropic"], "max_access": "none"})
+        result = _invoke(runner, ["ai", "providers"])
+    assert result.exit_code == 0, result.stderr
+    # a prompt that asked for tools gets none, so the API runs it
+    assert (
+        "A prompt that needs tools runs with: api:anthropic (the access cap takes its tools away)"
+        in result.stdout.splitlines()
+    )

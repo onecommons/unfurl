@@ -17,7 +17,6 @@ class Calculator(tosca.nodes.Root, CalculatorOutputs):
 
     def configure(self) -> CalculatorOutputs:
         return PromptArtifact(
-            provider="claude",
             prompt="What is {{ SELF.a }} multiplied by {{ SELF.b }}?",
         ).execute()
 

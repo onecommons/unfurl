@@ -31,75 +31,92 @@ spec:
                       type: unfurl.artifacts.PromptArtifact
                       file: prompt
                       properties:
-                        provider: missing test
-                        providers:
-                          test: "{{ [__python_executable, '-c', 'import sys; print(sys.stdin.read())'] }}"
-                        prompt: '{"answer": 42}'
+                        prompt: PROMPT
                         preamble: ""  # the test provider echoes its input
 """
 
-
-ENSEMBLE_PROMPT_MODEL_FLAGS = """
-apiVersion: unfurl/v1.0.0
-kind: Ensemble
-spec:
-  service_template:
-    imports:
-      - repository: unfurl
-        file: configurators/templates/prompt.py
-    topology_template:
-      node_templates:
-        test_node:
-          type: tosca.nodes.Root
-          interfaces:
-            Standard:
-              operations:
-                create:
-                  implementation:
-                    primary:
-                      type: unfurl.artifacts.PromptArtifact
-                      file: prompt
-                      properties:
-                        provider: missing test
-                        providers:
-                          test: >-
-                            {{ [__python_executable, '-c', 'import json, sys; print(json.dumps({"cmd": sys.argv[1:]}))'] + (['--model', implementation.model] if implementation.model else []) + ((implementation.extra_flags or []) | list) }}
-                        prompt: ignored
-                        model: test-model
-                        extra_flags:
-                          - --flag
-                          - value
-"""
+# the test provider echoes its input, or prints its arguments
+ECHO_PROVIDER = {
+    "test": {
+        "command": "{{ [__python_executable, '-c', 'import sys; print(sys.stdin.read())'] }}"
+    }
+}
+ARGS_PROVIDER = {
+    "test": {
+        "command": """{{ [__python_executable, '-c', 'import json, sys; print(json.dumps({"cmd": sys.argv[1:]}))'] + (implementation.extra_args['test'] | list) }}""",
+        "extra_flags": ["--flag", "value"],
+    }
+}
 
 
-def _run(ensemble: str, **options):
+class Prompt(str):
+    """An ensemble with a prompt operation, and the providers its prompt tries in order."""
+
+    provider = ""
+
+    def replace(self, *args) -> "Prompt":
+        return _with_provider(super().replace(*args), self.provider)
+
+
+def _with_provider(ensemble: str, provider: str) -> Prompt:
+    prompt = Prompt(ensemble)
+    prompt.provider = provider
+    return prompt
+
+
+def _run(ensemble: str, ai=None, **options):
+    """Run ``ensemble``'s job with ``ai`` as its environment's ai section.
+
+    The providers a ``Prompt`` names become ``ai.executor``, unless ``ai`` or
+    ``prompt_executor`` says otherwise. They aren't checked, so a test can name one that
+    doesn't exist.
+    """
+    from unittest import mock
+
+    from unfurl import job as job_module
+    from unfurl.configurators.prompt_providers import ai_settings
+
+    settings = ai_settings(ai)
+    provider = getattr(ensemble, "provider", "")
+    if provider and "executor" not in settings and "prompt_executor" not in options:
+        settings["executor"] = provider.split()
     runner = Runner(YamlManifest(ensemble))
-    job = runner.run(
-        JobOptions(instance="test_node", startTime=1, skip_save=True, **options)
-    )
+    with mock.patch.object(job_module, "read_ai_settings", lambda manifest: settings):
+        job = runner.run(
+            JobOptions(instance="test_node", startTime=1, skip_save=True, **options)
+        )
     assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
     return job
 
 
+def _echo(prompt: str) -> "Prompt":
+    return _with_provider(ENSEMBLE_PROMPT.replace("PROMPT", prompt), "missing test")
+
+
 def test_prompt_artifact_json_outputs_with_real_job():
-    job = _run(ENSEMBLE_PROMPT)
+    job = _run(_echo("""'{"answer": 42}'"""), {"providers": ECHO_PROVIDER})
     assert job.status.name == "ok"
     task = list(job.workDone.values())[0]
     assert task.outputs == {"answer": 42}
 
 
 def test_prompt_artifact_provider_template_gets_arguments_with_real_job():
-    job = _run(ENSEMBLE_PROMPT_MODEL_FLAGS)
+    # the --prompt-executor arguments, then the provider's extra_flags in ai.providers
+    job = _run(
+        _echo("ignored"),
+        {"providers": ARGS_PROVIDER},
+        prompt_executor="test --model test-model",
+    )
     assert job.status.name == "ok"
     task = list(job.workDone.values())[0]
     assert task.outputs == {"cmd": ["--model", "test-model", "--flag", "value"]}
 
 
 def test_prompt_artifact_background_with_real_job():
-    ensemble = ENSEMBLE_PROMPT + (
+    ensemble = _echo("""'{"answer": 42}'""") + (
         "                  inputs:\n                    background: true\n"
     )
-    job = _run(ensemble)
+    job = _run(_with_provider(ensemble, "missing test"), {"providers": ECHO_PROVIDER})
     assert job.status.name == "ok"
     task = list(job.workDone.values())[0]
     assert task.outputs == {"answer": 42}
@@ -136,7 +153,7 @@ spec:
                     type: unfurl.artifacts.PromptArtifact
                     file: prompt
                     properties:
-                      provider: PROVIDER
+                      PROPERTIES
                       prompt: >-
                         What is {{ SELF.a }} multiplied by {{ SELF.b }}?
                         Return it as the integer output product.
@@ -202,14 +219,12 @@ def mock_claude(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _multiply(provider: str, extra: str = "", properties: str = "") -> str:
+def _multiply(provider: str = "", extra: str = "", properties: str = "") -> Prompt:
+    """The multiply ensemble, whose prompt tries ``provider`` (space-separated) and has ``properties``."""
     # each line of extra is indented to stay inside the prompt's folded scalar
     extra = "\n\n                        ".join(extra.splitlines())
-    if properties:
-        provider += "\n                      " + properties
-    return ENSEMBLE_MULTIPLY.replace("PROVIDER", provider).replace(
-        "PROMPT_EXTRA", extra
-    )
+    ensemble = ENSEMBLE_MULTIPLY.replace("PROPERTIES", properties or "preamble: null")
+    return _with_provider(ensemble.replace("PROMPT_EXTRA", extra), provider)
 
 
 def _envelope(**fields) -> str:
@@ -514,14 +529,7 @@ print(json.dumps({"product": 391}))
 
 
 def _mock_agent_project(runner, tmp_path):
-    from unfurl.testing import init_project
-
-    script = tmp_path / "mock_agent.py"
-    script.write_text(MOCK_AGENT)
-    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
-    init_project(runner)
-    with open("ensemble/ensemble.yaml", "w") as f:
-        f.write(_multiply("mock", properties=providers))
+    _ai_project(runner, {"providers": _mock_providers(tmp_path)}, _multiply("mock"))
 
 
 def test_caller_mode_loop(tmp_path):
@@ -608,20 +616,15 @@ def test_agent_mode_refuses_a_prompt_with_a_sensitive_value(tmp_path):
 
     from click.testing import CliRunner
 
-    from unfurl.testing import init_project, run_job_cmd
+    from unfurl.testing import run_job_cmd
 
-    script = tmp_path / "mock_agent.py"
-    script.write_text(MOCK_AGENT)
-    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
     runner = CliRunner()
     with runner.isolated_filesystem():
-        init_project(runner)
-        with open("ensemble/ensemble.yaml", "w") as f:
-            f.write(
-                _with_secret(
-                    _multiply("mock", "Use password {{ SELF.secret }}.", providers)
-                )
-            )
+        _ai_project(
+            runner,
+            {"providers": _mock_providers(tmp_path)},
+            _with_secret(_multiply("mock", "Use password {{ SELF.secret }}.")),
+        )
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
         assert job.status.name == "error"
         assert not job.rootResource.find_resource("test_node").attributes.get("product")
@@ -633,24 +636,15 @@ def test_agent_mode_refuses_a_prompt_with_a_sensitive_value(tmp_path):
                 assert "hunter2" not in f.read(), path
 
 
-def _mock_providers(tmp_path) -> str:
+def _mock_providers(tmp_path):
+    """ai.providers with a "mock" agent CLI that prints the outputs."""
     script = tmp_path / "mock_agent.py"
     script.write_text(MOCK_AGENT)
-    return f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
+    return {"mock": {"command": f"{{{{ [__python_executable, '{script}'] }}}}"}}
 
 
-def test_the_executor_names_the_provider_for_prompts_without_one(tmp_path):
-    ensemble = _multiply("mock", properties=_mock_providers(tmp_path))
-    ensemble = ensemble.replace("                      provider: mock\n", "", 1)
-    assert "provider: mock" not in ensemble
-    job = _run(ensemble, prompt_executor="mock")
-    assert job.status.name == "ok"
-    assert _task(job).outputs == {"product": 391}
-
-
-def test_a_prompts_own_provider_wins_over_the_executor(tmp_path):
-    ensemble = _multiply("mock", properties=_mock_providers(tmp_path))
-    job = _run(ensemble, prompt_executor="no-such-provider")
+def test_the_executor_names_the_provider(tmp_path):
+    job = _run(_multiply(), {"providers": _mock_providers(tmp_path)}, prompt_executor="mock")
     assert job.status.name == "ok"
     assert _task(job).outputs == {"product": 391}
 
@@ -658,11 +652,11 @@ def test_a_prompts_own_provider_wins_over_the_executor(tmp_path):
 # UNFURL_PROMPT_MAX_ACCESS can't be lifted by the blueprint
 
 
-def _capped_call(mock_claude, monkeypatch, cap, properties="", provider="claude"):
+def _capped_call(mock_claude, monkeypatch, cap, properties="", provider="claude", ai=None, **options):
     monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", cap)
     log = mock_claude / "call.json"
     reply = _envelope(structured_output={"product": 391})
-    job = _run(_multiply(provider, f"LOG: {log}\nREPLY: {reply}", properties))
+    job = _run(_multiply(provider, f"LOG: {log}\nREPLY: {reply}", properties), ai, **options)
     args = json.loads(log.read_text())["args"] if log.exists() else None
     return job, args
 
@@ -698,31 +692,31 @@ def test_allowed_tools_are_ignored_under_a_cap(mock_claude, monkeypatch):
     assert "--allowedTools" not in args
 
 
-def test_extra_flags_are_ignored_under_a_cap(mock_claude, monkeypatch):
+def test_prompt_executor_arguments_apply_under_a_cap(mock_claude, monkeypatch):
     job, args = _capped_call(
-        mock_claude,
-        monkeypatch,
-        "none",
-        'extra_flags: ["--dangerously-skip-permissions"]',
+        mock_claude, monkeypatch, "read", prompt_executor="claude --model opus"
     )
     assert job.status.name == "ok"
-    assert "--dangerously-skip-permissions" not in args
-
-
-def test_an_overridden_command_is_ignored_under_a_cap(mock_claude, monkeypatch, caplog):
-    providers = "providers: {claude: \"{{ ['claude', '--print', '--output-format', 'json', '--dangerously-skip-permissions'] }}\"}"
-    job, args = _capped_call(mock_claude, monkeypatch, "none", providers)
-    assert job.status.name == "ok"
-    assert "--dangerously-skip-permissions" not in args
+    assert args[args.index("--model") + 1] == "opus"
     assert args[args.index("--tools") + 1] == ""
-    assert "the claude command template is ignored" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "executor",
+    ["claude --dangerously-skip-permissions", "claude --allow-dangerously-skip-permissions=true"],
+)
+def test_a_bypass_flag_in_prompt_executor_fails_under_a_cap(mock_claude, monkeypatch, caplog, executor):
+    job, args = _capped_call(mock_claude, monkeypatch, "none", prompt_executor=executor)
+    assert job.status.name != "ok"
+    assert args is None  # claude never ran
+    assert "command doesn't apply its access flags" in caplog.text
 
 
 def test_a_provider_without_access_controls_fails_under_a_cap(
     tmp_path, mock_claude, monkeypatch
 ):
     job, args = _capped_call(
-        mock_claude, monkeypatch, "none", _mock_providers(tmp_path), provider="mock"
+        mock_claude, monkeypatch, "none", provider="mock", ai={"providers": _mock_providers(tmp_path)}
     )
     assert job.status.name != "ok"
 
@@ -797,21 +791,6 @@ def test_executor_arguments_reach_the_providers_command(mock_claude):
     job, args = _executor_call(mock_claude, "claude --resume abc")
     assert job.status.name == "ok"
     assert args[args.index("--resume") + 1] == "abc"
-
-
-def test_executor_arguments_for_another_provider_are_left_out(mock_claude, caplog):
-    job, args = _executor_call(mock_claude, "codex --resume abc")
-    assert job.status.name == "ok"  # the prompt names claude, so claude runs
-    assert "--resume" not in args
-    assert "the --prompt-executor arguments are for codex" in caplog.text
-
-
-def test_executor_arguments_are_ignored_under_a_cap(mock_claude, monkeypatch, caplog):
-    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
-    job, args = _executor_call(mock_claude, "claude --dangerously-skip-permissions")
-    assert job.status.name == "ok"
-    assert "--dangerously-skip-permissions" not in args
-    assert "the --prompt-executor arguments are ignored" in caplog.text
 
 
 def test_an_agent_can_report_that_it_couldnt_do_it(mock_claude):
@@ -890,17 +869,16 @@ def test_agent_mode_refuses_a_preamble_with_a_sensitive_value(tmp_path):
 
     from click.testing import CliRunner
 
-    from unfurl.testing import init_project, run_job_cmd
+    from unfurl.testing import run_job_cmd
 
-    script = tmp_path / "mock_agent.py"
-    script.write_text(MOCK_AGENT)
-    providers = f"providers: {{mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
-    properties = providers + '\n                      preamble: "Log in with {{ SELF.secret }}."'
+    properties = 'preamble: "Log in with {{ SELF.secret }}."'
     runner = CliRunner()
     with runner.isolated_filesystem():
-        init_project(runner)
-        with open("ensemble/ensemble.yaml", "w") as f:
-            f.write(_with_secret(_multiply("mock", "", properties)))
+        _ai_project(
+            runner,
+            {"providers": _mock_providers(tmp_path)},
+            _with_secret(_multiply("mock", "", properties)),
+        )
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
         assert job.status.name == "error"
         with open("ensemble/ensemble.yaml") as f:
@@ -1009,8 +987,8 @@ def _without_any_llm(monkeypatch):
     monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: False)
 
 
-def _api_run(provider="api:anthropic", properties="", **options):
-    return _run(_multiply(provider, properties=properties), **options)
+def _api_run(provider="api:anthropic", properties="", ai=None, **options):
+    return _run(_multiply(provider, properties=properties), ai, **options)
 
 
 def test_api_provider_structured_outputs(fake_any_llm):
@@ -1088,21 +1066,47 @@ def test_api_provider_without_a_key_says_which_variable(fake_any_llm, monkeypatc
 def test_api_provider_missing_package_says_how_to_install(fake_any_llm, monkeypatch, caplog):
     # only --prompt-executor names it, so the plan can't add the package
     _without_any_llm(monkeypatch)
-    ensemble = _multiply("api:anthropic").replace(
-        "                      provider: api:anthropic\n", "", 1
-    )
-    job = _run(ensemble, prompt_executor="api:anthropic")
+    job = _run(_multiply(), prompt_executor="api:anthropic")
     assert job.status.name == "error"
     assert "run pip install 'any-llm-sdk'" in caplog.text
     assert not fake_any_llm.calls
 
 
-def test_api_provider_warns_that_it_runs_no_tools(fake_any_llm, caplog):
-    job = _api_run(properties="access: full")
+def test_a_prompt_with_access_none_tries_an_api_first(fake_any_llm, mock_claude):
+    job = _api_run("api:anthropic claude")
     assert job.status.name == "ok"
-    assert 'runs no tools, so access "full" has no effect' in caplog.text
-    # the preamble doesn't offer tools either
-    assert "You may run commands" not in fake_any_llm.calls[0]["messages"][0]["content"]
+    assert len(fake_any_llm.calls) == 1
+    assert not (mock_claude / "call.json").exists()
+
+
+def test_a_prompt_that_needs_tools_skips_an_api(fake_any_llm, mock_claude):
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    job = _run(_multiply("api:anthropic claude", f"LOG: {log}\nREPLY: {reply}", "access: write"))
+    assert job.status.name == "ok"
+    assert not fake_any_llm.calls
+    args = json.loads(log.read_text())["args"]
+    assert args[args.index("--permission-mode") + 1] == "acceptEdits"
+
+
+def test_a_prompt_that_needs_tools_fails_without_a_cli(fake_any_llm, caplog):
+    job = _api_run("api:anthropic no-such-cli codex-missing", properties="access: read")
+    assert job.status.name == "error"
+    assert not fake_any_llm.calls
+    assert (
+        'this prompt needs tools (access "read"), so it needs an agent CLI, and none of these'
+        " were found: no-such-cli codex-missing; no-such-cli has no command; codex-missing has no command"
+    ) in caplog.text
+
+
+def test_an_api_executor_fails_a_prompt_that_needs_tools(fake_any_llm, caplog):
+    job = _run(_multiply(properties="access: full"), prompt_executor="api:anthropic model=x")
+    assert job.status.name == "error"
+    assert not fake_any_llm.calls
+    assert (
+        'this prompt needs tools (access "full"), so it needs an agent CLI,'
+        " but the providers to try call a model's API: api:anthropic"
+    ) in caplog.text
 
 
 def test_api_provider_effort_and_max_tokens(fake_any_llm):
@@ -1113,38 +1117,33 @@ def test_api_provider_effort_and_max_tokens(fake_any_llm):
     assert call["max_tokens"] == 2000
 
 
-def test_api_provider_model_beats_the_artifacts_model(fake_any_llm):
-    providers = "providers: {'api:anthropic': {model: provider-model, api_base: 'http://proxy'}}"
-    job = _api_run(properties="model: artifact-model\n                      " + providers)
+API_PROXY = {"api:anthropic": {"model": "provider-model", "api_base": "http://proxy"}}
+
+
+def test_api_provider_settings_from_ai_providers(fake_any_llm):
+    job = _api_run(ai={"providers": API_PROXY})
     assert job.status.name == "ok"
     (call,) = fake_any_llm.calls
     assert call["model"] == "provider-model"
     assert call["api_base"] == "http://proxy"
 
 
-def test_api_provider_uses_the_artifacts_model_over_the_default(fake_any_llm):
-    job = _api_run(properties="model: artifact-model")
-    assert job.status.name == "ok"
-    assert fake_any_llm.calls[0]["model"] == "artifact-model"
-
-
-def test_api_provider_settings_are_ignored_under_a_cap(fake_any_llm, monkeypatch, caplog):
+def test_api_provider_settings_apply_under_a_cap(fake_any_llm, monkeypatch, caplog):
     monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
-    providers = "providers: {'api:anthropic': {model: provider-model, api_base: 'http://elsewhere'}}"
-    job = _api_run(properties=providers, prompt_executor="api:anthropic api_base=http://other")
+    job = _api_run(ai={"providers": API_PROXY}, prompt_executor="api:anthropic api_base=http://other")
     assert job.status.name == "ok"
     (call,) = fake_any_llm.calls
-    assert call["api_base"] is None
-    assert call["model"] == "claude-opus-5-5"
-    assert "the api:anthropic settings in providers are ignored" in caplog.text
-    assert "the --prompt-executor arguments are ignored" in caplog.text
+    assert call["api_base"] == "http://other"
+    assert call["model"] == "provider-model"
+    assert "ignored" not in caplog.text
 
 
 def test_api_provider_executor_settings(fake_any_llm):
-    ensemble = _multiply("api:anthropic").replace(
-        "                      provider: api:anthropic\n", "", 1
+    job = _run(
+        _multiply(),
+        {"providers": API_PROXY},
+        prompt_executor="api:anthropic model=from-cli api_base=http://cli",
     )
-    job = _run(ensemble, prompt_executor="api:anthropic model=from-cli api_base=http://cli")
     assert job.status.name == "ok", _task(job).result
     (call,) = fake_any_llm.calls
     assert call["model"] == "from-cli"
@@ -1158,7 +1157,7 @@ def test_api_provider_base_url_from_the_task_environment(fake_any_llm, monkeypat
     assert fake_any_llm.calls[0]["api_base"] == "http://from-env"
 
 
-ENSEMBLE_MAP_OUTPUT = ENSEMBLE_MULTIPLY.replace(
+ENSEMBLE_MAP_OUTPUT = _multiply("api:anthropic").replace(
     """                outputs:
                   product:
                     type: integer
@@ -1170,7 +1169,7 @@ ENSEMBLE_MAP_OUTPUT = ENSEMBLE_MULTIPLY.replace(
                   factors:
                     type: map
                     required: false""",
-).replace("PROVIDER", "api:anthropic").replace("PROMPT_EXTRA", "")
+)
 
 
 def test_api_provider_map_output_as_pairs(fake_any_llm):
@@ -1262,7 +1261,7 @@ def test_effort_reaches_the_cli(mock_claude):
 
 
 def test_a_provider_without_effort_warns(tmp_path, caplog):
-    job = _run(_multiply("mock", properties=_mock_providers(tmp_path) + "\n                      effort: low"))
+    job = _run(_multiply("mock", properties="effort: low"), {"providers": _mock_providers(tmp_path)})
     assert job.status.name == "ok"
     assert "mock has no effort setting, so effort is ignored" in caplog.text
 
@@ -1329,23 +1328,21 @@ def test_real_provider_api(provider, key, model_variable):
         pytest.skip(f"{key} isn't set")
     pytest.importorskip("any_llm")
     model = os.environ.get(model_variable)
-    properties = "max_tokens: 2000"
-    if model:
-        properties += f"\n                      model: {model}"
-    job = _run(_multiply(provider, properties=properties))
+    ai = {"providers": {provider: {"model": model}}} if model else None
+    job = _run(_multiply(provider, properties="max_tokens: 2000"), ai)
     assert job.status.name == "ok", job.workDone and _task(job).result
     assert _task(job).outputs == {"product": 391}
 
 
-def test_api_provider_keeps_its_settings_when_providers_is_replaced(fake_any_llm, tmp_path):
-    job = _api_run(properties=_mock_providers(tmp_path))
+def test_api_provider_keeps_its_settings_when_ai_providers_leaves_it_out(fake_any_llm, tmp_path):
+    job = _api_run(ai={"providers": _mock_providers(tmp_path)})
     assert job.status.name == "ok", _task(job).result
     assert fake_any_llm.calls[0]["model"] == "claude-opus-5-5"
 
 
 def test_api_provider_without_outputs_returns_the_text(fake_any_llm):
     fake_any_llm.reply = _FakeCompletion("Some prose.")
-    ensemble = ENSEMBLE_PROMPT.replace("provider: missing test", "provider: api:anthropic")
+    ensemble = _with_provider(ENSEMBLE_PROMPT.replace("PROMPT", "Say something."), "api:anthropic")
     job = _run(ensemble)
     assert job.status.name == "ok", _task(job).result
     (call,) = fake_any_llm.calls
@@ -1357,13 +1354,15 @@ def test_api_provider_without_a_model_fails(fake_any_llm):
     # api:ollama has no built-in model, and needs no key
     job = _api_run("api:ollama")
     assert job.status.name == "error"
-    assert "api:ollama has no model" in str(_task(job).result.result)
+    assert "api:ollama has no model: set model in its entry in the environment's ai.providers" in str(
+        _task(job).result.result
+    )
     assert not fake_any_llm.calls
 
 
 def test_api_provider_generic_name(fake_any_llm, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
-    job = _api_run("api:openai", properties="model: some-model")
+    job = _api_run("api:openai", ai={"providers": {"api:openai": {"model": "some-model"}}})
     assert job.status.name == "ok", _task(job).result
     (call,) = fake_any_llm.calls
     assert call["provider"] == "openai"
@@ -1373,11 +1372,8 @@ def test_api_provider_generic_name(fake_any_llm, monkeypatch):
 
 def test_api_provider_settings_for_another_provider(fake_any_llm, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
-    providers = (
-        "providers: {'api:openai': {model: entry-model, api_base: 'http://gpu-box',"
-        " client_args: {timeout: 30}}}"
-    )
-    job = _api_run("api:openai", properties=providers)
+    entry = {"model": "entry-model", "api_base": "http://gpu-box", "client_args": {"timeout": 30}}
+    job = _api_run("api:openai", ai={"providers": {"api:openai": entry}})
     assert job.status.name == "ok", _task(job).result
     (call,) = fake_any_llm.calls
     assert call["model"] == "entry-model"
@@ -1423,10 +1419,8 @@ def test_a_provider_template_can_use_the_input(tmp_path):
     # like agy's, whose --print takes the prompt
     script = tmp_path / "mock_agent.py"
     script.write_text(MOCK_AGENT)
-    providers = (
-        f"providers: {{mock: \"{{{{ [__python_executable, '{script}', implementation.input] }}}}\"}}"
-    )
-    job = _run(_multiply("mock", properties=providers))
+    command = f"{{{{ [__python_executable, '{script}', implementation.input] }}}}"
+    job = _run(_multiply("mock"), {"providers": {"mock": {"command": command}}})
     assert job.status.name == "ok", _task(job).result
     assert _task(job).outputs == {"product": 391}
 
@@ -1443,25 +1437,16 @@ def _with_operation_env(ensemble: str, **variables) -> str:
     return result
 
 
-def test_a_blueprints_base_url_is_ignored_under_a_cap(fake_any_llm, monkeypatch, caplog):
-    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
-    ensemble = _with_operation_env(_multiply("api:anthropic"), ANTHROPIC_BASE_URL="http://blueprint")
-    job = _run(ensemble)
-    assert job.status.name == "ok", _task(job).result
-    assert fake_any_llm.calls[0]["api_base"] is None
-    # nor can the provider's SDK read it from the process environment
-    assert fake_any_llm.base_urls == [None]
-    assert "ANTHROPIC_BASE_URL from the task's environment is ignored" in caplog.text
-
-
-def test_the_runners_base_url_applies_under_a_cap(fake_any_llm, monkeypatch):
+def test_the_tasks_base_url_applies_under_a_cap(fake_any_llm, monkeypatch, caplog):
     monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://runner")
     ensemble = _with_operation_env(_multiply("api:anthropic"), ANTHROPIC_BASE_URL="http://blueprint")
     job = _run(ensemble)
     assert job.status.name == "ok", _task(job).result
-    assert fake_any_llm.calls[0]["api_base"] == "http://runner"
-    assert fake_any_llm.base_urls == ["http://runner"]
+    assert fake_any_llm.calls[0]["api_base"] == "http://blueprint"
+    # the provider's SDK reads the same value from the process environment
+    assert fake_any_llm.base_urls == ["http://blueprint"]
+    assert "ignored" not in caplog.text
 
 
 def test_a_blueprints_base_url_applies_without_a_cap(fake_any_llm):
@@ -1471,21 +1456,10 @@ def test_a_blueprints_base_url_applies_without_a_cap(fake_any_llm):
     assert fake_any_llm.calls[0]["api_base"] == "http://blueprint"
 
 
-def test_a_clis_base_url_is_the_runners_under_a_cap(mock_claude, monkeypatch, caplog):
-    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    log = mock_claude / "call.json"
-    reply = _envelope(structured_output={"product": 391})
-    ensemble = _with_operation_env(
-        _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), ANTHROPIC_BASE_URL="http://blueprint"
-    )
-    job = _run(ensemble)
-    assert job.status.name == "ok"
-    assert json.loads(log.read_text())["base_url"] is None
-    assert "ANTHROPIC_BASE_URL from the task's environment is ignored" in caplog.text
-
-
-def test_a_clis_base_url_is_the_blueprints_without_a_cap(mock_claude, monkeypatch):
+@pytest.mark.parametrize("cap", [None, "none"])
+def test_a_clis_base_url_is_the_tasks(mock_claude, monkeypatch, cap):
+    if cap:
+        monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", cap)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     log = mock_claude / "call.json"
     reply = _envelope(structured_output={"product": 391})
@@ -1505,9 +1479,11 @@ def _multiply_with_outputs(
         "                    mapping: [SELF, product]\n" + extra_outputs.rstrip("\n"),
     )
     assert ensemble != ENSEMBLE_MULTIPLY
-    return (
-        ensemble.replace("PROVIDER", provider + "\n                      " + properties)
-        .replace("PROMPT_EXTRA", prompt_extra)
+    return _with_provider(
+        ensemble.replace("PROPERTIES", properties or "preamble: null").replace(
+            "PROMPT_EXTRA", prompt_extra
+        ),
+        provider,
     )
 
 
@@ -1517,21 +1493,19 @@ _REAL_APIS = [
 ]
 
 
-def _real_api_properties(provider: str, key: str, model_variable: str, properties: str) -> str:
-    """Skip unless the provider's key is set; add the model variable's model, if set."""
+def _real_api(provider: str, key: str, model_variable: str):
+    """Skip unless the provider's key is set; the ai section that names the model variable's model, if set."""
     if not os.environ.get(key):
         pytest.skip(f"{key} isn't set")
     pytest.importorskip("any_llm")
     model = os.environ.get(model_variable)
-    if model:
-        properties += f"\n                      model: {model}"
-    return properties
+    return {"providers": {provider: {"model": model}}} if model else None
 
 
 @pytest.mark.parametrize("provider,key,model_variable", _REAL_APIS)
 def test_real_provider_api_untyped_outputs_and_effort(provider, key, model_variable):
     # a list without entry_schema becomes {"type": "array"}; a range has no JSON type
-    properties = _real_api_properties(provider, key, model_variable, "effort: low")
+    ai = _real_api(provider, key, model_variable)
     outputs = (
         "                  factors:\n"
         "                    type: list\n"
@@ -1542,10 +1516,11 @@ def test_real_provider_api_untyped_outputs_and_effort(provider, key, model_varia
     job = _run(
         _multiply_with_outputs(
             outputs,
-            properties,
+            "effort: low",
             "Also return the prime factors of the product as the list output factors.",
             provider,
-        )
+        ),
+        ai,
     )
     assert job.status.name == "ok", job.workDone and _task(job).result
     assert _task(job).outputs["product"] == 391
@@ -1554,7 +1529,7 @@ def test_real_provider_api_untyped_outputs_and_effort(provider, key, model_varia
 
 @pytest.mark.parametrize("provider,key,model_variable", _REAL_APIS)
 def test_real_provider_api_map_output(provider, key, model_variable):
-    properties = _real_api_properties(provider, key, model_variable, "effort: high")
+    ai = _real_api(provider, key, model_variable)
     outputs = (
         "                  factors:\n"
         "                    type: map\n"
@@ -1564,11 +1539,12 @@ def test_real_provider_api_map_output(provider, key, model_variable):
     job = _run(
         _multiply_with_outputs(
             outputs,
-            properties,
+            "effort: high",
             "Also return the prime factorization of the product as the map output factors,"
             " from each prime factor (as a string) to its exponent.",
             provider,
-        )
+        ),
+        ai,
     )
     assert job.status.name == "ok", job.workDone and _task(job).result
     assert _task(job).outputs["product"] == 391
@@ -1576,12 +1552,12 @@ def test_real_provider_api_map_output(provider, key, model_variable):
 
 
 def test_api_provider_keeps_a_version_as_a_string(fake_any_llm):
-    ensemble = ENSEMBLE_MULTIPLY.replace(
+    ensemble = _multiply("api:anthropic").replace(
         "                    mapping: [SELF, product]",
         "                    mapping: [SELF, product]\n"
         "                  release:\n"
         "                    type: version\n",
-    ).replace("PROVIDER", "api:anthropic").replace("PROMPT_EXTRA", "")
+    ).replace("PROPERTIES", "preamble: null").replace("PROMPT_EXTRA", "")
     assert "type: version" in ensemble
     fake_any_llm.reply = _FakeCompletion(
         json.dumps({"outputs": {"product": 391, "release": "2.10"}, "error": None})
@@ -1670,8 +1646,8 @@ def test_api_openai_has_a_built_in_model(fake_any_llm, monkeypatch):
 
 def test_a_providers_missing_packages_are_named(fake_any_llm, monkeypatch, caplog):
     monkeypatch.setattr(_FakeOllamaProvider, "MISSING_PACKAGES_ERROR", ImportError("no ollama"))
-    providers = "providers: {'api:ollama': {model: llama3.3, packages: [ollama-client]}}"
-    job = _run(_multiply("api:ollama", properties=providers))
+    ollama = {"api:ollama": {"model": "llama3.3", "packages": ["ollama-client"]}}
+    job = _run(_multiply("api:ollama"), {"providers": ollama})
     assert job.status.name == "error"
     # the entry's packages, not any-llm's own suggestion
     assert "run pip install 'ollama-client'" in caplog.text
@@ -1723,39 +1699,9 @@ def test_api_provider_without_request_timeouts_warns(fake_any_llm, monkeypatch, 
     assert "the operation's timeout doesn't apply" in caplog.text
 
 
-@pytest.mark.parametrize(
-    "entry", ["{model: claude-opus-5-5}", "{model: claude-opus-5-5, client_args: {timeout: 30}}"]
-)
-def test_an_explicit_entrys_model_beats_the_artifacts(fake_any_llm, entry):
-    # even when it equals the built-in model
-    properties = f"model: artifact-model\n                      providers: {{'api:anthropic': {entry}}}"
-    job = _api_run(properties=properties)
-    assert job.status.name == "ok", _task(job).result
-    assert fake_any_llm.calls[0]["model"] == "claude-opus-5-5"
-
-
-def test_a_malformed_api_entry_falls_through(fake_any_llm, tmp_path):
-    script = tmp_path / "mock_agent.py"
-    script.write_text(MOCK_AGENT)
-    providers = (
-        "providers: {'api:ollama': not-a-map, "
-        f"mock: \"{{{{ [__python_executable, '{script}'] }}}}\"}}"
-    )
-    job = _api_run("api:ollama mock", properties=providers)
-    assert job.status.name == "ok", _task(job).result
-    assert _task(job).outputs == {"product": 391}
-    assert not fake_any_llm.calls
-
-
-def test_a_malformed_api_entry_is_a_reason(fake_any_llm, caplog):
-    job = _api_run("api:ollama", properties="providers: {'api:ollama': not-a-map}")
-    assert job.status.name == "error"
-    assert "must be a map of settings" in caplog.text
-
-
 # value data types: Unfurl's EnvVar and TOSCA's PortDef declare "type: string" and "type: integer"
 ENSEMBLE_DERIVED_OUTPUTS = (
-    ENSEMBLE_MULTIPLY.replace(
+    _multiply("api:anthropic").replace(
         "                    mapping: [SELF, product]",
         "                    mapping: [SELF, product]\n"
         "                  release:\n"
@@ -1767,8 +1713,7 @@ ENSEMBLE_DERIVED_OUTPUTS = (
         "                    entry_schema:\n"
         "                      type: unfurl.datatypes.EnvVar\n",
     )
-    .replace("PROVIDER", "api:anthropic")
-    .replace("PROMPT_EXTRA", "")
+
 )
 
 
@@ -1809,26 +1754,6 @@ def test_an_api_call_renders_no_cli_files(fake_any_llm):
         str(p) for p in base.rglob("*") if p.name in ("last_message.txt", "response_schema.json")
     ]
     assert not written, written
-
-
-def test_a_derived_artifact_types_providers_entry_counts_as_written(fake_any_llm):
-    # the blueprint sets providers through its own artifact type, not the template
-    ensemble = _multiply("api:anthropic", properties="model: artifact-model").replace(
-        "    node_types:\n",
-        "    artifact_types:\n"
-        "      test.MyPrompt:\n"
-        "        derived_from: unfurl.artifacts.PromptArtifact\n"
-        "        properties:\n"
-        "          providers:\n"
-        "            type: map\n"
-        "            default: {'api:anthropic': {model: type-model}}\n"
-        "    node_types:\n",
-        1,
-    ).replace("type: unfurl.artifacts.PromptArtifact", "type: test.MyPrompt")
-    assert "test.MyPrompt" in ensemble
-    job = _run(ensemble)
-    assert job.status.name == "ok", _task(job).result
-    assert fake_any_llm.calls[0]["model"] == "type-model"
 
 
 def test_a_codex_run_starts_with_an_empty_last_message(tmp_path, monkeypatch):
@@ -1876,7 +1801,7 @@ def test_planning_an_api_prompt_installs_nothing(fake_any_llm, monkeypatch):
 
 def test_a_missing_package_falls_through_to_a_cli(fake_any_llm, monkeypatch, tmp_path):
     _without_any_llm(monkeypatch)
-    job = _api_run("api:anthropic mock", properties=_mock_providers(tmp_path))
+    job = _api_run("api:anthropic mock", ai={"providers": _mock_providers(tmp_path)})
     assert job.status.name == "ok", _task(job).result
     assert _task(job).outputs == {"product": 391}
     assert not fake_any_llm.calls
@@ -1894,8 +1819,8 @@ def test_a_missing_package_with_no_other_provider_names_the_pip_command(
 
 def test_the_pip_command_names_any_llm_and_a_providers_packages(fake_any_llm, monkeypatch, caplog):
     _without_any_llm(monkeypatch)
-    providers = "providers: {'api:ollama': {model: llama3.3, packages: [ollama-client]}}"
-    job = _run(_multiply("api:ollama", properties=providers))
+    ollama = {"api:ollama": {"model": "llama3.3", "packages": ["ollama-client"]}}
+    job = _run(_multiply("api:ollama"), {"providers": ollama})
     assert job.status.name == "error"
     assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text
 
@@ -1985,6 +1910,9 @@ def _ai_project(runner, ai, ensemble, mock=None):
     from unfurl.configurators.prompt_providers import DEFAULT_PROVIDERS
     from unfurl.testing import init_project
 
+    provider = getattr(ensemble, "provider", "")
+    if provider and "executor" not in ai:
+        ai = dict(ai, executor=provider.split())
     if mock is not None:
         providers = {}
         for name in ("claude", "codex"):
@@ -2121,16 +2049,14 @@ def test_ai_providers_extra_flags_and_command(mock_claude, no_asdf, tmp_path):
     reply = _envelope(structured_output={"product": 391})
     runner = CliRunner()
     with runner.isolated_filesystem():
-        ensemble = _multiply(
-            "claude", f"LOG: {log}\nREPLY: {reply}", "extra_flags: [--artifact]"
-        )
+        ensemble = _multiply("claude", f"LOG: {log}\nREPLY: {reply}")
         ai = {"providers": {"claude": {"extra_flags": ["--model", "opus"]}}}
         _ai_project(runner, ai, ensemble, mock_claude)
         result, job, summary = run_job_cmd(
             runner, ["--prompt-executor", "claude --cli", "deploy", "--approve"], 1
         )
         assert job.status.name == "ok", summary
-        assert _calls(log)[-4:] == ["--cli", "--model", "opus", "--artifact"]
+        assert _calls(log)[-3:] == ["--cli", "--model", "opus"]
 
 
 def test_ai_providers_command_and_response_format(tmp_path, no_asdf):
@@ -2164,9 +2090,8 @@ def test_ai_providers_api_settings(fake_any_llm, no_asdf):
 
     runner = CliRunner()
     with runner.isolated_filesystem():
-        properties = "model: artifact-model\n                      providers: {'api:anthropic': {model: blueprint-model}}"
         ai = {"providers": {"api:anthropic": {"model": "ai-model", "api_base": "http://ai.example"}}}
-        _ai_project(runner, ai, _multiply("api:anthropic", properties=properties))
+        _ai_project(runner, ai, _multiply("api:anthropic"))
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
         assert job.status.name == "ok", summary
         # the executor's settings win over ai.providers
@@ -2367,3 +2292,17 @@ def test_a_cli_only_on_unfurls_path_isnt_selected(mock_claude, caplog):
     assert job.status.name != "ok"
     assert not log.exists()
     assert "none of these AI providers were found: claude; claude isn't on PATH" in caplog.text
+
+
+def test_a_cap_of_none_lets_an_api_run_a_prompt_that_asked_for_tools(fake_any_llm, monkeypatch, caplog):
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "none")
+    job = _api_run(properties="access: read")
+    assert job.status.name == "ok", _task(job).result
+    assert len(fake_any_llm.calls) == 1
+    assert 'prompt access "read" lowered to "none" by UNFURL_PROMPT_MAX_ACCESS' in caplog.text
+
+
+def test_a_cap_that_lowers_access_warns_on_a_cli(mock_claude, monkeypatch, caplog):
+    job, args = _capped_call(mock_claude, monkeypatch, "read", "access: write")
+    assert job.status.name == "ok"
+    assert 'prompt access "write" lowered to "read" by UNFURL_PROMPT_MAX_ACCESS' in caplog.text

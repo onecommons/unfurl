@@ -307,34 +307,16 @@ Properties
 ----------
 
   :prompt: The text to send to the agent. It can contain Jinja2 templates, like ``{{ SELF.a }}``.
-  :provider: Space-separated provider names to try.
-             Unfurl uses the first one that is available: an agent CLI whose command is installed,
-             or an ``api:`` provider whose Python package is installed and whose key is set.
-             If unset, Unfurl uses the providers that ``--prompt-executor`` or the environment's ``ai.executor`` setting names,
-             or else ``claude codex agy``.
-             See `Choosing who runs a prompt`.
-             If none is installed, the task fails.
-             Unfurl looks for an agent CLI on the ``PATH`` the task runs it with.
-             Inside a project, that ``PATH`` starts with the project's tool directories:
-             the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
-             So Unfurl finds a CLI the project installs, and runs it in preference to one elsewhere on ``PATH``.
-  :model: The model name. Unfurl passes it to the agent with ``--model``. If omitted, the agent chooses.
-          An ``api:`` provider's own ``model`` setting wins over this property.
   :effort: How hard the model thinks: ``low``, ``medium``, ``high``, ``xhigh`` or ``max``.
            If omitted, the provider chooses.
            Unfurl passes it to ``claude`` and ``agy`` with ``--effort``, and to ``codex`` with ``-c model_reasoning_effort=...``.
            For a provider you add, Unfurl logs a warning and ignores it.
   :max_tokens: (*Default:* ``16000``) The most tokens a reply from an ``api:`` provider may use.
                Agent CLIs ignore it.
-  :extra_flags: A list of command-line arguments to append to the agent's command.
-                The ``extra_flags`` in the environment's ``ai.providers`` come before them.
-  :access: (*Default:* ``none``) What the agent may do: ``none``, ``read``, ``write`` or ``full``. See `Prompt access`.
+  :access: (*Default:* ``none``) What the agent may do: ``none``, ``read``, ``write`` or ``full``.
+           A prompt with ``access`` above ``none`` needs an agent CLI. See `Choosing who runs a prompt` and `Prompt access`.
   :allowed_tools: A list of tools or commands to allow in addition to ``access``, like ``Bash(glab api *)``.
                   Only ``claude`` enforces it.
-  :providers: A map of provider names to command templates. See `Adding a provider`.
-              The environment's ``ai.providers`` settings win over them.
-  :response_formats: A map of provider names to how Unfurl reads the response. See `Adding a provider`.
-                     A ``response_format`` in the environment's ``ai.providers`` wins.
   :preamble: Text that Unfurl puts before the prompt. If you don't set it, Unfurl writes a standard one.
              Set it to ``""`` to leave it out.
 
@@ -383,16 +365,17 @@ During a dry run (``--dryrun``), Unfurl skips the operation and doesn't call the
 Choosing who runs a prompt
 --------------------------
 
+Whoever runs the job chooses the provider, not the blueprint.
 The global ``--prompt-executor`` option sets how Unfurl runs every prompt operation in a command.
 The ``UNFURL_PROMPT_EXECUTOR`` environment variable sets the same thing.
 Put the option before the command name: ``unfurl --prompt-executor caller deploy``.
 
-  :agent: (*Default*) Run each prompt with an agent CLI.
+  :agent: (*Default*) Run each prompt with the first available provider in the environment's ``ai.executor`` list,
+          or else ``claude codex agy``.
   :caller: Hand each prompt to whoever ran the command. See `Caller mode`.
   :provider: One of ``claude``, ``codex`` or ``agy``, optionally followed by arguments,
              like ``codex`` or ``claude --model opus``.
-             Unfurl runs that agent CLI for each prompt that doesn't set its own ``provider``.
-             It adds the arguments to that provider's command whenever that provider runs.
+             Unfurl runs that agent CLI for every prompt, and adds the arguments to its command.
   :api provider: An ``api:`` provider, optionally followed by ``model=`` and ``api_base=`` settings,
                  like ``api:anthropic model=claude-opus-5-5``.
                  See `Calling a model's API`.
@@ -400,11 +383,31 @@ Put the option before the command name: ``unfurl --prompt-executor caller deploy
 Any other value fails the command with exit code 2.
 
 Without the option or the variable, Unfurl uses the ``executor`` in the environment's ``ai`` section, or else ``agent``.
-That setting can also list several providers to try in order. See `ai<prompt_ai_settings>`.
+That setting can also list several providers to try in order.
+The environment's ``ai`` section also holds each provider's settings, such as its model or command.
+See `ai<prompt_ai_settings>`.
 
-A prompt's own ``provider`` property wins.
-If it names a different provider, Unfurl leaves the arguments out and logs a warning.
-Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl leaves the arguments out and logs a warning.
+Unfurl uses the first provider in the order that is available:
+an agent CLI whose command is on the ``PATH``, or an ``api:`` provider whose Python packages are installed and whose key is set.
+Unfurl looks for an agent CLI on the ``PATH`` the task runs it with.
+Inside a project, that ``PATH`` starts with the project's tool directories:
+the Unfurl install directory and the asdf tool directories from ``.tool-versions``.
+So Unfurl finds a CLI the project installs, and runs it in preference to one elsewhere on ``PATH``.
+
+A prompt's ``access`` decides which kind of provider it can use:
+
+* A prompt with ``access: none`` runs on the first available provider, an agent CLI or an ``api:`` provider.
+* A prompt with ``access`` above ``none`` needs tools, and an API runs none.
+  Unfurl skips the ``api:`` providers and runs the first available agent CLI.
+  If none is available, the task fails and says why each CLI isn't.
+  If the only providers to try are ``api:`` providers, the task fails and says so.
+
+Unfurl decides this by the prompt's ``access`` after a cap lowers it.
+Under ``UNFURL_PROMPT_MAX_ACCESS=none`` or ``max_access: none``, no prompt gets tools, so any prompt can run on an ``api:`` provider.
+When a cap takes away the tools a prompt asked for, Unfurl logs a warning, whichever provider runs it.
+
+If no provider is available, the task fails, and its error lists why each one isn't.
+Run ``unfurl ai providers`` to see which providers are available before you run a job.
 
 Unfurl refuses to send a prompt that contains a sensitive value to an agent.
 The task fails with "this prompt contains a sensitive value, so it won't be sent to an agent".
@@ -423,13 +426,16 @@ A prompt that needs tools, such as a prompt that acts in GitLab, still needs an 
 An ``api:`` provider's name is ``api:`` followed by the name of a provider in the `any-llm <https://github.com/mozilla-ai/any-llm>`_ Python library.
 Unfurl has built-in settings for ``api:anthropic`` (Anthropic's API) and ``api:openai`` (OpenAI's API).
 
+To try Anthropic's API first, list it in the ``executor`` of the environment's ``ai`` section in `unfurl.yaml`:
+
 .. code-block:: YAML
 
-  properties:
-    provider: api:anthropic claude
-    prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
+  environments:
+    defaults:
+      ai:
+        executor: [api:anthropic, claude]
 
-Here Unfurl calls Anthropic's API if it can, and otherwise runs ``claude``.
+Here Unfurl calls Anthropic's API for a prompt with ``access: none`` if it can, and otherwise runs ``claude``.
 
 An ``api:`` provider is available when its Python packages are installed and its key is set.
 
@@ -447,44 +453,17 @@ An ``api:`` provider is available when its Python packages are installed and its
   If no provider is available, the task fails, and its error names the ``pip install`` command to run.
 * **The key.** Unfurl reads the key from the task's environment, so the ensemble's environment rules and secrets apply.
   ``api:anthropic`` reads ``ANTHROPIC_API_KEY``, and ``api:openai`` reads ``OPENAI_API_KEY``.
-  If the key isn't set, Unfurl tries the next provider in ``provider``.
-  It also tries the next provider if the provider's entry in ``providers`` isn't a valid map of settings.
+  If the key isn't set, Unfurl tries the next provider.
   If no provider is available, the task fails and lists why each one isn't.
 * **The endpoint.** Unfurl sends the request to the provider's standard endpoint.
   ``ANTHROPIC_BASE_URL`` in the task's environment changes it, like the ``api_base`` setting.
-  Under ``UNFURL_PROMPT_MAX_ACCESS``, only the value from the environment you run Unfurl in applies. See `Prompt access`.
 
 Settings
 ^^^^^^^^
 
-In ``providers``, an ``api:`` provider's entry is a map of settings, not a command template:
-
-.. code-block:: YAML
-
-  properties:
-    provider: api:anthropic
-    providers:
-      api:anthropic: {model: claude-opus-5-5, api_base: "https://llm-proxy.example.com"}
-
-  :model: The model to call. If no setting or ``model`` property names one,
-          ``api:anthropic`` uses ``claude-opus-5-5`` and ``api:openai`` uses ``gpt-5.5``.
-          Other providers have no built-in model, so the task fails if nothing names one.
-  :api_base: The URL to send requests to.
-  :client_args: A map of options for the provider's client library.
-  :packages: The Python packages the provider needs besides ``any-llm-sdk``, as ``pip install`` arguments,
-             like ``["any-llm-sdk[ollama]"]``.
-             Unfurl doesn't install them; it names them in the ``pip install`` command it reports.
-             Unfurl ignores this setting for ``api:anthropic`` and ``api:openai``.
-             Without it, the command for a provider's missing packages is any-llm's suggestion,
-             like ``pip install 'any-llm-sdk[ollama]'``.
-
-Unfurl looks for the model in this order:
-the ``--prompt-executor`` setting, the ``model`` in the provider's entry in the environment's ``ai.providers``,
-the ``model`` in the provider's entry in a ``providers`` map you set,
-the artifact's ``model`` property, then the built-in setting.
-The other settings in ``ai.providers`` also win over the artifact's ``providers`` map.
-An entry you write wins even if its model matches the built-in one.
-If you set ``providers`` and leave out ``api:anthropic`` or ``api:openai``, Unfurl still uses its built-in settings for them.
+An ``api:`` provider's settings, such as its model and the URL to send requests to, go in the environment's ``ai.providers``.
+See `ai<prompt_ai_settings>`.
+``api:anthropic`` uses the model ``claude-opus-5-5``, and ``api:openai`` uses ``gpt-5.5``, unless a setting names another.
 
 On the command line, put the settings after the provider:
 
@@ -532,14 +511,10 @@ An API call writes no files to the task's folder.
 Access
 ^^^^^^
 
-The model runs no tools, so ``access`` has no effect.
-If ``access`` is above ``none``, Unfurl logs a warning and calls the API.
+The model runs no tools, so Unfurl calls an API only for a prompt with ``access: none``.
+See `Choosing who runs a prompt`.
 The preamble tells the model to answer from the prompt alone.
-Unfurl also ignores ``allowed_tools`` and ``extra_flags``, and logs a warning.
-
-Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl calls the API with its built-in settings and the artifact's ``model``.
-It ignores the provider's entry in ``providers`` and the ``--prompt-executor`` settings, and logs a warning.
-It also takes the provider's base URL variable, like ``ANTHROPIC_BASE_URL``, only from the environment you run Unfurl in.
+Unfurl ignores ``allowed_tools``, and logs a warning.
 
 .. _prompt_caller_mode:
 
@@ -551,7 +526,7 @@ The operation `waits<Waiting for a result>` and hands out its rendered prompt as
 The caller can be an agent or a person: whoever ran the command runs the prompt and reports the answer.
 The operation's declared ``outputs`` become the step's ``outputs_schema``.
 
-Caller mode ignores the artifact's ``provider``, ``model``, ``extra_flags``, ``access`` and ``allowed_tools``.
+Caller mode ignores the artifact's ``access`` and ``allowed_tools``, and the provider settings.
 A dry run hands out no step.
 An operation on a relationship fails.
 
@@ -646,69 +621,21 @@ An unknown level in ``access`` or in the cap fails the task.
 
 Under a cap below ``full``:
 
-* Unfurl ignores ``allowed_tools``, ``extra_flags`` and the ``--prompt-executor`` arguments, and logs a warning.
-* Unfurl runs ``claude``, ``codex`` and ``agy`` with its built-in command templates.
-  If ``providers`` overrides one, Unfurl ignores the override and logs a warning.
-* Unfurl calls an ``api:`` provider with its built-in settings. See `Calling a model's API`.
-* Unfurl takes ``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL`` and ``GOOGLE_GEMINI_BASE_URL`` only from the environment you run Unfurl in.
-  These variables set where a provider sends its requests, along with your key or login.
-  If the task's environment sets a different value, Unfurl ignores it and logs a warning.
-* The task fails for any other provider, because Unfurl can't limit it.
-
-The cap doesn't ignore the settings in the environment's `ai<prompt_ai_settings>` section.
-Unfurl still uses a ``command``, ``extra_flags`` or ``api_base`` from ``ai.providers``.
-It checks the command an agent CLI runs as it checks a built-in one.
-If the command lacks the access flags, or adds a flag that turns off the agent's permission checks, the task fails.
+* Unfurl ignores ``allowed_tools``, and logs a warning.
+* Unfurl checks the command an agent CLI runs.
+  The command comes from Unfurl's built-in template, or from the environment's `ai<prompt_ai_settings>` section,
+  with the ``--prompt-executor`` arguments and ``extra_flags`` added.
+  If the command lacks the access flags, or has a flag that turns off the agent's permission checks, the task fails.
+* The task fails for a provider you add, because Unfurl can't limit it.
 
 The cap limits what an agent may do with your credentials.
 It isn't a sandbox for a project you don't trust.
-A blueprint's shell operations, and the project's `unfurl.yaml`, run with the same credentials.
+A blueprint's shell operations, and the project's `unfurl.yaml`, run with the same credentials,
+and a blueprint can send them anywhere.
 
 .. code-block:: shell
 
   UNFURL_PROMPT_MAX_ACCESS=read unfurl deploy
-
-Adding a provider
------------------
-
-To run another agent CLI, add its name to ``providers`` and list it in ``provider``.
-The value in ``providers`` is a command template: a Jinja2 string or list that evaluates to a command line.
-Setting ``providers`` replaces the built-in templates, so the map must hold every provider you list.
-In the template, ``implementation`` is the artifact, and these properties are useful:
-
-  :implementation.input: The preamble and the prompt, with the schema instruction added.
-  :implementation.response_schema_json: The schema for the agent's answer, ``outputs`` or ``error``, as a JSON string, or null if the operation declares no outputs.
-  :implementation.response_schema_file: A file in the task's folder that holds that schema, or null.
-  :implementation.outputs_schema_json: The schema for the outputs alone, as a JSON string, or null.
-  :implementation.last_message_file: A file in the task's folder for the agent to write its answer to.
-  :implementation.model: The ``model`` property.
-  :implementation.effort_flags: A map from provider name to the flags for ``effort``. It's empty for a provider you add.
-  :implementation.extra_flags: The ``extra_flags`` property.
-  :implementation.extra_args: A map from provider name to a list: the arguments from ``--prompt-executor`` (for that provider only),
-                              the provider's ``extra_flags`` in the environment's ``ai.providers``, then ``extra_flags``.
-
-Add ``| list`` to a list-valued property, like ``implementation.extra_flags | list``, before you join it to another list.
-Unfurl sends the prompt to the command on standard input.
-``response_formats`` tells Unfurl where to find the answer:
-
-  :json: (*Default*) The command's standard output is the outputs object.
-  :envelope: The command's standard output is a JSON object with the answer in ``structured_output``, ``result`` or ``response``.
-  :last_message: The command writes the answer to ``implementation.last_message_file``.
-
-This provider runs a script that prints the outputs object:
-
-.. code-block:: YAML
-
-  properties:
-    provider: my-agent
-    providers:
-      my-agent: "{{ ['my-agent', '--schema', implementation.outputs_schema_file] + (implementation.access_flags['my-agent'] | list) }}"
-    response_formats:
-      my-agent: json
-    prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
-
-``implementation.access_flags['my-agent']`` is an empty list, because Unfurl has no ``access`` flags for a provider it doesn't know.
-Your command template must limit the agent itself.
 
 .. _shell_configurator:
 

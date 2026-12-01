@@ -28,7 +28,6 @@ from unfurl.configurators.prompt_providers import (
     effort_flags,
     enforce_max_access,
     is_api_provider,
-    JsonValue,
     LAST_MESSAGE_FILE,
     outputs_jsonschema,
     packages_for,
@@ -75,25 +74,15 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     _type_name = "unfurl.artifacts.PromptArtifact"
     className: str = "unfurl.configurators.prompt.PromptConfigurator"
 
-    provider: Union[str, None] = None
-    """Providers to try, space-separated. The first one available is used.
-    If unset, the providers --prompt-executor or the environment's ai.executor names, or "claude codex agy"."""
-    providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
-    """Command template for each agent CLI, and a map of settings for each api: provider.
-    The environment's ai.providers settings override them.
-    If prompt access is capped below full, Unfurl uses its built-in ones."""
-    response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
-    "How to read each provider's response: envelope, last_message or json (the default)."
     prompt: str = ""
-    model: Union[str, None] = None
     effort: Union[Effort, None] = None
     "How hard the model thinks: low, medium, high, xhigh or max. If unset, the provider chooses."
     max_tokens: int = DEFAULT_MAX_TOKENS
     "The most tokens an api: provider's reply may use."
-    extra_flags: Union[List[str], None] = None
     access: Literal["none", "read", "write", "full"] = "none"
     """What the agent may do: none, read files, write files in its workspace, or anything.
-    UNFURL_PROMPT_MAX_ACCESS and the environment's ai.max_access setting cap it."""
+    Above none, the prompt needs an agent CLI. UNFURL_PROMPT_MAX_ACCESS and the
+    environment's ai.max_access setting cap it."""
     allowed_tools: Union[List[str], None] = None
     'Tools or commands to allow as well, like "Bash(glab api *)". Only claude enforces it.'
     preamble: Union[str, None] = None
@@ -127,53 +116,40 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             warnings.append(
                 f"allowed_tools is ignored because {self._cap_source()} is set"
             )
-        if capped and self.extra_flags:
-            warnings.append(
-                f"extra_flags is ignored because {self._cap_source()} is set"
-            )
         return flags, warnings
 
     def _executor(self) -> Optional[Tuple[str, List[str]]]:
         job = _task(self).job
         return job.prompt_executor_setting.arguments if job else None
 
+    def _names(self) -> List[str]:
+        """Every provider a command template can ask about."""
+        return list(dict.fromkeys(list(DEFAULT_PROVIDERS) + self._provider_names()))
+
     def _all_extra_args(self) -> Dict[str, List[str]]:
-        # evaluating ``providers`` renders every default template, not just the selected one
-        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
-        operator = {name: self._operator(name).get("extra_flags", []) for name in names}
-        if self._capped():
-            return operator
-        flags = [str(flag) for flag in self.extra_flags or []]
         executor = self._executor()
         return {
             name: (executor[1] if executor and executor[0] == name else [])
-            + operator[name]
-            + flags
-            for name in names
+            + self._operator(name).get("extra_flags", [])
+            for name in self._names()
         }
 
     extra_args: Dict[str, List[str]] = tosca.Computed(factory=_all_extra_args)
-    """Each provider's arguments from --prompt-executor, its extra_flags in the environment's
-    ai.providers, then ``extra_flags``. Only the ai.providers ones if prompt access is capped below full."""
+    """Each provider's arguments from --prompt-executor, then its extra_flags in the environment's ai.providers."""
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
-        # evaluating ``providers`` renders every default template, not just the selected one
-        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
-        return {name: self._access_flags(name)[0] for name in names}
+        return {name: self._access_flags(name)[0] for name in self._names()}
 
     access_flags: Dict[str, List[str]] = tosca.Computed(factory=_all_access_flags)
     "Each provider's command-line flags for ``access`` and ``allowed_tools``."
 
     def _all_effort_flags(self) -> Dict[str, List[str]]:
-        names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
-        return {name: effort_flags(name, self.effort) or [] for name in names}
+        return {name: effort_flags(name, self.effort) or [] for name in self._names()}
 
     effort_flags: Dict[str, List[str]] = tosca.Computed(factory=_all_effort_flags)
     "Each provider's command-line flags for ``effort``."
 
     def _provider_names(self) -> List[str]:
-        if self.provider:
-            return self.provider.split()
         job = _task(self).job
         if job and job.prompt_executor_setting.providers:
             return list(job.prompt_executor_setting.providers)
@@ -181,63 +157,56 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
 
     def _select_provider(self) -> str:
         names = self._provider_names()
-        if not names:
-            raise ValueError("missing AI prompt provider")
+        # an API runs no tools, so a prompt that asks for any needs an agent CLI
+        # a cap that leaves the prompt no tools lets an API run it
+        access = effective_access(self.access, self._max_access())
+        needs_tools = access != "none"
         reasons = []
         for name in names:
-            template = self._provider_template(name)
             if is_api_provider(name):
-                try:
-                    job = _task(self).job
-                    operator = (
-                        job.ai_settings.get("api_providers", {}).get(name)
-                        if job
-                        else None
-                    )
-                    reason = unavailable_reason(
-                        name,
-                        packages_for(name, template, operator),
-                        _task(self).environ,
-                    )
-                except ValueError as err:  # a malformed providers entry
-                    reason = str(err)
+                if needs_tools:
+                    continue
+                job = _task(self).job
+                operator = job.ai_settings.get("api_providers", {}).get(name) if job else None
+                reason = unavailable_reason(
+                    name, packages_for(name, operator), _task(self).environ
+                )
                 if reason is None:
                     return name
                 reasons.append(reason)
-            elif not isinstance(template, dict):
-                words = command_words(template)
+            else:
+                words = command_words(self._provider_template(name))
                 # where the task will run it, which may differ from Unfurl's own PATH
                 if program_path(words, _task(self).environ.get("PATH")):
                     return name
                 reasons.append(
                     f"{words[0]} isn't on PATH" if words else f"{name} has no command"
                 )
-        message = f"none of these AI providers were found: {' '.join(names)}"
+        if needs_tools:
+            clis = [name for name in names if not is_api_provider(name)]
+            needs = f'this prompt needs tools (access "{access}"), so it needs an agent CLI'
+            if not clis:
+                raise ValueError(
+                    f"{needs}, but the providers to try call a model's API: {' '.join(names)}"
+                )
+            message = f"{needs}, and none of these were found: {' '.join(clis)}"
+        else:
+            message = f"none of these AI providers were found: {' '.join(names)}"
         raise ValueError("; ".join([message] + reasons))
 
     selected_provider: str = tosca.Computed(factory=_select_provider)
 
-    def _provider_template(
-        self, name: str
-    ) -> Union[str, List[Any], Dict[str, JsonValue], None]:
-        """The provider's evaluated command template or settings.
-
-        An agent CLI's command in the environment's ``ai.providers`` wins.
-        Otherwise it's the artifact's, or the built-in one if access is capped.
-        """
-        from unfurl.tosca_plugins.expr import get_context
-
+    def _provider_template(self, name: str) -> Union[str, List[Any], None]:
+        """An agent CLI's evaluated command template: its command in the environment's ``ai.providers``, else the built-in one."""
         command = self._operator(name).get("command")
-        if command is not None:
-            return map_value(command, get_context(self))
-        if not self._capped():
-            if is_api_provider(name):
-                # a plain map rather than the evaluated ResultsMap
-                return map_value(self.providers.get(name), get_context(self))
-            return self.providers.get(name)
-        if name not in DEFAULT_PROVIDERS:
-            return None
-        return map_value(DEFAULT_PROVIDERS[name], get_context(self))
+        if command is None:
+            builtin = DEFAULT_PROVIDERS.get(name)
+            if not isinstance(builtin, str):
+                return None
+            command = builtin
+        # the task's inputs context names this artifact ``implementation``, as templates expect
+        value = map_value(command, _task(self).inputs.context)
+        return value if isinstance(value, (str, list)) else None
 
     def _build_command(self) -> Union[str, List[str]]:
         if is_api_provider(self.selected_provider):
@@ -248,41 +217,14 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             )
         for warning in self._access_flags(self.selected_provider)[1]:
             _task(self).logger.warning(warning)
-        executor = self._executor()
-        capped = self._capped()
-        if executor and executor[1]:
-            if capped:
-                _task(self).logger.warning(
-                    "the --prompt-executor arguments are ignored because %s is set",
-                    self._cap_source(),
-                )
-            elif executor[0] != self.selected_provider:
-                _task(self).logger.warning(
-                    "the --prompt-executor arguments are for %s, so they aren't passed to %s",
-                    executor[0],
-                    self.selected_provider,
-                )
         command = self._provider_template(self.selected_provider)
-        overridden = "command" in self._operator(self.selected_provider)
-        if (
-            capped
-            and not overridden
-            and command != self.providers.get(self.selected_provider)
-        ):
-            _task(self).logger.warning(
-                "the %s command template is ignored because %s is set",
-                self.selected_provider,
-                self._cap_source(),
-            )
-        if isinstance(command, str):
-            parts = shlex.split(command)
-        elif isinstance(command, list):
-            parts = [str(part) for part in command]
-        else:
+        if command is None:
             raise ValueError(
                 f"provider template for {self.selected_provider!r} must evaluate to a string or list"
             )
-        if capped:
+        parts = command_words(command)
+        if self._capped():
+            # the command and its arguments come from the operator, but must still apply the cap
             enforce_max_access(
                 self.selected_provider,
                 parts,
@@ -292,6 +234,13 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         return command if isinstance(command, str) else parts
 
     command: object = tosca.Computed(factory=_build_command)
+
+    def _response_format(self) -> str:
+        operator = self._operator(self.selected_provider).get("response_format")
+        return operator or DEFAULT_RESPONSE_FORMATS.get(self.selected_provider, "json")
+
+    response_format: str = tosca.Computed(factory=_response_format)
+    "How to read the selected provider's response: envelope, last_message or json."
 
     def _outputs_schema_json(self) -> Optional[str]:
         schema = outputs_jsonschema(_task(self).configSpec.output_defs or {})

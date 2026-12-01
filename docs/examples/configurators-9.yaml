@@ -26,7 +26,6 @@ spec:
                     type: unfurl.artifacts.PromptArtifact
                     file: prompt
                     properties:
-                      provider: claude
                       prompt: What is {{ SELF.a }} multiplied by {{ SELF.b }}?
                 outputs:
                   product:

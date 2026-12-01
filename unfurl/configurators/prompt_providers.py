@@ -188,12 +188,7 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
     implementation = ctx.resolve_reference("implementation")
     if not isinstance(implementation, ArtifactInstance):
         raise ValueError("parse_outputs needs a PromptArtifact implementation")
-    provider = implementation.attributes["selected_provider"]
-    job = ctx.task.job if ctx.task else None
-    operator = job.ai_settings.get("cli_providers", {}).get(provider, {}) if job else {}
-    response_format = operator.get("response_format") or implementation.attributes[
-        "response_formats"
-    ].get(provider, "json")
+    response_format = implementation.attributes["response_format"]
     if response_format == "last_message":
         with open(implementation.attributes["last_message_file"]) as f:
             outputs = parse_object(f.read(), "last message")
@@ -426,18 +421,15 @@ DEFAULT_API_PROVIDERS: Dict[str, ApiSettings] = {
 # ``implementation`` is the PromptArtifact.
 # Each CLI gets the prompt on stdin, except agy, whose --print takes it as its value.
 DEFAULT_PROVIDERS: Dict[str, Union[str, ApiSettings]] = {
-    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['claude'] | list) + (implementation.effort_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
-    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.response_schema_file] if implementation.response_schema_file else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['codex'] | list) + (implementation.effort_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
-    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (['--model', implementation.model] if implementation.model | default('') else []) + (implementation.access_flags['agy'] | list) + (implementation.effort_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
+    "claude": "{{ ['claude', '--print', '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (implementation.access_flags['claude'] | list) + (implementation.effort_flags['claude'] | list) + (implementation.extra_args['claude'] | list) }}",
+    "codex": "{{ ['codex', 'exec', '--output-last-message', implementation.last_message_file] + (['--output-schema', implementation.response_schema_file] if implementation.response_schema_file else []) + (implementation.access_flags['codex'] | list) + (implementation.effort_flags['codex'] | list) + (implementation.extra_args['codex'] | list) + ['-'] }}",
+    "agy": "{{ ['agy', '--print=' ~ implementation.input, '--output-format', 'json'] + (['--json-schema', implementation.response_schema_json] if implementation.response_schema_json else []) + (implementation.access_flags['agy'] | list) + (implementation.effort_flags['agy'] | list) + (implementation.extra_args['agy'] | list) }}",
     **DEFAULT_API_PROVIDERS,
 }
 
 # every api: provider needs it; a provider's ``packages`` setting names what else it needs.
 # Unfurl doesn't install them: the task fails with the pip install command to run.
 ANY_LLM_PACKAGE = "any-llm-sdk"
-
-# variables that set where an agent CLI sends its requests, with its key or login
-BASE_URL_VARIABLES = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL")
 
 # the settings --prompt-executor can set after an api: provider, as key=value
 EXECUTOR_SETTINGS = ("model", "api_base")
@@ -512,18 +504,11 @@ def executor_settings(name: str, words: List[str]) -> Dict[str, str]:
     return settings
 
 
-def packages_for(
-    name: str, entry: JsonValue, operator: Optional[ApiSettings] = None
-) -> List[str]:
-    """The Python packages an ``api:`` provider needs besides any-llm-sdk.
-
-    Its built-in list, else ``operator``'s (from ``ai.providers``), else its artifact entry's.
-    """
+def packages_for(name: str, operator: Optional[ApiSettings]) -> List[str]:
+    """The Python packages an ``api:`` provider needs besides any-llm-sdk: its built-in list, else its ``ai.providers`` entry's."""
     if name in DEFAULT_API_PROVIDERS:
         return DEFAULT_API_PROVIDERS[name].get("packages", [])
-    if operator and "packages" in operator:
-        return operator["packages"]
-    return to_api_settings(name, entry).get("packages", [])
+    return operator.get("packages", []) if operator else []
 
 
 def any_llm_installed() -> bool:
@@ -561,15 +546,6 @@ def provider_class(name: str) -> Optional[Type["AnyLLM"]]:
         if cls.MISSING_PACKAGES_ERROR is None:
             return cls
     return None
-
-
-def base_url_variable(name: str) -> Optional[str]:
-    """The environment variable that sets an ``api:`` provider's base URL, if it has one."""
-    try:
-        cls = provider_class(name)
-    except ValueError:
-        return None
-    return cls.ENV_API_BASE_NAME if cls else None
 
 
 @contextmanager
@@ -648,46 +624,15 @@ def unavailable_reason(
 
 
 def merge_settings(
-    name: str,
-    entry: JsonValue,
-    artifact_model: Optional[str],
-    executor: Dict[str, str],
-    operator: ApiSettings,
-    cap_source: Optional[str],
-) -> Tuple[ApiSettings, List[str]]:
-    """The settings for a call to ``name``, and warnings about the settings a cap leaves out.
-
-    ``entry`` is the provider's entry in a ``providers`` map the blueprint sets, or None.
-    ``operator`` is its entry in the environment's ``ai.providers``. ``cap_source`` names
-    what caps the prompt's access, if anything does.
-    """
-    builtin = DEFAULT_API_PROVIDERS.get(name, {})
-    blueprint = to_api_settings(name, entry)
-    warnings: List[str] = []
-    if cap_source:
-        if blueprint:
-            warnings.append(
-                f"the {name} settings in providers are ignored because {cap_source} is set"
-            )
-        if executor:
-            warnings.append(
-                f"the --prompt-executor arguments are ignored because {cap_source} is set"
-            )
-        blueprint = {}
-        executor = {}
-    settings: ApiSettings = {**builtin, **blueprint, **operator}
-    model = (
-        executor.get("model")
-        or operator.get("model")
-        or blueprint.get("model")
-        or artifact_model
-        or builtin.get("model")
-    )
-    if model:
-        settings["model"] = model
+    name: str, executor: Dict[str, str], operator: ApiSettings
+) -> ApiSettings:
+    """The settings for a call to ``name``: the ``--prompt-executor`` settings, its ``ai.providers`` entry, then the built-in entry."""
+    settings: ApiSettings = {**DEFAULT_API_PROVIDERS.get(name, {}), **operator}
+    if executor.get("model"):
+        settings["model"] = executor["model"]
     if executor.get("api_base"):
         settings["api_base"] = executor["api_base"]
-    return settings, warnings
+    return settings
 
 
 # an environment's ai settings
@@ -1009,7 +954,7 @@ def complete(
     model = settings.get("model")
     if not model:
         raise ValueError(
-            f"{name} has no model: set model in its providers entry or the model property"
+            f"{name} has no model: set model in its entry in the environment's ai.providers, or with --prompt-executor"
         )
     import any_llm
     from any_llm.types.completion import ChatCompletion

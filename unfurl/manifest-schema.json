@@ -178,7 +178,7 @@
             },
             "providers": {
               "type": "object",
-              "description": "Settings for each provider, by name. They override the settings a prompt's artifact gives.",
+              "description": "Settings for each provider, by name. See :ref:`Provider settings`.",
               "patternProperties": {
                 "^api:": {
                   "type": "object",
@@ -211,7 +211,7 @@
                 "description": "Settings for an agent CLI, like claude.",
                       "properties": {
                   "command": {
-                    "description": "The command to run, as a string or a list of arguments. It can contain Jinja2 templates, like a command template in the artifact's providers property.",
+                    "description": "The command to run, as a string or a list of arguments. It's a command template, which can contain Jinja2 templates. See :ref:`Adding a provider`.",
                     "anyOf": [
                       {
                         "type": "string"
