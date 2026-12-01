@@ -2263,19 +2263,27 @@ def version(ctx, semver=False, remote=False, **options):
 
 @info_cli.command()
 @click.pass_context
-@click.argument("cmd", nargs=1, default="")
-def help(ctx, cmd=""):
-    """Get help on a command."""
+@click.argument("cmd", nargs=-1)
+def help(ctx, cmd=()):
+    """Get help on a command, or on a command's subcommand, like "unfurl help ai test"."""
     if not cmd:
         click.echo(cli.get_help(ctx.parent), color=ctx.color)
         return
 
-    command = ctx.parent.command.get_command(ctx, cmd)
-    if command:
-        ctx.info_name = cmd  # hack
-        click.echo(command.get_help(ctx), color=ctx.color)
-    else:
-        raise click.UsageError(f"no help found for unknown command '{cmd}'", ctx=ctx)
+    command_ctx = ctx.parent
+    for name in cmd:
+        group = command_ctx.command
+        command = (
+            group.get_command(command_ctx, name)
+            if isinstance(group, click.Group)
+            else None
+        )
+        if not command:
+            raise click.UsageError(
+                f"no help found for unknown command '{' '.join(cmd)}'", ctx=ctx
+            )
+        command_ctx = command.context_class(command, info_name=name, parent=command_ctx)
+    click.echo(command_ctx.command.get_help(command_ctx), color=ctx.color)
 
 
 @utility_cli.command()
@@ -2356,7 +2364,13 @@ def serve(
     )
 
 
-@utility_cli.group(short_help="Set up AI agents and providers.")
+def _subcommands_hint(path: str) -> str:
+    return f'Run "unfurl help {path} COMMAND" for help on one of these commands.'
+
+
+@utility_cli.group(
+    short_help="Set up AI agents and providers.", epilog=_subcommands_hint("ai")
+)
 def ai():
     """Set up the AI agents that run Unfurl, and the AI providers its prompts use."""
 
@@ -2381,6 +2395,7 @@ _ENSEMBLE_OPTION = click.option(
 
 @ai.group(
     "providers",
+    epilog=_subcommands_hint("ai providers"),
     invoke_without_command=True,
     short_help="List the AI providers prompts can use here, or set one up.",
 )
@@ -2615,7 +2630,10 @@ def ai_agents_md(
         click.echo(format_report(report))
 
 
-@ai.group(short_help="Manage the agent skill for running Unfurl.")
+@ai.group(
+    short_help="Manage the agent skill for running Unfurl.",
+    epilog=_subcommands_hint("ai skill"),
+)
 def skill():
     """Manage the use-unfurl skill, which teaches an AI agent to run Unfurl."""
 

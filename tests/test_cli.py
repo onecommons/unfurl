@@ -172,6 +172,37 @@ class CliTest(unittest.TestCase):
         ), result.output
         self.assertEqual(result.exit_code, 0)
 
+    def test_help_on_a_subcommand(self):
+        runner = CliRunner()
+
+        def help_text(*names):
+            result = runner.invoke(cli, ["help", *names])
+            return result.exit_code, " ".join(unstyle(result.output).split())
+
+        code, text = help_text("ai", "skill", "install")
+        assert code == 0, text
+        assert "Usage: unfurl ai skill install [OPTIONS]" in text
+        assert "--target" in text
+
+        # a command with subcommands says how to get help on one of them
+        for names in (("ai",), ("ai", "skill"), ("ai", "providers")):
+            path = " ".join(names)
+            hint = f'Run "unfurl help {path} COMMAND" for help on one of these commands.'
+            code, text = help_text(*names)
+            assert code == 0, text
+            assert f"Usage: unfurl {path} [OPTIONS] COMMAND" in text
+            assert hint in text
+            result = runner.invoke(cli, [*names, "--help"])
+            assert hint in " ".join(unstyle(result.output).split())
+        assert "Run " not in help_text("ai", "test")[1]
+
+        code, text = help_text("deploy")
+        assert code == 0 and "Usage: unfurl deploy [OPTIONS]" in text
+        for names in (("ai", "nosuch"), ("deploy", "extra"), ("nosuch",)):
+            code, text = help_text(*names)
+            assert code == 2, names
+            assert f"no help found for unknown command '{' '.join(names)}'" in text
+
     def test_version(self):
         runner = CliRunner()
         result = runner.invoke(cli, ["version"])
