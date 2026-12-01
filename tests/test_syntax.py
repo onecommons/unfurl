@@ -6,7 +6,12 @@ import os.path
 import pytest
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.util import UnfurlError, UnfurlValidationError
-from unfurl.to_json import to_blueprint, to_deployment, node_type_to_graphql
+from unfurl.to_json import (
+    to_blueprint,
+    to_deployment,
+    node_type_to_graphql,
+    tosca_schema_to_jsonschema,
+)
 from unfurl.localenv import LocalEnv
 from unfurl.planrequests import _find_implementation
 from toscaparser.common.exception import TypeMismatchError
@@ -469,6 +474,72 @@ def test_a_cached_manifest_exports_alike_twice(tmp_path) -> None:
     assert json.dumps(first, sort_keys=True, default=str) == json.dumps(
         second, sort_keys=True, default=str
     )
+
+
+_SIMPLE_DATATYPES = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  instances:
+    the_app:
+      template: the_app
+  service_template:
+    data_types:
+      Port:
+        type: integer
+        constraints:
+          - in_range: [1, 65535]
+      HighPort:
+        derived_from: Port
+        constraints:
+          - greater_than: 1024
+      Alias:
+        type: Port
+    node_types:
+      Base:
+        derived_from: tosca:Root
+        properties:
+          port:
+            type: Port
+          high:
+            type: HighPort
+          alias:
+            type: Alias
+    topology_template:
+      node_templates:
+        the_app:
+          type: Base
+          properties:
+            port: 80
+            high: %s
+            alias: %s
+"""
+
+
+def test_simple_datatypes_take_their_value_type_and_constraints_from_their_types():
+    ensemble = YamlManifest(_SIMPLE_DATATYPES % (2000, 443))
+    the_app = ensemble.get_root_resource().find_instance("the_app")
+    assert the_app.attributes["high"] == 2000
+
+    for values, message in (
+        ((80, 443), 'must be greater than "1024"'),
+        ((70000, 443), "out of range"),
+        ((2000, 0), "out of range"),
+        (("x", 443), "is not an integer"),
+    ):
+        with pytest.raises(UnfurlValidationError, match=message):
+            YamlManifest(_SIMPLE_DATATYPES % values)
+
+    base = ensemble.tosca.topology.topology_template.find_type("Base")
+    schemas = {
+        p.name: tosca_schema_to_jsonschema(p, base.custom_def)
+        for p in base.get_properties_def_objects()
+    }
+    limits = dict(minimum=1, maximum=65535)
+    assert schemas["port"] == dict(title="port", required=True, type="number", **{"$toscatype": "integer"}, **limits)
+    assert schemas["alias"] == dict(schemas["port"], title="alias")
+    assert schemas["high"]["type"] == "number"
+    assert schemas["high"]["allOf"] == [limits, dict(exclusiveMinimum=1024)]
 
 
 def test_export_service_template():

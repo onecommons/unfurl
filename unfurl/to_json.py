@@ -215,24 +215,10 @@ def _get_valuetype_schema(tosca_type, metadata):
         return type_schema
 
 
-def get_valuetype(dt, metadata):
-    # find the base, built-in value type
-    schema = Schema(None, dt.defs)
-    while dt.value_type not in VALUE_TYPES:
-        dt = dt.parent_type()
-    return _get_valuetype_schema(dt.value_Type, metadata), schema
-
-
 def get_simple_valuetype(tosca_type, custom_defs):
     if tosca_type in VALUE_TYPES:
         return tosca_type
-    else:
-        dt = DataType(tosca_type, custom_defs)
-        if not dt.value_type:
-            return None  # its a complex data type
-        while dt.value_type not in VALUE_TYPES:
-            dt = dt.parent_type()
-        return dt.value_type
+    return DataType(tosca_type, custom_defs).value_type  # None for a complex data type
 
 
 def get_scalar_unit(value_type, metadata) -> Dict[str, str]:
@@ -289,36 +275,35 @@ def tosca_schema_to_jsonschema(p: PropertyDef, custom_defs: Namespace):
         property_metadata = None
     constraints = toscaSchema.constraints or []
     if tosca_type in VALUE_TYPES:
+        # a simple data type's schema has its built-in value type: add the constraints its types declare
         type_schema = _get_valuetype_schema(tosca_type, metadata)
+        for simple in prop.entity.datatype.simple_types():
+            if isinstance(simple, DataType):
+                constraints = Schema(None, simple.defs, tosca_type).constraints + constraints
     else:
         dt = DataType(tosca_type, custom_defs)
-        if dt.value_type:  # it's a simple type
-            type_schema, valuetype_schema = get_valuetype(dt, metadata)
-            if valuetype_schema.constraints:  # merge constraints
-                constraints = valuetype_schema.constraints + constraints
-        else:  # it's a complex type with properties:
-            propdefs = []
-            default_value = None
-            if schema.get("default"):
-                default_value = schema["default"].copy()
-            for p in dt.get_properties_def_objects():
-                if property_metadata:
-                    p = _update_property_metadata(p, property_metadata)
-                if is_property_user_visible(p):
-                    propdefs.append(p)
-                elif default_value:
-                    default_value.pop(p.name, None)
-            if default_value and default_value != schema["default"]:
-                schema["default"] = default_value
-            type_schema = tosca_type_to_jsonschema(custom_defs, propdefs, dt.type)
-            metadata = dt.get_value("metadata", parent=True)
-            if metadata and "additionalProperties" in metadata:
-                schema["additionalProperties"] = dict(type="string", required=True)
-                if (
-                    len(type_schema["properties"]) == 1
-                    and "$toscatype" in type_schema["properties"]
-                ):
-                    del type_schema["properties"]
+        propdefs = []
+        default_value = None
+        if schema.get("default"):
+            default_value = schema["default"].copy()
+        for p in dt.get_properties_def_objects():
+            if property_metadata:
+                p = _update_property_metadata(p, property_metadata)
+            if is_property_user_visible(p):
+                propdefs.append(p)
+            elif default_value:
+                default_value.pop(p.name, None)
+        if default_value and default_value != schema["default"]:
+            schema["default"] = default_value
+        type_schema = tosca_type_to_jsonschema(custom_defs, propdefs, dt.type)
+        metadata = dt.get_value("metadata", parent=True)
+        if metadata and "additionalProperties" in metadata:
+            schema["additionalProperties"] = dict(type="string", required=True)
+            if (
+                len(type_schema["properties"]) == 1
+                and "$toscatype" in type_schema["properties"]
+            ):
+                del type_schema["properties"]
     if tosca_type not in ONE_TO_ONE_TYPES and "properties" not in schema:
         schema["$toscatype"] = tosca_type
     schema.update(type_schema)
@@ -333,7 +318,7 @@ def tosca_schema_to_jsonschema(p: PropertyDef, custom_defs: Namespace):
             schema["additionalProperties"] = entrySchema
 
     if constraints:
-        schema.update(map_constraints(schema["type"], toscaSchema.constraints, schema))
+        schema.update(map_constraints(schema["type"], constraints, schema))
     return schema
 
 
