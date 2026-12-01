@@ -461,7 +461,7 @@ An ``api:`` provider is available when its Python packages are installed and its
   ``ANTHROPIC_BASE_URL`` in the task's environment changes it, like the ``api_base`` setting.
 
 Settings
-^^^^^^^^
+~~~~~~~~
 
 An ``api:`` provider's settings, such as its model and the URL to send requests to, go in the environment's ``ai.providers``.
 See `ai<prompt_ai_settings>`.
@@ -476,7 +476,7 @@ On the command line, put the settings after the provider:
 The command accepts only ``model=`` and ``api_base=``, and fails with exit code 2 for anything else.
 
 How Unfurl calls the API
-^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 Unfurl sends the preamble as the system message and the prompt as the user message.
 The operation's outputs schema becomes the API's response format, so the model answers ``{"outputs": {...}, "error": null}``.
@@ -511,7 +511,7 @@ Unfurl also doesn't call the API for a prompt that contains a sensitive value.
 An API call writes no files to the task's folder.
 
 Access
-^^^^^^
+~~~~~~
 
 The model runs no tools, so Unfurl calls an API only for a prompt with ``access: none``.
 See `Choosing who runs a prompt`.
