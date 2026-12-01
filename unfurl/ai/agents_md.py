@@ -9,8 +9,8 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 from typing_extensions import TypedDict
 
-from .configurators.prompt_providers import JsonValue
-from .util import UnfurlError
+from .providers import JsonValue
+from ..util import UnfurlError
 
 AGENTS_MD = "AGENTS.md"
 TEMPLATE = "AGENTS.md.j2"
@@ -72,7 +72,7 @@ def template_vars(projectdir: str) -> Dict[str, bool]:
 
 def render(projectdir: str, skeleton: Optional[str] = None) -> str:
     """The AGENTS.md text for the project in ``projectdir``, from ``skeleton``'s template or the default one."""
-    from .init import write_template
+    from ..init import write_template
 
     text = write_template(None, AGENTS_MD, TEMPLATE, template_vars(projectdir), skeleton)
     return text if text.endswith("\n") else text + "\n"

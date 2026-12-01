@@ -570,7 +570,7 @@ def format_pending_steps(steps: List[ListedStep], caller: Optional[str] = None) 
 
     ``caller`` names what put prompts in caller mode, if anything did.
     """
-    from .configurators.prompt_providers import EXECUTOR_SETTING
+    from .ai.providers import EXECUTOR_SETTING
 
     count = len(steps)
     lines = [f"{count} step{'s are' if count > 1 else ' is'} waiting for a result:"]

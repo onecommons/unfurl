@@ -570,7 +570,7 @@ def create_project(
     )
     # only "unfurl init" writes it: a clone's project is someone else's, and the home project isn't for agents
     if kw.get("want_init") and not kw.get("no_agents_md") and not creating_home:
-        from .agents_md import write_agents_md
+        from .ai.agents_md import write_agents_md
 
         write_agents_md(projectdir, skeleton)
     if homePath and not creating_home:

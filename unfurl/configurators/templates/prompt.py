@@ -16,7 +16,7 @@ import tosca
 import unfurl
 from unfurl.configurator import TaskView
 from unfurl.eval import map_value
-from unfurl.configurators.prompt_providers import (
+from unfurl.ai.providers import (
     ACCESS_DESCRIPTIONS,
     access_flags,
     CAP_VARIABLE,

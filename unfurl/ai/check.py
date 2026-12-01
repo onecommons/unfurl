@@ -21,8 +21,8 @@ from ..job import ConfigTask, JobOptions, Runner, create_job, local_ai_settings
 from ..localenv import LocalEnv
 from ..planrequests import PlanRequest, TaskRequest, TaskRequestGroup
 from ..yamlmanifest import YamlManifest
-from .prompt import api_settings
-from .prompt_providers import (
+from ..configurators.prompt import api_settings
+from .providers import (
     DEFAULT_API_PROVIDERS,
     PROVIDERS,
     AiSettings,
@@ -35,7 +35,7 @@ from .prompt_providers import (
     packages_for,
     program_path,
 )
-from .templates.prompt import command_words
+from ..configurators.templates.prompt import command_words
 
 ProviderKind = Literal["agent CLI", "API"]
 

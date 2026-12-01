@@ -653,7 +653,7 @@ def test_a_pipenv_exit_code_reaches_create_venv() -> None:
 def test_skill_install():
     import unfurl
 
-    source = os.path.join(os.path.dirname(unfurl.__file__), "skills", "use-unfurl")
+    source = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", "use-unfurl")
     with open(os.path.join(source, "SKILL.md")) as f:
         skill = f.read()
     runner = CliRunner()

@@ -97,7 +97,7 @@ from .plan import Plan
 from .localenv import LocalEnv
 from . import display
 from . import configurators  # need to import configurators even though it is unused
-from .configurators.prompt_providers import (
+from .ai.providers import (
     AiSettings,
     PromptExecutor,
     ai_settings,

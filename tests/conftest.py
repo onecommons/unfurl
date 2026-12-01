@@ -91,15 +91,15 @@ def _blocked_message(found: str) -> str:
 @pytest.fixture(autouse=True)
 def _no_real_installer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail a test that would install Python packages; a test replaces the installer to check what it's given."""
-    from unfurl.configurators import prompt_setup
+    from unfurl.ai import setup
 
-    def refuse(installer: prompt_setup.Installer, packages: List[str]) -> None:
+    def refuse(installer: setup.Installer, packages: List[str]) -> None:
         pytest.fail(
             f"the test tried to run {installer.name} install {' '.join(packages)}: replace run_installer",
             pytrace=False,
         )
 
-    monkeypatch.setattr(prompt_setup, "run_installer", refuse)
+    monkeypatch.setattr(setup, "run_installer", refuse)
 
 
 def pytest_configure(config: pytest.Config) -> None:

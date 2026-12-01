@@ -16,7 +16,7 @@ from ruamel.yaml.comments import CommentedMap
 from typing_extensions import TypedDict
 
 from ..localenv import LocalEnv, Project
-from .prompt_providers import (
+from .providers import (
     PROVIDERS,
     JsonValue,
     ai_settings,

@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from unfurl.configurators.prompt_providers import PROVIDERS
+from unfurl.ai.providers import PROVIDERS
 from unfurl.job import JobOptions, Runner
 from unfurl.util import which
 from unfurl.yamlmanifest import YamlManifest
@@ -74,7 +74,7 @@ def _run(ensemble: str, ai=None, **options):
     from unittest import mock
 
     from unfurl import job as job_module
-    from unfurl.configurators.prompt_providers import ai_settings
+    from unfurl.ai.providers import ai_settings
 
     settings = ai_settings(ai)
     provider = getattr(ensemble, "provider", "")
@@ -338,7 +338,7 @@ def test_mock_codex_reads_last_message(mock_claude):
 
 def test_outputs_jsonschema_maps_types_and_constraints():
     from toscaparser.properties import Property
-    from unfurl.configurators.prompt_providers import outputs_jsonschema
+    from unfurl.ai.providers import outputs_jsonschema
 
     defs = {
         name: Property(name, None, schema)
@@ -408,7 +408,7 @@ def test_outputs_jsonschema_maps_types_and_constraints():
     ],
 )
 def test_access_flags(provider, access, allowed_tools, max_access, flags, warned):
-    from unfurl.configurators.prompt_providers import access_flags
+    from unfurl.ai.providers import access_flags
 
     got_flags, warnings = access_flags(provider, access, allowed_tools, max_access)
     assert got_flags == flags
@@ -416,7 +416,7 @@ def test_access_flags(provider, access, allowed_tools, max_access, flags, warned
 
 
 def test_access_flags_rejects_an_unknown_level():
-    from unfurl.configurators.prompt_providers import access_flags
+    from unfurl.ai.providers import access_flags
 
     with pytest.raises(ValueError):
         access_flags("claude", "read", None, "everything")
@@ -974,11 +974,11 @@ def fake_any_llm(monkeypatch):
     monkeypatch.setitem(sys.modules, "any_llm.types", types.ModuleType("any_llm.types"))
     monkeypatch.setitem(sys.modules, "any_llm.types.completion", completion_module)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    from unfurl.configurators import prompt_providers
+    from unfurl.ai import providers
     from unfurl.job import Job
 
-    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: False)
-    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: True)
+    monkeypatch.setattr(providers, "python_too_old", lambda: False)
+    monkeypatch.setattr(providers, "any_llm_installed", lambda: True)
 
     def no_install(self, **opts):
         assert not self.external_requests, "the test must not run an installer"
@@ -990,9 +990,9 @@ def fake_any_llm(monkeypatch):
 
 
 def _without_any_llm(monkeypatch):
-    from unfurl.configurators import prompt_providers
+    from unfurl.ai import providers
 
-    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: False)
+    monkeypatch.setattr(providers, "any_llm_installed", lambda: False)
 
 
 def _api_run(provider="api:anthropic", properties="", ai=None, **options):
@@ -1253,7 +1253,7 @@ def test_api_executor_values_are_validated():
     ],
 )
 def test_effort_flags(provider, flags):
-    from unfurl.configurators.prompt_providers import effort_flags
+    from unfurl.ai.providers import effort_flags
 
     assert effort_flags(provider, "high") == flags
     assert effort_flags(provider, None) == []
@@ -1275,7 +1275,7 @@ def test_a_provider_without_effort_warns(tmp_path, caplog):
 
 
 def test_api_schema_sends_maps_as_pairs_and_untyped_values_as_json():
-    from unfurl.configurators.prompt_providers import from_api_value, to_api_schema
+    from unfurl.ai.providers import from_api_value, to_api_schema
 
     schema = {
         "type": "object",
@@ -1407,7 +1407,7 @@ def test_api_provider_key_from_the_operations_environment(fake_any_llm, monkeypa
 
 def test_a_package_installed_during_the_job_is_found(fake_any_llm, monkeypatch):
     # any-llm records a missing package when it imports the provider module
-    from unfurl.configurators.prompt_providers import provider_class
+    from unfurl.ai.providers import provider_class
 
     class Missing(_FakeProvider):
         MISSING_PACKAGES_ERROR = ImportError("no anthropic")
@@ -1580,7 +1580,7 @@ def test_api_provider_keeps_a_version_as_a_string(fake_any_llm):
 
 def test_string_like_outputs_are_strings_without_their_constraints():
     from toscaparser.properties import Property
-    from unfurl.configurators.prompt_providers import outputs_jsonschema
+    from unfurl.ai.providers import outputs_jsonschema
 
     defs = {
         name: Property(name, None, schema)
@@ -1626,9 +1626,9 @@ def test_api_provider_repeated_map_key_fails_the_task(fake_any_llm, caplog):
 
 
 def test_api_provider_on_old_python_says_so(fake_any_llm, monkeypatch, caplog):
-    from unfurl.configurators import prompt_providers
+    from unfurl.ai import providers
 
-    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: True)
+    monkeypatch.setattr(providers, "python_too_old", lambda: True)
     _without_any_llm(monkeypatch)
     job = _api_run()
     assert job.status.name == "error"
@@ -1847,7 +1847,7 @@ AI_EXAMPLE = {
 
 
 def test_ai_settings_reads_the_example():
-    from unfurl.configurators.prompt_providers import ai_settings
+    from unfurl.ai.providers import ai_settings
 
     assert ai_settings(AI_EXAMPLE) == {
         "executor": ["api:anthropic", "claude"],
@@ -1883,7 +1883,7 @@ def test_ai_settings_reads_the_example():
     ],
 )
 def test_ai_settings_rejects_a_bad_section(ai, message):
-    from unfurl.configurators.prompt_providers import ai_settings
+    from unfurl.ai.providers import ai_settings
 
     with pytest.raises(ValueError) as err:
         ai_settings(ai)
@@ -1903,7 +1903,7 @@ def test_ai_settings_rejects_a_bad_section(ai, message):
     ],
 )
 def test_the_lowest_cap_wins(variable, setting, expected):
-    from unfurl.configurators.prompt_providers import lowest_access
+    from unfurl.ai.providers import lowest_access
 
     assert lowest_access(variable, setting) == expected
 
@@ -1915,7 +1915,7 @@ def _ai_project(runner, ai, ensemble, mock=None):
     full paths: inside a project Unfurl puts asdf's tool directories ahead of PATH,
     where the real CLIs may be.
     """
-    from unfurl.configurators.prompt_providers import DEFAULT_PROVIDERS
+    from unfurl.ai.providers import DEFAULT_PROVIDERS
     from unfurl.testing import init_project
 
     provider = getattr(ensemble, "provider", "")

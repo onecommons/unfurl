@@ -104,7 +104,7 @@ def test_every_name_in_agents_md_exists(args):
             elif name == "use-unfurl":
                 import unfurl
 
-                skill = os.path.join(os.path.dirname(unfurl.__file__), "skills", name)
+                skill = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", name)
                 assert os.path.isdir(skill)
             elif name == "ensemble.yaml":
                 # the ensembles are wherever unfurl.yaml lists them
@@ -153,7 +153,7 @@ def test_agents_md_warns_about_a_claude_md_without_the_import():
 
 
 def test_the_reference_has_claude_permissions():
-    from unfurl.agents_md import claude_rules
+    from unfurl.ai.agents_md import claude_rules
 
     rules = claude_rules()
     assert rules["permissions"]["ask"]
@@ -161,7 +161,7 @@ def test_the_reference_has_claude_permissions():
 
 
 def test_permissions_claude_creates_and_merges_the_settings():
-    from unfurl.agents_md import claude_rules
+    from unfurl.ai.agents_md import claude_rules
 
     rules = claude_rules()
     runner = CliRunner()
@@ -233,7 +233,7 @@ def test_permissions_codex_writes_the_project_files():
 
 
 def test_init_leaves_an_existing_agents_md_alone(tmp_path):
-    from unfurl.agents_md import write_agents_md
+    from unfurl.ai.agents_md import write_agents_md
 
     (tmp_path / "AGENTS.md").write_text("Our own notes\n")
     write_agents_md(str(tmp_path))

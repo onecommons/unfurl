@@ -15,7 +15,7 @@ from ..configurator import ConfiguratorResult, TaskView
 from ..logs import is_sensitive
 from ..util import UnfurlTaskError
 from ..runtime import RelationshipInstance
-from .prompt_providers import (
+from ..ai.providers import (
     access_flags,
     ApiSettings,
     CAP_VARIABLE,

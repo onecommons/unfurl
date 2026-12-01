@@ -293,11 +293,11 @@ def _ai(path: str, environment: str = "defaults"):
 @pytest.fixture
 def installs(monkeypatch):
     """The installer calls, recorded instead of run."""
-    from unfurl.configurators import prompt_setup
+    from unfurl.ai import setup
 
     calls = []
     monkeypatch.setattr(
-        prompt_setup, "run_installer", lambda installer, packages: calls.append((installer, packages))
+        setup, "run_installer", lambda installer, packages: calls.append((installer, packages))
     )
     return calls
 
@@ -448,7 +448,7 @@ def test_set_refuses_a_secret(fake_any_llm, no_asdf, installs, setting):
 
 def test_python_installer_matches_the_python_package_artifact(tmp_path, monkeypatch):
     # the three cases tests/test_artifacts.py checks for artifact.PythonPackage
-    from unfurl.configurators.prompt_setup import python_installer
+    from unfurl.ai.setup import python_installer
 
     project = tmp_path / "a project"
     (project / ".venv").mkdir(parents=True)
@@ -471,9 +471,9 @@ def test_python_installer_matches_the_python_package_artifact(tmp_path, monkeypa
 
 
 def _missing_packages(monkeypatch):
-    from unfurl.configurators import prompt_providers
+    from unfurl.ai import providers
 
-    monkeypatch.setattr(prompt_providers, "any_llm_installed", lambda: False)
+    monkeypatch.setattr(providers, "any_llm_installed", lambda: False)
 
 
 def test_set_installs_the_missing_packages(fake_any_llm, no_asdf, installs, monkeypatch, tmp_path):
@@ -519,12 +519,12 @@ def test_set_can_skip_installing(fake_any_llm, no_asdf, installs, monkeypatch, o
 
 
 def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, monkeypatch):
-    from unfurl.configurators import prompt_setup
+    from unfurl.ai import setup
 
     def fail(installer, packages):
-        raise prompt_setup.SetupError("pip install failed with exit code 1: no network")
+        raise setup.SetupError("pip install failed with exit code 1: no network")
 
-    monkeypatch.setattr(prompt_setup, "run_installer", fail)
+    monkeypatch.setattr(setup, "run_installer", fail)
     _missing_packages(monkeypatch)
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
@@ -536,10 +536,10 @@ def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, mo
 
 
 def test_set_refuses_an_api_provider_on_old_python(no_asdf, installs, monkeypatch):
-    from unfurl.configurators import prompt_providers, prompt_setup
+    from unfurl.ai import providers, setup
 
-    monkeypatch.setattr(prompt_providers, "python_too_old", lambda: True)
-    monkeypatch.setattr(prompt_setup, "python_too_old", lambda: True)
+    monkeypatch.setattr(providers, "python_too_old", lambda: True)
+    monkeypatch.setattr(setup, "python_too_old", lambda: True)
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _init(runner)
