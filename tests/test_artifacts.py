@@ -507,3 +507,48 @@ def test_asdf_tool_version_as_builtin_field(tmp_path, monkeypatch):
     assert check_status("1.2.3") == ["ok"]
     # the wrong version: asdf would install 1.2.3 (which fails here, but the check said absent)
     assert check_status("9.9.9") == ["absent"]
+
+
+def test_python_package_installs_with_the_virtualenvs_own_pipfile(tmp_path, monkeypatch):
+    import unfurl
+    from unfurl.eval import RefContext
+    from unfurl.runtime import NodeInstance
+    from unfurl.support import apply_template
+    from unfurl.tosca_plugins import artifacts
+
+    path = os.path.join(os.path.dirname(unfurl.__file__), "tosca_plugins", "artifacts.yaml")
+    with open(path) as f:
+        types = yaml.load(f)["artifact_types"]
+    operations = types["artifact.PythonPackage"]["interfaces"]["Standard"]
+    install = operations["create"]["inputs"]["cmd"]
+    uninstall = operations["delete"]["inputs"]["cmd"]
+    # artifacts.py mirrors artifacts.yaml by hand
+    mirror = artifacts.artifact_PythonPackage("p", file="octodns")
+    # an EvalData, or its plain string when an earlier test left another evaluation mode set
+    for operation, expected in ((mirror.create, install), (mirror.delete, uninstall)):
+        cmd = operation()._inputs["cmd"]
+        assert getattr(cmd, "expr", cmd) == expected
+
+    project = tmp_path / "a project"
+    (project / ".venv").mkdir(parents=True)
+    (project / "Pipfile").touch()
+    # not a project's: the nearest Pipfile is in a parent directory
+    (tmp_path / "Pipfile").touch()
+    (tmp_path / "other" / "venv").mkdir(parents=True)
+    package = NodeInstance("p", attributes=dict(file="octodns", version="==1.0"))
+
+    def command(template: str) -> str:
+        return apply_template(template, RefContext(package))
+
+    pip = f"{sys.executable} -m pip"
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    assert command(install) == f"{pip} install 'octodns==1.0'"
+
+    monkeypatch.setenv("VIRTUAL_ENV", str(project / ".venv"))
+    pipenv = f"PIPENV_PIPFILE='{project / 'Pipfile'}' pipenv --bare"
+    assert command(install) == f"{pipenv} install 'octodns==1.0'"
+    assert command(uninstall) == f"{pipenv} uninstall 'octodns==1.0'"
+
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "other" / "venv"))
+    assert command(install) == f"{pip} install 'octodns==1.0'"
+    assert command(uninstall) == f"{pip} uninstall -y 'octodns==1.0'"

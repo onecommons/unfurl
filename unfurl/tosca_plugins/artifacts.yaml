@@ -74,16 +74,17 @@ artifact_types:
       Install:
         check: unfurl.configurators.PythonPackageCheckConfigurator
       Standard:
-        # don't create a new virtual environment, use current or system
+        # use pipenv only for the Pipfile beside the active virtual environment (an Unfurl project's),
+        # so it never searches parent directories for another one
         create:
           implementation: Cmd
           inputs:
             # XXX add version if specified
-            cmd: "{%if lookup('env', 'VIRTUAL_ENV') %}pipenv --bare{% else %}{{ __python_executable }} -m pip{% endif %} install '{{SELF.file}}{{SELF.version}}'"
+            cmd: "{% set pipfile = lookup('env', 'VIRTUAL_ENV') | dirname ~ '/Pipfile' %}{% if lookup('env', 'VIRTUAL_ENV') and pipfile is file %}PIPENV_PIPFILE={{ pipfile | quote }} pipenv --bare{% else %}{{ __python_executable }} -m pip{% endif %} install '{{SELF.file}}{{SELF.version}}'"
         delete:
           implementation: Cmd
           inputs:
-            cmd: "{%if lookup('env', 'VIRTUAL_ENV') %}pipenv --bare{% else %}{{ __python_executable }} -m pip{% endif %} uninstall '{{SELF.file}}{{SELF.version}}'"
+            cmd: "{% set pipfile = lookup('env', 'VIRTUAL_ENV') | dirname ~ '/Pipfile' %}{% if lookup('env', 'VIRTUAL_ENV') and pipfile is file %}PIPENV_PIPFILE={{ pipfile | quote }} pipenv --bare uninstall{% else %}{{ __python_executable }} -m pip uninstall -y{% endif %} '{{SELF.file}}{{SELF.version}}'"
 
 # https://docs.ansible.com/ansible/latest/collections_guide/index.html
 # https://docs.ansible.com/ansible/latest/reference_appendices/config.html#collections-paths

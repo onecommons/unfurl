@@ -74,7 +74,9 @@ class artifact_PythonPackage(tosca.artifacts.Root):
         return unfurl.configurators.CmdConfigurator(
             cmd=Eval(
                 (
-                    "{%if lookup('env', 'VIRTUAL_ENV') %}pipenv --bare{% else %}{{ "
+                    "{% set pipfile = lookup('env', 'VIRTUAL_ENV') | dirname ~ '/Pipfile' %}"
+                    "{% if lookup('env', 'VIRTUAL_ENV') and pipfile is file %}"
+                    "PIPENV_PIPFILE={{ pipfile | quote }} pipenv --bare{% else %}{{ "
                     "__python_executable }} -m pip{% endif %} install "
                     "'{{SELF.file}}{{SELF.version}}'"
                 )
@@ -85,8 +87,10 @@ class artifact_PythonPackage(tosca.artifacts.Root):
         return unfurl.configurators.CmdConfigurator(
             cmd=Eval(
                 (
-                    "{%if lookup('env', 'VIRTUAL_ENV') %}pipenv --bare{% else %}{{ "
-                    "__python_executable }} -m pip{% endif %} uninstall "
+                    "{% set pipfile = lookup('env', 'VIRTUAL_ENV') | dirname ~ '/Pipfile' %}"
+                    "{% if lookup('env', 'VIRTUAL_ENV') and pipfile is file %}"
+                    "PIPENV_PIPFILE={{ pipfile | quote }} pipenv --bare uninstall{% else %}{{ "
+                    "__python_executable }} -m pip uninstall -y{% endif %} "
                     "'{{SELF.file}}{{SELF.version}}'"
                 )
             ),
