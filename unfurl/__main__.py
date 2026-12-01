@@ -2333,7 +2333,12 @@ def serve(
     )
 
 
-@utility_cli.group(short_help="Manage the agent skill for running Unfurl.")
+@utility_cli.group(short_help="Set up AI agents and providers.")
+def ai():
+    """Set up the AI agents that run Unfurl, and the AI providers its prompts use."""
+
+
+@ai.group(short_help="Manage the agent skill for running Unfurl.")
 def skill():
     """Manage the use-unfurl skill, which teaches an AI agent to run Unfurl."""
 
