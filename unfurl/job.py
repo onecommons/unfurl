@@ -629,6 +629,10 @@ class ConfigTask(TaskView, ConfigChange):
     def completed(self) -> bool:
         return bool(self.local_status and self.local_status > Status.unknown)
 
+    @property
+    def _finished(self) -> bool:
+        return self.generator is None and self.result is not None
+
     def _reset(self):
         self._inputs = None
         self._environ = None
@@ -2256,6 +2260,8 @@ class Job(ConfigChange):
             change = completed_reqs[-1].task
             logger.trace("sending completed subtask %s to parent generator", change)
         while True:
+            # a subtask or child job that just ran left its own attribute manager on the root
+            task.target.root.set_attribute_manager(task._attributeManager)
             try:
                 result = task.send(change)
             except Exception:

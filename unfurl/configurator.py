@@ -768,7 +768,12 @@ class TaskView:
         """
         if self._inputs is None:
             assert self._attributeManager
-            assert self.target.root.attributeManager is self._attributeManager  # type: ignore
+            root = self.target.root
+            active = root.attributeManager
+            if active is not self._attributeManager:
+                # a finished task never gets another turn, so build with its manager during this one
+                assert self._finished, f"{self} isn't the task that is running"
+                root.set_attribute_manager(self._attributeManager)
             ctx = self.target.attributes.context
             ctx.task = self
             ctx.referenced = self._attributeManager.tracker
@@ -815,7 +820,14 @@ class TaskView:
                 vars["implementation"] = None
             vars["inputs"] = self._inputs
             vars["arguments"] = dict(eval="$inputs::arguments")
+            if active is not self._attributeManager:
+                root.set_attribute_manager(active)
         return self._inputs
+
+    @property
+    def _finished(self) -> bool:
+        """Whether the task has ended and won't run again."""
+        return False
 
     def _get_artifact(self) -> Optional[ArtifactInstance]:
         artifact = None

@@ -482,3 +482,84 @@ spec:
 """
     job = Runner(YamlManifest(manifest)).run(JobOptions(startTime=1, skip_save=True))
     assert job.status == Status.ok, job.summary()
+
+
+class CalledConfigurator(Configurator):
+    def run(self, task):
+        yield task.done(True, modified=True)
+
+
+class InputsAfterSubtaskConfigurator(Configurator):
+    def run(self, task):
+        subtask = yield task.create_sub_task("Custom.call", task.target)
+        assert subtask and subtask.result.success
+        # the subtask's attribute manager doesn't stay on the root
+        assert task.target.root.attributeManager is task._attributeManager
+        # the first read of the task's inputs comes after its subtask ran
+        yield task.done(True, modified=True, result=task.inputs["greeting"])
+
+
+AFTER_SUBTASK = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      WithCall:
+        derived_from: tosca:Root
+        interfaces:
+          Custom:
+            type: tosca.interfaces.Root
+            operations:
+              call:
+                implementation:
+                  className: tests.test_configurator.CalledConfigurator
+    topology_template:
+      node_templates:
+        parent:
+          type: WithCall
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_configurator.InputsAfterSubtaskConfigurator
+                  inputs:
+                    greeting: hello
+"""
+
+RUNNING = {}
+
+
+class ReadsParentConfigurator(Configurator):
+    def run(self, task):
+        try:
+            RUNNING["parent"].inputs
+            RUNNING["read"] = "allowed"
+        except AssertionError as err:
+            RUNNING["read"] = str(err)
+        yield task.done(True, modified=True)
+
+
+class RunningParentConfigurator(Configurator):
+    def run(self, task):
+        RUNNING["parent"] = task
+        yield task.create_sub_task("Custom.call", task.target)
+        yield task.done(True, modified=True)
+
+
+def test_a_running_tasks_inputs_cant_be_read_during_another_tasks_turn():
+    manifest = AFTER_SUBTASK.replace("CalledConfigurator", "ReadsParentConfigurator").replace(
+        "InputsAfterSubtaskConfigurator", "RunningParentConfigurator"
+    )
+    job = Runner(YamlManifest(manifest)).run(JobOptions(startTime=1, skip_save=True))
+    assert job.status == Status.ok, job.summary()
+    assert "isn't the task that is running" in RUNNING["read"]
+
+
+def test_a_task_reads_its_inputs_after_a_subtask():
+    manifest = AFTER_SUBTASK
+    job = Runner(YamlManifest(manifest)).run(JobOptions(startTime=1, skip_save=True))
+    assert job.status == Status.ok, job.summary()
+    results = [task.result.result for task in job.workDone.values()]
+    assert "hello" in results
