@@ -11,6 +11,7 @@ from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
 from unfurl.job import Runner, JobOptions
 from unfurl.support import Status
+from .utils import without_task_ids
 from unfurl.projectpaths import _get_base_dir
 from unfurl.configurator import Configurator
 from unfurl.util import sensitive_str, API_VERSION, UnfurlError, UnfurlValidationError
@@ -416,7 +417,7 @@ class ToscaSyntaxTest(unittest.TestCase):
         self.assertEqual(job.stats()["ok"], 4)
         self.assertEqual(job.stats()["changed"], 4)
         # print(job._json_plan_summary(True))
-        plan_summary = job._json_plan_summary(include_rendered=False)
+        plan_summary = without_task_ids(job._json_plan_summary(include_rendered=False))
         assert (
             plan_summary[0]["instance"]
             == "__artifact__configurator-artifacts--kubernetes.core"
