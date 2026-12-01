@@ -310,7 +310,8 @@ Properties
   :provider: Space-separated provider names to try.
              Unfurl uses the first one that is available: an agent CLI whose command is installed,
              or an ``api:`` provider whose Python package is installed and whose key is set.
-             If unset, Unfurl uses the provider that ``--prompt-executor`` names, or else ``claude codex agy``.
+             If unset, Unfurl uses the providers that ``--prompt-executor`` or the environment's ``ai.executor`` setting names,
+             or else ``claude codex agy``.
              See `Choosing who runs a prompt`.
              If none is installed, the task fails.
              Inside a project, Unfurl puts the project's tool directories ahead of your ``PATH``:
@@ -325,11 +326,14 @@ Properties
   :max_tokens: (*Default:* ``16000``) The most tokens a reply from an ``api:`` provider may use.
                Agent CLIs ignore it.
   :extra_flags: A list of command-line arguments to append to the agent's command.
+                The ``extra_flags`` in the environment's ``ai.providers`` come before them.
   :access: (*Default:* ``none``) What the agent may do: ``none``, ``read``, ``write`` or ``full``. See `Prompt access`.
   :allowed_tools: A list of tools or commands to allow in addition to ``access``, like ``Bash(glab api *)``.
                   Only ``claude`` enforces it.
   :providers: A map of provider names to command templates. See `Adding a provider`.
+              The environment's ``ai.providers`` settings win over them.
   :response_formats: A map of provider names to how Unfurl reads the response. See `Adding a provider`.
+                     A ``response_format`` in the environment's ``ai.providers`` wins.
   :preamble: Text that Unfurl puts before the prompt. If you don't set it, Unfurl writes a standard one.
              Set it to ``""`` to leave it out.
 
@@ -393,6 +397,10 @@ Put the option before the command name: ``unfurl --prompt-executor caller deploy
                  See `Calling a model's API`.
 
 Any other value fails the command with exit code 2.
+
+Without the option or the variable, Unfurl uses the ``executor`` in the environment's ``ai`` section, or else ``agent``.
+That setting can also list several providers to try in order. See `ai<prompt_ai_settings>`.
+
 A prompt's own ``provider`` property wins.
 If it names a different provider, Unfurl leaves the arguments out and logs a warning.
 Under ``UNFURL_PROMPT_MAX_ACCESS`` below ``full``, Unfurl leaves the arguments out and logs a warning.
@@ -470,8 +478,10 @@ In ``providers``, an ``api:`` provider's entry is a map of settings, not a comma
              like ``pip install 'any-llm-sdk[ollama]'``.
 
 Unfurl looks for the model in this order:
-the ``--prompt-executor`` setting, the ``model`` in the provider's entry in a ``providers`` map you set,
+the ``--prompt-executor`` setting, the ``model`` in the provider's entry in the environment's ``ai.providers``,
+the ``model`` in the provider's entry in a ``providers`` map you set,
 the artifact's ``model`` property, then the built-in setting.
+The other settings in ``ai.providers`` also win over the artifact's ``providers`` map.
 An entry you write wins even if its model matches the built-in one.
 If you set ``providers`` and leave out ``api:anthropic`` or ``api:openai``, Unfurl still uses its built-in settings for them.
 
@@ -627,6 +637,8 @@ Some limits are weaker than they look:
 
 To cap the access that blueprints can request, set the ``UNFURL_PROMPT_MAX_ACCESS`` environment variable to ``none``, ``read``, ``write`` or ``full`` in the environment you run Unfurl in, such as your shell or a CI job.
 Unfurl reads it when a job starts.
+The ``max_access`` setting in the environment's `ai<prompt_ai_settings>` section also caps access.
+If both are set, the lower one applies.
 Nothing in a blueprint or an ensemble can change it: not an operation's ``environment``, the ensemble's ``environment: variables``, or a property's ``env_vars``.
 If a prompt asks for more, Unfurl lowers its access to the cap and logs a warning.
 An unknown level in ``access`` or in the cap fails the task.
@@ -641,6 +653,15 @@ Under a cap below ``full``:
   These variables set where a provider sends its requests, along with your key or login.
   If the task's environment sets a different value, Unfurl ignores it and logs a warning.
 * The task fails for any other provider, because Unfurl can't limit it.
+
+The cap doesn't ignore the settings in the environment's `ai<prompt_ai_settings>` section.
+Unfurl still uses a ``command``, ``extra_flags`` or ``api_base`` from ``ai.providers``.
+It checks the command an agent CLI runs as it checks a built-in one.
+If the command lacks the access flags, or adds a flag that turns off the agent's permission checks, the task fails.
+
+The cap limits what an agent may do with your credentials.
+It isn't a sandbox for a project you don't trust.
+A blueprint's shell operations, and the project's `unfurl.yaml`, run with the same credentials.
 
 .. code-block:: shell
 
@@ -662,7 +683,8 @@ In the template, ``implementation`` is the artifact, and these properties are us
   :implementation.model: The ``model`` property.
   :implementation.effort_flags: A map from provider name to the flags for ``effort``. It's empty for a provider you add.
   :implementation.extra_flags: The ``extra_flags`` property.
-  :implementation.extra_args: A map from provider name to a list: the arguments from ``--prompt-executor`` (for that provider only), then ``extra_flags``.
+  :implementation.extra_args: A map from provider name to a list: the arguments from ``--prompt-executor`` (for that provider only),
+                              the provider's ``extra_flags`` in the environment's ``ai.providers``, then ``extra_flags``.
 
 Add ``| list`` to a list-valued property, like ``implementation.extra_flags | list``, before you join it to another list.
 Unfurl sends the prompt to the command on standard input.

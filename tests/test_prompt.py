@@ -1887,3 +1887,426 @@ def test_the_pip_command_names_any_llm_and_a_providers_packages(fake_any_llm, mo
     job = _run(_multiply("api:ollama", properties=providers))
     assert job.status.name == "error"
     assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text
+
+
+# an environment's ai settings
+
+AI_EXAMPLE = {
+    "executor": ["api:anthropic", "claude"],
+    "max_access": "read",
+    "providers": {
+        "api:anthropic": {"model": "claude-opus-5-5"},
+        "api:ollama": {"model": "llama3.3", "api_base": "http://gpu-box:11434"},
+        "claude": {"extra_flags": ["--model", "opus"]},
+    },
+}
+
+
+def test_ai_settings_reads_the_example():
+    from unfurl.configurators.prompt_providers import ai_settings
+
+    assert ai_settings(AI_EXAMPLE) == {
+        "executor": ["api:anthropic", "claude"],
+        "max_access": "read",
+        "api_providers": {
+            "api:anthropic": {"model": "claude-opus-5-5"},
+            "api:ollama": {"model": "llama3.3", "api_base": "http://gpu-box:11434"},
+        },
+        "cli_providers": {"claude": {"extra_flags": ["--model", "opus"]}},
+    }
+    assert ai_settings(None) == {}
+    # a CLI the settings give a command can be named
+    mine = {"executor": ["mine"], "providers": {"mine": {"command": "mine --json"}}}
+    assert ai_settings(mine)["executor"] == ["mine"]
+    # unknown keys are ignored, as elsewhere in unfurl.yaml
+    unknown = {"exector": "agent", "providers": {"claude": {"model": "opus", "extra_flags": ["-x"]}}}
+    assert ai_settings(unknown) == {"cli_providers": {"claude": {"extra_flags": ["-x"]}}}
+
+
+@pytest.mark.parametrize(
+    "ai,message",
+    [
+        ({"max_access": "most"}, "most"),
+        ({"executor": 3}, "3"),
+        ({"providers": {"claude": {"extra_flags": "--model opus"}}}, "--model opus"),
+        # api: entries were checked like this before the ai section existed
+        ({"providers": {"api:anthropic": {"modle": "x"}}}, "modle"),
+        ({"providers": {"claude": {"response_format": "xml"}}}, "xml"),
+        ({"executor": ["caller"]}, "a list names providers"),
+        ({"executor": ["no-such-cli"]}, "no-such-cli"),
+        ({"executor": "no-such-cli --flag"}, "no-such-cli"),
+        ({"executor": "api:anthropic temperature=1"}, "temperature=1"),
+    ],
+)
+def test_ai_settings_rejects_a_bad_section(ai, message):
+    from unfurl.configurators.prompt_providers import ai_settings
+
+    with pytest.raises(ValueError) as err:
+        ai_settings(ai)
+    assert message in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "variable,setting,expected",
+    [
+        (None, None, (None, "UNFURL_PROMPT_MAX_ACCESS")),
+        ("write", None, ("write", "UNFURL_PROMPT_MAX_ACCESS")),
+        (None, "read", ("read", "ai.max_access")),
+        ("none", "read", ("none", "UNFURL_PROMPT_MAX_ACCESS")),
+        ("full", "read", ("read", "ai.max_access")),
+        ("read", "read", ("read", "UNFURL_PROMPT_MAX_ACCESS")),
+        ("everything", "none", ("everything", "UNFURL_PROMPT_MAX_ACCESS")),
+    ],
+)
+def test_the_lowest_cap_wins(variable, setting, expected):
+    from unfurl.configurators.prompt_providers import lowest_access
+
+    assert lowest_access(variable, setting) == expected
+
+
+def _ai_project(runner, ai, ensemble, mock=None):
+    """A project whose unfurl.yaml has ``ai`` in its defaults, and ``ensemble``.
+
+    With ``mock``, the mock_claude directory, claude and codex run its scripts by their
+    full paths: inside a project Unfurl puts asdf's tool directories ahead of PATH,
+    where the real CLIs may be.
+    """
+    from unfurl.configurators.prompt_providers import DEFAULT_PROVIDERS
+    from unfurl.testing import init_project
+
+    if mock is not None:
+        providers = {}
+        for name in ("claude", "codex"):
+            command = DEFAULT_PROVIDERS[name].replace(
+                f"['{name}',", f"['{mock / 'bin' / name}',", 1
+            )
+            providers[name] = {"command": command, **ai.get("providers", {}).get(name, {})}
+        ai = dict(ai, providers={**ai.get("providers", {}), **providers})
+    init_project(runner)
+    with open("unfurl.yaml") as f:
+        config = f.read()
+    config = config.replace(
+        "\nenvironments:\n",
+        f"\nenvironments:\n  defaults:\n    ai: {json.dumps(ai)}\n",
+        1,
+    )
+    with open("unfurl.yaml", "w") as f:
+        f.write(config)
+    with open("ensemble/ensemble.yaml", "w") as f:
+        f.write(ensemble)
+
+
+@pytest.fixture
+def no_asdf(tmp_path, monkeypatch):
+    """Keep asdf's tool directories, which may hold the real agent CLIs, off a project's PATH."""
+    empty = tmp_path / "asdf"
+    empty.mkdir()
+    monkeypatch.setenv("ASDF_DATA_DIR", str(empty))
+
+
+def _calls(log):
+    return json.loads(log.read_text())["args"]
+
+
+def test_ai_executor_lists_the_providers_to_try(mock_claude, no_asdf):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    log = mock_claude / "call.json"
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ensemble = _multiply("null", f'LOG: {log}\nREPLY: {{"product": 391}}')
+        _ai_project(runner, {"executor": ["no-such-cli", "codex", "claude"],
+                             "providers": {"no-such-cli": {"command": "no-such-cli"}}}, ensemble, mock_claude)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok", summary
+        assert _calls(log)[0] == "exec"  # codex, not claude
+
+
+@pytest.mark.parametrize("how", ["option", "variable"])
+def test_prompt_executor_wins_over_ai_executor(mock_claude, no_asdf, how):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ensemble = _multiply("null", f"LOG: {log}\nREPLY: {reply}")
+        _ai_project(runner, {"executor": "codex --flag"}, ensemble, mock_claude)
+        if how == "option":
+            args, env = ["--prompt-executor", "claude", "deploy", "--approve"], None
+        else:
+            args = ["deploy", "--approve"]
+            env = dict(UNFURL_HOME="", UNFURL_PROMPT_EXECUTOR="claude")
+        result, job, summary = run_job_cmd(runner, args, 1, env=env)
+        assert job.status.name == "ok", summary
+        args = _calls(log)
+        assert args[0] == "--print"  # claude
+        assert "--flag" not in args
+
+
+def test_ai_executor_caller_hands_out_a_step(tmp_path, no_asdf):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_cmd, run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _ai_project(runner, {"executor": "caller"}, _multiply("no-such-provider"))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "pending"
+        (step,) = summary["pending_steps"]
+        # ai.executor stays in force, so the rerun needs no --prompt-executor
+        assert "Keep --prompt-executor caller" not in result.output
+        assert "Keep --prompt-executor caller" not in run_cmd(runner, ["steps"]).output
+        value = json.dumps({"outputs": {"product": 391}})
+        result, job, summary = run_job_cmd(
+            runner, ["deploy", "--approve", "--step-result", f"{step['step_id']}={value}"], 2
+        )
+        assert job.status.name == "ok"
+
+
+@pytest.mark.parametrize(
+    "variable,setting,tools,source",
+    [
+        (None, "read", "Read,Grep,Glob", "ai.max_access"),
+        ("none", "read", "", "UNFURL_PROMPT_MAX_ACCESS"),
+        ("full", "none", "", "ai.max_access"),
+    ],
+)
+def test_ai_max_access_caps_access(mock_claude, no_asdf, monkeypatch, caplog, variable, setting, tools, source):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    if variable:
+        monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", variable)
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ensemble = _multiply("claude", f"LOG: {log}\nREPLY: {reply}", "access: full")
+        _ai_project(runner, {"max_access": setting}, ensemble, mock_claude)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok", summary
+        args = _calls(log)
+        assert "--dangerously-skip-permissions" not in args
+        assert args[args.index("--tools") + 1] == tools
+        assert f'lowered to "{setting if source == "ai.max_access" else variable}" by {source}' in caplog.text
+
+
+def test_ai_providers_extra_flags_and_command(mock_claude, no_asdf, tmp_path):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ensemble = _multiply(
+            "claude", f"LOG: {log}\nREPLY: {reply}", "extra_flags: [--artifact]"
+        )
+        ai = {"providers": {"claude": {"extra_flags": ["--model", "opus"]}}}
+        _ai_project(runner, ai, ensemble, mock_claude)
+        result, job, summary = run_job_cmd(
+            runner, ["--prompt-executor", "claude --cli", "deploy", "--approve"], 1
+        )
+        assert job.status.name == "ok", summary
+        assert _calls(log)[-4:] == ["--cli", "--model", "opus", "--artifact"]
+
+
+def test_ai_providers_command_and_response_format(tmp_path, no_asdf):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    script = tmp_path / "mock_agent.py"
+    script.write_text(MOCK_AGENT)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ai = {
+            "providers": {
+                "claude": {
+                    "command": f"{{{{ [__python_executable, '{script}'] }}}}",
+                    # claude's built-in response format is "envelope"
+                    "response_format": "json",
+                }
+            }
+        }
+        _ai_project(runner, ai, _multiply("claude"))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok", summary
+        assert job.rootResource.find_resource("test_node").attributes["product"] == 391
+
+
+def test_ai_providers_api_settings(fake_any_llm, no_asdf):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        properties = "model: artifact-model\n                      providers: {'api:anthropic': {model: blueprint-model}}"
+        ai = {"providers": {"api:anthropic": {"model": "ai-model", "api_base": "http://ai.example"}}}
+        _ai_project(runner, ai, _multiply("api:anthropic", properties=properties))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok", summary
+        # the executor's settings win over ai.providers
+        run_job_cmd(
+            runner,
+            ["--prompt-executor", "api:anthropic model=executor-model", "deploy", "--approve", "--force"],
+            2,
+        )
+    first, second = fake_any_llm.calls
+    assert (first["model"], first["api_base"]) == ("ai-model", "http://ai.example")
+    assert (second["model"], second["api_base"]) == ("executor-model", "http://ai.example")
+
+
+def test_ai_settings_merge_across_environments():
+    from click.testing import CliRunner
+
+    from unfurl.localenv import LocalEnv
+    from unfurl.testing import init_project
+
+    base = {
+        "executor": ["api:anthropic", "claude"],
+        "providers": {
+            "api:anthropic": {"model": "claude-opus-5-5", "api_base": "https://proxy.example", "packages": ["a"]},
+            "claude": {"extra_flags": ["--model", "opus"], "command": ["claude", "-a"]},
+            "codex": {"command": "codex one"},
+        },
+    }
+    override = {
+        "executor": ["codex"],
+        "providers": {
+            "api:anthropic": {"model": "claude-sonnet-5-5", "packages": ["b"]},
+            "claude": {"extra_flags": ["--model", "sonnet"], "command": ["claude", "-b"]},
+            "codex": {"command": "codex two"},
+        },
+    }
+    # a provider's other settings merge; its lists, and executor, replace the base's
+    expected = {
+        "executor": ["codex"],
+        "providers": {
+            "api:anthropic": {"model": "claude-sonnet-5-5", "api_base": "https://proxy.example", "packages": ["b"]},
+            "claude": {"extra_flags": ["--model", "sonnet"], "command": ["claude", "-b"]},
+            "codex": {"command": "codex two"},
+        },
+    }
+
+    def write_environments(environments):
+        with open("unfurl.yaml") as f:
+            config = f.read()
+        config = config.replace(
+            "\nenvironments:\n",
+            "\nenvironments:\n"
+            + "".join(f"  {name}:\n    ai: {json.dumps(value)}\n" for name, value in environments.items()),
+            1,
+        )
+        with open("unfurl.yaml", "w") as f:
+            f.write(config)
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        for name in ("home", "project", "named"):
+            os.mkdir(name)
+            os.chdir(name)
+            init_project(runner)
+            os.chdir("..")
+        os.chdir("home")
+        write_environments({"defaults": base})
+        os.chdir("../project")
+        write_environments({"defaults": override})
+        os.chdir("../named")
+        write_environments({"defaults": base, "staging": override})
+        os.chdir("..")
+        # the project over the home project
+        local_env = LocalEnv("project/ensemble/ensemble.yaml", os.path.abspath("home"))
+        assert local_env.homeProject
+        assert local_env.get_context()["ai"] == expected
+        # a named environment over defaults
+        local_env = LocalEnv("named/ensemble/ensemble.yaml", "", override_environment="staging")
+        assert local_env.get_context()["ai"] == expected
+
+
+def _capped_ai_run(mock_claude, monkeypatch, ai):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    monkeypatch.setenv("UNFURL_PROMPT_MAX_ACCESS", "read")
+    log = mock_claude / "call.json"
+    reply = _envelope(structured_output={"product": 391})
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _ai_project(runner, ai, _multiply("claude", f"LOG: {log}\nREPLY: {reply}"), mock_claude)
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+    return job, _calls(log) if log.exists() else None
+
+
+def test_the_cap_keeps_ai_providers_settings(mock_claude, no_asdf, monkeypatch):
+    ai = {"providers": {"claude": {"extra_flags": ["--model", "opus"]}}}
+    job, args = _capped_ai_run(mock_claude, monkeypatch, ai)
+    assert job.status.name == "ok"
+    assert args[-2:] == ["--model", "opus"]
+    assert args[args.index("--tools") + 1] == ""
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"extra_flags": ["--dangerously-skip-permissions"]},
+        {
+            "command": "{{ ['claude', '--print', '--output-format', 'json']"
+            " + (implementation.access_flags['claude'] | list) + ['--dangerously-skip-permissions'] }}"
+        },
+        {"command": "{{ ['claude', '--print', '--output-format', 'json'] }}"},
+    ],
+    ids=["extra_flags", "command", "command-without-access-flags"],
+)
+def test_the_cap_checks_a_command_from_ai_providers(mock_claude, no_asdf, monkeypatch, entry, caplog):
+    if "command" in entry:
+        mock = str(mock_claude / "bin" / "claude")
+        entry = dict(command=entry["command"].replace("['claude',", f"['{mock}',"))
+    job, args = _capped_ai_run(mock_claude, monkeypatch, {"providers": {"claude": entry}})
+    assert job.status.name == "error"
+    assert args is None  # claude never ran
+    assert "UNFURL_PROMPT_MAX_ACCESS is set, but the 'claude' command doesn't apply its access flags" in caplog.text
+
+
+def test_ai_providers_defines_an_api_provider_under_a_cap(fake_any_llm, no_asdf):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ai = {
+            "max_access": "read",
+            "providers": {"api:ollama": {"model": "llama3.3", "api_base": "http://gpu-box:11434"}},
+        }
+        _ai_project(runner, ai, _multiply("api:ollama"))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "ok", summary
+    (call,) = fake_any_llm.calls
+    assert call["provider"] == "ollama"
+    assert (call["model"], call["api_base"]) == ("llama3.3", "http://gpu-box:11434")
+
+
+def test_the_pip_command_names_the_packages_in_ai_providers(fake_any_llm, no_asdf, monkeypatch, caplog):
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    _without_any_llm(monkeypatch)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ai = {"providers": {"api:ollama": {"model": "llama3.3", "packages": ["ollama-client"]}}}
+        _ai_project(runner, ai, _multiply("api:ollama"))
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
+        assert job.status.name == "error"
+    assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text

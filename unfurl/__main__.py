@@ -26,6 +26,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Callable, Dict, Optional, List, Union, TYPE_CHECKING
 from click import Context
+from click.core import ParameterSource
 from rich_click.utils import OptionGroupDict, CommandGroupDict
 from typing_extensions import Protocol
 
@@ -146,24 +147,12 @@ def option_group(*options, rich_group=None):
 
 
 def _validate_prompt_executor(ctx, param, value: str) -> str:
-    from .configurators.prompt_providers import (
-        PROVIDERS,
-        executor_settings,
-        is_api_provider,
-        parse_executor,
-    )
+    from .configurators.prompt_providers import check_executor
 
     try:
-        executor = parse_executor(value)
-        if executor and is_api_provider(executor[0]) and executor[0] != "api:":
-            executor_settings(executor[0], executor[1])
-            return value
+        check_executor(value)
     except ValueError as err:
         raise click.BadParameter(str(err))
-    if executor and executor[0] not in PROVIDERS:
-        raise click.BadParameter(
-            f'expected "agent", "caller", one of {", ".join(PROVIDERS)} followed by its arguments, or an api: provider like api:anthropic, got {value!r}'
-        )
     return value
 
 
@@ -317,6 +306,9 @@ def _cli(
     # by means other than the `if` block below
     ctx.ensure_object(dict)
     kw["_user_logfile"] = kw.get("logfile") or ""
+    if ctx.get_parameter_source("prompt_executor") == ParameterSource.DEFAULT:
+        # so the environment's ai.executor setting applies
+        del kw["prompt_executor"]
     if not kw.get("logfile"):
         kw["logfile"] = logs.get_tmplog_path()
     ctx.obj.update(kw)

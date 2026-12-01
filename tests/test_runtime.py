@@ -212,6 +212,27 @@ class ExpandDocTest(unittest.TestCase):
         expanded = merge_dicts(a, b)
         assert expanded == expected
 
+    def test_listmerge_replace_keys(self):
+        base = {
+            "flags": [1, 2],
+            "inputs": {"x": [1, 2], "y": [1]},
+            "other": {"flags": [1, 2], "x": [1, 2]},
+        }
+        override = {
+            "flags": [3],
+            "inputs": {"x": [2, 3]},
+            "other": {"flags": [3], "x": [2, 3]},
+        }
+        expanded = merge_dicts(base, override, replaceKeys=["flags", "inputs"])
+        assert expanded == {
+            # a list whose key is a replace key replaces the base's, at any depth
+            "flags": [3],
+            # a list under a replace key's map adds the items the base lacks
+            "inputs": {"x": [1, 2, 3], "y": [1]},
+            # as does a list elsewhere
+            "other": {"flags": [3], "x": [1, 2, 3]},
+        }
+
 class JobTest(unittest.TestCase):
     def test_lookupClass(self):
         assert lookup_class("Simple") is SimpleConfigurator

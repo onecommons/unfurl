@@ -149,6 +149,98 @@
             }
           }
         },
+        "ai": {
+          "type": "object",
+          "title": "ai",
+          "description": "How Unfurl runs prompt operations in this environment. See :ref:`prompt_ai_settings`.",
+          "properties": {
+            "executor": {
+              "description": "How to run prompt operations when neither --prompt-executor nor UNFURL_PROMPT_EXECUTOR is set: \"agent\", \"caller\", or a provider followed by its arguments, like \"claude --model opus\". A list of providers, like [api:anthropic, claude], is the order to try them in for a prompt that doesn't name its own provider.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  }
+                }
+              ]
+            },
+            "max_access": {
+              "type": "string",
+              "enum": ["none", "read", "write", "full"],
+              "description": "The most a prompt's agent may do. If UNFURL_PROMPT_MAX_ACCESS is also set, the lower of the two applies."
+            },
+            "providers": {
+              "type": "object",
+              "description": "Settings for each provider, by name. They override the settings a prompt's artifact gives.",
+              "patternProperties": {
+                "^api:": {
+                  "type": "object",
+                  "description": "Settings for an api: provider.",
+                          "properties": {
+                    "model": {
+                      "type": "string",
+                      "description": "The model to call."
+                    },
+                    "api_base": {
+                      "type": "string",
+                      "description": "The URL to send requests to."
+                    },
+                    "client_args": {
+                      "type": "object",
+                      "description": "Options for the provider's client library."
+                    },
+                    "packages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The Python packages the provider needs besides any-llm-sdk, as pip install arguments."
+                    }
+                  }
+                }
+              },
+              "additionalProperties": {
+                "type": "object",
+                "description": "Settings for an agent CLI, like claude.",
+                      "properties": {
+                  "command": {
+                    "description": "The command to run, as a string or a list of arguments. It can contain Jinja2 templates, like a command template in the artifact's providers property.",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ]
+                  },
+                  "extra_flags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Arguments to add to the provider's command."
+                  },
+                  "response_format": {
+                    "type": "string",
+                    "enum": ["envelope", "last_message", "json"],
+                    "description": "How to read the provider's response."
+                  }
+                }
+              }
+            }
+          }
+        },
         "imports": {
           "type": "array"
         },

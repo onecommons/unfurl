@@ -89,6 +89,13 @@ from .plan import Plan
 from .localenv import LocalEnv
 from . import display
 from . import configurators  # need to import configurators even though it is unused
+from .configurators.prompt_providers import (
+    AiSettings,
+    PromptExecutor,
+    ai_settings,
+    lowest_access,
+    prompt_executor,
+)
 from .reporting import JobReporter
 
 from time import perf_counter
@@ -842,6 +849,16 @@ def _dependency_check(
     return missing, reason
 
 
+def read_ai_settings(manifest: "YamlManifest") -> AiSettings:
+    """The ``ai`` settings of the environment the manifest's project gives it, if any."""
+    if not manifest.localEnv:
+        return {}
+    try:
+        return ai_settings(manifest.localEnv.get_context().get("ai"))
+    except ValueError as err:
+        raise UnfurlError(f"invalid ai settings in the environment: {err}")
+
+
 class Job(ConfigChange):
     """
     runs ConfigTasks and child Jobs
@@ -865,13 +882,24 @@ class Job(ConfigChange):
         self.manifest = manifest
         self.rootResource = rootResource
         # the runner's cap on what a prompt's agent may do: read it from the process
-        # environment before any task applies its own, and never from the blueprint
+        # environment before any task applies its own, and from unfurl.yaml's ai settings
         outer = jobOptions.parentJob or jobOptions.masterJob
-        self.prompt_max_access: Optional[str] = (
-            outer.prompt_max_access
-            if outer
-            else os.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None
-        )
+        if outer:
+            self.ai_settings: AiSettings = outer.ai_settings
+            self.prompt_executor_setting: PromptExecutor = outer.prompt_executor_setting
+            self.prompt_max_access: Optional[str] = outer.prompt_max_access
+            self.prompt_cap_source: str = outer.prompt_cap_source
+        else:
+            self.ai_settings = read_ai_settings(manifest)
+            # an explicit --prompt-executor or UNFURL_PROMPT_EXECUTOR wins over ai.executor
+            executor = jobOptions.userConfig.get("prompt_executor") or self.ai_settings.get(
+                "executor", "agent"
+            )
+            self.prompt_executor_setting = prompt_executor(executor)
+            self.prompt_max_access, self.prompt_cap_source = lowest_access(
+                os.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None,
+                self.ai_settings.get("max_access"),
+            )
         # under a cap, where a prompt's provider sends requests comes from here too
         self.prompt_runner_environ: Dict[str, str] = (
             outer.prompt_runner_environ

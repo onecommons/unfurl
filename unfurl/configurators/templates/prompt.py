@@ -19,6 +19,8 @@ from unfurl.eval import map_value
 from unfurl.configurators.prompt_providers import (
     ACCESS_DESCRIPTIONS,
     access_flags,
+    CAP_VARIABLE,
+    CliSettings,
     DEFAULT_PROVIDERS,
     DEFAULT_MAX_TOKENS,
     effective_access,
@@ -30,7 +32,6 @@ from unfurl.configurators.prompt_providers import (
     LAST_MESSAGE_FILE,
     outputs_jsonschema,
     packages_for,
-    parse_executor,
     PROVIDERS,
     response_jsonschema,
     RESPONSE_SCHEMA_FILE,
@@ -76,10 +77,11 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
 
     provider: Union[str, None] = None
     """Providers to try, space-separated. The first one available is used.
-    If unset, the provider --prompt-executor names, or "claude codex agy"."""
+    If unset, the providers --prompt-executor or the environment's ai.executor names, or "claude codex agy"."""
     providers: Dict[str, Any] = tosca.Eval(DEFAULT_PROVIDERS)
     """Command template for each agent CLI, and a map of settings for each api: provider.
-    If UNFURL_PROMPT_MAX_ACCESS is set below full, Unfurl uses its built-in ones."""
+    The environment's ai.providers settings override them.
+    If prompt access is capped below full, Unfurl uses its built-in ones."""
     response_formats: Dict[str, str] = tosca.Eval(DEFAULT_RESPONSE_FORMATS)
     "How to read each provider's response: envelope, last_message or json (the default)."
     prompt: str = ""
@@ -91,7 +93,7 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     extra_flags: Union[List[str], None] = None
     access: Literal["none", "read", "write", "full"] = "none"
     """What the agent may do: none, read files, write files in its workspace, or anything.
-    The environment variable UNFURL_PROMPT_MAX_ACCESS caps it."""
+    UNFURL_PROMPT_MAX_ACCESS and the environment's ai.max_access setting cap it."""
     allowed_tools: Union[List[str], None] = None
     'Tools or commands to allow as well, like "Bash(glab api *)". Only claude enforces it.'
     preamble: Union[str, None] = None
@@ -106,39 +108,53 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         cap = self._max_access()
         return bool(cap) and cap != "full"
 
+    def _cap_source(self) -> str:
+        job = _task(self).job
+        return job.prompt_cap_source if job else CAP_VARIABLE
+
+    def _operator(self, name: str) -> CliSettings:
+        """The agent CLI's settings in the environment's ``ai.providers``."""
+        job = _task(self).job
+        return job.ai_settings.get("cli_providers", {}).get(name, {}) if job else {}
+
     def _access_flags(self, provider: str):
         capped = self._capped()
         tools = None if capped else self.allowed_tools
-        flags, warnings = access_flags(provider, self.access, tools, self._max_access())
+        flags, warnings = access_flags(
+            provider, self.access, tools, self._max_access(), self._cap_source()
+        )
         if capped and self.allowed_tools:
             warnings.append(
-                "allowed_tools is ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                f"allowed_tools is ignored because {self._cap_source()} is set"
             )
         if capped and self.extra_flags:
             warnings.append(
-                "extra_flags is ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                f"extra_flags is ignored because {self._cap_source()} is set"
             )
         return flags, warnings
 
     def _executor(self) -> Optional[Tuple[str, List[str]]]:
         job = _task(self).job
-        return parse_executor(job.jobOptions.prompt_executor if job else "agent")
+        return job.prompt_executor_setting.arguments if job else None
 
     def _all_extra_args(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
         names = set(DEFAULT_PROVIDERS) | set(self._provider_names())
+        operator = {name: self._operator(name).get("extra_flags", []) for name in names}
         if self._capped():
-            return {name: [] for name in names}
+            return operator
         flags = [str(flag) for flag in self.extra_flags or []]
         executor = self._executor()
         return {
-            name: (executor[1] if executor and executor[0] == name else []) + flags
+            name: (executor[1] if executor and executor[0] == name else [])
+            + operator[name]
+            + flags
             for name in names
         }
 
     extra_args: Dict[str, List[str]] = tosca.Computed(factory=_all_extra_args)
-    """Each provider's arguments from --prompt-executor, then ``extra_flags``.
-    Empty if UNFURL_PROMPT_MAX_ACCESS is set below full."""
+    """Each provider's arguments from --prompt-executor, its extra_flags in the environment's
+    ai.providers, then ``extra_flags``. Only the ai.providers ones if prompt access is capped below full."""
 
     def _all_access_flags(self) -> Dict[str, List[str]]:
         # evaluating ``providers`` renders every default template, not just the selected one
@@ -158,9 +174,9 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     def _provider_names(self) -> List[str]:
         if self.provider:
             return self.provider.split()
-        executor = self._executor()
-        if executor:
-            return [executor[0]]
+        job = _task(self).job
+        if job and job.prompt_executor_setting.providers:
+            return list(job.prompt_executor_setting.providers)
         return list(PROVIDERS)
 
     def _select_provider(self) -> str:
@@ -172,8 +188,16 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
             template = self._provider_template(name)
             if is_api_provider(name):
                 try:
+                    job = _task(self).job
+                    operator = (
+                        job.ai_settings.get("api_providers", {}).get(name)
+                        if job
+                        else None
+                    )
                     reason = unavailable_reason(
-                        name, packages_for(name, template), _task(self).environ
+                        name,
+                        packages_for(name, template, operator),
+                        _task(self).environ,
                     )
                 except ValueError as err:  # a malformed providers entry
                     reason = str(err)
@@ -190,9 +214,16 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     def _provider_template(
         self, name: str
     ) -> Union[str, List[Any], Dict[str, JsonValue], None]:
-        """The provider's evaluated command template or settings; the built-in one if access is capped."""
+        """The provider's evaluated command template or settings.
+
+        An agent CLI's command in the environment's ``ai.providers`` wins.
+        Otherwise it's the artifact's, or the built-in one if access is capped.
+        """
         from unfurl.tosca_plugins.expr import get_context
 
+        command = self._operator(name).get("command")
+        if command is not None:
+            return map_value(command, get_context(self))
         if not self._capped():
             if is_api_provider(name):
                 # a plain map rather than the evaluated ResultsMap
@@ -216,7 +247,8 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
         if executor and executor[1]:
             if capped:
                 _task(self).logger.warning(
-                    "the --prompt-executor arguments are ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                    "the --prompt-executor arguments are ignored because %s is set",
+                    self._cap_source(),
                 )
             elif executor[0] != self.selected_provider:
                 _task(self).logger.warning(
@@ -225,10 +257,16 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
                     self.selected_provider,
                 )
         command = self._provider_template(self.selected_provider)
-        if capped and command != self.providers.get(self.selected_provider):
+        overridden = "command" in self._operator(self.selected_provider)
+        if (
+            capped
+            and not overridden
+            and command != self.providers.get(self.selected_provider)
+        ):
             _task(self).logger.warning(
-                "the %s command template is ignored because UNFURL_PROMPT_MAX_ACCESS is set",
+                "the %s command template is ignored because %s is set",
                 self.selected_provider,
+                self._cap_source(),
             )
         if isinstance(command, str):
             parts = shlex.split(command)
@@ -243,6 +281,7 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
                 self.selected_provider,
                 parts,
                 self._access_flags(self.selected_provider)[0],
+                self._cap_source(),
             )
         return command if isinstance(command, str) else parts
 

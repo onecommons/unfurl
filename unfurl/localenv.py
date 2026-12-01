@@ -979,7 +979,9 @@ class LocalConfig:
       instances imported from other ensembles, inputs, environment variables, secrets and local configuration.
     """
 
-    # don't merge the value of the keys of these dicts:
+    # how environments merge a key with one of these names, at any depth:
+    # a map's keys merge, but a map under one of them replaces the base's map;
+    # a list replaces the base's list instead of adding to it
     replaceKeys = [
         "inputs",
         "secrets",
@@ -989,6 +991,11 @@ class LocalConfig:
         "variables",
         "repositories",
         "instances",
+        # lists in an ai section
+        "executor",
+        "extra_flags",
+        "packages",
+        "command",
     ]
 
     def __init__(

@@ -261,6 +261,84 @@ cloudmaps
 
 You can configure the cloud map location and repository hosts used for synchronize in the environments section of `unfurl.yaml`. See `Configuration`.
 
+.. _prompt_ai_settings:
+
+ai
+++
+
+The ``ai`` section sets how Unfurl runs `prompt operations<prompt_artifact>` in this environment.
+Put it in an environment in `unfurl.yaml`, or in your home project's `unfurl.yaml`:
+
+.. code-block:: YAML
+
+  environments:
+    defaults:
+      ai:
+        executor: [api:anthropic, claude]
+        max_access: read
+        providers:
+          api:anthropic: {model: claude-opus-5-5}
+          api:ollama: {model: llama3.3, api_base: "http://gpu-box:11434"}
+          claude: {extra_flags: ["--model", "opus"]}
+
+It has three keys:
+
+:executor: How to run prompts. It takes the same values as ``--prompt-executor``: ``agent``, ``caller``, or a provider followed by its arguments, like ``claude --model opus``.
+  It also takes a list of providers, like ``[api:anthropic, claude]``.
+  Unfurl tries them in that order for a prompt that doesn't set its own ``provider``.
+  See `Choosing who runs a prompt`.
+:max_access: The most a prompt's agent may do: ``none``, ``read``, ``write`` or ``full``.
+  See `Prompt access`.
+:providers: Settings for each provider, by name.
+  An ``api:`` provider takes ``model``, ``api_base``, ``client_args`` and ``packages``, as in `Calling a model's API`.
+  An agent CLI, like ``claude``, takes these:
+
+  :command: The command to run. It's a command template, like one in the artifact's ``providers`` property. See `Adding a provider`.
+  :extra_flags: A list of arguments to add to the provider's command.
+  :response_format: How Unfurl reads the provider's response: ``envelope``, ``last_message`` or ``json``.
+
+Unfurl reports a value of the wrong type when it loads `unfurl.yaml`, and ignores keys it doesn't know.
+It also reports an unknown setting for an ``api:`` provider.
+It reports an unknown provider in ``executor`` when a job starts, and the job doesn't run.
+The `schema<environment_schema>` lists every key.
+
+Unfurl reads ``ai`` from the environment in `unfurl.yaml`, merged over ``defaults`` and over your home project's settings.
+It ignores an ``ai`` section in the ensemble's own ``environment``.
+A more specific environment overrides individual settings of a provider.
+For example, a named environment can set ``api:anthropic``'s ``model`` and keep the ``api_base`` from ``defaults``.
+``executor``, ``extra_flags``, ``packages`` and a ``command`` list replace the ones they override instead of adding to them.
+So a named environment's ``executor: [codex]`` replaces an ``executor`` list in ``defaults``.
+
+The command line wins over these settings:
+
+* ``--prompt-executor`` or ``UNFURL_PROMPT_EXECUTOR`` replaces ``executor``.
+* If ``UNFURL_PROMPT_MAX_ACCESS`` is set too, the lower of it and ``max_access`` applies.
+* A provider's settings from ``--prompt-executor``, like ``model=``, win over its entry in ``providers``.
+
+The entries in ``providers`` win over the artifact's settings for the same provider:
+its ``providers`` and ``response_formats`` properties, and its ``model``.
+Unfurl adds ``extra_flags`` from ``providers`` before the artifact's ``extra_flags``.
+
+With ``executor: caller``, ``unfurl deploy`` hands each prompt out as a step:
+
+.. code-block:: text
+
+  $ unfurl deploy --approve
+  Job A6C19rq50000 completed in 0.420s: pending. 1 tasks (0 changed, 0 ok, 0 failed, 0 blocked, 1 waiting, 0 unknown, 0 skipped):
+  ...
+  1 step is waiting for a result:
+    configure on calculator, prompt step yvmdcqil:
+      What is 17 multiplied by 23?
+      Result: --step-result yvmdcqil='{"outputs": {"product": 0}}'
+  To report a result, rerun the command that handed out the step, with the same ensemble and options, and add its --step-result.
+
+The rerun needs no ``--prompt-executor caller``, because the setting still applies:
+
+.. code-block:: text
+
+  $ unfurl deploy --approve --step-result 'yvmdcqil={"outputs": {"product": 391}}'
+  Job A6C19rxL0000 completed in 1.048s: ok. 1 tasks (1 changed, 1 ok, 0 failed, 0 blocked, 0 unknown, 0 skipped):
+
 lfs_lock
 ++++++++
 

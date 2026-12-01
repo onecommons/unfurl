@@ -33,7 +33,6 @@ from .prompt_providers import (
     LAST_MESSAGE_FILE,
     merge_settings,
     outputs_from_reply,
-    parse_executor,
     parse_object,
     response_jsonschema,
     RESPONSE_SCHEMA_FILE,
@@ -45,7 +44,7 @@ from .shell import ShellConfigurator
 
 def _caller_mode(task: TaskView) -> bool:
     job = task.job
-    return bool(job and job.jobOptions.prompt_executor == "caller")
+    return bool(job and job.prompt_executor_setting.caller)
 
 
 def _api_provider(task: TaskView) -> Optional[str]:
@@ -54,7 +53,7 @@ def _api_provider(task: TaskView) -> Optional[str]:
 
 
 def _runner_base_urls(task: TaskView, env: Dict[str, str], names: List[str]) -> Dict[str, str]:
-    """``env``, with ``names`` set as where Unfurl runs, if UNFURL_PROMPT_MAX_ACCESS is set below full."""
+    """``env``, with ``names`` set as where Unfurl runs, if the prompt access cap is below full."""
     job = task.job
     if not job or not job.prompt_max_access or job.prompt_max_access == "full":
         return env
@@ -63,8 +62,9 @@ def _runner_base_urls(task: TaskView, env: Dict[str, str], names: List[str]) -> 
     for name in names:
         if env.get(name) != runner.get(name):
             task.logger.warning(
-                "%s from the task's environment is ignored because UNFURL_PROMPT_MAX_ACCESS is set",
+                "%s from the task's environment is ignored because %s is set",
                 name,
+                job.prompt_cap_source,
             )
         if name in runner:
             pinned[name] = runner[name]
@@ -100,7 +100,8 @@ def _api_settings(task: TaskView, name: str) -> ApiSettings:
     """The settings for calling ``name``'s API, logging what Unfurl leaves out or ignores."""
     job = task.job
     capped = bool(job and job.prompt_max_access and job.prompt_max_access != "full")
-    executor = parse_executor(job.jobOptions.prompt_executor if job else "agent")
+    executor = job.prompt_executor_setting.arguments if job else None
+    operator = job.ai_settings.get("api_providers", {}).get(name, {}) if job else {}
     settings_args: Dict[str, str] = {}
     if executor and executor[1]:
         if executor[0] == name:
@@ -112,7 +113,12 @@ def _api_settings(task: TaskView, name: str) -> ApiSettings:
                 name,
             )
     settings, warnings = merge_settings(
-        name, _blueprint_entry(task, name), task.inputs.get("model"), settings_args, capped
+        name,
+        _blueprint_entry(task, name),
+        task.inputs.get("model"),
+        settings_args,
+        operator,
+        job.prompt_cap_source if job and capped else None,
     )
     access = task.inputs.get("access") or "none"
     if access != "none":

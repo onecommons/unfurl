@@ -3,7 +3,7 @@
 import os
 import sys
 import uuid
-from typing import List
+from typing import Iterator, List
 
 import pytest
 
@@ -23,6 +23,69 @@ def _pinned_unfurl_revision(monkeypatch: pytest.MonkeyPatch) -> None:
     from unfurl.cloudmap import provenance
 
     monkeypatch.setattr(provenance, "unfurl_revision", lambda: "v0.0.0-test")
+
+
+AGENT_CLIS = ("claude", "codex", "agy")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_agent_cli(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
+    """Fail a test that starts an agent CLI from outside pytest's temporary directories.
+
+    Tests named ``real_provider`` may run the real ones.
+    """
+    if "real_provider" in request.node.name:
+        yield
+        return
+    import shlex
+    import shutil
+
+    from unfurl.configurators.shell import ShellConfigurator
+
+    allowed = os.path.realpath(tmp_path_factory.getbasetemp())
+    popen_args = ShellConfigurator._popen_args
+    blocked: List[str] = []
+
+    def guarded(cmd, shell, env, cwd, input, keeplines):
+        result = popen_args(cmd, shell, env, cwd, input, keeplines)
+        popen_arg = result[1]
+        if isinstance(popen_arg, str):
+            try:
+                argv = shlex.split(popen_arg)
+            except ValueError:  # e.g. an unbalanced quote in an inline script
+                argv = popen_arg.split()
+        else:
+            argv = popen_arg
+        if argv:
+            program = str(argv[0])
+            path = (env or os.environ).get("PATH")
+            if os.sep in program:
+                found = os.path.join(cwd or os.getcwd(), program)
+            else:
+                found = shutil.which(program, path=path) or program
+            if os.path.basename(program) in AGENT_CLIS and not os.path.realpath(
+                found
+            ).startswith(allowed + os.sep):
+                blocked.append(found)
+                # Failed is a BaseException, so the job can't carry on and start it
+                pytest.fail(_blocked_message(found), pytrace=False)
+        return result
+
+    monkeypatch.setattr(ShellConfigurator, "_popen_args", staticmethod(guarded))
+    yield
+    if blocked:
+        pytest.fail(_blocked_message(blocked[0]), pytrace=False)
+
+
+def _blocked_message(found: str) -> str:
+    return (
+        f"the test tried to run the agent CLI {found}: use a mock under tmp_path,"
+        " or name the test real_provider"
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

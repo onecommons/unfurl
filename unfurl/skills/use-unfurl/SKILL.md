@@ -80,7 +80,7 @@ Each step has a `kind`: `prompt` for a prompt operation, `manual` for work a per
 
 ### Turn on caller mode
 
-Set `UNFURL_PROMPT_EXECUTOR=caller` in the environment of every Unfurl command you run. A client setting is easiest where the client has one. Otherwise export it in the shell before you start the client. See [references/permissions.md](references/permissions.md). The global option `unfurl --prompt-executor caller deploy ...` does the same, but it puts text between `unfurl` and the command, so permission rules written for `unfurl deploy` don't match it. Keep it on for the rerun that reports the result as well. A run in the default agent mode runs the agent CLI for any prompt step still pending.
+Set `UNFURL_PROMPT_EXECUTOR=caller` in the environment of every Unfurl command you run. A client setting is easiest where the client has one. Otherwise export it in the shell before you start the client. See [references/permissions.md](references/permissions.md). The global option `unfurl --prompt-executor caller deploy ...` does the same, but it puts text between `unfurl` and the command, so permission rules written for `unfurl deploy` don't match it. Keep it on for the rerun that reports the result as well. A run in the default agent mode runs the agent CLI for any prompt step still pending. A project can also set `executor: caller` in the `ai` section of an environment in its `unfurl.yaml`; the variable and the option win over that setting, so set the variable anyway.
 
 ### The loop
 

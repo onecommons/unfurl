@@ -101,6 +101,7 @@ def merge_dicts(
     Similar to https://yaml.org/type/merge.html but does a recursive merge.
     List values are appended if the value is not already present in the base list.
     If a list of replace keys is provided, those keys' values are replaced instead of merged.
+    A list that is the value of a replace key replaces the base's list.
     """
     if cls is not dict:
         cls = getattr(b, "mapCtor", cls or b.__class__)
@@ -151,7 +152,11 @@ def merge_dicts(
                 continue
             if strategy == "nullout":
                 val = None
-        elif isinstance(val, MutableSequence) and key in b:
+        elif (
+            isinstance(val, MutableSequence)
+            and key in b
+            and not (replaceKeys and key in replaceKeys)
+        ):
             bval = b[key]
             if isinstance(bval, MutableSequence):
                 cp[key] = _merge_lists(

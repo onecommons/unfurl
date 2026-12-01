@@ -18,11 +18,13 @@ from contextlib import contextmanager
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     Iterator,
     List,
     Literal,
     Mapping,
+    NamedTuple,
     Optional,
     Tuple,
     Type,
@@ -186,9 +188,11 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
     if not isinstance(implementation, ArtifactInstance):
         raise ValueError("parse_outputs needs a PromptArtifact implementation")
     provider = implementation.attributes["selected_provider"]
-    response_format = implementation.attributes["response_formats"].get(
-        provider, "json"
-    )
+    job = ctx.task.job if ctx.task else None
+    operator = job.ai_settings.get("cli_providers", {}).get(provider, {}) if job else {}
+    response_format = operator.get("response_format") or implementation.attributes[
+        "response_formats"
+    ].get(provider, "json")
     if response_format == "last_message":
         with open(implementation.attributes["last_message_file"]) as f:
             outputs = parse_object(f.read(), "last message")
@@ -222,7 +226,12 @@ def outputs_from_reply(
     return outputs
 
 
-ACCESS_LEVELS = ("none", "read", "write", "full")
+AccessLevel = Literal["none", "read", "write", "full"]
+ACCESS_LEVELS: Tuple[AccessLevel, ...] = ("none", "read", "write", "full")
+
+# what caps a prompt's access, named in warnings: the variable, or the ai setting
+CAP_VARIABLE = "UNFURL_PROMPT_MAX_ACCESS"
+CAP_SETTING = "ai.max_access"
 
 ACCESS_DESCRIPTIONS = dict(
     none="Answer from this prompt alone: don't use tools or change anything.",
@@ -282,6 +291,7 @@ def access_flags(
     access: str,
     allowed_tools: Optional[List[str]],
     max_access: Optional[str],
+    cap_source: str = CAP_VARIABLE,
 ) -> Tuple[List[str], List[str]]:
     """Return the provider's command-line flags for ``access``, and any warnings.
 
@@ -297,7 +307,7 @@ def access_flags(
     capped = effective_access(access, max_access)
     if capped != access:
         warnings.append(
-            f'prompt access "{access}" lowered to "{capped}" by UNFURL_PROMPT_MAX_ACCESS'
+            f'prompt access "{access}" lowered to "{capped}" by {cap_source}'
         )
         access = capped
     tools = allowed_tools or []
@@ -362,7 +372,9 @@ _BYPASS_FLAGS = (
 )
 
 
-def enforce_max_access(provider: str, command: List[str], flags: List[str]) -> None:
+def enforce_max_access(
+    provider: str, command: List[str], flags: List[str], cap_source: str = CAP_VARIABLE
+) -> None:
     """Raise ValueError unless ``command`` carries ``flags`` and no flag that bypasses them.
 
     Used when UNFURL_PROMPT_MAX_ACCESS caps a prompt's access, because an artifact can
@@ -370,7 +382,7 @@ def enforce_max_access(provider: str, command: List[str], flags: List[str]) -> N
     """
     if not flags:
         raise ValueError(
-            f"UNFURL_PROMPT_MAX_ACCESS is set, but Unfurl can't limit what provider {provider!r} may do"
+            f"{cap_source} is set, but Unfurl can't limit what provider {provider!r} may do"
         )
     found = any(
         command[i : i + len(flags)] == flags
@@ -379,7 +391,7 @@ def enforce_max_access(provider: str, command: List[str], flags: List[str]) -> N
     bypass = [part for part in command if part.split("=")[0] in _BYPASS_FLAGS]
     if not found or bypass:
         raise ValueError(
-            f"UNFURL_PROMPT_MAX_ACCESS is set, but the {provider!r} command doesn't apply its access flags {flags}"
+            f"{cap_source} is set, but the {provider!r} command doesn't apply its access flags {flags}"
         )
 
 
@@ -494,10 +506,17 @@ def executor_settings(name: str, words: List[str]) -> Dict[str, str]:
     return settings
 
 
-def packages_for(name: str, entry: JsonValue) -> List[str]:
-    """The Python packages an ``api:`` provider needs besides any-llm-sdk: its built-in list, else its entry's."""
+def packages_for(
+    name: str, entry: JsonValue, operator: Optional[ApiSettings] = None
+) -> List[str]:
+    """The Python packages an ``api:`` provider needs besides any-llm-sdk.
+
+    Its built-in list, else ``operator``'s (from ``ai.providers``), else its artifact entry's.
+    """
     if name in DEFAULT_API_PROVIDERS:
         return DEFAULT_API_PROVIDERS[name].get("packages", [])
+    if operator and "packages" in operator:
+        return operator["packages"]
     return to_api_settings(name, entry).get("packages", [])
 
 
@@ -601,30 +620,33 @@ def merge_settings(
     entry: JsonValue,
     artifact_model: Optional[str],
     executor: Dict[str, str],
-    capped: bool,
+    operator: ApiSettings,
+    cap_source: Optional[str],
 ) -> Tuple[ApiSettings, List[str]]:
     """The settings for a call to ``name``, and warnings about the settings a cap leaves out.
 
     ``entry`` is the provider's entry in a ``providers`` map the blueprint sets, or None.
+    ``operator`` is its entry in the environment's ``ai.providers``. ``cap_source`` names
+    what caps the prompt's access, if anything does.
     """
     builtin = DEFAULT_API_PROVIDERS.get(name, {})
     blueprint = to_api_settings(name, entry)
-    # the model: executor, blueprint entry, artifact's model, then the built-in entry
     warnings: List[str] = []
-    if capped:
+    if cap_source:
         if blueprint:
             warnings.append(
-                f"the {name} settings in providers are ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                f"the {name} settings in providers are ignored because {cap_source} is set"
             )
         if executor:
             warnings.append(
-                "the --prompt-executor arguments are ignored because UNFURL_PROMPT_MAX_ACCESS is set"
+                f"the --prompt-executor arguments are ignored because {cap_source} is set"
             )
         blueprint = {}
         executor = {}
-    settings: ApiSettings = {**builtin, **blueprint}
+    settings: ApiSettings = {**builtin, **blueprint, **operator}
     model = (
         executor.get("model")
+        or operator.get("model")
         or blueprint.get("model")
         or artifact_model
         or builtin.get("model")
@@ -634,6 +656,168 @@ def merge_settings(
     if executor.get("api_base"):
         settings["api_base"] = executor["api_base"]
     return settings, warnings
+
+
+# an environment's ai settings
+
+ResponseFormat = Literal["envelope", "last_message", "json"]
+RESPONSE_FORMATS: Tuple[ResponseFormat, ...] = ("envelope", "last_message", "json")
+
+
+class CliSettings(TypedDict, total=False):
+    command: Union[str, List[str]]
+    extra_flags: List[str]
+    response_format: ResponseFormat
+
+
+class AiSettings(TypedDict, total=False):
+    executor: Union[str, List[str]]
+    max_access: AccessLevel
+    api_providers: Dict[str, ApiSettings]
+    cli_providers: Dict[str, CliSettings]
+
+
+class PromptExecutor(NamedTuple):
+    """How a job runs its prompts."""
+
+    caller: bool
+    providers: Optional[List[str]]
+    "The providers to try for a prompt that names none, or None for the built-in order."
+    arguments: Optional[Tuple[str, List[str]]]
+    "A provider and the arguments to pass whenever it runs."
+
+
+def check_executor(value: str, known: Collection[str] = PROVIDERS) -> None:
+    """Raise ValueError unless ``value`` is "agent", "caller", or a provider and its arguments."""
+    executor = parse_executor(value)
+    if not executor:
+        return
+    name, words = executor
+    if is_api_provider(name) and name != API_PREFIX:
+        executor_settings(name, words)
+    elif name not in known:
+        raise ValueError(
+            f'expected "agent", "caller", one of {", ".join(known)} followed by its arguments,'
+            f" or an api: provider like api:anthropic, got {value!r}"
+        )
+
+
+def _ai_schema() -> Dict[str, JsonValue]:
+    path = os.path.join(os.path.dirname(__file__), "..", "manifest-schema.json")
+    with open(path) as f:
+        schema = json.load(f)
+    ai: Dict[str, JsonValue] = schema["definitions"]["environment"]["properties"]["ai"]
+    return ai
+
+
+def _strings(value: JsonValue) -> List[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _access_level(value: JsonValue) -> Optional[AccessLevel]:
+    for level in ACCESS_LEVELS:
+        if level == value:
+            return level
+    return None
+
+
+def _response_format(value: JsonValue) -> Optional[ResponseFormat]:
+    for response_format in RESPONSE_FORMATS:
+        if response_format == value:
+            return response_format
+    return None
+
+
+def _cli_settings(value: Mapping[str, JsonValue]) -> CliSettings:
+    settings: CliSettings = {}
+    command = value.get("command")
+    if isinstance(command, str):
+        settings["command"] = command
+    elif isinstance(command, list):
+        settings["command"] = _strings(command)
+    if "extra_flags" in value:
+        settings["extra_flags"] = _strings(value["extra_flags"])
+    response_format = _response_format(value.get("response_format"))
+    if response_format:
+        settings["response_format"] = response_format
+    return settings
+
+
+def ai_settings(value: JsonValue) -> AiSettings:
+    """Check an environment's ``ai`` section and return it typed; raise ValueError if it's invalid."""
+    if value is None:
+        return {}
+    errors = find_schema_errors(value, _ai_schema())
+    if errors:
+        raise ValueError(errors[0])
+    if not isinstance(value, dict):
+        raise ValueError("the ai section must be a map")
+    settings: AiSettings = {}
+    api_providers: Dict[str, ApiSettings] = {}
+    cli_providers: Dict[str, CliSettings] = {}
+    providers = value.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+    for name, entry in providers.items():
+        if is_api_provider(name):
+            api_providers[name] = to_api_settings(name, entry)
+        elif isinstance(entry, dict):
+            cli_providers[name] = _cli_settings(entry)
+    if api_providers:
+        settings["api_providers"] = api_providers
+    if cli_providers:
+        settings["cli_providers"] = cli_providers
+    known = list(PROVIDERS) + [
+        name for name, cli in cli_providers.items() if "command" in cli
+    ]
+    executor = value.get("executor")
+    if isinstance(executor, str):
+        check_executor(executor, known)
+        settings["executor"] = executor
+    elif isinstance(executor, list):
+        names = _strings(executor)
+        for name in names:
+            if name in ("agent", "caller") or (
+                name not in known and not (is_api_provider(name) and name != API_PREFIX)
+            ):
+                raise ValueError(
+                    f"ai.executor lists {name!r}: a list names providers, like {', '.join(known)} or api:anthropic"
+                )
+        settings["executor"] = names
+    max_access = _access_level(value.get("max_access"))
+    if max_access:
+        settings["max_access"] = max_access
+    return settings
+
+
+def prompt_executor(value: Union[str, List[str]]) -> PromptExecutor:
+    """How to run prompts, from a ``--prompt-executor`` value or an ``ai.executor`` setting."""
+    if isinstance(value, list):
+        return PromptExecutor(False, value, None)
+    if value == "caller":
+        return PromptExecutor(True, None, None)
+    executor = parse_executor(value)
+    if executor is None:
+        return PromptExecutor(False, None, None)
+    return PromptExecutor(False, [executor[0]], executor)
+
+
+def lowest_access(
+    variable: Optional[str], setting: Optional[AccessLevel]
+) -> Tuple[Optional[str], str]:
+    """The lower of the UNFURL_PROMPT_MAX_ACCESS value and ``ai.max_access``, and which one it came from.
+
+    An unknown ``variable`` wins, so the task that applies it reports the error.
+    """
+    if not setting or (
+        variable
+        and (
+            variable not in ACCESS_LEVELS
+            or ACCESS_LEVELS.index(variable) <= ACCESS_LEVELS.index(setting)
+        )
+    ):
+        return variable, CAP_VARIABLE
+    return setting, CAP_SETTING
 
 
 _TYPE_KEYS = ("type", "anyOf", "oneOf", "allOf", "const", "enum")
