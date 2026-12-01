@@ -402,6 +402,88 @@ A task that waited because something it needs was waiting is recorded the same w
 ``unfurl status`` lists paused operations; ``unfurl steps`` lists only the steps that need a result.
 A ``--step-result`` for a paused task's ID fails with "task ID is paused, not waiting for a result".
 
+.. _usage_and_budgets:
+
+Usage and budgets
+~~~~~~~~~~~~~~~~~
+
+An operation can report its usage: what it consumed while it ran.
+Usage is a set of named amounts, called meters, such as ``input_tokens``, ``output_tokens`` or ``cost_usd`` from a prompt.
+A meter's name uses lowercase letters, digits and underscores.
+Unfurl adds the amounts up without knowing what they mean.
+
+The job's summary shows the totals.
+The text summary adds a line for each meter that isn't zero:
+
+.. code-block:: text
+
+  Usage: 1,004 input_tokens, 200 cached_input_tokens, 45 output_tokens, 0.0123 cost_usd
+
+With ``--output json``, each task that reported usage has a ``usage`` map.
+The job has ``usage`` with the totals for each meter, and the totals for each configurator:
+
+.. code-block:: json
+
+  "usage": {
+    "totals": {"input_tokens": 1200, "output_tokens": 300},
+    "by_configurator": {"PromptConfigurator": {"input_tokens": 1200, "output_tokens": 300}}
+  }
+
+The job's totals include the usage of tasks that failed.
+Unfurl saves them as ``usage`` in the job's record: in the ensemble's ``lastJob`` and at the top of the job's file in ``changes``.
+It also saves each task's ``usage`` in the task's change record.
+The job's file in ``jobs`` has a record for every task that ran.
+Its file in ``changes``, the one committed to git, leaves out a task that failed without changing anything.
+So to add up what jobs used, read the job records or the files in ``jobs``, not the task records in ``changes``.
+
+A budget caps how much of a meter a job uses.
+Set it with ``--budget METER=AMOUNT``, which you can repeat:
+
+.. code-block:: shell
+
+  unfurl deploy --budget input_tokens=40000 --budget cost_usd=2
+
+``UNFURL_BUDGET`` sets the same option, with the budgets separated by spaces: ``UNFURL_BUDGET="input_tokens=40000 cost_usd=2"``.
+An environment in ``unfurl.yaml`` can also set ``budgets``, a map of meter to amount:
+
+.. code-block:: yaml
+
+  environments:
+    defaults:
+      budgets:
+        cost_usd: 5
+
+``--budget`` replaces the environment's amount for the meters it names.
+The environment's other budgets still apply.
+
+Before a task starts, Unfurl checks the meters its operation can report.
+For example, a prompt operation reports ``input_tokens``, ``cached_input_tokens``, ``output_tokens`` and ``cost_usd`` (see `Prompt usage<prompt_usage>`).
+If the job has already used the budget on one of them, Unfurl pauses the task, as ``--step`` does.
+Tasks that can't report that meter keep running.
+Tasks already running finish, so a job can use more than its budget.
+The job ends ``pending`` and ``--jobexitcode`` gives 65.
+The summary names each budget that paused tasks:
+
+.. code-block:: text
+
+  Budget reached: input_tokens 1,200 of 1,000. 1 task paused; a rerun continues with a fresh budget.
+
+With ``--output json``, the job has ``budgets_reached``: a list with each budget's ``meter``, ``budget``, ``used`` and ``paused`` (how many tasks it paused).
+
+To continue, rerun the same command.
+A rerun counts usage from zero, so it gets the whole budget again.
+
+A budget limits only the tasks that report its meter.
+If a task runs and doesn't report a budgeted meter that its operation can report, Unfurl logs a warning, once for each meter:
+"budget cost_usd: TASK reported no cost_usd, so the budget doesn't limit it".
+The summary adds "Budget not enforced: some tasks reported no cost_usd", and the JSON summary lists the meters in ``budgets_unreported``.
+For example, ``api:`` providers report tokens and no cost, so ``--budget cost_usd=5`` doesn't limit them.
+To limit them, set a budget on ``input_tokens`` or ``output_tokens``.
+
+Unfurl ignores budgets in a dry run, since no task reports real usage.
+If a budget names a meter that no operation in the job reports, Unfurl logs "The budget on METER has no effect".
+``unfurl plan`` accepts ``--budget`` and logs the same warning, but runs nothing.
+
 JSON output
 ~~~~~~~~~~~
 

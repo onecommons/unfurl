@@ -519,6 +519,22 @@ The command adds the rules that are missing and removes none.
   Codex reads them only in a project you trust.
 :agy: Prints the rules. Antigravity reads its settings from your home directory, so add them there yourself.
 
+budgets
++++++++
+
+A map of `meter` to amount: the most of each meter a job in this environment may use.
+When a job reaches a budget, Unfurl pauses the tasks that report that meter, and a rerun continues.
+``--budget METER=AMOUNT`` replaces the amount for the meter it names.
+See `Usage and budgets`.
+
+.. code-block:: YAML
+
+  environments:
+    defaults:
+      budgets:
+        input_tokens: 200000
+        cost_usd: 5
+
 lfs_lock
 ++++++++
 

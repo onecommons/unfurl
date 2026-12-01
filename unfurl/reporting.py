@@ -518,11 +518,40 @@ class JobReporter:
             console.print(
                 f"{paused} task{'s are' if paused > 1 else ' is'} paused. Rerun the same command to continue."
             )
+        for line in usage_lines(job):
+            console.print(escape(line))
         steps = job.json_summary().get("pending_steps")
         if steps:
             caller = job.prompt_executor_source if job.prompt_executor_setting.caller else None
             console.print(escape(format_pending_steps(steps, caller)))
         return console.export_text()
+
+
+def _amount(amount: Union[int, float]) -> str:
+    if isinstance(amount, int) or amount.is_integer():
+        return f"{int(amount):,}"
+    return f"{amount:,.6f}".rstrip("0")
+
+
+def usage_lines(job: "Job") -> List[str]:
+    """The job's usage of each meter, and each budget that paused tasks."""
+    lines = []
+    used = [(meter, amount) for meter, amount in job.usage.items() if amount]
+    if used:
+        lines.append(
+            "Usage: " + ", ".join(f"{_amount(amount)} {meter}" for meter, amount in used)
+        )
+    for reached in job.budgets_reached():
+        count = reached["paused"]
+        lines.append(
+            f"Budget reached: {reached['meter']} {_amount(reached['used'])} of {_amount(reached['budget'])}."
+            f" {count} task{'s' if count != 1 else ''} paused; a rerun continues with a fresh budget."
+        )
+    if job.budgets_unreported:
+        lines.append(
+            f"Budget not enforced: some tasks reported no {', '.join(job.budgets_unreported)}, so the budget doesn't limit them."
+        )
+    return lines
 
 
 def _placeholder(schema: Mapping) -> Any:

@@ -88,6 +88,8 @@ Sections
 
 .. jsonschema:: manifest-schema.json#/definitions/task
 
+.. jsonschema:: manifest-schema.json#/definitions/usage
+
 .. jsonschema:: manifest-schema.json#/definitions/configurationSpec
 
 .. jsonschema:: manifest-schema.json#/definitions/changes

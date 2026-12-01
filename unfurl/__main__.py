@@ -383,6 +383,27 @@ stepResultOption = click.option(
     help='Report the result of a pending step (see "unfurl steps"): {"outputs": {...}} or {"error": "...", "modified": true|false|null}. Repeatable.',
 )
 
+def _validate_budget(ctx, param, value: Tuple[str, ...]) -> Tuple[str, ...]:
+    from .job import parse_budgets
+
+    try:
+        parse_budgets(value)
+    except ValueError as err:
+        raise click.BadParameter(str(err))
+    return value
+
+
+budgetOption = click.option(
+    "--budget",
+    "budget",
+    multiple=True,
+    callback=_validate_budget,
+    envvar="UNFURL_BUDGET",
+    show_envvar=True,
+    metavar="METER=AMOUNT",
+    help='Pause the tasks that report usage on METER once the job has used AMOUNT of it, e.g. "input_tokens=40000" or "cost_usd=2". Rerun the same command to continue. Repeatable; overrides the environment\'s budgets setting for that meter.',
+)
+
 readonlyJobControlOptions = option_group(
     click.option(
         "--dryrun",
@@ -422,6 +443,7 @@ readonlyJobControlOptions = option_group(
         help="Abort the job after this many seconds. 0 means no timeout. (Default: 0)",
     ),
     stepResultOption,
+    budgetOption,
     click.option(
         "--run-until",
         "run_until",
@@ -1162,6 +1184,7 @@ def stop(ctx: Context, ensemble=None, **options):
     help="Plan as a dryrun job.",
 )
 @stepResultOption
+@budgetOption
 def plan(ctx: Context, ensemble=None, **options):
     """Print the given deployment plan"""
     options.update(ctx.obj)

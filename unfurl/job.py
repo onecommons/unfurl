@@ -24,12 +24,13 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Type,
     Union,
     cast,
     TYPE_CHECKING,
     overload,
 )
-from typing_extensions import Literal, Self
+from typing_extensions import Literal, Self, TypedDict
 from .support import (
     Status,
     Priority,
@@ -66,6 +67,9 @@ from .configurator import (
     TaskView,
     ConfiguratorResult,
     Configurator,
+    Usage,
+    add_usage,
+    usage_error,
 )
 from .projectpaths import Folders, move_dirs
 from .planrequests import (
@@ -100,7 +104,7 @@ from .configurators.prompt_providers import (
     lowest_access,
     prompt_executor,
 )
-from .reporting import JobReporter
+from .reporting import JobReporter, usage_lines
 
 from time import perf_counter
 
@@ -210,6 +214,7 @@ class JobOptions:
     step: bool = False
     interactive: bool = False
     prompt_executor: str = "agent"
+    budgets: Optional[Dict[str, float]] = None
     out: Optional[StringIO] = None
     startTime: Union[datetime, str, int, None] = None
 
@@ -241,6 +246,7 @@ class JobOptions:
         run_until=None,  # a task ID: stop after that task, pausing the rest
         step=False,  # run one task, then pause the rest
         interactive=False,  # ask before each task
+        budgets=None,  # meter to amount, from --budget METER=AMOUNT
     )
 
     def __init__(self, **kw: Any) -> None:
@@ -257,6 +263,12 @@ class JobOptions:
             kw["skip_save"] = os.getenv("UNFURL_SKIP_SAVE")
         if not kw.get("step_result"):
             kw.pop("step_result", None)  # click passes an empty tuple
+        budget = kw.pop("budget", None)
+        if budget:
+            try:
+                kw["budgets"] = parse_budgets(budget)
+            except ValueError as err:
+                raise UnfurlError(f"invalid --budget: {err}")
         instance = kw.pop("instance", None)
         if instance:
             if isinstance(instance, tuple):
@@ -313,6 +325,7 @@ class ConfigTask(TaskView, ConfigChange):
         self.change_list: List[AttributesChanges] = []
         self.result: Optional[ConfiguratorResult] = None
         self.outputs: Optional[dict] = None
+        self.usage: Usage = {}
         # for summary:
         self.modified_target: bool = False
         self.target_status: Optional[Status] = target.local_status
@@ -395,11 +408,29 @@ class ConfigTask(TaskView, ConfigChange):
     def _suspend(self, result: "ConfiguratorResult") -> "ConfigTask":
         """Suspend a task for later resume without closing the generator."""
         assert result.resume, "result.resume must be True to suspend task"
+        self._add_usage(result)
         self.result = result
         self._suspended = True
         self.commit_changes()
         self.restore_envvars()
         return self
+
+    def _add_usage(self, result: ConfiguratorResult) -> None:
+        if not result.usage:
+            return
+        add_usage(self.usage, result.usage)
+        configurator = type(self.configurator)
+        undeclared = set(result.usage) - set(configurator.meters)
+        for meter in sorted(undeclared):
+            if (configurator, meter) not in _warned_meters:
+                _warned_meters.add((configurator, meter))
+                self.logger.warning(
+                    "%s reported usage on meter %s, which its meters don't declare",
+                    configurator.__name__,
+                    meter,
+                )
+        if self.job:
+            self.job.record_usage(configurator.__name__, result.usage)
 
     def _update_status(self, result: ConfiguratorResult) -> bool:
         """
@@ -489,11 +520,15 @@ class ConfigTask(TaskView, ConfigChange):
         self._time_elapsed = time.time() - self.startTime.timestamp()
         assert result
         self.restore_envvars()
+        ran = self.generator is not None
         if self.generator:
             self.generator.close()
             self.generator = None
 
         self.outputs = result.outputs
+        self._add_usage(result)
+        if ran and not result.waiting and self.job:
+            self.job.note_unreported_meters(self)
 
         # don't set the changeId until we're finish so that we have a higher changeid
         # than nested tasks and jobs that ran
@@ -791,6 +826,9 @@ class ConfigTask(TaskView, ConfigChange):
                 and "step_id" in self.result.result
             ):
                 summary["step"] = self.result.result
+        usage = shown_usage(self.usage)
+        if usage:
+            summary["usage"] = usage
         if asJson:
             return summary
         else:
@@ -867,6 +905,58 @@ def _dependency_check(
     return missing, reason
 
 
+_warned_meters: Set[Tuple[Type[Configurator], str]] = set()
+
+
+class BudgetReached(TypedDict):
+    meter: str
+    budget: float
+    used: Union[int, float]
+    paused: int
+
+
+def parse_budgets(values: Sequence[str]) -> Dict[str, float]:
+    """Parse ``METER=AMOUNT`` strings into a map of meter to amount; raise ValueError if one is invalid."""
+    budgets: Dict[str, float] = {}
+    for value in values:
+        meter, sep, text = value.partition("=")
+        try:
+            amount = float(text) if sep else None
+        except ValueError:
+            amount = None
+        if amount is None:
+            raise ValueError(f'"{value}": expected METER=AMOUNT, like input_tokens=40000')
+        budgets[meter] = amount
+    error = usage_error(budgets)
+    if error:
+        raise ValueError(error)
+    return budgets
+
+
+def local_budgets(local_env: Optional[LocalEnv]) -> Dict[str, float]:
+    """The ``budgets`` setting of ``local_env``'s environment, if any."""
+    if not local_env:
+        return {}
+    value = local_env.get_context().get("budgets")
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise UnfurlError("invalid budgets in the environment: budgets must be a map")
+    error = usage_error(value)
+    if error:
+        raise UnfurlError(f"invalid budgets in the environment: {error}")
+    return {meter: float(amount) for meter, amount in value.items()}
+
+
+def shown_usage(usage: Usage) -> Usage:
+    """``usage`` without its zero amounts, with each fractional amount rounded to 6 decimal places."""
+    return {
+        meter: round(amount, 6) if isinstance(amount, float) else amount
+        for meter, amount in usage.items()
+        if amount
+    }
+
+
 def local_ai_settings(local_env: Optional[LocalEnv]) -> AiSettings:
     """The ``ai`` settings of ``local_env``'s environment, if any."""
     if not local_env:
@@ -913,6 +1003,7 @@ class Job(ConfigChange):
             self.prompt_executor_source: str = outer.prompt_executor_source
             self.prompt_max_access: Optional[str] = outer.prompt_max_access
             self.prompt_cap_source: str = outer.prompt_cap_source
+            self.meter_budgets: Dict[str, float] = outer.meter_budgets
         else:
             self.ai_settings = read_ai_settings(manifest)
             user_executor = jobOptions.userConfig.get("prompt_executor")
@@ -930,6 +1021,16 @@ class Job(ConfigChange):
                 os.environ.get("UNFURL_PROMPT_MAX_ACCESS") or None,
                 self.ai_settings.get("max_access"),
             )
+            self.meter_budgets = dict(
+                local_budgets(manifest.localEnv), **(jobOptions.budgets or {})
+            )
+        self._outer: Optional[Job] = outer
+        self.usage: Usage = {}
+        self.usage_by_configurator: Dict[str, Usage] = {}
+        # meter to the number of tasks its budget paused
+        self.budget_pauses: Dict[str, int] = {}
+        # budgeted meters that a task which ran didn't report
+        self.budgets_unreported: List[str] = []
         self.jobRequestQueue: List[JobRequest] = []
         self.unexpectedAbort: Optional[UnfurlError] = None
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()
@@ -2100,6 +2201,17 @@ class Job(ConfigChange):
                 return task.finished(
                     ConfiguratorResult(False, False, result="paused", waiting=True)
                 )
+            exhausted = self._exhausted_meters(task) if depth == 0 else []
+            if exhausted:
+                pauses = self._outermost().budget_pauses
+                for meter in exhausted:
+                    pauses[meter] = pauses.get(meter, 0) + 1
+                task.logger.info(
+                    "Pausing task: the budget on %s is reached", ", ".join(exhausted)
+                )
+                return task.finished(
+                    ConfiguratorResult(False, False, result="paused", waiting=True)
+                )
             if self._reads_a_waiting_instance(task):
                 # don't run with a value the waiting task hasn't set yet
                 return task.finished(
@@ -2197,6 +2309,73 @@ class Job(ConfigChange):
         if self.jobOptions.parentJob:
             self.jobOptions.parentJob.add_work(task)
 
+    def record_usage(self, configurator: str, usage: Usage) -> None:
+        """Add a task's usage to this job's totals and to the totals of the jobs it runs within."""
+        add_usage(self.usage, usage)
+        add_usage(self.usage_by_configurator.setdefault(configurator, {}), usage)
+        if self._outer:
+            self._outer.record_usage(configurator, usage)
+
+    def _outermost(self) -> "Job":
+        return self._outer._outermost() if self._outer else self
+
+    def _exhausted_meters(self, task: ConfigTask) -> List[str]:
+        """The meters ``task`` can use whose budget the job's usage has reached."""
+        if not self.meter_budgets or self.dry_run:
+            return []
+        configurator = task._configurator
+        if configurator is None:
+            return []
+        totals = self._outermost().usage
+        return [
+            meter
+            for meter in configurator.task_meters(task)
+            if meter in self.meter_budgets
+            and totals.get(meter, 0) >= self.meter_budgets[meter]
+        ]
+
+    def note_unreported_meters(self, task: ConfigTask) -> None:
+        """Warn, once per meter, that ``task`` ran without reporting a budgeted meter its configurator declares."""
+        configurator = task._configurator
+        if self.dry_run or not task.usage or configurator is None:
+            return
+        unreported = self._outermost().budgets_unreported
+        for meter in configurator.task_meters(task):
+            if meter in self.meter_budgets and meter not in task.usage and meter not in unreported:
+                unreported.append(meter)
+                task.logger.warning(
+                    "budget %s: %s reported no %s, so the budget doesn't limit it",
+                    meter,
+                    task.name,
+                    meter,
+                )
+
+    def warn_unknown_meters(self, requests: Sequence[PlanRequest]) -> None:
+        """Warn about each budget on a meter that no configurator in the plan declares."""
+        if not self.meter_budgets or self._outer:
+            return
+        declared: Set[str] = set()
+        for req in requests:
+            if isinstance(req, TaskRequest) and req.task and req.task._configurator:
+                declared.update(req.task._configurator.meters)
+        for meter in sorted(set(self.meter_budgets) - declared):
+            logger.warning(
+                "The budget on %s has no effect: no operation in this job reports it", meter
+            )
+
+    def budgets_reached(self) -> List[BudgetReached]:
+        """Each budget that paused tasks: its meter, its amount, the job's usage of it, and how many tasks it paused."""
+        totals = shown_usage(self.usage)
+        return [
+            BudgetReached(
+                meter=meter,
+                budget=self.meter_budgets[meter],
+                used=totals.get(meter, 0),
+                paused=count,
+            )
+            for meter, count in self.budget_pauses.items()
+        ]
+
     def increment_task_count(self) -> int:
         if self.jobOptions.parentJob:
             return self.jobOptions.parentJob.increment_task_count()
@@ -2276,6 +2455,19 @@ class Job(ConfigChange):
         }
         if pending_steps:
             summary["pending_steps"] = list(pending_steps.values())
+        totals = shown_usage(self.usage)
+        if totals:
+            by_configurator = {
+                name: shown_usage(usage) for name, usage in self.usage_by_configurator.items()
+            }
+            summary["usage"] = dict(
+                totals=totals,
+                by_configurator={name: usage for name, usage in by_configurator.items() if usage},
+            )
+        if self.budget_pauses:
+            summary["budgets_reached"] = self.budgets_reached()
+        if self.budgets_unreported:
+            summary["budgets_unreported"] = list(self.budgets_unreported)
         if external:
             summary["ensemble"] = self.manifest.path
         if self.external_jobs:
@@ -2310,7 +2502,8 @@ class Job(ConfigChange):
         tasks = "\n    ".join(
             format(i + 1, task) for i, task in enumerate(self.workDone.values())
         )
-        return line1 + tasks + outputString
+        usage = "".join("\n" + line for line in usage_lines(self))
+        return line1 + tasks + usage + outputString
 
 
 def create_job(
@@ -2418,6 +2611,16 @@ def _load_step_results(
         elif not isinstance(result["error"], str):
             errors.append(f'step {step_id}: "error" must be a string')
             continue
+        usage = result.get("usage")
+        if usage is not None:
+            error = (
+                usage_error(usage)
+                if isinstance(usage, dict)
+                else '"usage" must be an object'
+            )
+            if error:
+                errors.append(f"step {step_id}: {error}")
+                continue
         results[step_id] = result
     if errors:
         raise UnfurlError("invalid --step-result:\n  " + "\n  ".join(errors))
@@ -2460,6 +2663,7 @@ def _render(job: Job):
     with change_cwd(job.manifest.get_base_dir()):
         ready, notReady, errors = job.render()
         ready, notReady = job._reorder_requests(ready, notReady)
+        job.warn_unknown_meters(ready + notReady)
         msg, count = job._plan_summary(ready + notReady, [])
         logger.info(msg, extra=dict(truncate=0))
     return (ready, notReady, errors), count

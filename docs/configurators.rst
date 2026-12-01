@@ -518,6 +518,35 @@ See `Choosing who runs a prompt`.
 The preamble tells the model to answer from the prompt alone.
 Unfurl ignores ``allowed_tools``, and logs a warning.
 
+.. _prompt_usage:
+
+Prompt usage
+------------
+
+A prompt operation reports the tokens it used, and the cost when the provider gives one.
+The job adds them to its `usage<Usage and budgets>`.
+A budget on these meters can pause prompt operations:
+
+  :input_tokens: The input tokens the model read that didn't come from its prompt cache.
+                  They include the tokens written to the cache.
+  :cached_input_tokens: The input tokens read from the model's prompt cache.
+                        They cost much less than other input tokens.
+  :output_tokens: The tokens the model generated.
+  :cost_usd: What the call cost, in US dollars.
+
+Unfurl leaves out a meter whose amount is zero.
+Unfurl has no price list, so it reports ``cost_usd`` only when the provider gives one.
+
+* An ``api:`` provider reports ``input_tokens``, ``cached_input_tokens`` and ``output_tokens`` from the reply. It reports no ``cost_usd``.
+* ``claude`` reports all four meters, from the ``usage`` and ``total_cost_usd`` of its JSON reply.
+* ``agy`` and ``codex`` report no usage.
+  Their documented output doesn't include it.
+
+With ``claude``, an agent often reads many times more cached tokens than new ones.
+To limit what prompts cost, set a budget on ``cost_usd``, not on ``input_tokens``.
+
+A task reports usage even if the reply can't be used, as long as the provider returned it.
+
 .. _prompt_caller_mode:
 
 Caller mode
@@ -568,6 +597,12 @@ This one uses the example above:
        1 (success)   calculator   configure   add      OK       configur…   Yes   
 
    The ``product`` output sets the ``product`` attribute through its ``mapping``, as in agent mode.
+
+A result can also carry ``usage``, a map of meter to amount, beside ``outputs`` or ``error``.
+Unfurl adds it to the job's usage as if the operation reported it:
+``--step-result 'yvmdcqil={"outputs": {"product": 391}, "usage": {"input_tokens": 1200}}'``.
+An ``error`` result can carry ``usage`` too.
+A budget never pauses a prompt operation in caller mode, because the caller does the work.
 
 Without ``--prompt-executor caller``, the rerun in step 3 runs the agent instead of applying your result.
 Unfurl logs a warning that says the operation ran without the result.

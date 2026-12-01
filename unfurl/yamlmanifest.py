@@ -215,6 +215,7 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
       dependencies:
       messages:
       outputs:
+      usage:  # what the task consumed, by meter
       result:  # an object or "skipped"
     """
     output = CommentedMap()
@@ -250,6 +251,9 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
         if task.result:
             if task.result.outputs:
                 output["outputs"] = save_result(task.result.outputs)
+            usage = {meter: amount for meter, amount in task.usage.items() if amount}
+            if usage:
+                output["usage"] = usage
             if task.result.result and not skip_result:
                 output["result"] = save_result(task.result.result)
         else:
@@ -1186,6 +1190,7 @@ class YamlManifest(ReadOnlyManifest):
           options: # job options set by the user
           changed:
           summary:
+          usage:  # what the job's tasks consumed, by meter
           specDigest:
           readyState:
           # added later:
@@ -1212,6 +1217,11 @@ class YamlManifest(ReadOnlyManifest):
         stats = job.stats()
         output["changed"] = stats["changed"]
         output["summary"] = job.format_stats(stats)
+        from .job import shown_usage
+
+        usage = shown_usage(job.usage)
+        if usage:
+            output["usage"] = usage
         if self.currentCommitId:
             output["startCommit"] = self.currentCommitId
         output["specDigest"] = self.specDigest

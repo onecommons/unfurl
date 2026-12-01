@@ -54,9 +54,11 @@ Some options change what a job is allowed to destroy or publish: `--prune`, `--d
 With `--output json`, a job prints:
 
 - `job`: `status` (`ok`, `degraded`, `error`, `pending`, ...) and counts `total`, `ok`, `error`, `unknown`, `skipped`, `changed`, plus `blocked` and `waiting` when nonzero.
-- `tasks`: one entry per operation with `target`, `operation`, `status`, `targetStatus`, `changed`, `reason`, and `waiting: true` for a task waiting on a result.
+- `tasks`: one entry per operation with `target`, `operation`, `status`, `targetStatus`, `changed`, `reason`, and `waiting: true` for a task waiting on a result. A task that reported what it consumed has `usage`, such as `{"input_tokens": 1200, "output_tokens": 300}`.
 - `outputs`: the blueprint's outputs.
 - `pending_steps`: present when tasks handed out steps (next section).
+- `usage`: present when tasks reported usage. `totals` maps each meter (`input_tokens`, `cached_input_tokens`, `output_tokens`, `cost_usd`, ...) to the job's total, and `by_configurator` breaks it down.
+- `budgets_reached`: present when a budget paused tasks (see "Running part of a job"). Each entry has `meter`, `budget`, `used` and `paused`.
 
 What the counts mean:
 
@@ -129,6 +131,8 @@ Tasks that depend on a waiting task wait too, with no step of their own. They ru
 ## Running part of a job
 
 `unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. (`--interactive` asks before each task, but it needs a terminal, so it's for a person, not for you.) The tasks after it are paused: the job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
+
+A budget pauses tasks the same way. `--budget METER=AMOUNT` (repeatable, or `UNFURL_BUDGET="input_tokens=40000 cost_usd=2"`, or `budgets` in the environment in `unfurl.yaml`) caps what the job uses of a meter. Once the job's total reaches it, tasks whose operations report that meter pause; others keep running. The summary's `budgets_reached` says which budget did it, and `budgets_unreported` lists budgeted meters that some task didn't report, so the budget didn't limit it (an `api:` provider reports tokens but no `cost_usd`). A rerun starts its totals from zero, so it continues with a fresh budget: before you rerun, tell the user what the job used and ask whether to continue. In caller mode no budget pauses a prompt, and you can add `"usage": {"input_tokens": ..., "output_tokens": ...}` beside `outputs` or `error` in a `--step-result` to record what answering it cost.
 
 ## Inside a prompt operation
 

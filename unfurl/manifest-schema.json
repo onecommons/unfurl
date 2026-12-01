@@ -149,6 +149,10 @@
             }
           }
         },
+        "budgets": {
+          "description": "The most a job may use of each meter, such as input_tokens or cost_usd. A task whose operation reports a meter whose budget is reached pauses. --budget overrides a meter's amount.",
+          "$ref": "#/definitions/usage"
+        },
         "ai": {
           "type": "object",
           "title": "ai",
@@ -604,6 +608,10 @@
             "startTime": {
               "$ref": "#/definitions/timestamp"
             },
+            "usage": {
+              "description": "What the job's tasks consumed, including tasks that failed: a total for each meter",
+              "$ref": "#/definitions/usage"
+            },
             "endTime": {
               "$ref": "#/definitions/timestamp"
             },
@@ -707,6 +715,10 @@
             "messages": {
               "type": "array"
             },
+            "usage": {
+              "description": "What the task consumed: an amount for each meter, such as input_tokens",
+              "$ref": "#/definitions/usage"
+            },
             "result": {
               "description": "What the task returned: an object, a message such as why it couldn't run, or \"skipped\"",
               "type": ["object", "string"]
@@ -807,6 +819,18 @@
             }
           ]
         }
+      }
+    },
+    "usage": {
+      "title": "usage",
+      "$$target": "#/definitions/usage",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0
       }
     },
     "pendingStep": {

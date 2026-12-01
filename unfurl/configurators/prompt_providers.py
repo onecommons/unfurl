@@ -34,8 +34,9 @@ from typing import (
 
 from toscaparser.elements.datatype import DataType
 from toscaparser.elements.entity_type import Namespace
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, TypeGuard
 
+from ..configurator import Usage
 from ..eval import RefContext, set_eval_func
 from ..runtime import ArtifactInstance
 from ..to_json import VALUE_TYPES, map_constraints
@@ -178,6 +179,38 @@ def _parse_envelope(stdout: str) -> Dict[str, Any]:
     if not isinstance(text, str):
         raise ValueError(f"the provider's {text_key} wasn't a string")
     return parse_object(text, text_key)
+
+
+def envelope_usage(stdout: str) -> Usage:
+    """The usage an agent CLI's JSON envelope reports: claude's ``usage`` and ``total_cost_usd``."""
+    try:
+        envelope = json.loads(stdout)
+    except ValueError:
+        return {}
+    if not isinstance(envelope, dict) or envelope.get("type") != "result":
+        return {}
+    usage: Usage = {}
+    tokens = envelope.get("usage")
+    if isinstance(tokens, dict):
+        # writing to the prompt cache costs at least as much as uncached input
+        for meter, keys in (
+            ("input_tokens", ("input_tokens", "cache_creation_input_tokens")),
+            ("cached_input_tokens", ("cache_read_input_tokens",)),
+            ("output_tokens", ("output_tokens",)),
+        ):
+            given = [tokens[key] for key in keys if _is_amount(tokens.get(key))]
+            if given:
+                usage[meter] = sum(given)
+    cost = envelope.get("total_cost_usd")
+    if _is_amount(cost):
+        usage["cost_usd"] = cost
+    return usage
+
+
+def _is_amount(value: "JsonValue") -> TypeGuard[Union[int, float]]:
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    )
 
 
 def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
@@ -942,6 +975,19 @@ def _is_timeout(err: BaseException) -> bool:
     return False
 
 
+class Completion(NamedTuple):
+    text: str
+    usage: Usage
+
+
+class CompletionError(ValueError):
+    """The API call failed or its reply can't be used; ``usage`` is what the reply reports it used."""
+
+    def __init__(self, message: str, usage: Usage):
+        super().__init__(message)
+        self.usage = usage
+
+
 def complete(
     name: str,
     settings: ApiSettings,
@@ -951,8 +997,8 @@ def complete(
     max_tokens: int,
     environ: Mapping[str, str],
     timeout: Optional[float] = None,
-) -> str:
-    """Send ``messages`` to the provider's API and return the reply's text, or raise ValueError."""
+) -> Completion:
+    """Send ``messages`` to the provider's API and return the reply's text and usage, or raise ValueError."""
     cls = provider_class(name)
     if cls is None:
         raise ValueError(unavailable_reason(name, settings.get("packages", []), environ))
@@ -995,15 +1041,27 @@ def complete(
         raise ValueError(f"the {name} API call failed: {err}")
     if not isinstance(response, ChatCompletion) or not response.choices:
         raise ValueError(f"the {name} API returned no reply")
+    usage: Usage = {}
+    if response.usage:
+        # prompt_tokens includes the tokens read from the prompt cache
+        details = response.usage.prompt_tokens_details
+        cached = details.cached_tokens if details else None
+        usage["input_tokens"] = response.usage.prompt_tokens - (cached or 0)
+        if cached is not None:
+            usage["cached_input_tokens"] = cached
+        usage["output_tokens"] = response.usage.completion_tokens
     choice = response.choices[0]
     if choice.finish_reason == "content_filter" or choice.message.refusal:
         detail = choice.message.refusal or choice.message.content or ""
-        raise ValueError(f"the model refused to answer: {detail}".rstrip(": "))
-    if choice.finish_reason == "length":
-        raise ValueError(
-            f"the reply was cut off at max_tokens ({max_tokens}); raise max_tokens or lower effort"
+        raise CompletionError(
+            f"the model refused to answer: {detail}".rstrip(": "), usage
         )
-    return choice.message.content or ""
+    if choice.finish_reason == "length":
+        raise CompletionError(
+            f"the reply was cut off at max_tokens ({max_tokens}); raise max_tokens or lower effort",
+            usage,
+        )
+    return Completion(choice.message.content or "", usage)
 
 
 set_eval_func("prompt_outputs", lambda arg, ctx: parse_outputs(ctx))

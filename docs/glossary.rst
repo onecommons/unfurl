@@ -139,6 +139,21 @@ Pending step
 
   Instructions that a waiting operation hands to a person or an agent, with a JSON Schema for the outputs they report. A later job takes the result with ``--step-result``. See `Pending steps`.
 
+Usage
++++++
+
+  What a task's operation consumed, as an amount for each `meter`, such as ``{"input_tokens": 1200}``. The job adds up its tasks' usage. See `Usage and budgets`.
+
+Meter
++++++
+
+  One named amount in a task's usage, such as ``input_tokens``, ``cost_usd`` or ``api_calls``.
+
+Budget
+++++++
+
+  The most of a `meter` that a job may use. When the job reaches it, Unfurl pauses the tasks whose operations report that meter. See `Usage and budgets`.
+
 Config Change
 +++++++++++++
 

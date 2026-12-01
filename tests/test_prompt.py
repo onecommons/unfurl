@@ -913,11 +913,19 @@ class _FakeOllamaProvider:
 
 
 class _FakeCompletion:
-    def __init__(self, content, finish_reason="stop", refusal=None):
+    def __init__(self, content, finish_reason="stop", refusal=None, usage=None):
+        """``usage`` is (prompt_tokens, completion_tokens) or (prompt_tokens, completion_tokens, cached_tokens)."""
         from types import SimpleNamespace
 
         message = SimpleNamespace(content=content, refusal=refusal)
         self.choices = [SimpleNamespace(message=message, finish_reason=finish_reason)]
+        self.usage = usage and SimpleNamespace(
+            prompt_tokens=usage[0],
+            completion_tokens=usage[1],
+            prompt_tokens_details=(
+                SimpleNamespace(cached_tokens=usage[2]) if len(usage) > 2 else None
+            ),
+        )
 
 
 class _FakeAnyLLM:
@@ -2306,3 +2314,194 @@ def test_a_cap_that_lowers_access_warns_on_a_cli(mock_claude, monkeypatch, caplo
     job, args = _capped_call(mock_claude, monkeypatch, "read", "access: write")
     assert job.status.name == "ok"
     assert 'prompt access "write" lowered to "read" by UNFURL_PROMPT_MAX_ACCESS' in caplog.text
+
+
+# usage
+
+
+def _reply_with_usage(usage=(1200, 300)):
+    return _FakeCompletion(
+        json.dumps({"outputs": {"product": 391}, "error": None}), usage=usage
+    )
+
+
+def test_api_provider_reports_usage(fake_any_llm):
+    fake_any_llm.reply = _reply_with_usage()
+    job = _api_run()
+    assert job.status.name == "ok", _task(job).result
+    assert _task(job).usage == {"input_tokens": 1200, "output_tokens": 300}
+    summary = job.json_summary()
+    assert summary["tasks"][0]["usage"] == {"input_tokens": 1200, "output_tokens": 300}
+    assert summary["usage"]["by_configurator"] == {
+        "PromptConfigurator": {"input_tokens": 1200, "output_tokens": 300}
+    }
+    assert "Usage: 1,200 input_tokens, 300 output_tokens" in job.print_summary_table()
+
+
+def test_api_provider_reports_cached_input_separately(fake_any_llm):
+    # any-llm counts the tokens read from the prompt cache in prompt_tokens
+    fake_any_llm.reply = _reply_with_usage((1200, 300, 1000))
+    job = _api_run()
+    assert _task(job).usage == {
+        "input_tokens": 200,
+        "cached_input_tokens": 1000,
+        "output_tokens": 300,
+    }
+
+
+def test_api_provider_reports_usage_when_the_reply_fails(fake_any_llm):
+    fake_any_llm.reply = _FakeCompletion("The product is 391.", usage=(50, 7))
+    job = _api_run()
+    assert job.status.name == "error"
+    assert _task(job).usage == {"input_tokens": 50, "output_tokens": 7}
+
+
+def test_claude_envelope_reports_usage_and_cost(mock_claude):
+    reply = _envelope(
+        structured_output={"product": 391},
+        total_cost_usd=0.0123,
+        usage={
+            "input_tokens": 4,
+            "cache_creation_input_tokens": 1000,
+            "cache_read_input_tokens": 200,
+            "output_tokens": 45,
+        },
+    )
+    job = _run(_mock_ensemble(mock_claude / "call.json", reply))
+    assert job.status.name == "ok"
+    # writing to the cache counts as input; reading from it doesn't
+    assert _task(job).usage == {
+        "input_tokens": 1004,
+        "cached_input_tokens": 200,
+        "output_tokens": 45,
+        "cost_usd": 0.0123,
+    }
+    assert (
+        "Usage: 1,004 input_tokens, 200 cached_input_tokens, 45 output_tokens, 0.0123 cost_usd"
+        in job.print_summary_table()
+    )
+
+
+def test_only_claudes_envelope_reports_usage(mock_claude):
+    # agy's shape: status and response instead of subtype and result
+    reply = json.dumps(
+        {
+            "status": "SUCCESS",
+            "response": '{"product": 391}',
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    )
+    job = _run(_mock_ensemble(mock_claude / "call.json", reply))
+    assert job.status.name == "ok"
+    assert _task(job).usage == {}
+
+
+def test_a_zero_amount_the_reply_gives_is_kept(mock_claude):
+    reply = _envelope(
+        structured_output={"product": 391},
+        total_cost_usd=0,
+        usage={"input_tokens": 4, "cache_read_input_tokens": 0, "output_tokens": 45},
+    )
+    job = _run(
+        _mock_ensemble(mock_claude / "call.json", reply), budgets={"cost_usd": 5}
+    )
+    assert _task(job).usage == {
+        "input_tokens": 4,
+        "cached_input_tokens": 0,
+        "output_tokens": 45,
+        "cost_usd": 0,
+    }
+    summary = job.json_summary()
+    assert summary["tasks"][0]["usage"] == {"input_tokens": 4, "output_tokens": 45}
+    # the reply gave a cost, so the cost budget applies to it
+    assert "budgets_unreported" not in summary
+
+
+def test_a_reply_without_usage_reports_none(mock_claude):
+    job = _run(_mock_ensemble(mock_claude / "call.json", _envelope(structured_output={"product": 391})))
+    assert job.status.name == "ok"
+    assert _task(job).usage == {}
+    assert "usage" not in job.json_summary()
+
+
+TWO_CALCULATORS = """
+        test_node2:
+          type: test.Calculator
+          properties:
+            a: 2
+            b: 3
+"""
+
+
+def test_a_budget_pauses_the_second_prompt_and_a_rerun_runs_it(fake_any_llm, no_asdf):
+    import click
+    from click.testing import CliRunner
+
+    from unfurl.testing import run_job_cmd
+
+    fake_any_llm.reply = _reply_with_usage()
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        ai = {"providers": {"api:anthropic": {"model": "test-model"}}}
+        ensemble = _with_provider(_multiply("api:anthropic") + TWO_CALCULATORS, "api:anthropic")
+        _ai_project(runner, ai, ensemble)
+        args = ["deploy", "--approve", "--budget", "input_tokens=1000"]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        assert len(fake_any_llm.calls) == 1
+        assert job.status.name == "pending"
+        (paused,) = [task for task in job.workDone.values() if task.waiting]
+        assert summary["budgets_reached"] == [
+            {"meter": "input_tokens", "budget": 1000, "used": 1200, "paused": 1}
+        ]
+        assert "Budget reached: input_tokens 1,200 of 1,000. 1 task paused" in (
+            click.unstyle(result.output)
+        )
+
+        result, job, summary = run_job_cmd(runner, args, 2)
+        assert len(fake_any_llm.calls) == 2
+        assert job.status.name == "ok"
+        assert [task.target.name for task in job.workDone.values()] == [paused.target.name]
+
+
+def test_a_caller_mode_step_result_carries_usage(tmp_path, caplog):
+    from click.testing import CliRunner
+
+    from unfurl.__main__ import cli
+    from unfurl.testing import run_job_cmd
+
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _mock_agent_project(runner, tmp_path)
+        # a budget already used up doesn't stop a prompt in caller mode
+        caller = ["--prompt-executor", "caller", "deploy", "--approve", "--budget", "input_tokens=0"]
+        result, job, summary = run_job_cmd(runner, caller, 1)
+        (step,) = summary["pending_steps"]
+        assert "budgets_reached" not in summary
+
+        bad = json.dumps({"outputs": {"product": 391}, "usage": {"input_tokens": "many"}})
+        result = runner.invoke(
+            cli,
+            caller + ["--step-result", f"{step['step_id']}={bad}"],
+            env=dict(UNFURL_HOME=""),
+        )
+        assert result.exit_code != 0
+        assert "meter input_tokens: 'many' isn't a number" in caplog.text
+
+        failed = json.dumps({"error": "no calculator", "usage": {"input_tokens": 40}})
+        result, job, summary = run_job_cmd(
+            runner, caller + ["--step-result", f"{step['step_id']}={failed}"], 2
+        )
+        assert job.status.name == "error"
+        assert summary["usage"]["totals"] == {"input_tokens": 40}
+        assert summary["tasks"][0]["usage"] == {"input_tokens": 40}
+
+        # the failed step is handed out again
+        result, job, summary = run_job_cmd(runner, caller, 3)
+        (step,) = summary["pending_steps"]
+        value = json.dumps({"outputs": {"product": 391}, "usage": {"input_tokens": 900}})
+        result, job, summary = run_job_cmd(
+            runner, caller + ["--step-result", f"{step['step_id']}={value}"], 4
+        )
+        assert job.status.name == "ok"
+        assert summary["usage"]["totals"] == {"input_tokens": 900}
+        assert summary["tasks"][0]["usage"] == {"input_tokens": 900}

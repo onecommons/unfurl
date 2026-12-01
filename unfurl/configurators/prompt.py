@@ -20,8 +20,10 @@ from .prompt_providers import (
     ApiSettings,
     CAP_VARIABLE,
     complete,
+    CompletionError,
     DEFAULT_MAX_TOKENS,
     Effort,
+    envelope_usage,
     EFFORTS,
     executor_settings,
     from_api_value,
@@ -105,7 +107,7 @@ def _call_api(task: TaskView, name: str, settings: ApiSettings) -> ConfiguratorR
         for role in ("system", "user")
         if texts.get(role)
     ]
-    text = complete(
+    text, usage = complete(
         name,
         settings,
         messages,
@@ -116,14 +118,34 @@ def _call_api(task: TaskView, name: str, settings: ApiSettings) -> ConfiguratorR
         timeout,
     )
     if not outputs_schema:
-        return task.done(True, modified=True, result=text)
-    reply = parse_object(text, "reply")
-    if set(reply) == {"outputs", "error"} and isinstance(reply["outputs"], dict):
-        reply["outputs"] = from_api_value(reply["outputs"], outputs_schema)
-    return task.done(True, modified=True, outputs=outputs_from_reply(reply, schema_json))
+        return task.done(True, modified=True, result=text, usage=usage)
+    try:
+        reply = parse_object(text, "reply")
+        if set(reply) == {"outputs", "error"} and isinstance(reply["outputs"], dict):
+            reply["outputs"] = from_api_value(reply["outputs"], outputs_schema)
+        outputs = outputs_from_reply(reply, schema_json)
+    except ValueError as err:
+        raise CompletionError(str(err), usage)
+    return task.done(True, modified=True, outputs=outputs, usage=usage)
 
 
 class PromptConfigurator(ShellConfigurator):
+    meters = ("input_tokens", "cached_input_tokens", "output_tokens", "cost_usd")
+
+    def task_meters(self, task: TaskView) -> Tuple[str, ...]:
+        # in caller mode the calling agent does the work, which no budget can stop
+        return () if _caller_mode(task) else self.meters
+
+    def done(self, task: TaskView, **kw) -> ConfiguratorResult:
+        result = kw.get("result")
+        if (
+            isinstance(result, dict)
+            and isinstance(result.get("stdout"), str)
+            and task.inputs.get("response_format") == "envelope"
+        ):
+            kw["usage"] = envelope_usage(result["stdout"]) or None
+        return super().done(task, **kw)
+
     def can_run(self, task: TaskView) -> Union[bool, str]:
         if not _caller_mode(task):
             return True if _api_provider(task) else super().can_run(task)
@@ -172,7 +194,8 @@ class PromptConfigurator(ShellConfigurator):
                     done = _call_api(task, name, settings)
             except ValueError as err:
                 task.logger.error("%s", err)
-                done = task.done(False, result=str(err))
+                usage = err.usage if isinstance(err, CompletionError) else None
+                done = task.done(False, result=str(err), usage=usage)
             yield done
             return
         if task.dry_run:
@@ -191,7 +214,12 @@ class PromptConfigurator(ShellConfigurator):
             yield task.awaiting(prompt, schema, kind="prompt")
         elif "error" in result:
             yield task.done(
-                False, modified=result.get("modified"), result=result["error"]
+                False,
+                modified=result.get("modified"),
+                result=result["error"],
+                usage=result.get("usage"),
             )
         else:
-            yield task.done(True, modified=True, outputs=result["outputs"])
+            yield task.done(
+                True, modified=True, outputs=result["outputs"], usage=result.get("usage")
+            )

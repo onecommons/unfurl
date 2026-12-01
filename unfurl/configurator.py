@@ -1,10 +1,13 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
 import inspect
+import math
+import re
 import time
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Dict,
     Generator,
     List,
@@ -120,6 +123,30 @@ class Cancel:
         return f"Cancel({self.reason!r})"
 
 
+Usage = Dict[str, Union[int, float]]
+"What a task consumed: an amount for each meter, like ``{\"input_tokens\": 1200}``."
+
+_METER_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+
+
+def usage_error(usage: Mapping[str, Union[int, float]]) -> Optional[str]:
+    """Why ``usage`` isn't a valid usage map, or None if it is."""
+    for name, amount in usage.items():
+        if not isinstance(name, str) or not _METER_NAME.match(name):
+            return f"meter name {name!r} must be lowercase letters, digits and underscores, starting with a letter"
+        if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+            return f"meter {name}: {amount!r} isn't a number"
+        if amount < 0 or not math.isfinite(amount):
+            return f"meter {name}: {amount!r} must be zero or more"
+    return None
+
+
+def add_usage(total: Usage, usage: Mapping[str, Union[int, float]]) -> None:
+    """Add each of ``usage``'s amounts to ``total``."""
+    for name, amount in usage.items():
+        total[name] = total.get(name, 0) + amount
+
+
 class ConfiguratorResult:
     """
     Represents the result of a task that ran.
@@ -137,6 +164,7 @@ class ConfiguratorResult:
         exception: Optional[UnfurlTaskError] = None,
         resume: bool = False,
         waiting: bool = False,
+        usage: Optional[Usage] = None,
     ) -> None:
         self.modified = modified
         self.status = to_enum(Status, status)
@@ -148,6 +176,7 @@ class ConfiguratorResult:
         self.resume_after: float = 0  # monotonic timestamp; 0 means resume immediately
         # the operation didn't run and isn't an error: its result has to come from outside the job
         self.waiting = waiting
+        self.usage = usage
 
     def __str__(self) -> str:
         result = (
@@ -210,6 +239,9 @@ class Configurator(metaclass=AutoRegisterClass):
 
     attribute_output_metadata_key: Optional[str] = None
 
+    meters: ClassVar[Tuple[str, ...]] = ()
+    """The meters this configurator's tasks can report usage on. A budget on one of them pauses the tasks that :py:meth:`task_meters` gives it for."""
+
     __is_generator: Optional[bool] = None
 
     @classmethod
@@ -225,6 +257,10 @@ class Configurator(metaclass=AutoRegisterClass):
 
     def __init__(self, *args: ToscaInputs, **kw) -> None:
         self._inputs: Dict[str, Any] = ToscaInputs._get_inputs(*args, **kw)
+
+    def task_meters(self, task: "TaskView") -> Tuple[str, ...]:
+        """The meters ``task`` can use, whose budgets can pause it: :py:attr:`meters` unless overridden."""
+        return self.meters
 
     def _run(self, task: "TaskView") -> Generator:
         # internal function to convert user defined run() to a generator
@@ -1170,6 +1206,7 @@ class TaskView:
         modified: Optional[bool] = None,
         status: Optional[Status] = None,
         pause: float = 0,
+        usage: Optional[Usage] = None,
     ) -> ConfiguratorResult:
         """Yield this to pause the task for later resume without finishing.
 
@@ -1183,11 +1220,14 @@ class TaskView:
           status (Status): (optional) set if the operation changed the operational status.
           pause (float): (optional) minimum seconds to wait before re-entering.
               If 0, the task resumes on the next cycle.
+          usage (dict): (optional) What the operation consumed so far, as in :py:meth:`done`.
+              The job adds up the usage of each result the task yields.
 
         Returns:
               :class:`ConfiguratorResult` with ``resume=True``
         """
-        result = ConfiguratorResult(True, modified, status, resume=True)
+        self._check_usage(usage)
+        result = ConfiguratorResult(True, modified, status, resume=True, usage=usage or None)
         if pause > 0:
             result.resume_after = time.monotonic() + pause
         return result
@@ -1276,6 +1316,7 @@ class TaskView:
         result: Optional[Union[dict, str]] = None,
         outputs: Optional[dict] = None,
         captureException: Optional[object] = None,
+        usage: Optional[Usage] = None,
     ) -> ConfiguratorResult:
         """:py:meth:`unfurl.configurator.Configurator.run` should call this method and return or yield its return value before terminating.
 
@@ -1290,6 +1331,8 @@ class TaskView:
                    the operation preformed and observed changes to the instance (attributes changed).
           result (dict):  (optional) A dictionary that will be serialized as YAML into the changelog, can contain any useful data about these operation.
           outputs (dict): (optional) Operation outputs, as specified in the topology template.
+          usage (dict): (optional) What the operation consumed, as a map of meter names to non-negative numbers,
+                   e.g. ``{"input_tokens": 1200, "output_tokens": 300}``. The job adds it to its totals.
 
         Returns:
               :class:`ConfiguratorResult`
@@ -1299,6 +1342,8 @@ class TaskView:
         if isinstance(modified, Status):
             status = modified
             modified = True
+
+        self._check_usage(usage)
 
         if captureException is not None:
             logLevel = logging.DEBUG if success else logging.ERROR
@@ -1320,7 +1365,13 @@ class TaskView:
             result,
             outputs,
             exception,
+            usage=usage or None,
         )
+
+    def _check_usage(self, usage: Optional[Usage]) -> None:
+        error = usage_error(usage) if usage else None
+        if error:
+            raise UnfurlTaskError(self, f"invalid usage: {error}")
 
     def _validate_outputs(self, outputs: Dict[str, Any]):
         if not isinstance(outputs, Mapping):
