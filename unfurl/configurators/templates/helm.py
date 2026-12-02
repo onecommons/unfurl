@@ -177,7 +177,13 @@ class unfurl_nodes_HelmRelease(unfurl.nodes.Installation, unfurl_interfaces_Helm
     @operation(
         environment=Eval(
             {
-                "+HELM_KUBECONTEXT": {"eval": "$connections::K8sCluster::context"},
+                "+HELM_KUBECONTEXT": {
+                        "eval": {
+                            "_checked_helm_context": {
+                                "eval": "$connections::K8sCluster::context"
+                            }
+                        }
+                    },
                 "+HELM_KUBETOKEN": {"eval": "$connections::K8sCluster::token"},
                 "+HELM_KUBEAPISERVER": {
                     "eval": {
@@ -234,7 +240,13 @@ helm uninstall {{ "release_name" | eval }}
     @operation(
         environment=Eval(
             {
-                "+HELM_KUBECONTEXT": {"eval": "$connections::K8sCluster::context"},
+                "+HELM_KUBECONTEXT": {
+                        "eval": {
+                            "_checked_helm_context": {
+                                "eval": "$connections::K8sCluster::context"
+                            }
+                        }
+                    },
                 "+HELM_KUBETOKEN": {"eval": "$connections::K8sCluster::token"},
                 "+HELM_KUBEAPISERVER": {
                     "eval": {
@@ -366,7 +378,13 @@ setattr(
 
 dsl_definitions = {
     "environment": {
-        "+HELM_KUBECONTEXT": {"eval": "$connections::K8sCluster::context"},
+        "+HELM_KUBECONTEXT": {
+                        "eval": {
+                            "_checked_helm_context": {
+                                "eval": "$connections::K8sCluster::context"
+                            }
+                        }
+                    },
         "+HELM_KUBETOKEN": {"eval": "$connections::K8sCluster::token"},
         "+HELM_KUBEAPISERVER": {
             "eval": {

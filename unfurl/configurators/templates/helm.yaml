@@ -8,7 +8,9 @@ dsl_definitions:
       # leading + means copy from current environment if present
       # note: helm also honors KUBECONFIG
       +HELM_KUBECONTEXT:
-          eval: $connections::K8sCluster::context
+          eval:
+            _checked_helm_context:
+              eval: $connections::K8sCluster::context
       +HELM_KUBETOKEN:
           eval: $connections::K8sCluster::token
       +HELM_KUBEAPISERVER:

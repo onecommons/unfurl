@@ -254,6 +254,14 @@ set_eval_func(
 )
 
 
+def check_helm_cluster(ctx: RefContext) -> None:
+    """Apply the same rule as for kubectl, unless Helm's own settings choose the cluster."""
+    if not any(
+        ctx.environ.get(name) for name in ("HELM_KUBECONTEXT", "HELM_KUBEAPISERVER")
+    ):
+        _get_connection(ctx)
+
+
 def get_kubectl_args(ctx: RefContext):
     connection = _get_connection(ctx)
     options = []

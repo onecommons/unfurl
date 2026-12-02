@@ -12,16 +12,19 @@ import pytest
 import time
 import yaml
 from pathlib import Path
+from typing import Dict
 from unittest.mock import Mock
 
-from unfurl.job import JobOptions, Runner
+from unfurl.job import JobOptions, Runner, create_job
 from unfurl.logs import add_log_file, is_sensitive
 from unfurl.runtime import CapabilityInstance, Status
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.configurators.k8s import _get_connection_config, get_kubectl_args
 from unfurl.configurators import kompose
 from unfurl.configurators.kompose import render_compose
+from unfurl.planrequests import create_instance_from_spec, create_task_request
 from unfurl.result import serialize_value
+from unfurl.util import UnfurlError
 
 from .utils import lifecycle, Step, init_project, run_job_cmd
 from click.testing import CliRunner
@@ -289,6 +292,103 @@ def test_a_resource_waits_for_the_address_of_its_new_cluster(
     ]
     assert "127.0.0.1:1" in caplog.text
     assert "kubectl's current context" not in caplog.text
+
+
+HELM_CHOICE_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/helm.yaml
+    topology_template:
+      node_templates:
+        a_release:
+          type: unfurl.nodes.HelmRelease
+          %s
+          properties:
+            chart: a-chart
+            release_name: a-release
+            record_resources: false
+"""
+
+HELM_CLUSTERS = """
+        first:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {context: first-context}
+        second:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {context: second-context}
+        first_namespace:
+          type: unfurl.nodes.K8sNamespace
+          directives: [discover]
+          requirements: [{host: first}]
+          properties: {name: first-ns}
+        second_namespace:
+          type: unfurl.nodes.K8sNamespace
+          directives: [discover]
+          requirements: [{host: second}]
+          properties: {name: second-ns}
+"""
+
+
+@pytest.mark.parametrize(
+    "hosted, clusters, environ, refused, context",
+    [
+        ("", "", {}, False, ""),
+        ("", HELM_CLUSTERS, {}, True, ""),
+        ("", HELM_CLUSTERS, {"HELM_KUBECONTEXT": "chosen"}, False, "chosen"),
+        ("requirements: [{host: first_namespace}]", HELM_CLUSTERS, {}, False, "first-context"),
+        ("requirements: [{host: second_namespace}]", HELM_CLUSTERS, {}, False, "second-context"),
+    ],
+)
+def test_which_cluster_helm_uses(
+    hosted: str,
+    clusters: str,
+    environ: Dict[str, str],
+    refused: bool,
+    context: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX", "HELM_KUBECONTEXT", "HELM_KUBEAPISERVER"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    manifest = YamlManifest(HELM_CHOICE_ENSEMBLE % hosted + clusters)
+    job = create_job(manifest, JobOptions(skip_save=True, skip_local_install=True))
+    for name in ("first", "second", "first_namespace", "second_namespace", "a_release"):
+        if clusters or name == "a_release":
+            release = create_instance_from_spec(
+                manifest, manifest.rootResource, name, dict(template=name)
+            )
+    request = create_task_request(
+        job.jobOptions, "Standard.configure", release, "test"
+    )
+    assert request
+    task = job.create_task(request.configSpec, release)
+    if refused:
+        with pytest.raises(UnfurlError, match="isn't hosted on a cluster"):
+            task.get_environment(False)
+    else:
+        assert task.get_environment(False).get("HELM_KUBECONTEXT", "") == context
+    warned = "using kubectl's current context" in caplog.text
+    assert warned is (not refused and not context)
 
 
 def test_endpoint_token_is_sensitive() -> None:

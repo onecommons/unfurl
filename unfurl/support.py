@@ -1183,6 +1183,19 @@ def to_env(args, ctx: RefContext):
 
 set_eval_func("to_env", to_env)
 
+
+def _checked_helm_context(arg, ctx: RefContext):
+    """Check which cluster Helm will use, then return the given context."""
+    if ctx.task:
+        # imported here because a Helm release might not have loaded it
+        from .configurators.k8s import check_helm_cluster
+
+        check_helm_cluster(ctx)
+    return map_value(arg, ctx)
+
+
+set_eval_func("_checked_helm_context", _checked_helm_context)
+
 set_eval_func(
     "to_label",
     lambda arg, ctx: to_label(
