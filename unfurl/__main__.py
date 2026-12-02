@@ -404,6 +404,13 @@ budgetOption = click.option(
     help='Pause tasks that consume METER once the job reaches AMOUNT of it, e.g. "input_tokens=40000" or "cost_usd=2". Repeatable.',
 )
 
+jobexitcodeOption = click.option(
+    "--jobexitcode",
+    type=click.Choice(["abort", "error", "degraded", "never"]),
+    default="never",
+    help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error always exits with 64. (Default: never)",
+)
+
 readonlyJobControlOptions = option_group(
     click.option(
         "--dryrun",
@@ -430,12 +437,7 @@ readonlyJobControlOptions = option_group(
         help="When there are uncommitted changes before run. (Default: auto)",
     ),
     click.option("-m", "--message", help="commit message to use"),
-    click.option(
-        "--jobexitcode",
-        type=click.Choice(["error", "degraded", "never"]),
-        default="never",
-        help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. (Default: never)",
-    ),
+    jobexitcodeOption,
     click.option(
         "--timeout",
         type=float,
@@ -1007,6 +1009,11 @@ def _run_local(ensemble: Optional[str], options: dict):
                 raise job.unexpectedAbort
         elif not declined:
             summary = _print_summary(job, options)
+        if job.jobOptions.planOnly and job.aborted and rendered:
+            click.echo(
+                f"Plan has errors: {len(rendered[2])} task(s) couldn't be created or rendered.",
+                err=True,
+            )
         if job.local_status == Status.error or job.unexpectedAbort:
             folder = Folders.failed
         elif declined or job.jobOptions.planOnly or job.jobOptions.dryrun:
@@ -1022,17 +1029,19 @@ def _run_local(ensemble: Optional[str], options: dict):
 
 def _exit(job, options):
     # https://tldp.org/LDP/abs/html/exitcodes.html
-    if job and options.get("jobexitcode", "never") != "never":
+    exit_on = options.get("jobexitcode", "never")
+    aborted = job and (job.unexpectedAbort or (job.aborted and exit_on != "never"))
+    if job and not aborted and exit_on != "never":
         stats = job.stats()
         if stats.get("waiting") and not stats.get("error"):
             # tasks are waiting for a result from outside the job
             if options.get("standalone_mode") is False:
                 return 65
             sys.exit(65)
-    if not job or (
-        "jobexitcode" in options
-        and options["jobexitcode"] != "never"
-        and Status[options["jobexitcode"]] <= job.status
+    if (
+        not job
+        or aborted
+        or (exit_on in ("error", "degraded") and Status[exit_on] <= job.status)
     ):
         if options.get("standalone_mode") is False:
             return 64
@@ -1186,6 +1195,7 @@ def stop(ctx: Context, ensemble=None, **options):
 )
 @stepResultOption
 @budgetOption
+@jobexitcodeOption
 def plan(ctx: Context, ensemble=None, **options):
     """Print the given deployment plan"""
     options.update(ctx.obj)

@@ -94,10 +94,15 @@ If a ``teardown`` job deletes an instance, the instance's other pending steps go
 Exit code 65
 ~~~~~~~~~~~~
 
-Set the :cli:`--jobexitcode<cmdoption-unfurl-deploy-jobexitcode>` option to ``error`` or ``degraded``.
+Set the :cli:`--jobexitcode<cmdoption-unfurl-deploy-jobexitcode>` option to ``abort``, ``error`` or ``degraded``.
 Then a job that ends with waiting tasks and no failed tasks exits with code 65.
 A job with a failed task exits with 64 as usual.
 Use code 65 in a script to tell "waiting for a result" from "failed".
+
+With ``abort``, a failed task doesn't change the exit code.
+The command exits with 64 only if the job couldn't go ahead: Unfurl couldn't create or render its tasks, a critical task failed, or the job timed out.
+Use ``unfurl plan --jobexitcode abort`` in a script to check that a plan has no errors.
+By default (``never``), only an unexpected error in Unfurl exits with 64.
 
 Pending steps
 ~~~~~~~~~~~~~

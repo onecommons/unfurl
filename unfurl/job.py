@@ -1049,6 +1049,8 @@ class Job(ConfigChange):
         self.budgets_unreported: List[str] = []
         self.jobRequestQueue: List[JobRequest] = []
         self.unexpectedAbort: Optional[UnfurlError] = None
+        # the job couldn't go ahead or stopped early, unlike one whose tasks failed
+        self.aborted = False
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()
         self.plan_requests: Optional[List[Union[TaskRequest, TaskRequestGroup]]] = None
         self.task_count = 0
@@ -1189,6 +1191,7 @@ class Job(ConfigChange):
             logger.error(
                 "Aborting job: there were errors during rendering: %s", serious_errors
             )
+            self.aborted = True
             self.local_status = Status.error
             return self.rootResource
 
@@ -1200,6 +1203,7 @@ class Job(ConfigChange):
             if self._deadline and time.time() >= self._deadline:
                 self._cancel_resume_tasks([r.task for r in ready if r.task])
                 logger.error("Aborting job: timeout of %g seconds exceeded", timeout)
+                self.aborted = True
                 self.local_status = Status.error
                 return self.rootResource
 
@@ -1363,10 +1367,12 @@ class Job(ConfigChange):
             display.verbosity = jobOptions.verbose
             self._run_requests((ready, notReady, errors))
         except JobAborted as e:
+            self.aborted = True
             self.local_status = Status.error
             logger.error("Aborting job: %s", e)
         except Exception:
             self.local_status = Status.error
+            self.aborted = True
             self.unexpectedAbort = UnfurlError(
                 "unexpected exception while running job", True, True
             )
@@ -2760,6 +2766,7 @@ def start_job(
 
     if errors:
         logger.error("Aborting job: there were errors during rendering: %s", errors)
+        job.aborted = True
         job.local_status = Status.error
     elif not count and not job.jobOptions.planOnly and not job._external_waiting_tasks():
         job.warn_unapplied_steps()

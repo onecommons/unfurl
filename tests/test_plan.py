@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from ruamel.yaml import YAML
+from unfurl.__main__ import cli
+from unfurl.configurator import Configurator
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
 
@@ -726,3 +728,80 @@ def test_saved_priority_is_kept_with_warning(
     assert ('The priority saved for "extra"' in caplog.text) is overrides
     saved = YAML().load(priority_ensemble.read_text())
     assert saved["status"]["instances"]["extra"]["priority"] == priority
+
+
+class BrokenRenderConfigurator(Configurator):
+    def render(self, task):
+        raise ValueError("can't render")
+
+
+EXIT_CODE_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        test:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: %s
+                  inputs:
+                    done:
+                      status: ok
+                      success: %s
+"""
+WORKS = ("Template", "true")
+FAILS = ("Template", "false")
+BROKEN = ("tests.test_plan.BrokenRenderConfigurator", "true")
+
+
+@pytest.mark.parametrize(
+    "command, operation, exit_codes",
+    [
+        # exit codes for --jobexitcode never, abort and error
+        (["plan"], WORKS, (0, 0, 0)),
+        (["plan"], BROKEN, (0, 64, 64)),
+        (["deploy", "--approve"], WORKS, (0, 0, 0)),
+        (["deploy", "--approve"], FAILS, (0, 0, 64)),
+        (["deploy", "--approve"], BROKEN, (0, 64, 64)),
+    ],
+)
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_exit_codes(command, operation, exit_codes, output):
+    runner = CliRunner(mix_stderr=False)
+    for jobexitcode, expected in zip(("never", "abort", "error"), exit_codes):
+        with runner.isolated_filesystem():
+            init_project(runner)
+            with open("ensemble/ensemble.yaml", "w") as f:
+                f.write(EXIT_CODE_ENSEMBLE % operation)
+            result = runner.invoke(
+                cli,
+                [*command, "--jobexitcode", jobexitcode, "--output", output],
+                env=dict(UNFURL_HOME=""),
+            )
+            assert result.exit_code == expected, (jobexitcode, result.output)
+            plan_error = "Plan has errors: 1 task(s) couldn't be created or rendered."
+            assert (plan_error in result.stderr) is (
+                command == ["plan"] and operation == BROKEN
+            )
+            assert plan_error not in result.stdout
+
+
+def test_an_unexpected_error_always_sets_the_exit_code(monkeypatch):
+    runner = CliRunner()
+
+    def fail(self, rendered_requests=None):
+        raise RuntimeError("a bug")
+
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(EXIT_CODE_ENSEMBLE % WORKS)
+        monkeypatch.setattr(Job, "_run_requests", fail)
+        result = runner.invoke(cli, ["deploy", "--approve"], env=dict(UNFURL_HOME=""))
+        assert result.exit_code == 64, result.output
