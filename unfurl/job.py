@@ -1709,6 +1709,10 @@ class Job(ConfigChange):
         return childJob
 
     def run_external(self, **opts: Any) -> List["Job"]:
+        with tosca.loader.preserve_modules():
+            return self._run_external(**opts)
+
+    def _run_external(self, **opts: Any) -> List["Job"]:
         # note: manifest.lock() will raise error if there circular dependencies
         external_jobs = []
         external_requests = self.external_requests[:] if self.external_requests else []

@@ -1428,6 +1428,25 @@ def _clear_private_modules():
             del sys.modules[name]
 
 
+@contextmanager
+def preserve_modules() -> Generator[None, None, None]:
+    """Let a job on another project use its own import resolver, then restore this one and the modules it loaded."""
+    global import_resolver, service_template_basedir
+    saved = (import_resolver, service_template_basedir)
+    modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name.startswith(("service_template", "tosca_repositories"))
+    }
+    import_resolver = None
+    try:
+        yield
+    finally:
+        _clear_private_modules()
+        sys.modules.update(modules)
+        import_resolver, service_template_basedir = saved
+
+
 def _is_shared_class(cls: type) -> bool:
     """Whether ``cls`` is a tosca or unfurl class that every conversion in the process uses."""
     if cls.__module__.partition(".")[0] not in ("tosca", "unfurl"):

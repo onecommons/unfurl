@@ -5,13 +5,14 @@ import sys
 import datetime
 import importlib
 from pathlib import Path
+from types import ModuleType
 import pprint
 import pytest
 import unfurl
 import tosca
 from tosca import Size, MB, EvalData, operation
 from unfurl.eval import Ref, RefContext, UnfurlEvalError
-from unfurl.job import JobOptions, Runner
+from unfurl.job import Job, JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.logs import is_sensitive, getLogger
@@ -1070,6 +1071,37 @@ def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
         assert json.loads(deps_path.read_text())["unfurl"] != "0.0.1"
     finally:
         forget_modules()
+
+
+def test_an_external_job_keeps_the_jobs_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As when a plan first installs a tool with a job on the home project."""
+    loader = tosca.loader
+    resolver, other_resolver = object(), object()
+    module = ModuleType("tosca_repositories.mylib")
+    monkeypatch.setattr(loader, "import_resolver", resolver)
+    monkeypatch.setattr(loader, "service_template_basedir", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "tosca_repositories.mylib", module)
+    job = create_job(
+        YamlManifest("apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec: {}\n"),
+        JobOptions(skip_save=True),
+    )
+
+    def run_on_another_project(self: Job, **opts: Any) -> List[Job]:
+        # so that its tasks install their own
+        assert loader.import_resolver is None
+        loader.install(other_resolver, str(tmp_path / "other"))
+        assert "tosca_repositories.mylib" not in sys.modules
+        sys.modules["tosca_repositories.other"] = ModuleType("other")
+        return []
+
+    monkeypatch.setattr(Job, "_run_external", run_on_another_project)
+    job.run_external()
+    assert loader.import_resolver is resolver
+    assert loader.service_template_basedir == str(tmp_path)
+    assert sys.modules["tosca_repositories.mylib"] is module
+    assert "tosca_repositories.other" not in sys.modules
 
 
 def test_manifest_cache_notices_an_edit_that_keeps_the_size(
