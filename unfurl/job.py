@@ -558,7 +558,8 @@ class ConfigTask(TaskView, ConfigChange):
 
         # now that resourceChanges finalized:
         self._update_status(result)
-        targetChanged = self._update_last_change(result)
+        # a task that waits without having run hasn't changed anything
+        targetChanged = (ran or not result.waiting) and self._update_last_change(result)
         self.result = result
         if result.waiting:
             self.waiting = True
@@ -1292,19 +1293,27 @@ class Job(ConfigChange):
                 err_msg = str(req.render_errors[0])
             else:
                 err_msg = "render failed"
-            self._add_unrendered_task(req, err_msg)
+            self._add_unrendered_task(
+                req, err_msg, self._unrendered_waits_for_waiting(req)
+            )
 
         # if there were circular dependencies or errors then notReady won't be empty
         if notReady:
-            for req in get_render_requests(notReady):
-                if (
-                    self.jobOptions.workflow == "deploy" and not req.include_in_plan()
-                ):  # we don't want to run these
-                    continue
+            leftover = [
+                req
+                for req in get_render_requests(notReady)
+                # we don't want to run the others
+                if self.jobOptions.workflow != "deploy" or req.include_in_plan()
+            ]
+            # each waiting task can make the ones that depend on it wait too
+            while waiting := [r for r in leftover if self._unrendered_waits_for_waiting(r)]:
+                for req in waiting:
+                    self._add_unrendered_task(req, req.get_notready_message(), True)
+                leftover = [r for r in leftover if r not in waiting]
+            for req in leftover:
                 if req.task:
                     req.task.blocked = True
-                message = req.get_notready_message()
-                self._add_unrendered_task(req, message)
+                self._add_unrendered_task(req, req.get_notready_message())
 
         # force outputs to be evaluated now and commit the changes
         # so any attributes that were evaluated computing the outputs are saved in the manifest.
@@ -1335,10 +1344,12 @@ class Job(ConfigChange):
         if self._path_owners.get(path) is task:
             del self._path_owners[path]
 
-    def _add_unrendered_task(self, req: PlanRequest, message: str):
+    def _add_unrendered_task(self, req: PlanRequest, message: str, waiting: bool = False):
         if req.task:
             req.task.logger.info(message)
-            req.task.finished(ConfiguratorResult(False, False, result=message))
+            req.task.finished(
+                ConfiguratorResult(False, False, result=message, waiting=waiting)
+            )
             self.add_work(req.task)
 
     def _run(
@@ -1661,7 +1672,7 @@ class Job(ConfigChange):
                     if req.is_final_for_workflow:
                         # we didn't need to run this one, but we need to finalize the workflow
                         _final_req = req.reassign_final_for_workflow()
-                        if _final_req:
+                        if _final_req and _final_req.task and _final_req.task.completed:
                             _task = _final_req.task
                     if not _task:
                         continue
@@ -1778,6 +1789,44 @@ class Job(ConfigChange):
         return bool(
             step and (step.get("kind") == "pause" or step["step_id"] in self.step_results)
         )
+
+    def _waits_without_running(self, task: ConfigTask, depth: int) -> str:
+        """Why ``task`` is paused or has to wait for another task, or "" if it can start."""
+        if depth == 0:
+            if self._stopping:
+                return "paused"
+            exhausted = self._exhausted_meters(task)
+            if exhausted:
+                pauses = self._outermost().budget_pauses
+                for meter in exhausted:
+                    pauses[meter] = pauses.get(meter, 0) + 1
+                task.logger.info(
+                    "Pausing task: the budget on %s is reached", ", ".join(exhausted)
+                )
+                return "paused"
+        if self._reads_a_waiting_instance(task):
+            # don't run with a value the waiting task hasn't set yet
+            return "it reads an instance that is waiting for a result"
+        if self._requires_a_waiting_instance(task):
+            return "it requires an instance that is waiting for a result"
+        return ""
+
+    def _unrendered_waits_for_waiting(self, req: PlanRequest) -> bool:
+        """Whether ``req`` couldn't render or run only because of instances with a task waiting in this job."""
+        if not req.task:
+            return False
+        if req.group and req.group.has_waiting():
+            return True
+        if not req.rendered_from.isdisjoint(self._waiting_targets):
+            return True
+        missing = [
+            dep.target
+            for dep in req.dependencies
+            if dep.target and dep.target.local_status not in (Status.ok, Status.degraded)
+        ]
+        if missing:
+            return all(getattr(dep, "key", None) in self._waiting_targets for dep in missing)
+        return self._requires_a_waiting_instance(req.task)
 
     def _reads_a_waiting_instance(self, task: ConfigTask) -> bool:
         """Whether ``task`` read an attribute of an instance with a task waiting in this job."""
@@ -2010,6 +2059,19 @@ class Job(ConfigChange):
             )
             if not task:
                 return None, False
+            waiting = self._waits_without_running(task, depth)
+            if waiting:
+                if req.startState is not None and (req.target.state or 0) > NodeState.initial:
+                    # so the next job doesn't rerun the operations before this one
+                    req.target.state = req.startState
+                self.add_work(task)
+                task.finished(
+                    ConfiguratorResult(False, False, result=waiting, waiting=True)
+                )
+                task.logger.info(
+                    "Task didn't run: %s", waiting, extra=dict(json=task.summary(asJson=True))
+                )
+                return task, False
             start_collapsible(f"Task {req.target.name} ({req}", hash(req), True)
             task.logger.info(
                 "started task.", extra=dict(json=task.summary(asJson=True))
@@ -2213,40 +2275,6 @@ class Job(ConfigChange):
             task._suspended = False
         else:
             errors: Optional[str] = None
-            if self._stopping and depth == 0:
-                return task.finished(
-                    ConfiguratorResult(False, False, result="paused", waiting=True)
-                )
-            exhausted = self._exhausted_meters(task) if depth == 0 else []
-            if exhausted:
-                pauses = self._outermost().budget_pauses
-                for meter in exhausted:
-                    pauses[meter] = pauses.get(meter, 0) + 1
-                task.logger.info(
-                    "Pausing task: the budget on %s is reached", ", ".join(exhausted)
-                )
-                return task.finished(
-                    ConfiguratorResult(False, False, result="paused", waiting=True)
-                )
-            if self._reads_a_waiting_instance(task):
-                # don't run with a value the waiting task hasn't set yet
-                return task.finished(
-                    ConfiguratorResult(
-                        False,
-                        False,
-                        result="it reads an instance that is waiting for a result",
-                        waiting=True,
-                    )
-                )
-            if self._requires_a_waiting_instance(task):
-                return task.finished(
-                    ConfiguratorResult(
-                        False,
-                        False,
-                        result="it requires an instance that is waiting for a result",
-                        waiting=True,
-                    )
-                )
             ok, errors = self.can_run_task(task, not_ready)
             if not ok:
                 waiting = task.blocked and self._waits_only_for_waiting(task, not_ready)

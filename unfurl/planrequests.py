@@ -251,6 +251,8 @@ class PlanRequest:
     def __init__(self, target: "EntityInstance"):
         self.target = target
         self.dependencies: List["Dependency"] = []
+        # the instances whose live attributes the last render read
+        self.rendered_from: Set[InstanceKey] = set()
 
     def set_error(self, msg: str) -> None:
         self.error = msg
@@ -1040,6 +1042,7 @@ def _render_request(
         # key => (instance, list<attribute name>)
         liveDependencies = task._attributeManager.find_live_dependencies()
         task.logger.trace(f"live dependencies for {task.target}: {liveDependencies}")
+        req.rendered_from = set(liveDependencies)
         # a future request may change the value of these attributes
         req._set_dependencies(liveDependencies, requests)
         dependent_refs = [dep.name for dep in req.get_unfulfilled_refs(check_target)]

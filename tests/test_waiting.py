@@ -827,3 +827,100 @@ def test_interactive_skip_drops_a_pause():
         run_job_cmd(runner, ["deploy", "--approve", "--step"], 1)
         result, job = _interactive(runner, "s\ns\ns\n", 2)
         assert ("a", "configure") not in _paused(job)
+
+
+def test_paused_tasks_that_never_ran_leave_no_trace(caplog):
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        caplog.clear()
+        args = ["deploy", "--approve", "--run-until", task_id]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        assert job.stats()["changed"] == 1, job.stats()
+        b1 = job.rootResource.find_resource("b1")
+        assert b1.state is None and b1.last_config_change is None
+        # a's create isn't rerun because configure was next
+        assert job.rootResource.find_resource("a").state == NodeState.configuring
+        b1_log = [r.getMessage() for r in caplog.records if "b1" in r.getMessage()]
+        assert any("Task didn't run: paused" in m for m in b1_log), b1_log
+        assert not any("started task" in m for m in b1_log), b1_log
+        assert not any("waiting for a result" in m for m in b1_log), b1_log
+
+
+class RendersLateConfigurator(WaitingConfigurator):
+    """Can't render until ``a`` has set its registration_id."""
+
+    def render(self, task):
+        if not task.query("::a::registration_id"):
+            raise ValueError("registration_id isn't set")
+
+
+# c can't render before a's configure, d requires c
+LATE_MANIFEST = MANIFEST + """
+        c:
+          type: Waiter
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: tests.test_waiting.RendersLateConfigurator
+        d:
+          type: tosca:Root
+          requirements:
+            - dependency: c
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    run:
+                      eval: ::c::registration_id
+                    done:
+                      status: ok
+"""
+
+
+def test_tasks_that_cant_render_until_a_paused_task_runs_are_paused():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(LATE_MANIFEST)
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        args = ["deploy", "--approve", "--run-until", task_id]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        outcomes = _outcomes(job)
+        assert outcomes[("c", "configure")] == "waiting", outcomes
+        assert outcomes[("d", "configure")] == "waiting", outcomes
+        assert job.stats()["error"] == 0 and not job.stats().get("blocked"), job.stats()
+        assert job.status == Status.pending
+
+
+class SetsAttributeConfigurator(WaitingConfigurator):
+    def render(self, task):
+        task.target.attributes["registration_id"] = "generated"
+
+
+def test_a_paused_task_that_set_an_attribute_while_rendering_isnt_counted_as_changed():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(
+                LATE_MANIFEST.replace("RendersLateConfigurator", "SetsAttributeConfigurator")
+            )
+        WAITING.clear()
+        task_id = _plan_task_id(runner, "a", "create")
+        args = ["deploy", "--approve", "--run-until", task_id]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        c = job.rootResource.find_resource("c")
+        assert _outcomes(job)[("c", "configure")] == "waiting"
+        assert job.stats()["changed"] == 1, job.stats()
+        assert c.attributes["registration_id"] == "generated"
+        result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 2)
+        assert set(_outcomes(job).values()) == {"ok"}, _outcomes(job)
