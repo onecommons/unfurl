@@ -1606,7 +1606,7 @@ class LocalEnv:
                     not self.parent  # only load top-level manifest from cache
                      # safe_mode disables cache unless overridden with use_local_cache
                     and (not safe_mode or self.overrides.get("use_local_cache"))
-                    and "load" in use_cache
+                    and "noload" not in use_cache
                     and os.path.exists(pickle_path)
                 ):
                     try:

@@ -758,6 +758,11 @@ class EntityInstance(OperationalInstance, ResourceRef):
             del state["attributeManager"]
         if "proxy" in state:
             del state["proxy"]
+        # don't write environment variables to disk, YamlManifest._restore() resets them
+        if "_environ" in state:
+            state["_environ"] = {}
+        if "_start_environ" in state:
+            state["_start_environ"] = None
         return state
 
     def __repr__(self):

@@ -621,7 +621,7 @@ spec:
     try:
         with runner.isolated_filesystem():
             os.environ["UNFURL_HOME"] = ""
-            os.environ["UNFURL_USE_CACHE"] = "load save"
+            os.environ["UNFURL_USE_CACHE"] = ""
 
             with open("foreignmanifest.yaml", "w") as f:
                 f.write(foreign)

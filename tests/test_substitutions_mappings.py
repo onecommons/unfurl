@@ -1,7 +1,10 @@
 import json
 import os
+from pathlib import Path
+
+import pytest
 from click.testing import CliRunner
-from unfurl.job import JobOptions, Runner
+from unfurl.job import Job, JobOptions, Runner
 from unfurl.to_json import to_deployment
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
@@ -739,3 +742,112 @@ def test_attribute_access():
             "skipped": 0,
             "changed": 2,
         }
+
+
+environ_project = """
+apiVersion: unfurl/v1.0.0
+kind: Project
+environments:
+  defaults:
+    variables:
+      CONFIGURED_VAR: configured
+      DERIVED_VAR:
+        get_env: PROCESS_VAR
+    locals:
+      local_var:
+        get_env: PROCESS_VAR
+ensembles:
+  - file: ensemble.yaml
+"""
+
+environ_ensemble = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - file: ./nested1.yaml
+    topology_template:
+      node_templates:
+        nested1:
+          type: Nested
+          directives:
+          - substitute
+"""
+
+environ_import = """
+node_types:
+  Nested:
+    derived_from: tosca.nodes.Root
+
+  ReadsEnviron:
+    derived_from: tosca.nodes.Root
+    attributes:
+      configured:
+        type: string
+        required: false
+      connection_token:
+        type: string
+        required: false
+    interfaces:
+      Standard:
+       operations:
+        create:
+          implementation: Template
+          inputs:
+            resultTemplate:
+              attributes:
+                configured:
+                  get_env: CONFIGURED_VAR
+                connection_token:
+                  eval: $connections::digitalocean::DIGITALOCEAN_TOKEN
+            done:
+              status: ok
+
+topology_template:
+  substitution_mappings:
+    node: nested
+  node_templates:
+    nested:
+      type: Nested
+      requirements:
+        - dependency: inner
+
+    inner:
+      type: ReadsEnviron
+"""
+
+
+def _load_environ_manifest(project: Path, safe_mode: bool = False) -> YamlManifest:
+    return LocalEnv(
+        str(project / "ensemble.yaml"),
+        homePath="",
+        overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
+    ).get_manifest(safe_mode=safe_mode)
+
+
+def _deploy_environ_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project: str = environ_project
+) -> Job:
+    """Deploy an ensemble with a nested topology and save it to the manifest cache."""
+    for name in ("CONFIGURED_VAR", "DERIVED_VAR", "DIGITALOCEAN_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    monkeypatch.setenv("PROCESS_VAR", "process-var-1")
+    (tmp_path / "unfurl.yaml").write_text(project)
+    (tmp_path / "ensemble.yaml").write_text(environ_ensemble)
+    (tmp_path / "nested1.yaml").write_text(environ_import)
+    job = Runner(_load_environ_manifest(tmp_path)).run(JobOptions(startTime=1))
+    assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+    return job
+
+
+def test_manifest_cache_omits_environment_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNRELATED_SECRET", "dummy-secret")
+    _deploy_environ_project(tmp_path, monkeypatch)
+    cache_path = YamlManifest.get_manifest_cache_path(str(tmp_path / "ensemble.yaml"))
+    assert b"dummy-secret" not in Path(cache_path).read_bytes()
+    assert os.stat(cache_path).st_mode & 0o777 == 0o600

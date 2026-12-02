@@ -1640,7 +1640,9 @@ def _patch_ensemble(
         overrides["UNFURL_CLOUD_VARS_URL"] = cloud_vars_url
     if gui_mode:
         overrides["UNFURL_SKIP_UPSTREAM_CHECK"] = True
-        overrides["use_local_cache"] = True
+        if not project_id:
+            # this the current project
+            overrides["use_local_cache"] = True
     if _hosted():
         # the hosted server's clones keep no credentials (see LocalEnv)
         overrides["transient_url_credentials"] = True

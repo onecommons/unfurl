@@ -1466,7 +1466,7 @@ def _restored(
 ) -> YamlManifest:
     """``project``'s manifest, saved to the pickle cache and loaded from it
     again, through a top-level LocalEnv with ``overrides``."""
-    monkeypatch.setenv("UNFURL_USE_CACHE", "save,load")
+    monkeypatch.delenv("UNFURL_USE_CACHE", raising=False)
 
     def load() -> YamlManifest:
         return LocalEnv(
@@ -1520,7 +1520,7 @@ def _two_mode_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Tuple[LocalEnv, Path]:
     """A LocalEnv on a project whose ``foo`` has an unsafe ``python:`` default."""
-    monkeypatch.delenv("UNFURL_USE_CACHE", raising=False)
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
     ensemble = CACHED_ENSEMBLE.replace("marker.py#restored", "marker.py#reloaded")
     project = _project(tmp_path, PROJECT, ensemble)
     env = LocalEnv(

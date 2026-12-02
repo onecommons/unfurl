@@ -1412,7 +1412,11 @@ class YamlManifest(ReadOnlyManifest):
                 outputs=cast(TopologySpec, self.rootResource.template).outputs
             )
             if not self.safe_mode:
-                # recompute because os.environ might have changed
+                # the pickle leaves out environment variables
+                for name in ("local", "secret"):
+                    local_import = self.imports.get(name)
+                    if local_import and local_import.external_instance:
+                        local_import.external_instance._environ = os.environ.copy()
                 self._set_root_environ()
         return True
 
@@ -1448,11 +1452,14 @@ class YamlManifest(ReadOnlyManifest):
     def _save_cache(self) -> None:
         """Pickle the YamlManifest object for faster loading."""
         use_cache = os.getenv("UNFURL_USE_CACHE") or ""
-        if "save" in use_cache and self.manifest.path:
+        if "nosave" not in use_cache and self.manifest.path:
             pickle_path = self.get_manifest_cache_path(self.manifest.path)
             os.makedirs(os.path.dirname(pickle_path), exist_ok=True)
             try:
-                with open(pickle_path, "wb") as f:
+                # owner-only: it can contain decrypted secrets
+                with open(
+                    pickle_path, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)
+                ) as f:
                     pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
                 logger.info(f"Saved manifest cache: {pickle_path}")
             except Exception as e:
