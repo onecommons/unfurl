@@ -443,7 +443,8 @@ def start_collapsible(name: str, section_id: Union[str, int], autoclose) -> bool
     if ci:
         # The octal \033 is used instead of \e because python doesn't recognize \e as an escape sequence
         print(
-            f"\033[0Ksection_start:{int(time.time())}:task_{section_id}[collapsed={'true' if autoclose else 'false'}]\r\033[0K{name}"
+            f"\033[0Ksection_start:{int(time.time())}:task_{section_id}[collapsed={'true' if autoclose else 'false'}]\r\033[0K{name}",
+            file=sys.stderr,
         )
     return bool(ci)
 
@@ -453,7 +454,10 @@ def end_collapsible(section_id: Union[str, int]) -> bool:
     ci = os.environ.get("CI", False)  # Running in a CI environment (eg GitLab CI)
     if ci:
         # The octal \033 is used instead of \e because python doesn't recognize \e as an escape sequence
-        print(f"\033[0Ksection_end:{int(time.time())}:task_{section_id}\r\033[0K")
+        print(
+            f"\033[0Ksection_end:{int(time.time())}:task_{section_id}\r\033[0K",
+            file=sys.stderr,
+        )
     return bool(ci)
 
 
