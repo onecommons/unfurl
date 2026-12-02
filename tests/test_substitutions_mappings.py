@@ -1,10 +1,12 @@
 import json
 import os
 from pathlib import Path
+from typing import List, Optional
 
 import pytest
 from click.testing import CliRunner
 from unfurl.job import Job, JobOptions, Runner
+from unfurl.runtime import NodeInstance
 from unfurl.to_json import to_deployment
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
@@ -760,6 +762,16 @@ ensembles:
   - file: ensemble.yaml
 """
 
+environ_project_with_connection = environ_project.replace(
+    "    locals:",
+    """\
+      DIGITALOCEAN_TOKEN: configured-token
+    connections:
+      digitalocean:
+        type: unfurl.relationships.ConnectsTo.DigitalOcean
+    locals:""",
+)
+
 environ_ensemble = """
 apiVersion: unfurl/v1.0.0
 kind: Ensemble
@@ -826,6 +838,14 @@ def _load_environ_manifest(project: Path, safe_mode: bool = False) -> YamlManife
     ).get_manifest(safe_mode=safe_mode)
 
 
+def _nested_inner(manifest: YamlManifest) -> NodeInstance:
+    assert manifest.rootResource
+    inner = manifest.rootResource.find_instance("nested1:inner")
+    assert isinstance(inner, NodeInstance)
+    assert inner.root is not manifest.rootResource
+    return inner
+
+
 def _deploy_environ_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project: str = environ_project
 ) -> Job:
@@ -843,6 +863,42 @@ def _deploy_environ_project(
     return job
 
 
+def test_nested_task_sees_configured_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _deploy_environ_project(
+        tmp_path, monkeypatch, environ_project_with_connection
+    )
+    assert job.json_summary()["job"]["ok"] == 1, job.json_summary()
+    attributes = _nested_inner(job.manifest).attributes
+    assert attributes["configured"] == "configured"
+    assert attributes["connection_token"] == "configured-token"
+
+
+def test_cached_nested_topology_sees_changed_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deploy_environ_project(tmp_path, monkeypatch)
+    restored: List[Optional[YamlManifest]] = []
+    restore = YamlManifest.restore_from_pickle
+
+    def spy(pickle_path: str, local_env: LocalEnv) -> Optional[YamlManifest]:
+        restored.append(restore(pickle_path, local_env))
+        return restored[-1]
+
+    monkeypatch.setattr(YamlManifest, "restore_from_pickle", staticmethod(spy))
+    monkeypatch.setenv("PROCESS_VAR", "process-var-2")
+    manifest = _load_environ_manifest(tmp_path)
+    assert len(restored) == 1 and restored[0] is manifest
+    inner = _nested_inner(manifest)
+    assert inner.query({"get_env": "PROCESS_VAR"}) == "process-var-2"
+    assert inner.query({"get_env": "DERIVED_VAR"}) == "process-var-2"
+    assert inner.query({"get_env": "CONFIGURED_VAR"}) == "configured"
+    assert manifest.rootResource
+    assert manifest.rootResource.query({"get_env": "PROCESS_VAR"}) == "process-var-2"
+    assert manifest.rootResource.query({"local": "local_var"}) == "process-var-2"
+
+
 def test_manifest_cache_omits_environment_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -851,3 +907,13 @@ def test_manifest_cache_omits_environment_variables(
     cache_path = YamlManifest.get_manifest_cache_path(str(tmp_path / "ensemble.yaml"))
     assert b"dummy-secret" not in Path(cache_path).read_bytes()
     assert os.stat(cache_path).st_mode & 0o777 == 0o600
+
+
+def test_safe_mode_nested_topology_has_no_process_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _deploy_environ_project(tmp_path, monkeypatch)
+    inner = _nested_inner(_load_environ_manifest(tmp_path, safe_mode=True))
+    assert inner.environ == {}
+    assert inner.root.environ == {}
+    assert inner.root._environ == {}

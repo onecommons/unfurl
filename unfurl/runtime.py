@@ -721,6 +721,11 @@ class EntityInstance(OperationalInstance, ResourceRef):
                 return self.root.parent_topology.apex
         return cast(TopologyInstance, self.root)
 
+    @property
+    def environ(self) -> Dict[str, str]:
+        # nested topologies share the outermost topology's environment
+        return self.apex._environ
+
     def validate(self) -> None:
         """
         Raises UnfurlValidationError on failure.
@@ -1530,12 +1535,6 @@ class TopologyInstance(HasInstancesInstance):
         self.parent_topology = parent_topology
         self._start_environ: Optional[Dict[str, str]] = None
 
-    @property
-    def environ(self):
-        if self.parent_topology:
-            return self.parent_topology.environ
-        return self._environ
-
     def set_envvars(self, env: Dict[str, str]) -> None:
         """
         Update os.environ with the given env save the current one so it can be restored by `restore_envvars`.
@@ -1659,6 +1658,7 @@ class TopologyInstance(HasInstancesInstance):
         self, topology: TopologySpec, status=None
     ) -> "TopologyInstance":
         nested_root = TopologyInstance(topology, status, self)
+        nested_root._environ = {}  # unused, see EntityInstance.environ
         nested_root.set_attribute_manager(self.attributeManager)
         nested_root.set_base_dir(self._baseDir)
         nested_root.imports = self.imports
