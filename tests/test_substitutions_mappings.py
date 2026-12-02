@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 from unfurl.job import Job, JobOptions, Runner
 from unfurl.runtime import NodeInstance
+from unfurl.support import Status
 from unfurl.to_json import to_deployment
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
@@ -917,3 +918,74 @@ def test_safe_mode_nested_topology_has_no_process_environment(
     assert inner.environ == {}
     assert inner.root.environ == {}
     assert inner.root._environ == {}
+
+
+# inner records an instance with an inline template, as a Helm release does
+recording_import = """
+node_types:
+  Nested:
+    derived_from: tosca.nodes.Root
+
+  Records:
+    derived_from: tosca.nodes.Root
+    interfaces:
+      Standard:
+       operations:
+        create:
+          implementation: Template
+          inputs:
+            resultTemplate: |
+              - name: recorded
+                template:
+                  type: tosca.nodes.Root
+                  RECORDED_REQUIREMENT
+                readyState: ok
+            done:
+              status: ok
+
+topology_template:
+  substitution_mappings:
+    node: nested
+  node_templates:
+    nested:
+      type: Nested
+      requirements:
+        - dependency: inner
+
+    inner:
+      type: Records
+"""
+
+
+@pytest.mark.parametrize(
+    "requirement, status",
+    [("", Status.ok), ("requirements: [{host: missing}]", Status.error)],
+)
+def test_recorded_templates_stay_out_of_the_cached_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requirement: str, status: Status
+) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    (tmp_path / "unfurl.yaml").write_text(environ_project)
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(environ_ensemble)
+    (tmp_path / "nested1.yaml").write_text(
+        recording_import.replace("RECORDED_REQUIREMENT", requirement)
+    )
+    manifest = _load_environ_manifest(tmp_path)
+    job = Runner(manifest).run(JobOptions(startTime=1, skip_save=True))
+    assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+    assert job.status == status, job.summary()
+    manifest._save_cache()
+    nested = [doc for (path, _), (doc, _) in manifest.cache.items() if "nested1" in path]
+    assert nested
+    for doc in nested:
+        assert list(doc["topology_template"]["node_templates"]) == ["nested", "inner"]
+    # an unrelated change rebuilds the manifest from the cached documents
+    os.utime(ensemble, (1, 1))
+    reloaded = _load_environ_manifest(tmp_path)
+    assert reloaded is not manifest and reloaded.tosca
+    nested1 = reloaded.tosca.get_template("nested1")
+    assert nested1 and nested1.substitution
+    names = set(nested1.substitution.node_templates)
+    assert "inner" in names and "recorded" not in names

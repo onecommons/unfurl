@@ -2060,6 +2060,7 @@ class TopologySpec(_PseudoSpec):
         self.topology = self
         self.path = path
         self.parent_topology: Optional["TopologySpec"] = parent
+        self._copied_templates = False
         self.node_templates: Dict[str, NodeSpec] = {}
         # user-declared RelationshipTemplates, source and target will be None
         self.relationship_templates: Dict[str, RelationshipSpec] = {}
@@ -2282,7 +2283,18 @@ class TopologySpec(_PseudoSpec):
             tpl["custom_types"] = custom_types
         return nodeSpec
 
+    def _copy_templates(self) -> None:
+        """Stop sharing this topology's templates with the imported document they came from, which the loader caches."""
+        tpl = self.topology_template.tpl.copy()
+        for key in ("node_templates", "relationship_templates"):
+            if tpl.get(key):
+                tpl[key] = tpl[key].copy()
+        self.topology_template.tpl = tpl
+        self._copied_templates = True
+
     def _add_template(self, name, tpl):
+        if self.parent_topology and not self._copied_templates:
+            self._copy_templates()
         type_def = self.topology_template.find_type(tpl["type"])
         if not type_def or isinstance(type_def, (NodeType, StatefulEntityType)):
             nodeTemplate = self.topology_template.add_node_template(name, tpl)
