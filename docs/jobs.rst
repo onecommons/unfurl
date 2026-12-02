@@ -591,7 +591,7 @@ This indicates that the resource has intentionally diverged from its template an
 
 Setting the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` job option to "always" will ignore the "customized" field and potentially the configure operation will re-run and overwrite custom changes to the instance. Setting the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` job option to "skip" disables this check.
 
-Changes are detected by comparing a digest of the values of the inputs and properties accessed the last time a configuration operation was run with a digest of their current values. (This is saved in the `Config Change` record.)  Changes to referenced files, directories, and container images are also included in the digest (via Unfurl's `External values` API). Note that sensitive values are excluded from the digest.
+Changes are detected by comparing a digest of the values of the inputs and properties accessed the last time a configuration operation was run with a digest of their current values. (This is saved in the `Config Change` record.)  Changes to referenced files, directories, and container images are also included in the digest (via Unfurl's `External values` API). Note that sensitive values are excluded from the digest, as are maps and lists that contain one. The exception is the ``definition`` of a Kubernetes resource: if the ensemble has a vault password, only its sensitive values are excluded. For resources created from a container, these include the value of every environment variable.
 
 If a configure operation `waits<Waiting for a result>`, Unfurl doesn't record that it applied the new configuration.
 The next job detects the change again and runs the operation again.

@@ -19,8 +19,8 @@ from ..runtime import (
     RelationshipInstance,
     CapabilityInstance,
 )
-from ..logs import SensitiveFilter
-from ..result import serialize_value
+from ..logs import SensitiveFilter, sensitive
+from ..result import Result, serialize_value
 from ..util import UnfurlError, UnfurlTaskError, wrap_sensitive_value, sensitive_dict
 from ..merge import merge_dicts
 from .ansible import AnsibleConfigurator
@@ -480,10 +480,38 @@ def get_job_status(resource: Mapping[str, Any]) -> Optional[Status]:
     return Status.pending
 
 
+def _without_kompose_command(value: object) -> object:
+    """Remove the annotations that depend on where Kompose ran and on its version."""
+    if isinstance(value, Mapping):
+        return {
+            k: _without_kompose_command(v)
+            for k, v in value.items()
+            if k not in ("kompose.cmd", "kompose.version")
+        }
+    if isinstance(value, list):
+        return [_without_kompose_command(item) for item in value]
+    return value
+
+
 class ResourceConfigurator(AnsibleConfigurator):
     exclude_from_digest = AnsibleConfigurator.exclude_from_digest + (
         "dryrun_resource",  # only affects dry runs
     )
+
+    def _redact_dependency(self, task: TaskView, expr: str, value: Result) -> Optional[object]:
+        """Compare the rest of the target's definition when part of it is sensitive."""
+        if expr != f"{task.target.nested_key}::definition":
+            return None
+        if not isinstance(value.resolved, Mapping) or isinstance(value.resolved, sensitive):
+            return None
+        # what save_dependency() writes to the change record
+        redacted = SensitiveFilter.sanitize_value(
+            serialize_value(value, redact=True, inert=True)
+        )
+        # sensitive values that weren't decrypted are loaded as this text too
+        if sensitive.redacted_str not in str(redacted):
+            return None
+        return _without_kompose_command(redacted)
 
     @classmethod
     def set_config_spec_args(

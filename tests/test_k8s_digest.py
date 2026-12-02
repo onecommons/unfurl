@@ -1,0 +1,221 @@
+"""Change detection for a Kubernetes definition that holds sensitive values among others."""
+
+from typing import Dict, List, Optional, Tuple
+
+import pytest
+
+from unfurl.configurator import Configurator, TaskView
+from unfurl.configurators.k8s import ResourceConfigurator
+from unfurl.job import JobOptions, Runner
+from unfurl.planrequests import ConfigurationSpecKeywords
+from unfurl.spec import EntitySpec
+from unfurl.support import Status
+from unfurl.yamlloader import UnfurlVaultLib, VaultLib, make_vault_lib_ex, make_yaml
+from unfurl.yamlmanifest import YamlManifest
+
+
+class SetsDefinitionsConfigurator(Configurator):
+    """Like Kompose, sets definitions with a sensitive environment variable."""
+
+    def run(self, task: TaskView):
+        inputs = task.inputs
+        # text that lost its sensitive marking, which the change record redacts
+        unmarked = "".join(list(inputs["secret"]))
+        container = dict(
+            image=inputs["image"],
+            args=["--password", unmarked, f"postgres://user:{unmarked}@db"],
+            env=[
+                dict(name="PASSWORD", value=task.sensitive(inputs["secret"])),
+                dict(name="TOKEN", valueFrom=dict(secretKeyRef=inputs["ref"])),
+            ],
+        )
+        task.target.attributes["definitions"] = dict(
+            app=dict(
+                kind="StatefulSet",
+                metadata=dict(annotations={"kompose.cmd": inputs["kompose"], "other": inputs["annotation"]}),
+                containers=[container],
+            )
+        )
+        yield task.done(True, True)
+
+
+class ReadsDefinitionConfigurator(ResourceConfigurator):
+    """Reads its definition as the Kubernetes configurator does, without applying it."""
+
+    @classmethod
+    def set_config_spec_args(
+        cls, kw: ConfigurationSpecKeywords, template: EntitySpec
+    ) -> ConfigurationSpecKeywords:
+        return kw
+
+    def render(self, task: TaskView) -> None:
+        return None
+
+    def get_generator(self, task: TaskView):
+        assert self.get_definition(task)[0]["kind"] == "StatefulSet"
+        yield task.done(True, True)
+
+
+class ReadsSettingsConfigurator(Configurator):
+    def run(self, task: TaskView):
+        assert task.inputs.get_copy("settings")
+        assert task.target.attributes.get_copy("definition")
+        yield task.done(True, True)
+
+
+ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+metadata:
+  uri: https://example.com/test.git#:ensemble.yaml
+spec:
+  service_template:
+    node_types:
+      Host:
+        derived_from: tosca:Root
+        attributes:
+          definitions: {type: map, default: {}}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: SetsDefinitions
+                inputs:
+                  image: {get_env: TEST_IMAGE}
+                  ref: {get_env: TEST_REF}
+                  kompose: {get_env: TEST_KOMPOSE}
+                  annotation: {get_env: TEST_ANNOTATION}
+                  secret: {eval: {sensitive: {get_env: TEST_SECRET}}}
+      App:
+        derived_from: tosca:Root
+        properties:
+          definition: {type: map}
+        interfaces:
+          Standard:
+            operations:
+              configure: {implementation: ReadsDefinition}
+      NotKubernetes:
+        derived_from: tosca:Root
+        properties:
+          definition: {type: map}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: ReadsSettings
+                inputs:
+                  settings:
+                    image: {get_env: TEST_IMAGE}
+                    password: {eval: {sensitive: {get_env: TEST_SECRET}}}
+    topology_template:
+      node_templates:
+        host: {type: Host}
+        app:
+          type: App
+          properties:
+            definition: {eval: "::host::definitions::app"}
+          requirements: [{dependency: host}]
+        other:
+          type: NotKubernetes
+          properties:
+            definition: {eval: "::host::definitions::app"}
+          requirements: [{dependency: host}]
+"""
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("TEST_IMAGE", "v1")
+    monkeypatch.setenv("TEST_REF", "key1")
+    monkeypatch.setenv("TEST_KOMPOSE", "kompose convert -o /one")
+    monkeypatch.setenv("TEST_ANNOTATION", "one")
+    monkeypatch.setenv("TEST_SECRET", "first-secret")
+
+
+def make_vault(password: Optional[str]) -> VaultLib:
+    if password:
+        return make_vault_lib_ex([("default", password)])
+    vault = UnfurlVaultLib(secrets=None)
+    vault.skip_decode = True
+    return vault
+
+
+def deploy(ensemble: str, password: Optional[str]) -> Tuple[str, List[str]]:
+    """Run a deploy job and return the saved ensemble and the names of the instances it configured."""
+    job = Runner(YamlManifest(ensemble, vault=make_vault(password))).run(JobOptions())
+    assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+    assert job.status == Status.ok, job.summary()
+    return job.out.getvalue(), [t.target.name for t in job.workDone.values() if t.result]
+
+
+def digests(saved: str, password: Optional[str]) -> Dict[str, Tuple[str, str]]:
+    changes = make_yaml(make_vault(password)).load(saved)["changes"]
+    return {
+        change["target"].lstrip(":"): (change["digestKeys"], change["digestValue"])
+        for change in changes
+    }
+
+
+@pytest.mark.parametrize(
+    "name, value, next_job",
+    [
+        ("TEST_IMAGE", "v2", ["app"]),
+        ("TEST_REF", "key2", ["app"]),
+        ("TEST_ANNOTATION", "two", ["app"]),
+        ("TEST_KOMPOSE", "kompose convert -o /two", []),
+        ("TEST_SECRET", "second-secret", []),
+    ],
+)
+def test_a_change_to_a_partly_sensitive_definition(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, next_job: List[str]
+) -> None:
+    saved, ran = deploy(ENSEMBLE, "pw")
+    assert sorted(ran) == ["app", "host", "other"]
+    assert deploy(saved, "pw")[1] == []
+
+    monkeypatch.setenv(name, value)
+    saved, ran = deploy(saved, "pw")
+    # a changed secret isn't detected; the app is checked before its host runs
+    assert ran == ([] if name == "TEST_SECRET" else ["host"])
+    saved, ran = deploy(saved, "pw")
+    assert ran == next_job
+    for _ in range(2):
+        saved, ran = deploy(saved, "pw")
+        assert ran == []
+
+
+def test_only_the_definition_of_a_kubernetes_resource_is_digested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = digests(deploy(ENSEMBLE, "pw")[0], "pw")
+    assert {name: keys for name, (keys, _) in first.items()} == {
+        "host": "image,ref,kompose,annotation",
+        "app": ":::app::definition",
+        "other": "",
+    }
+    monkeypatch.setenv("TEST_SECRET", "second-secret")
+    assert digests(deploy(ENSEMBLE, "pw")[0], "pw") == first
+    monkeypatch.setenv("TEST_IMAGE", "v2")
+    assert digests(deploy(ENSEMBLE, "pw")[0], "pw")["app"] != first["app"]
+
+
+def test_without_a_vault_password_the_definition_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its secrets reload as "<<REDACTED>>", which a rerun would apply."""
+    saved, ran = deploy(ENSEMBLE, None)
+    assert digests(saved, None)["app"] == ("", "")
+    monkeypatch.setenv("TEST_IMAGE", "v2")
+    saved, ran = deploy(saved, None)
+    assert ran == ["host"]
+    assert deploy(saved, None)[1] == []
+
+
+def test_a_definition_digested_with_a_password_isnt_rerun_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved, ran = deploy(ENSEMBLE, "pw")
+    assert deploy(saved, "pw")[1] == []
+    # the ensemble saved its values encrypted, so load them without decrypting
+    assert deploy(saved, None)[1] == []

@@ -374,6 +374,10 @@ class Configurator(metaclass=AutoRegisterClass):
             return True
         return False
 
+    def _redact_dependency(self, task: "TaskView", expr: str, value: Result) -> Optional[object]:
+        """Return what to digest for a dependency with a sensitive value in it, or None to leave it out."""
+        return None
+
     def save_digest(self, task: "TaskView") -> Dict[str, str]:
         """
         Generate a compact, deterministic representation of the current configuration.
@@ -390,6 +394,8 @@ class Configurator(metaclass=AutoRegisterClass):
         Returns:
             Dict[str, str]: Any key that starts with "digest" are saved in the task log entry and passed back to `check_digest`.
         """
+        from .yamlmanifest import YamlManifest
+
         # XXX might throw AttributeError
         inputs = cast("ConfigTask", task)._resolved_inputs
 
@@ -401,6 +407,9 @@ class Configurator(metaclass=AutoRegisterClass):
             if not is_sensitive(inputs[k].resolved) and not self._exclude_input(k, task)
         ]
         values: List[Any] = [inputs[key] for key in keys]
+        manifest = task._manifest
+        vault = manifest.manifest.vault if isinstance(manifest, YamlManifest) else None
+        has_vault_password = bool(vault and vault.secrets)
         changed = set(task._resourceChanges.get_changes_as_expr())
         for dep in task.dependencies:
             assert isinstance(dep, Dependency)
@@ -410,9 +419,14 @@ class Configurator(metaclass=AutoRegisterClass):
                 # include values that were set but might not have changed
                 changed.add(dep.expr)
             elif dep.expected:
-                result = dep.expected
+                result: Any = dep.expected
+                redacted = self._redact_dependency(task, dep.expr, dep.expected)
+                if redacted is not None or is_sensitive(result):
+                    # without a vault password its sensitive values reload as "<<REDACTED>>",
+                    # so a task that reads them isn't safe to rerun
+                    result = redacted if has_vault_password else None
                 # make sure the instance in the expression is persisted
-                if not is_sensitive(result) and Ref(dep.expr).resolve(
+                if result is not None and Ref(dep.expr).resolve(
                     SafeRefContext(task.target), wantList="instance"
                 ):
                     keys.append(dep.expr)
@@ -496,7 +510,8 @@ class Configurator(metaclass=AutoRegisterClass):
                 result = Ref(key).resolve(ctx, wantList="result")
                 # resolve_one semantics but with a Result (in order to preserve external values)
                 if len(result) == 1:
-                    results.append(result[0])
+                    redacted = self._redact_dependency(task, key, result[0])
+                    results.append(result[0] if redacted is None else Result(redacted))
                 else:
                     results.append(Result(result if result else None))
             else:
