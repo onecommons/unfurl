@@ -182,11 +182,13 @@ def merge_dicts(
     return cp
 
 
-def _find_key_in_list(seq: MutableSequence, key):
-    for i, item in enumerate(seq):
-        if isinstance(item, Mapping) and len(item) == 1 and key in item:
-            return i
-    return -1
+def _find_key_in_list(seq: MutableSequence, key) -> List[int]:
+    """Return the indexes of the items that are maps with only this key."""
+    return [
+        i
+        for i, item in enumerate(seq)
+        if isinstance(item, Mapping) and len(item) == 1 and key in item
+    ]
 
 
 def _merge_lists(
@@ -224,8 +226,9 @@ def _merge_lists(
                     continue
                 elif len(item) == 1:
                     key = next(iter(item))
-                    index = _find_key_in_list(bval, key)
-                    if index > -1:
+                    matches = _find_key_in_list(bval, key)
+                    if len(matches) == 1 and len(_find_key_in_list(val, key)) == 1:
+                        index = matches[0]
                         bval[index] = merge_dicts(
                             bval[index],
                             item,

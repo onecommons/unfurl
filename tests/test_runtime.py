@@ -212,6 +212,59 @@ class ExpandDocTest(unittest.TestCase):
         expanded = merge_dicts(a, b)
         assert expanded == expected
 
+    def test_listmerge_repeated_keys(self):
+        """Items merge by their key only if it's unique in both lists."""
+
+        def peers(*apps):
+            return [{"podSelector": {"matchLabels": {"app": app}}} for app in apps]
+
+        def buckets(*names):
+            return [{"buckets": name} for name in names]
+
+        def deps(*names):
+            return [{"dependency": name} for name in names]
+
+        x, y = [{"host": "x"}], [{"host": "y"}]
+        longer = [{"dependency": "a", "z": 1}]
+        for name, base, override, expected in [
+            (
+                "same peers",
+                peers("tyk", "webservice", "sidekiq"),
+                peers("tyk", "webservice", "sidekiq"),
+                peers("tyk", "webservice", "sidekiq"),
+            ),
+            (
+                "one of the peers changed",
+                peers("tyk", "webservice", "sidekiq"),
+                peers("tyk", "webservice", "other"),
+                peers("tyk", "webservice", "sidekiq", "other"),
+            ),
+            (
+                "same buckets",
+                buckets("lfs", "a", "b"),
+                buckets("lfs", "a", "b"),
+                buckets("lfs", "a", "b"),
+            ),
+            (
+                "one more bucket",
+                buckets("lfs", "a", "b"),
+                buckets("lfs", "a", "b", "new"),
+                buckets("lfs", "a", "b", "new"),
+            ),
+            ("repeated in base, equal item", deps("a", "b"), deps("b"), deps("a", "b")),
+            ("repeated in base, new item", deps("a", "b"), deps("c"), deps("a", "b", "c")),
+            ("repeated in override", deps("a"), deps("b", "c"), deps("a", "b", "c")),
+            ("not in base", x, deps("a", "b"), x + deps("a", "b")),
+            ("unique", x + deps("a"), y, y + deps("a")),
+            ("unique, beside a repeated key", x + deps("a", "b"), y, y + deps("a", "b")),
+            # unique in both lists, so they merge even if they were meant as two items
+            ("one peer each", peers("tyk"), peers("webservice"), peers("webservice")),
+            ("a longer map isn't matched", longer + deps("b"), deps("c"), longer + deps("c")),
+        ]:
+            with self.subTest(name):
+                merged = merge_dicts({"list": base}, {"list": override})
+                assert merged == {"list": expected}
+
     def test_listmerge_replace_keys(self):
         base = {
             "flags": [1, 2],

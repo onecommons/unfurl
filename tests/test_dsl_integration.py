@@ -1074,6 +1074,68 @@ def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
         forget_modules()
 
 
+REPEATED_ITEMS_TEMPLATE = """
+from typing import Any, Dict, List, Sequence
+import tosca
+
+
+class Bucket(tosca.nodes.Root):
+    pass
+
+
+class Server(tosca.nodes.Root):
+    ingress_from: List[Dict[str, Any]]
+    buckets: Sequence[Bucket]
+
+
+def peer(app: str) -> Dict[str, Any]:
+    return dict(podSelector=dict(matchLabels=dict(app=app)))
+
+
+server = Server(
+    "server",
+    ingress_from=[peer("tyk"), peer("webservice"), peer("sidekiq")],
+    buckets=[Bucket("lfs"), Bucket("artifacts"), Bucket("uploads")],
+)
+"""
+
+
+def test_a_template_included_twice_keeps_its_list_items(tmp_path, monkeypatch):
+    """overrides.py's conversion repeats the templates it imports from service_template.py."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    (tmp_path / "service_template.py").write_text(REPEATED_ITEMS_TEMPLATE)
+    (tmp_path / "overrides.py").write_text("from .service_template import server\n")
+    (tmp_path / "ensemble-template.yaml").write_text(
+        "spec:\n  service_template:\n    +include: service_template.py\n"
+    )
+    (tmp_path / "ensemble.yaml").write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\n+include: ensemble-template.yaml\n"
+        "spec:\n  service_template:\n    +include: overrides.py\n"
+    )
+    try:
+        manifest = YamlManifest(path=str(tmp_path / "ensemble.yaml"))
+    finally:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+    converted = (tmp_path / "__pycache__" / "overrides.yaml").read_text()
+    assert "server:" in converted, "the template should be in both documents"
+    assert manifest.tosca and manifest.tosca.topology
+    server = manifest.tosca.topology.get_node_template("server")
+    assert server
+    tpl = server.toscaEntityTemplate.entity_tpl
+    assert [
+        peer["podSelector"]["matchLabels"]["app"]
+        for peer in tpl["properties"]["ingress_from"]
+    ] == ["tyk", "webservice", "sidekiq"]
+    assert [dict(req) for req in tpl["requirements"]] == [
+        {"buckets": "lfs"},
+        {"buckets": "artifacts"},
+        {"buckets": "uploads"},
+    ]
+
+
 HOSTS_ENSEMBLE = """
 apiVersion: unfurl/v1alpha1
 kind: Ensemble
