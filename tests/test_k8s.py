@@ -148,6 +148,149 @@ def test_a_dry_run_sets_the_resource_it_would_apply():
     assert resource["status"] == {"phase": "Simulated"}
 
 
+CLUSTER_CHOICE_START = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      relationship_templates:
+        fallback:
+          type: unfurl.relationships.ConnectsTo.K8sCluster
+          default_for: %s
+      node_templates:
+        a_config_map:
+          type: unfurl.nodes.K8sRawResource
+          %s
+          properties:
+            definition:
+              apiVersion: v1
+              kind: ConfigMap
+              data:
+                key: "3"
+"""
+
+CONNECTED_CLUSTER = """
+        connected:
+          type: unfurl.nodes.K8sCluster
+          %s
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  %s
+"""
+
+PLAIN_CLUSTER = """
+        plain:
+          type: unfurl.nodes.K8sCluster
+"""
+
+ON_CONNECTED = "requirements: [{host: connected}]"
+ON_PLAIN = "requirements: [{host: plain}]"
+DISCOVER = "directives: [discover]"
+CONTEXT = "properties: {context: a-context}"
+
+
+@pytest.mark.parametrize("kubeconfig", ["", "/from/the/environment"])
+@pytest.mark.parametrize(
+    "default_for, hosted, clusters, refused, warned",
+    [
+        # not hosted on a cluster:
+        ("other", "", CONNECTED_CLUSTER % ("", CONTEXT), "isn't hosted on a cluster", False),
+        ("other", "", CONNECTED_CLUSTER % ("directives: [default]", CONTEXT), "", True),
+        ("plain", "", PLAIN_CLUSTER, "isn't hosted on a cluster", False),
+        ("other", "", PLAIN_CLUSTER, "", True),
+        ("ANY", "", PLAIN_CLUSTER, "", True),
+        ("other", "", "", "", True),
+        # hosted on a cluster:
+        ("other", ON_CONNECTED, CONNECTED_CLUSTER % (DISCOVER, CONTEXT), "", False),
+        ("other", ON_CONNECTED, CONNECTED_CLUSTER % (DISCOVER, ""), "has no settings", False),
+        ("other", ON_CONNECTED, CONNECTED_CLUSTER % (DISCOVER, "properties: {KUBECONFIG: /its/own}"), "", False),
+        ("other", ON_PLAIN, PLAIN_CLUSTER + "          directives: [discover]\n", "", True),
+        ("ANY", ON_PLAIN, PLAIN_CLUSTER + "          directives: [discover]\n", "", True),
+    ],
+)
+def test_which_cluster_is_used(
+    kubeconfig: str,
+    default_for: str,
+    hosted: str,
+    clusters: str,
+    refused: str,
+    warned: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the dry run writes a "planned" folder
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    if kubeconfig:
+        # its current context isn't the ensemble's choice
+        monkeypatch.setenv("KUBECONFIG", kubeconfig)
+    manifest = YamlManifest(CLUSTER_CHOICE_START % (default_for, hosted) + clusters)
+    job = Runner(manifest).run(JobOptions(dryrun=True, skip_save=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    if refused:
+        assert job.status == Status.error
+        assert refused in caplog.text
+    else:
+        assert job.status == Status.ok, job.summary()
+    assert ("using kubectl's current context." in caplog.text) is warned
+
+
+# the cluster's address is an attribute its configure operation sets
+CREATED_CLUSTER = """
+        created:
+          type: unfurl.nodes.K8sCluster
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties:
+                    api_server:
+                      eval: .source::api_server
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    dryrun: ok
+                    done:
+                      status: ok
+                    resultTemplate:
+                      attributes:
+                        api_server: https://127.0.0.1:1
+"""
+
+
+def test_a_resource_waits_for_the_address_of_its_new_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    manifest = YamlManifest(
+        CLUSTER_CHOICE_START % ("other", "requirements: [{host: created}]")
+        + CREATED_CLUSTER
+    )
+    job = Runner(manifest).run(JobOptions(dryrun=True, skip_save=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert job.status == Status.ok, job.summary()
+    assert [task.target.name for task in job.workDone.values()] == [
+        "created",
+        "a_config_map",
+    ]
+    assert "127.0.0.1:1" in caplog.text
+    assert "kubectl's current context" not in caplog.text
+
+
 def test_endpoint_token_is_sensitive() -> None:
     endpoint = Mock(spec=CapabilityInstance, attributes=dict(token="dummy-k8s-token"))
     assert is_sensitive(_get_connection_config(endpoint)["api_key"])

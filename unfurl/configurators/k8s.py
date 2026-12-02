@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Union, cast
 from ..projectpaths import get_path
 from ..configurator import Configurator, TaskView, ConfiguratorResult
 from ..planrequests import ConfigurationSpecKeywords
-from ..spec import EntitySpec
+from ..spec import EntitySpec, RelationshipSpec
 from ..support import Status, Priority, to_dns_label, find_connection
 from ..runtime import (
     EntityInstance,
@@ -20,12 +20,13 @@ from ..runtime import (
 )
 from ..logs import SensitiveFilter
 from ..result import serialize_value
-from ..util import UnfurlTaskError, wrap_sensitive_value, sensitive_dict
+from ..util import UnfurlError, UnfurlTaskError, wrap_sensitive_value, sensitive_dict
 from ..merge import merge_dicts
 from .ansible import AnsibleConfigurator
 from ..yamlloader import yaml
 from ..eval import Ref, RefContext, set_eval_func, map_value
 from .k8s_ansible import get_api_client
+from toscaparser.relationship_template import RelationshipTemplate
 import subprocess
 import json
 
@@ -127,7 +128,78 @@ CONNECTION_OPTIONS = {
 }
 
 
-def _get_connection(ctx: RefContext) -> dict:
+def _names_its_target(relationship: RelationshipSpec) -> bool:
+    """Whether this default connection is for a particular cluster or type."""
+    default_for = cast(
+        RelationshipTemplate, relationship.toscaEntityTemplate
+    ).default_for
+    return bool(default_for and default_for != RelationshipSpec.ANY)
+
+
+def _find_clusters_with_connection(instance: EntityInstance) -> List[str]:
+    """The names of the clusters the ensemble requires that have a connection of their own."""
+    relation = "unfurl.relationships.ConnectsTo.K8sCluster"
+    named = [
+        cast(RelationshipTemplate, rel.template.toscaEntityTemplate).default_for
+        for rel in instance.apex.get_default_relationships(relation)
+        if _names_its_target(cast(RelationshipSpec, rel.template))
+    ]
+    spec = instance.template.spec
+    assert spec.topology
+    return [
+        node.nested_name
+        for topology in [spec.topology, *spec.nested_topologies]
+        for node in topology.node_templates.values()
+        if node.is_compatible_type("unfurl.nodes.K8sCluster")
+        and node.required
+        and (
+            any(
+                req.relationship and req.relationship.is_compatible_type(relation)
+                for req in node.requirements
+            )
+            or any(name == node.name or node.is_compatible_type(name) for name in named)
+        )
+    ]
+
+
+def _check_cluster_is_chosen(
+    ctx: RefContext,
+    config: Dict[str, Any],
+    cluster: Optional[NodeInstance],
+    connection: Optional[RelationshipInstance],
+) -> None:
+    """Raise an error or warn if kubectl's current context would decide which cluster the task uses."""
+    if config.get("host") or config.get("context"):
+        return
+    if (
+        config.get("kubeconfig")
+        and connection
+        # not from $KUBECONFIG
+        and connection.template.is_property_set("KUBECONFIG")
+    ):
+        return
+    instance = cast(EntityInstance, ctx.currentResource)
+    if cluster:
+        if connection and _names_its_target(cast(RelationshipSpec, connection.template)):
+            raise UnfurlError(
+                f'the connection to cluster "{cluster.nested_name}" has no settings, so "{instance.nested_name}" would use kubectl\'s current context'
+            )
+    else:
+        clusters = _find_clusters_with_connection(instance)
+        if clusters:
+            raise UnfurlError(
+                f'"{instance.nested_name}" isn\'t hosted on a cluster, so it would use kubectl\'s current context.'
+                f" Host it on one of this ensemble's clusters ({', '.join(clusters)}) or set the context on its connection."
+            )
+    assert ctx.task
+    ctx.task.logger.warning(
+        'No Kubernetes cluster is set for "%s", using kubectl\'s current context.',
+        instance.nested_name,
+        extra=dict(log_once=True),
+    )
+
+
+def _get_connection(ctx: RefContext, check: bool = True) -> dict:
     # get the cluster that the target resource is hosted on
     ctx = ctx.copy(cast(EntityInstance, ctx.currentResource).owner)
     cluster = Ref(".hosted_on::[.type=unfurl.nodes.K8sCluster]").resolve_one(ctx)
@@ -147,6 +219,10 @@ def _get_connection(ctx: RefContext) -> dict:
     else:
         config = {}
     empty_config = not config
+    if check and ctx.task:
+        _check_cluster_is_chosen(
+            ctx, config, cast(Optional[NodeInstance], cluster), rel_instance
+        )
     # check if we are in a namespace
     namespace = Ref(".hosted_on::[.type=unfurl.nodes.K8sNamespace]").resolve(ctx)
     if namespace:
@@ -174,7 +250,7 @@ def _get_connection(ctx: RefContext) -> dict:
 
 set_eval_func(
     "kubernetes_current_namespace",
-    lambda args, ctx: _get_connection(ctx).get("namespace"),
+    lambda args, ctx: _get_connection(ctx, check=False).get("namespace"),
 )
 
 
