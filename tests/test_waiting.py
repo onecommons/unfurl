@@ -1,6 +1,8 @@
 import io
 from typing import Set
 
+import pytest
+
 from click.testing import CliRunner
 
 from unfurl.configurator import Configurator
@@ -426,15 +428,103 @@ def test_a_result_for_a_paused_task_is_rejected(caplog):
         assert f"task {paused_id} is paused, not waiting for a result" in caplog.text
 
 
-def test_run_until_an_unknown_task_warns(caplog):
+def test_run_until_an_unknown_task_runs_nothing(caplog):
     runner = CliRunner()
     with runner.isolated_filesystem():
         _project(runner)
         WAITING.clear()
-        args = ["deploy", "--approve", "--run-until", "zzzzzzzz"]
-        result, job, summary = run_job_cmd(runner, args, 1)
-        assert job.status == Status.ok
-        assert "--run-until zzzzzzzz: no task with that ID ran" in caplog.text
+        result = runner.invoke(
+            __import__("unfurl.__main__", fromlist=["cli"]).cli,
+            ["deploy", "--approve", "--run-until", "zzzzzzzz"],
+            env=dict(UNFURL_HOME=""),
+        )
+        assert result.exit_code != 0
+        assert "--run-until zzzzzzzz: no task in the plan has that ID" in caplog.text
+        assert "started task" not in caplog.text
+
+
+# b_target can't render until source has set a live attribute
+def _out_of_order_manifest(source: str) -> str:
+    source_template = f"\n        {source}:\n          type: Source"
+    first, last = (source_template, "") if source < "b" else ("", source_template)
+    return f"""
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Source:
+        derived_from: tosca:Root
+        attributes:
+          live: {{type: string}}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: Template
+                inputs:
+                  done: {{status: ok}}
+                  resultTemplate: |
+                    - name: SELF
+                      attributes: {{live: value}}
+      Plain:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: Template
+                inputs:
+                  done: {{status: ok}}
+                  run: {{get_property: [SELF, value]}}
+        properties:
+          value: {{type: string, default: ""}}
+    topology_template:
+      node_templates:{first}
+        b_target:
+          type: Plain
+          properties:
+            value: {{eval: "::{source}::live"}}
+        c_later:
+          type: Plain{last}
+"""
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # the target runs after its source, and c_later stays paused although it was ready first
+        ("a_source", dict(a_source="ok", b_target="ok", c_later="waiting")),
+        # the target needs a task listed after it, so nothing runs
+        ("d_source", dict(b_target="waiting", c_later="waiting", d_source="waiting")),
+    ],
+)
+def test_run_until_never_runs_a_task_the_plan_lists_later(source, expected):
+    from unfurl.planrequests import TaskRequest, get_render_requests
+
+    runner = Runner(YamlManifest(_out_of_order_manifest(source)))
+    planned = runner.static_plan(JobOptions(skip_save=True))
+    ids = {
+        req.target.name: req.task_id
+        for req in get_render_requests(planned.plan_requests)
+        if isinstance(req, TaskRequest)
+    }
+    assert list(ids) == list(expected)
+
+    def outcomes(**options):
+        job = Runner(YamlManifest(_out_of_order_manifest(source))).run(
+            JobOptions(skip_save=True, **options)
+        )
+        assert not job.unexpectedAbort, job.unexpectedAbort
+        return list(job.workDone.values()), {
+            t.target.name: "waiting" if t.waiting else t.status.name
+            for t in job.workDone.values()
+        }
+
+    tasks, _ = outcomes()
+    ran = [t.target.name for t in tasks]
+    assert ran.index("c_later") < ran.index("b_target"), "the target isn't the first one ready"
+    assert outcomes(run_until=ids["b_target"])[1] == expected
 
 
 def test_a_teardown_paused_part_way_continues():

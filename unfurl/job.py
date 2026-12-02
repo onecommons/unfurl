@@ -14,6 +14,7 @@ import os
 import json
 import time
 from typing import (
+    FrozenSet,
     Any,
     Generator,
     Iterable,
@@ -1065,6 +1066,8 @@ class Job(ConfigChange):
         # set by --run-until and --step: the tasks that haven't started yet pause
         self._stopping = False
         self._run_until_reached = False
+        # IDs of the tasks the plan lists after --run-until's task
+        self._planned_after: FrozenSet[str] = frozenset()
         self._ask_before_tasks = bool(self.jobOptions.interactive)
         # reported steps whose instructions changed, which awaiting() already warned about
         self.superseded_steps: Set[str] = set()
@@ -1450,6 +1453,21 @@ class Job(ConfigChange):
             self._ask_before_tasks = False
         return answer
 
+    def find_tasks_after_run_until(self) -> None:
+        """Set the tasks to pause because the plan lists them after ``--run-until``'s task."""
+        run_until = self.jobOptions.run_until
+        planned = [
+            req.task_id
+            for req in get_render_requests(self.plan_requests or [])
+            if isinstance(req, TaskRequest)
+        ]
+        if not run_until or not planned:
+            return
+        if run_until not in planned:
+            raise UnfurlError(f"--run-until {run_until}: no task in the plan has that ID")
+        after = planned[planned.index(run_until) + 1 :]
+        self._planned_after = frozenset(after) - {run_until}
+
     def warn_run_until(self) -> None:
         if self.jobOptions.run_until and not self._run_until_reached:
             logger.warning(
@@ -1803,7 +1821,8 @@ class Job(ConfigChange):
     def _waits_without_running(self, task: ConfigTask, depth: int) -> str:
         """Why ``task`` is paused or has to wait for another task, or "" if it can start."""
         if depth == 0:
-            if self._stopping:
+            # ready tasks can run before ones the plan lists earlier
+            if self._stopping or task_id(task.target, task.configSpec) in self._planned_after:
                 return "paused"
             exhausted = self._exhausted_meters(task)
             if exhausted:
@@ -2700,6 +2719,7 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
         if step["step_id"] in job.step_results
     }
     job.create_plan()
+    job.find_tasks_after_run_until()
     if job.jobOptions.step_result:
         # check them all now that the plan named the external ensembles
         roots += [external.rootResource for external, _ in job.external_requests or []]
