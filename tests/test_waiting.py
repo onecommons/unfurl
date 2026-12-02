@@ -499,7 +499,7 @@ spec:
         ("d_source", dict(b_target="waiting", c_later="waiting", d_source="waiting")),
     ],
 )
-def test_run_until_never_runs_a_task_the_plan_lists_later(source, expected):
+def test_run_until_never_runs_a_task_the_plan_lists_later(source, expected, caplog):
     from unfurl.planrequests import TaskRequest, get_render_requests
 
     runner = Runner(YamlManifest(_out_of_order_manifest(source)))
@@ -524,6 +524,11 @@ def test_run_until_never_runs_a_task_the_plan_lists_later(source, expected):
     tasks, _ = outcomes()
     ran = [t.target.name for t in tasks]
     assert ran.index("c_later") < ran.index("b_target"), "the target isn't the first one ready"
+    # the text plan lists them in the JSON plan's order, not the order they run in
+    (text,) = [
+        m for r in caplog.records if (m := r.getMessage()).startswith("Plan for deploy")
+    ]
+    assert [line.split('"')[1] for line in text.splitlines() if "Node " in line] == list(expected)
     assert outcomes(run_until=ids["b_target"])[1] == expected
 
 

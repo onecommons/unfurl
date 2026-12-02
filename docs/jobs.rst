@@ -389,7 +389,7 @@ You can run a job a few tasks at a time.
 These job options stop the job part-way:
 
   :--run-until TASK_ID: Run tasks until the task with that ID finishes, then pause the tasks that haven't started.
-                        Tasks that ``plan --output json`` lists after it never run, even if they are ready before it is.
+                        Tasks that the plan lists after it never run, even if they are ready before it is.
                         If it needs one of those, it waits too: choose a later task.
                         If no task in the plan has that ID, the job stops with an error before running anything.
   :--step: Run one task, then pause the rest.

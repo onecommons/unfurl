@@ -2741,7 +2741,11 @@ def _render(job: Job):
         ready, notReady, errors = job.render()
         ready, notReady = job._reorder_requests(ready, notReady)
         job.warn_unknown_meters(ready + notReady)
-        msg, count = job._plan_summary(ready + notReady, [])
+        # list them in the same order as the JSON plan, which --run-until follows
+        planned = get_render_requests(job.plan_requests or [])
+        order = {id(req): i for i, req in enumerate(planned)}
+        requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
+        msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
     return (ready, notReady, errors), count
 
