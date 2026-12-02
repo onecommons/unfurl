@@ -268,12 +268,28 @@ class PlanRequest:
     def get_operation_artifacts(self) -> List["JobRequest"]:
         return []
 
+    def _warn_if_priority_overrides_template(self) -> None:
+        # Unfurl used to save the priority it calculated from the template, always "required" or "ignore"
+        saved = self.target._priority
+        if saved not in (Priority.required, Priority.ignore) or not self.target.template:
+            return
+        required = self.target.template.required
+        if required != (saved == Priority.required):
+            logger.warning(
+                'The priority saved for "%s" is "%s", which overrides its template: it is %s by the blueprint.',
+                self.target.nested_name,
+                saved.name,
+                "required" if required else "not required",
+                extra=dict(log_once=True),
+            )
+
     def include_in_plan(self) -> bool:
         if self.task and self.task.priority == Priority.critical:
             return True  # XXX hackish, just used for primary_provider
         # calls self.target.template.required if _priority is None
         priority = self.target.priority
         if priority is not None:
+            self._warn_if_priority_overrides_template()
             return priority >= Priority.required
         if self.target.created:
             #  if already created then always include the resource

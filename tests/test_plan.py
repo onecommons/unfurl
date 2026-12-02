@@ -12,7 +12,12 @@ from string import Template
 from unfurl.testing import init_project, run_job_cmd, run_cmd
 from unfurl.plan import get_ancestor_templates
 from unfurl.spec import NodeSpec, ToscaSpec
-from typing import Dict, List
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from ruamel.yaml import YAML
+from unfurl.job import JobOptions, Runner
+from unfurl.localenv import LocalEnv
 
 SAVE_TMP = os.getenv("UNFURL_TEST_TMPDIR")
 
@@ -635,3 +640,89 @@ def test_ancestor_templates_order():
     templates = _requirements_spec(dict(a=["b", "c"], b=["d"], c=["d"], d=[]))
     ancestors = [t.name for t in get_ancestor_templates([templates["a"]], templates)]
     assert ancestors == ["d", "b", "c", "a"]
+
+
+PRIORITY_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Simple:
+        derived_from: tosca.nodes.Root
+        interfaces:
+          Standard:
+            operations:
+              create:
+                implementation: Template
+                inputs:
+                  done:
+                    status: ok
+    topology_template:
+      node_templates:
+        main:
+          type: Simple
+        extra:
+          type: Simple
+"""
+
+
+def _run_priority_job(path: Path, **options: object) -> Job:
+    manifest = LocalEnv(str(path), homePath="").get_manifest()
+    job = Runner(manifest).run(JobOptions(**options))
+    assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+    return job
+
+
+def _edit_extra(path: Path, required: bool, priority: Optional[str]) -> None:
+    """Change whether the blueprint requires "extra" and the priority saved for it."""
+    yaml = YAML()
+    ensemble = yaml.load(path.read_text())
+    templates = ensemble["spec"]["service_template"]["topology_template"]
+    templates["node_templates"]["extra"] = {
+        "type": "Simple",
+        "directives": [] if required else ["default"],
+    }
+    if priority:
+        ensemble["status"]["instances"]["extra"]["priority"] = priority
+    with open(path, "w") as f:
+        yaml.dump(ensemble, f)
+
+
+@pytest.fixture
+def priority_ensemble(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    path = tmp_path / "ensemble.yaml"
+    path.write_text(PRIORITY_ENSEMBLE)
+    _run_priority_job(path, startTime=1)
+    return path
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_plan_follows_template_after_reload(
+    priority_ensemble: Path, required: bool
+) -> None:
+    assert "priority:" not in priority_ensemble.read_text()
+    _edit_extra(priority_ensemble, required, None)
+    job = _run_priority_job(priority_ensemble, startTime=2, force=True)
+    targets = {task.target.name for task in job.workDone.values()}
+    assert ("extra" in targets) is required
+
+
+@pytest.mark.parametrize("required", [True, False])
+@pytest.mark.parametrize("priority", ["required", "ignore"])
+def test_saved_priority_is_kept_with_warning(
+    priority_ensemble: Path,
+    caplog: pytest.LogCaptureFixture,
+    priority: str,
+    required: bool,
+) -> None:
+    _edit_extra(priority_ensemble, required, priority)
+    job = _run_priority_job(priority_ensemble, startTime=2, force=True)
+    targets = {task.target.name for task in job.workDone.values()}
+    assert ("extra" in targets) is (priority == "required")
+    overrides = required != (priority == "required")
+    assert ('The priority saved for "extra"' in caplog.text) is overrides
+    saved = YAML().load(priority_ensemble.read_text())
+    assert saved["status"]["instances"]["extra"]["priority"] == priority

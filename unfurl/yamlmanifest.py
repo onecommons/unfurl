@@ -155,8 +155,12 @@ def save_status(operational, status: Optional[CommentedMap] = None) -> Commented
         readyState["effective"] = operational.status.name
     if operational.state is not None:
         readyState["state"] = operational.state.name
-    if operational.priority is not None:
-        status["priority"] = operational.priority.name
+    priority = operational.priority
+    if isinstance(operational, EntityInstance):
+        # don't save the priority calculated from its template
+        priority = operational._priority
+    if priority is not None:
+        status["priority"] = priority.name
     if not status.get("imported"):
         status["readyState"] = readyState
 
