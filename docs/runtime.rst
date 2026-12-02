@@ -215,7 +215,7 @@ The following environment variables can be set to enable debugging features, tes
 
 :noload: Don't load ensembles from the cache.
 :nosave: Don't save ensembles to the cache.
-:abort: Stop with an error if Unfurl can't save an ensemble to the cache. (By default, it logs the error and carries on.)
+:abort: Stop with an error if Unfurl can't save an ensemble to the cache, or can't load one using the files in the cache. (By default, it logs the error and carries on, without the cached files if loading failed.)
 :keep_corrupt: When saving to the cache fails, keep the incomplete cache file instead of removing it.
 
 **UNFURL_VALIDATION_MODE** Disable/enable additional validation of ensemble. It can contain include any of the following strings:

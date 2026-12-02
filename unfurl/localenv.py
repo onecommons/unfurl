@@ -1623,12 +1623,34 @@ class LocalEnv:
                 # Normal YAML loading (either no pickle or pickle failed)
                 # should load vault ids from context
                 vault = self.get_vault()
-                manifest = YamlManifest(
-                    localEnv=self,
-                    vault=vault,
-                    skip_validation=skip_validation,
-                    safe_mode=bool(safe_mode),
-                )
+
+                def load() -> "YamlManifest":
+                    return YamlManifest(
+                        localEnv=self,
+                        vault=vault,
+                        skip_validation=skip_validation,
+                        safe_mode=bool(safe_mode),
+                    )
+
+                # restore_from_pickle() sets this even if it couldn't reuse the manifest
+                reused_documents = bool(self.loader_cache) and not self.parent
+                loaded_before = set(self._manifests)
+                try:
+                    manifest = load()
+                except Exception as e:
+                    if not reused_documents or "abort" in use_cache:
+                        raise
+                    logger.warning(
+                        "Failed to load %s using cached documents, loading it without them: %s",
+                        self.manifestPath,
+                        e,
+                    )
+                    self.loader_cache = {}
+                    self.loader_cache_mtimes = {}
+                    # imported ensembles loaded from those documents
+                    for path in set(self._manifests) - loaded_before:
+                        del self._manifests[path]
+                    manifest = load()
                 self._manifests[self.manifestPath] = manifest
             return manifest
 
