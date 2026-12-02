@@ -31,8 +31,9 @@ try:
 except ImportError:
     from functools import lru_cache as cache
 
-from . import DefaultNames
+from . import DefaultNames, __version__
 from .util import (
+    get_package_digest,
     API_VERSION,
     UnfurlError,
     UnfurlValidationError,
@@ -485,7 +486,7 @@ class YamlManifest(ReadOnlyManifest):
         if skip_validation:
             global_state._enforce_required_fields = False
         super().__init__(manifest, path, validate, localEnv, vault, safe_mode)
-        self.cache_version = YamlManifest.CACHE_VERSION
+        self.cache_version = YamlManifest._get_cache_version()
         self.validate = not skip_validation  # see AttributeManager.validate
         # instantiate the tosca template
         manifest = self.manifest.expanded
@@ -1353,11 +1354,12 @@ class YamlManifest(ReadOnlyManifest):
         return None
 
     def _restore(self, local_env: "LocalEnv") -> bool:
-        if self.cache_version != YamlManifest.CACHE_VERSION:
+        cache_version = YamlManifest._get_cache_version()
+        if self.cache_version != cache_version:
             logger.debug(
                 "cache invalidated: cache version changed (was %s, now %s)",
                 self.cache_version,
-                YamlManifest.CACHE_VERSION,
+                cache_version,
             )
             return False
 
@@ -1460,6 +1462,14 @@ class YamlManifest(ReadOnlyManifest):
             for external in external_manifests
         }
         return True
+
+    @staticmethod
+    def _get_cache_version() -> str:
+        """Identify the cache format and the version of Unfurl."""
+        version = f"{YamlManifest.CACHE_VERSION} {__version__(True)}"
+        if "commit" in (os.getenv("UNFURL_USE_CACHE") or ""):
+            version += f" {get_package_digest()}"
+        return version
 
     def _save_cache(self) -> None:
         """Pickle the YamlManifest object for faster loading."""

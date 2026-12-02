@@ -1350,6 +1350,64 @@ def test_manifest_cache_notices_an_edit_that_keeps_the_size(
     assert label(load()) == "two"
 
 
+@pytest.mark.parametrize(
+    "saved_with, loaded_with, change, reused",
+    [
+        ("", "", None, True),
+        ("", "", "version", False),
+        ("", "", "commit", True),
+        ("", "", "format", False),
+        # saved before the cache recorded the version of Unfurl
+        ("", "", "unrecorded", False),
+        ("commit", "commit", None, True),
+        ("commit", "commit", "version", False),
+        ("commit", "commit", "commit", False),
+        ("", "commit", None, False),
+        ("commit", "", None, False),
+    ],
+)
+def test_manifest_cache_notices_another_version_of_unfurl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    saved_with: str,
+    loaded_with: str,
+    change: Optional[str],
+    reused: bool,
+) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort," + saved_with)
+    monkeypatch.setattr("unfurl.yamlmanifest.__version__", lambda prerelease: "1.0")
+    monkeypatch.setattr("unfurl.yamlmanifest.get_package_digest", lambda: "aaaa")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text("apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec: {}\n")
+
+    def load() -> YamlManifest:
+        return LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+
+    manifest = load()
+    if change == "unrecorded":
+        setattr(manifest, "cache_version", YamlManifest.CACHE_VERSION)
+    manifest._save_cache()
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort," + loaded_with)
+    if change == "version":
+        monkeypatch.setattr("unfurl.yamlmanifest.__version__", lambda prerelease: "1.1")
+    elif change == "commit":
+        monkeypatch.setattr("unfurl.yamlmanifest.get_package_digest", lambda: "bbbb")
+    elif change == "format":
+        monkeypatch.setattr(
+            YamlManifest, "CACHE_VERSION", YamlManifest.CACHE_VERSION + 1
+        )
+    load()
+    assert ("Loaded manifest from cache" in caplog.text) == reused
+    assert ("cache version changed" in caplog.text) != reused
+
+
 @pytest.mark.parametrize("include", [False, True])
 @pytest.mark.parametrize("ensemble_changed", [False, True])
 def test_manifest_cache_notices_a_changed_imported_module(

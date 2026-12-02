@@ -211,10 +211,11 @@ The following environment variables can be set to enable debugging features, tes
 
 **UNFURL_SKIP_VAULT_DECRYPT** Disable checking decrypting vault encrypted YAML and ``.secrets`` folders.
 
-**UNFURL_USE_CACHE** Unfurl saves each ensemble it loads in a cache file (``local/ensemble.yaml.pkl``) and loads the ensemble from it when its files haven't changed. The cache file can contain decrypted secrets, so only its owner can read it. Set this variable to disable the cache or change how it handles errors. It can contain any of the following strings:
+**UNFURL_USE_CACHE** Unfurl saves each ensemble it loads in a cache file (``local/ensemble.yaml.pkl``) and loads the ensemble from it when its files and the installed version of Unfurl haven't changed. The cache file can contain decrypted secrets, so only its owner can read it. Set this variable to disable the cache or change how it handles errors. It can contain any of the following strings:
 
 :noload: Don't load ensembles from the cache.
 :nosave: Don't save ensembles to the cache.
+:commit: Don't load ensembles from a cache saved by a different git commit of Unfurl, or saved without this setting. Use it when running Unfurl from a git checkout, whose installed version doesn't change with each commit. It doesn't notice uncommitted changes to Unfurl.
 :abort: Stop with an error if Unfurl can't save an ensemble to the cache, or can't load one using the files in the cache. (By default, it logs the error and carries on, without the cached files if loading failed.)
 :keep_corrupt: When saving to the cache fails, keep the incomplete cache file instead of removing it.
 
