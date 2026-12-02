@@ -1,9 +1,12 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+import re
 import time
 import unittest
 import urllib.request
 from unfurl.testing import *
+
+import click
 
 if TYPE_CHECKING:
     from unfurl.cloudmap import CloudMap
@@ -143,3 +146,9 @@ def without_task_ids(plan: Any) -> Any:
     if isinstance(plan, list):
         return [without_task_ids(item) for item in plan]
     return plan
+
+
+def plain(text: str) -> str:
+    """An error as rich-click prints it, which it colours in CI (GITHUB_ACTIONS):
+    without styles or box borders, and with one space between words."""
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", click.unstyle(text)).split())

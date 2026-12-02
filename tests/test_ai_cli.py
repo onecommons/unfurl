@@ -8,6 +8,8 @@ import sys
 import pytest
 from click.testing import CliRunner
 
+from unfurl.ai import providers, setup
+from tests.utils import plain
 from tests.test_prompt import (  # noqa: F401 (fixtures)
     _FakeCompletion,
     _FakeOllamaProvider,
@@ -51,6 +53,13 @@ def _project(runner, ai) -> None:
     )
     with open("unfurl.yaml", "w") as f:
         f.write(config)
+
+
+@pytest.fixture(autouse=True)
+def python_new_enough(monkeypatch):
+    """api: providers need a newer Python than the oldest the tests run on."""
+    monkeypatch.setattr(providers, "python_too_old", lambda: False)
+    monkeypatch.setattr(setup, "python_too_old", lambda: False)
 
 
 def _invoke(runner, args):
@@ -209,7 +218,7 @@ def test_test_in_caller_mode(tmp_path, no_asdf):
         # a provider named on the command line runs, despite caller mode
         named = _invoke(runner, ["ai", "test", "claude"])
     assert result.exit_code != 0
-    assert "there's no provider to test: name one" in result.stderr
+    assert "there's no provider to test: name one" in plain(result.stderr)
     assert named.exit_code == 0, named.stdout + named.stderr
 
 
@@ -235,7 +244,7 @@ def test_prompt_executor_can_name_a_cli_that_ai_providers_defines(tmp_path, no_a
         unknown = _invoke(runner, ["--prompt-executor", "nosuch", "ai", "providers"])
         syntax = _invoke(runner, ["--prompt-executor", "api:", "version"])
     assert unknown.exit_code == 1
-    assert "invalid --prompt-executor" in unknown.stderr
+    assert "invalid --prompt-executor" in plain(unknown.stderr)
     assert syntax.exit_code == 2
 
 
@@ -251,7 +260,7 @@ def test_ai_test_keeps_the_executors_arguments_for_the_named_provider(fake_any_l
     (call,) = fake_any_llm.calls
     assert call["model"] == "exec-model"
     assert refused.exit_code == 2
-    assert "name a provider to test" in refused.stderr
+    assert "name a provider to test" in plain(refused.stderr)
 
 
 def test_providers_says_a_cap_of_none_takes_tools_away(fake_any_llm, no_asdf):
@@ -293,7 +302,6 @@ def _ai(path: str, environment: str = "defaults"):
 @pytest.fixture
 def installs(monkeypatch):
     """The installer calls, recorded instead of run."""
-    from unfurl.ai import setup
 
     calls = []
     monkeypatch.setattr(
@@ -419,7 +427,7 @@ def test_set_writes_nothing_when_a_setting_is_invalid(fake_any_llm, no_asdf, ins
         result = _invoke(runner, ["ai", "providers", "set", *settings])
         assert _snapshot() == before
     assert result.exit_code != 0
-    assert message in result.stderr
+    assert message in plain(result.stderr)
     assert not installs
 
 
@@ -441,7 +449,7 @@ def test_set_refuses_a_secret(fake_any_llm, no_asdf, installs, setting):
         assert _snapshot() == before
     assert result.exit_code != 0
     # the error panel wraps long lines
-    message = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.stderr).split())
+    message = plain(result.stderr)
     assert "in the environment or the project's secrets, not in its settings" in message
     assert SECRET not in result.stdout + result.stderr
 
@@ -471,7 +479,6 @@ def test_python_installer_matches_the_python_package_artifact(tmp_path, monkeypa
 
 
 def _missing_packages(monkeypatch):
-    from unfurl.ai import providers
 
     monkeypatch.setattr(providers, "any_llm_installed", lambda: False)
 
@@ -519,7 +526,6 @@ def test_set_can_skip_installing(fake_any_llm, no_asdf, installs, monkeypatch, o
 
 
 def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, monkeypatch):
-    from unfurl.ai import setup
 
     def fail(installer, packages):
         raise setup.SetupError("pip install failed with exit code 1: no network")
@@ -536,7 +542,6 @@ def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, mo
 
 
 def test_set_refuses_an_api_provider_on_old_python(no_asdf, installs, monkeypatch):
-    from unfurl.ai import providers, setup
 
     monkeypatch.setattr(providers, "python_too_old", lambda: True)
     monkeypatch.setattr(setup, "python_too_old", lambda: True)
@@ -547,7 +552,7 @@ def test_set_refuses_an_api_provider_on_old_python(no_asdf, installs, monkeypatc
         result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m"])
         assert _snapshot() == before
     assert result.exit_code != 0
-    assert "api:anthropic needs Python 3.11 or later" in result.stderr
+    assert "api:anthropic needs Python 3.11 or later" in plain(result.stderr)
     assert not installs
 
 
@@ -573,7 +578,7 @@ def test_set_without_a_local_file_fails_and_suggests_shared(no_asdf, tmp_path):
         result = _invoke(runner, ["ai", "providers", "set", "mycli", f"command={mycli}"])
         assert _snapshot() == before
     assert result.exit_code != 0
-    assert "use --shared" in result.stderr
+    assert "use --shared" in plain(result.stderr)
 
 
 def test_set_keeps_string_settings_as_text_and_reports_bad_yaml(fake_any_llm, no_asdf, installs):
@@ -591,7 +596,7 @@ def test_set_keeps_string_settings_as_text_and_reports_bad_yaml(fake_any_llm, no
         result = _invoke(runner, ["ai", "providers", "set", "claude", "extra_flags=[--model, opus"])
         assert _snapshot() == before
     assert result.exit_code == 1
-    assert "extra_flags's value isn't valid YAML" in result.stderr
+    assert "extra_flags's value isn't valid YAML" in plain(result.stderr)
     assert "Traceback" not in result.stderr
 
 
@@ -606,6 +611,6 @@ def test_set_refuses_a_nested_secret_in_client_args(fake_any_llm, no_asdf, insta
         )
         assert _snapshot() == before
     assert result.exit_code != 0
-    message = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.stderr).split())
+    message = plain(result.stderr)
     assert "client_args.default_headers.Authorization looks like a credential" in message
     assert SECRET not in result.stdout + result.stderr

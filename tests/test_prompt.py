@@ -8,6 +8,7 @@ from unfurl.ai.providers import PROVIDERS
 from unfurl.job import JobOptions, Runner
 from unfurl.util import which
 from unfurl.yamlmanifest import YamlManifest
+from tests.utils import plain
 
 
 ENSEMBLE_PROMPT = """
@@ -753,7 +754,8 @@ def test_an_unknown_prompt_executor_is_rejected():
         ):
             result = runner.invoke(cli, args, env=dict(env, UNFURL_HOME=""))
             assert result.exit_code == 1, (args, result.output)
-            assert "invalid --prompt-executor" in result.output and "caler" in result.output
+            output = plain(result.output)
+            assert "invalid --prompt-executor" in output and "caler" in output
 
 
 def test_a_result_reported_in_agent_mode_says_the_agent_ran(tmp_path, caplog):

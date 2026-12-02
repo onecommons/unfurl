@@ -8,6 +8,7 @@ from unfurl.job import Job, JobOptions, Runner
 from unfurl.support import NodeState, Status
 from unfurl.testing import init_project, run_cmd, run_job_cmd
 from unfurl.yamlmanifest import YamlManifest
+from tests.utils import plain
 
 # "<target>:<operation>" for each operation that waits instead of running
 WAITING: Set[str] = set()
@@ -559,14 +560,14 @@ def test_interactive_needs_a_terminal_and_text_output():
         _project(runner)
         result = runner.invoke(unfurl.__main__.cli, ["deploy", "--interactive"], env=dict(UNFURL_HOME=""))
         assert result.exit_code == 2
-        assert "--interactive needs a terminal" in result.output
+        assert "--interactive needs a terminal" in plain(result.output)
         result = runner.invoke(
             unfurl.__main__.cli,
             ["deploy", "--interactive", "--output", "json"],
             env=dict(UNFURL_HOME=""),
         )
         assert result.exit_code == 2
-        assert "can't be used with --output json" in result.output
+        assert "can't be used with --output json" in plain(result.output)
 
 
 def test_interactive_end_of_input_pauses_the_rest(monkeypatch):

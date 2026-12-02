@@ -156,6 +156,7 @@ class GitRepoTest(unittest.TestCase):
             expectedCommittedFiles = {
                 "unfurl.yaml",
                 ".unfurl-local-template.yaml",
+                "AGENTS.md",
                 "ensemble-template.yaml",
                 "service_template.py",
                 ".gitignore",
@@ -245,6 +246,7 @@ class GitRepoTest(unittest.TestCase):
 .gitattributes
 .gitignore
 .unfurl-local-template.yaml
+AGENTS.md
 ensemble-template.yaml
 service_template.py
 unfurl.yaml
