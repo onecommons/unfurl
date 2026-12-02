@@ -1214,6 +1214,49 @@ Attributes
   :apiResource: (map) The YAML representation for the resource as retrieved from the Kubernetes cluster.
   :name: (string) The Kubernetes name of the resource.
 
+Jobs
+~~~~
+
+If the definition is a Kubernetes Job, its status is "ok" when the Job completes, "error" when it fails and "pending" until then.
+Unfurl only does this if the Job is the definition's only resource.
+
+By default, deploying a Job doesn't wait for it to finish. Resources that depend on the Job are blocked until it is "ok": if it's still running, their tasks don't run and the deploy's status is "error". Deploy again after the Job completes, or wait for it. To wait, set ``wait`` without a ``wait_condition``:
+
+.. code-block:: yaml
+
+  interfaces:
+    Standard:
+      operations:
+        configure:
+          inputs:
+            configuration:
+              wait: true
+              wait_timeout: 7200  # in seconds, default: 120
+
+If the Job doesn't finish in time, the task fails, the Job keeps running and its status is "unknown". The next deploy checks it again.
+
+Unfurl doesn't rerun a failed Job. To run it again, delete it or change its name.
+
+If a completed Job is deleted, ``unfurl check`` reports it as "absent" and the next deploy creates it again, so it runs again.
+For a Job that isn't safe to run twice, such as a database restore:
+
+* Use the type ``unfurl.nodes.K8sJobResource`` and set its ``run_once`` property to true. Once Unfurl has recorded that the Job completed, its status stays "ok" if it's deleted and a deploy doesn't create it again, even if its namespace was deleted and rebuilt. To run it again, deploy it with ``--force``. Changing its definition or tearing it down also lets a deploy create it again.
+* Don't set ``ttlSecondsAfterFinished``. If the Job is deleted before Unfurl records that it completed, a deploy creates it again.
+* Set ``backoffLimit: 0`` and ``restartPolicy: Never``, so that Kubernetes doesn't retry it.
+* Have its script check whether it already ran, because Kubernetes can occasionally start a pod twice.
+
+Tearing down an ensemble skips resources that are "pending", so run ``unfurl check`` first if a Job was still running.
+
+unfurl.nodes.K8sJobResource
+---------------------------
+
+Represents a Kubernetes Job. Derived from ``unfurl.nodes.K8sResource``. Its definition must be one Job.
+
+Properties
+~~~~~~~~~~
+
+  :run_once: (boolean) Don't create the Job again if it's deleted after it completed. Default: false
+
 unfurl.nodes.K8sSecretResource
 ------------------------------
 

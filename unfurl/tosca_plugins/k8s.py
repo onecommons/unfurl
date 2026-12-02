@@ -223,6 +223,12 @@ class unfurl_nodes_K8sResource(unfurl_nodes_K8sRawResource):
     host: Union[Union["tosca.relationships.HostedOn", "unfurl_nodes_K8sNamespace"], None] = None  # type: ignore[assignment]
 
 
+class unfurl_nodes_K8sJobResource(unfurl_nodes_K8sResource):
+    _type_name = "unfurl.nodes.K8sJobResource"
+    run_once: bool = False
+    """Don't create the Job again if it's deleted after it completed"""
+
+
 class unfurl_nodes_K8sSecretResource(unfurl_nodes_K8sResource):
     _type_name = "unfurl.nodes.K8sSecretResource"
     definition: Union[object, None] = Property(

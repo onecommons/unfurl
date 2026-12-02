@@ -147,6 +147,14 @@ node_types:
       namespace:
         type: string
 
+  unfurl.nodes.K8sJobResource:
+    derived_from: unfurl.nodes.K8sResource
+    properties:
+      run_once:
+        type: boolean
+        description: Don't create the Job again if it's deleted after it completed
+        default: false
+
   unfurl.nodes.K8sSecretResource:
     derived_from: unfurl.nodes.K8sResource
     properties:

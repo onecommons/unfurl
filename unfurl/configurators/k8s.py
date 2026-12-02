@@ -4,6 +4,7 @@ from __future__ import absolute_import
 import copy
 import re
 import os
+import time
 from base64 import b64encode, b64decode
 from typing import Any, Dict, List, Mapping, Optional, Union, cast
 
@@ -27,6 +28,7 @@ from ..yamlloader import yaml
 from ..eval import Ref, RefContext, set_eval_func, map_value
 from .k8s_ansible import get_api_client
 from toscaparser.relationship_template import RelationshipTemplate
+from kubernetes.dynamic.exceptions import NotFoundError
 import subprocess
 import json
 
@@ -462,6 +464,22 @@ ClusterScoped_Kinds = [
 ]
 
 
+def get_job_status(resource: Mapping[str, Any]) -> Optional[Status]:
+    """The status of a Kubernetes Job, or None if ``resource`` isn't one."""
+    if resource.get("kind") != "Job" or not str(
+        resource.get("apiVersion")
+    ).startswith("batch/"):
+        return None
+    for condition in (resource.get("status") or {}).get("conditions") or []:
+        if condition.get("status") == "True":
+            if condition.get("type") == "Complete":
+                return Status.ok
+            if condition.get("type") == "Failed":
+                return Status.error
+    # SuccessCriteriaMet and FailureTarget are set while pods are still stopping
+    return Status.pending
+
+
 class ResourceConfigurator(AnsibleConfigurator):
     exclude_from_digest = AnsibleConfigurator.exclude_from_digest + (
         "dryrun_resource",  # only affects dry runs
@@ -591,6 +609,12 @@ class ResourceConfigurator(AnsibleConfigurator):
     def find_playbook(self, task: TaskView):
         # this is called by AnsibleConfigurator.get_playbook()
         definitions = self.get_definition(task)
+        if task.target.template.is_compatible_type("unfurl.nodes.K8sJobResource") and [
+            definition.get("kind") for definition in definitions if definition
+        ] != ["Job"]:
+            raise UnfurlTaskError(
+                task, f'the definition of "{task.target.name}" must be one Kubernetes Job'
+            )
         playbook = []
         for definition in definitions:
             if definition:
@@ -654,6 +678,58 @@ class ResourceConfigurator(AnsibleConfigurator):
         else:
             return playbook
 
+    def _wait_for_job(
+        self, task: TaskView, job: Dict[str, Any], configuration: Mapping[str, Any]
+    ) -> Dict[str, Any]:
+        """Return the Job as last read, once it finishes, is deleted or the wait times out."""
+        connection = {**_get_connection(task.inputs.context), **configuration}
+        timeout = float(configuration.get("wait_timeout") or 120)
+        sleep = float(configuration.get("wait_sleep") or 5)
+        name, namespace = job["metadata"]["name"], job["metadata"]["namespace"]
+        deadline = time.monotonic() + timeout
+        while get_job_status(job) == Status.pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(sleep, remaining))
+            try:
+                api = get_api_client(**connection).resources.get(
+                    api_version=job["apiVersion"], kind="Job"
+                )
+                job = api.get(name=name, namespace=namespace).to_dict()
+            except NotFoundError:
+                task.logger.warning("Job %s was deleted while waiting for it", name)
+                break
+            except Exception as err:  # the Job is still running, so keep trying
+                task.logger.warning("Couldn't read Job %s: %s", name, type(err).__name__)
+        return job
+
+    def _process_applied_job(
+        self, task: TaskView, result: ConfiguratorResult, job: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Set the result's status from a Job that was just applied, waiting for it if requested."""
+        configuration = task.inputs.get_copy("configuration") or {}
+        wait = configuration.get("wait") and not configuration.get("wait_condition")
+        if wait:
+            job = self._wait_for_job(task, job, configuration)
+        result.status = get_job_status(job)
+        name = job["metadata"]["name"]
+        if result.status == Status.error:
+            result.success = False
+            UnfurlTaskError(
+                task, f"Job {name} failed. Delete it or rename it to run it again."
+            )
+        elif result.status == Status.pending and wait:
+            # fail the task because a successful one would set the status to ok
+            result.status = Status.unknown
+            result.success = False
+            UnfurlTaskError(task, f"Job {name} didn't finish while waiting for it.")
+        if task.target.created is None:
+            # only set automatically if the status is ok or error
+            assert task.job
+            task.target.created = task.job.changeId
+        return job
+
     def process_result(
         self, task: TaskView, result: ConfiguratorResult
     ) -> ConfiguratorResult:
@@ -670,12 +746,31 @@ class ResourceConfigurator(AnsibleConfigurator):
                 task.target.created = False
         else:
             resource = resource_result
+        reading = task.configSpec.operation in ["check", "discover"]
+        if reading and not resource and task.target.attributes.get("run_once"):
+            saved = task.target.attributes.get("apiResource")
+            if saved and get_job_status(saved) == Status.ok:
+                # don't report it as missing: deploying would run it again
+                task.logger.verbose("Job %s finished and was deleted", task.target.name)
+                result.status = Status.ok
+                return result
+        if (
+            resource_result
+            and not reading
+            and task.configSpec.operation not in ["Standard.delete", "delete"]
+            and get_job_status(resource_result)
+        ):
+            # resources has the Job as it was before it was applied
+            resource = self._process_applied_job(task, result, resource_result)
         task.target.attributes["apiResource"] = resource
         if resource:
             # for now, mark all env values sensitive
             # XXX only mark env values that were marked sensitive in the definition
             mark_sensitive(task, resource)
-            if task.configSpec.operation in ["check", "discover"]:
+            job_status = get_job_status(resource)
+            if reading and job_status:
+                result.status = job_status
+            elif reading:
                 states = dict(
                     Active=Status.ok,
                     Terminating=Status.absent,
