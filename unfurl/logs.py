@@ -27,19 +27,29 @@ sensitive_params = (
     "token",
     "secret",
     "password",
+    "key",
 )  # note: matches private_token etc too
 sensitive_params_regex = re.compile(
     rf"({'|'.join(sensitive_params)})=([^&\s]+)", re.IGNORECASE
 )
 sensitive_args_regex = re.compile(
-    rf"""(--\S{{0,50}}({"|".join(sensitive_params)})('|")?(=|\s+))(\S+)""",
+    # the value can be on the next line, after a backslash
+    rf"""(--\S{{0,50}}({"|".join(sensitive_params)})('|")?(=|\s+(?:\\\s+)?))(\S+)""",
     re.IGNORECASE,
+)
+# at least 8 characters, so that it doesn't match "bearer token"
+sensitive_header_regex = re.compile(
+    r"(Bearer\s+|Authorization:\s*\w+\s+)([\w.~+/=-]{8,})", re.IGNORECASE
+)
+# an argument whose value is the next one in a list
+sensitive_flag_regex = re.compile(
+    rf"--?\S*({'|'.join(sensitive_params)})", re.IGNORECASE
 )
 
 
 def sensitive_keyname(k) -> bool:
     if isinstance(k, str):
-        return any(param in k.lower() for param in sensitive_params + ("key",))
+        return any(param in k.lower() for param in sensitive_params)
     return False
 
 
@@ -270,11 +280,14 @@ class SensitiveFilter(logging.Filter):
     @staticmethod
     def sanitize_urls(value: str, format_spec_indices: Optional[List[int]] = None) -> str:
         value = re.sub(r"//(\S{1,100}):(\S{1,200})@", r"//\1:XXXXX@", value)
+        value = sensitive_header_regex.sub(r"\1XXXXX", value)
 
         if format_spec_indices is not None:
             # Combined regex that matches EITHER sensitive params OR bare format specifiers
             # This processes left-to-right and counts all format specs
-            combined_pattern = rf"({'|'.join(sensitive_params)})=([^&\s]+)|(%[sdifr])"
+            combined_pattern = (
+                rf"(?i:({'|'.join(sensitive_params)})=([^&\s]+))|(%[sdifr])"
+            )
 
             spec_count = 0
 
@@ -322,6 +335,47 @@ class SensitiveFilter(logging.Filter):
         return re.sub(sensitive_args_regex, replace_sensitive_arg, value)
 
     @staticmethod
+    def sanitize_value(value: object, by_name: bool = False) -> object:
+        """Replace text that looks like a secret in ``value``, leaving what is marked sensitive as it is.
+
+        With ``by_name``, also replace strings whose key in a dict looks like a secret's name.
+        """
+        if isinstance(value, sensitive):
+            return value
+        if isinstance(value, str):
+            sanitized = SensitiveFilter.sanitize_str(value)
+            return value if sanitized == value else sanitized
+        if isinstance(value, dict):
+            copy = type(value)()
+            for k, v in value.items():
+                if (
+                    by_name
+                    and isinstance(v, str)
+                    and not isinstance(v, sensitive)
+                    and sensitive_keyname(k)
+                ):
+                    copy[k] = sensitive.redacted_str
+                else:
+                    copy[k] = SensitiveFilter.sanitize_value(v, by_name)
+            return copy
+        if isinstance(value, (list, tuple)):
+            items: List[object] = []
+            previous: object = None
+            for item in value:
+                if (
+                    isinstance(item, str)
+                    and not isinstance(item, sensitive)
+                    and isinstance(previous, str)
+                    and sensitive_flag_regex.fullmatch(previous)
+                ):
+                    items.append("XXXXX")
+                else:
+                    items.append(SensitiveFilter.sanitize_value(item, by_name))
+                previous = item
+            return items
+        return value
+
+    @staticmethod
     def redact(value: Union[sensitive, str, object]) -> Union[str, object]:
         if isinstance(value, collections.abc.Mapping):
             if isinstance(value, sensitive):
@@ -338,6 +392,8 @@ class SensitiveFilter(logging.Filter):
         elif isinstance(value, str):
             # make sure urls with credentials don't leak
             return SensitiveFilter.sanitize_str(value)
+        elif isinstance(value, (list, tuple)):
+            return SensitiveFilter.sanitize_value(value, by_name=True)
         else:
             return value
 

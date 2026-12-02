@@ -750,3 +750,52 @@ if __name__ == "__main__":
         logger.log(level, msg)
     summary_table()
 
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "kubectl --server https://h --token DUMMY-123 -n a get pods\necho done",
+        "kubectl --token=DUMMY-123 get pods",
+        "kubectl --token 'DUMMY-123' get pods",
+        "kubectl --token \\\n  DUMMY-123 get pods",
+        "kubectl create secret generic s --from-literal=key=DUMMY-123",
+        "export AWS_SECRET_ACCESS_KEY=DUMMY-123; run",
+        "API_KEY=DUMMY-123 run",
+        "curl -H 'Authorization: Bearer DUMMY-123' https://h",
+        "curl -H 'Authorization: Basic DUMMY-123' https://h",
+        "git clone https://user:DUMMY-123@host/x",
+        ["kubectl", "--token", "DUMMY-123", "get", "pods"],
+        {"arguments": ["--password", "DUMMY-123"]},
+    ],
+)
+def test_sanitize_value(command: object) -> None:
+    assert "DUMMY-123" not in str(SensitiveFilter.sanitize_value(command))
+    assert "DUMMY-123" not in str(SensitiveFilter.redact(command))
+
+
+def test_only_logs_are_redacted_by_key_name() -> None:
+    value = [{"api_key": "DUMMY-123"}]
+    assert "DUMMY-123" not in str(SensitiveFilter.redact(value))
+    assert SensitiveFilter.sanitize_value(value) == value
+
+
+def test_sanitize_value_keeps_the_rest() -> None:
+    value = {
+        "command": ["kubectl", "-n", "gitlab", "get", "pods"],
+        "note": "a bearer token is needed",
+        "secretName": "my-app",
+        "ref": {"key": "db", "name": "my-secret"},
+        "count": 3,
+        "secret": sensitive_str("marked"),
+    }
+    sanitized = SensitiveFilter.sanitize_value(value)
+    assert sanitized == value
+    # still marked, so it's encrypted or redacted when it's saved
+    assert isinstance(sanitized, dict) and isinstance(sanitized["secret"], sensitive_str)
+
+
+def test_format_specifiers_survive_the_key_pattern() -> None:
+    record = logging.LogRecord(
+        "n", logging.INFO, "f", 1, "API_KEY=%s count=%d", ("DUMMY-123", 3), None
+    )
+    assert SensitiveFilter.filter(record).getMessage() == "API_KEY=XXXXX count=3"

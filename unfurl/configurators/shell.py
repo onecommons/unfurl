@@ -89,7 +89,10 @@ def _log_output(task: TaskView, result, attr: str):
         dir = os.path.dirname(log_path)
         if not os.path.exists(dir):
             os.makedirs(dir)
-        with open(log_path, "a") as f:
+        # owner-only: command output can contain secrets
+        with open(
+            log_path, "a", opener=lambda p, flags: os.open(p, flags, 0o600)
+        ) as f:
             f.write(data)
         return f"{attr} {head}... full output logged to {log_path}"
     return f"{attr} {head}... ({len(data) - len(head)} more characters not logged)"

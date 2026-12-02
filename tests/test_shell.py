@@ -821,3 +821,77 @@ def test_long_output_is_truncated_when_not_saved(job):
     assert "not logged" in logged
     short = "y" * 10
     assert _log_output(task, SimpleNamespace(stdout=short), "stdout") == short
+
+
+RECORDED_SECRET_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        test:
+          type: tosca:Root
+          properties:
+            script: |
+              echo kubectl --server https://h --token dummy-job-token get pods
+              echo restarted
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: Cmd
+                  inputs:
+                    cmd: "{{ SELF.script }}"
+                    arguments:
+                      secretName: my-app
+"""
+
+
+def test_job_records_dont_hold_a_command_line_token(tmp_path, monkeypatch):
+    from unfurl.localenv import LocalEnv
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(RECORDED_SECRET_ENSEMBLE)
+
+    def deploy(start):
+        manifest = LocalEnv(str(ensemble), homePath="").get_manifest()
+        job = Runner(manifest).run(JobOptions(startTime=start))
+        assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+        assert job.status == Status.ok, job.summary()
+        return job
+
+    job = deploy(1)
+    # the command itself ran with the token
+    (task,) = job.workDone.values()
+    assert "dummy-job-token" in task.result.result["stdout"]
+    records = list((tmp_path / "jobs").glob("*.yaml"))
+    assert records
+    for record in records:
+        text = record.read_text()
+        assert "get pods" in text
+        assert "dummy-job-token" not in text
+        assert record.stat().st_mode & 0o777 == 0o600
+    # redacting the record isn't seen as a change
+    assert not deploy(2).workDone
+
+
+def test_stdout_log_is_owner_only(tmp_path):
+    from types import SimpleNamespace
+    from unfurl.configurators.shell import FILELOG_TRUNCATE_LENGTH, _log_output
+
+    log_path = tmp_path / "jobs" / "job-test-stdout.log"
+    job = SimpleNamespace(
+        log_path=lambda ext: str(log_path), jobOptions=SimpleNamespace(skip_save=False)
+    )
+    task = SimpleNamespace(job=job, target=SimpleNamespace(name="test"))
+    output = "x" * (FILELOG_TRUNCATE_LENGTH + 1)
+    _log_output(task, SimpleNamespace(stdout=output), "stdout")
+    assert log_path.read_text() == output
+    assert log_path.stat().st_mode & 0o777 == 0o600

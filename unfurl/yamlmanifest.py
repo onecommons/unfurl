@@ -70,7 +70,7 @@ from .runtime import (
 )
 from .eval import map_value, Ref
 from .planrequests import create_instance_from_spec
-from .logs import getLogger
+from .logs import SensitiveFilter, getLogger
 from .init import get_input_vars
 from .repo import normalize_git_url, GitRepo
 from tosca import global_state
@@ -108,7 +108,9 @@ def save_dependency(dep: "Dependency"):
         saved["name"] = dep.name
     saved["ref"] = dep.expr
     if dep.expected is not None:
-        saved["expected"] = serialize_value(dep.expected, inert=True)
+        saved["expected"] = SensitiveFilter.sanitize_value(
+            serialize_value(dep.expected, inert=True)
+        )
     if dep.schema is not None:
         saved["schema"] = dep.schema
     if dep.required:
@@ -236,7 +238,9 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
         output["reason"] = str(task.reason)
     try:
         if task._resolved_inputs:  # only serialize resolved inputs
-            output["inputs"] = serialize_value(task._resolved_inputs)
+            output["inputs"] = SensitiveFilter.sanitize_value(
+                serialize_value(task._resolved_inputs)
+            )
     except Exception:
         logger.error(
             "Error while saving task %s, serializing inputs failed", task, exc_info=True
@@ -245,7 +249,7 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
     if changes:
         output["changes"] = changes
     if task.messages:
-        output["messages"] = task.messages
+        output["messages"] = SensitiveFilter.sanitize_value(task.messages)
     dependencies = [
         save_dependency(cast("Dependency", val)) for val in task.dependencies
     ]
@@ -254,12 +258,16 @@ def save_task(task: "ConfigTask", skip_result=False) -> CommentedMap:
     try:
         if task.result:
             if task.result.outputs:
-                output["outputs"] = save_result(task.result.outputs)
+                output["outputs"] = SensitiveFilter.sanitize_value(
+                    save_result(task.result.outputs)
+                )
             usage = {meter: amount for meter, amount in task.usage.items() if amount}
             if usage:
                 output["usage"] = usage
             if task.result.result and not skip_result:
-                output["result"] = save_result(task.result.result)
+                output["result"] = SensitiveFilter.sanitize_value(
+                    save_result(task.result.result)
+                )
         else:
             output["result"] = "skipped"
         if task.waiting:
@@ -1746,7 +1754,10 @@ class YamlManifest(ReadOnlyManifest):
             if not os.path.isdir(os.path.dirname(fullPath)):
                 os.makedirs(os.path.dirname(fullPath))
             logger.info("saving job changes to %s", fullPath)
-            with open(fullPath, "w") as f:
+            # owner-only: sanitizing can miss secrets
+            with open(
+                fullPath, "w", opener=lambda p, flags: os.open(p, flags, 0o600)
+            ) as f:
                 f.write(output.getvalue())
         except Exception:
             raise UnfurlError(f"Error saving changelog {self.changeLogPath}", True)
