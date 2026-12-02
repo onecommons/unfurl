@@ -371,6 +371,10 @@ class SensitiveStreamHandler(logging.StreamHandler):
         return super().handle(record)
 
 
+class SensitiveFileHandler(SensitiveStreamHandler, logging.FileHandler):
+    """A FileHandler that redacts like SensitiveStreamHandler."""
+
+
 class HiddenOutputLogHandler(SensitiveStreamHandler):
     def emit(self, record: logging.LogRecord) -> None:
         # hide output in terminals
@@ -501,7 +505,10 @@ def add_log_file(filename: str, console_level: Levels = Levels.INFO):
     if dir and not os.path.isdir(dir):
         os.makedirs(dir)
 
-    handler = logging.FileHandler(filename)
+    # owner-only: redaction can miss secrets
+    os.close(os.open(filename, os.O_CREAT | os.O_WRONLY, 0o600))
+    raw = bool(os.getenv("UNFURL_RAW_LOGS"))
+    handler = SensitiveFileHandler(filename, sensitive=not raw)
     fmt = (
         os.getenv("UNFURL_LOG_FORMAT")
         or "[%(asctime)s] %(name)s:%(levelname)s: %(message)s"
@@ -512,4 +519,8 @@ def add_log_file(filename: str, console_level: Levels = Levels.INFO):
     handler.setLevel(log_level)
     handler.addFilter(LogOnceFilter())
     logging.getLogger().addHandler(handler)
+    if raw:
+        getLogger("unfurl").warning(
+            "UNFURL_RAW_LOGS is set: secrets aren't redacted in %s", filename
+        )
     return filename

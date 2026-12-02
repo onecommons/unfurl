@@ -2,6 +2,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -17,7 +18,7 @@ def caplog_with_filters(caplog):
     caplog.handler.removeFilter(log_once_filter)
 
 
-from unfurl.__main__ import detect_log_level, detect_verbose_level
+from unfurl.__main__ import _stop_logging, detect_log_level, detect_verbose_level
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
 from unfurl.logs import (
@@ -44,7 +45,53 @@ def test_format_of_job_file_log():
         # check format - it should differ from console log
         expected_format = r"\[.+\] unfurl:INFO: starting deploy job for .*"
         assert re.match(expected_format, first_line)
+    assert os.stat(tmplogfile).st_mode & 0o777 == 0o600
     os.unlink(tmplogfile)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_file_log_redaction(
+    raw: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    if raw:
+        monkeypatch.setenv("UNFURL_RAW_LOGS", "1")
+    else:
+        monkeypatch.delenv("UNFURL_RAW_LOGS", raising=False)
+    root = logging.getLogger()
+    previous = root.handlers[:]
+    logfile = tmp_path / "job.log"
+    logs.add_log_file(str(logfile))
+    try:
+        logger = getLogger("unfurl")
+        logger.warning("value %s", sensitive_str("planted-1"))
+        logger.warning("dict %s from %s", {"api_key": "planted-2"}, "x")
+        try:
+            raise ValueError("failed: --token=planted-3")
+        except ValueError:
+            logger.warning("exception", exc_info=True)
+    finally:
+        for handler in root.handlers[:]:
+            if handler not in previous:
+                root.removeHandler(handler)
+                handler.close()
+    text = logfile.read_text()
+    for planted in ("planted-1", "planted-2", "planted-3"):
+        assert (planted in text) is raw
+    assert ("UNFURL_RAW_LOGS is set" in caplog.text) is raw
+    # the record other handlers share isn't redacted
+    assert "planted-1" in caplog.text
+
+
+def test_job_log_copied_from_user_logfile_is_owner_only(tmp_path: Path) -> None:
+    logfile = tmp_path / "user.log"
+    logfile.touch(0o644)
+    job_log = tmp_path / "jobs" / "job.log"
+    job = Mock(log_path=lambda folder="jobs": str(job_log))
+    _stop_logging(job, dict(logfile=str(logfile), _user_logfile="user.log"), -1, "", "jobs")
+    assert job_log.stat().st_mode & 0o777 == 0o600
 
 
 class TestLogLevelDetection:

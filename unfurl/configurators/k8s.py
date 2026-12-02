@@ -18,6 +18,8 @@ from ..runtime import (
     RelationshipInstance,
     CapabilityInstance,
 )
+from ..logs import SensitiveFilter
+from ..result import serialize_value
 from ..util import UnfurlTaskError, wrap_sensitive_value, sensitive_dict
 from ..merge import merge_dicts
 from .ansible import AnsibleConfigurator
@@ -98,7 +100,7 @@ def _get_connection_config(
                 connection.update(credential["keys"])
 
         if attributes.get("token"):
-            connection["api_key"] = attributes["token"]
+            connection["api_key"] = wrap_sensitive_value(attributes["token"])
 
         # K8sAnsibleMixin needs you to explicitly omit certs if you set insecure to true
         if (
@@ -161,7 +163,7 @@ def _get_connection(ctx: RefContext) -> dict:
         else:
             ctx.task.logger.debug(
                 "Found k8s connection: %s from connection %s, cluster %s, namespace %s for %s",
-                config,
+                SensitiveFilter.redact(config),  # UNFURL_RAW_LOGS skips redaction
                 rel_instance,
                 cluster,
                 namespace,
@@ -270,7 +272,7 @@ class ClusterConfigurator(Configurator):
 
         task.logger.debug(
             "checking cluster connection %s from %s",
-            connectionConfig,
+            SensitiveFilter.redact(connectionConfig),
             rel_instances or instances,
         )
         if task.dry_run:
@@ -300,13 +302,16 @@ class ConnectionConfigurator(ClusterConfigurator):
         connectionConfig = _get_connection_config(connection)
         try:
             # try connect and save the resolved host
-            task.logger.debug("k8s connection configuration: %s", connectionConfig)
+            task.logger.debug(
+                "k8s connection configuration: %s",
+                SensitiveFilter.redact(connectionConfig),
+            )
             connection.attributes["api_server"] = self._get_host(connectionConfig)
         except Exception:
             if task.dry_run:
                 task.logger.warning(
                     "ignoring k8s connection check failure during dry run: %s",
-                    connectionConfig,
+                    SensitiveFilter.redact(connectionConfig),
                 )
                 yield task.done(True, False, Status.ok)
             else:
@@ -395,7 +400,9 @@ class ResourceConfigurator(AnsibleConfigurator):
 
     def dry_run(self, task: TaskView):
         playbook = self.find_playbook(task)
-        task.logger.info("dry run: generating playbook:\n%s", playbook)
+        task.logger.info(
+            "dry run: generating playbook:\n%s", serialize_value(playbook, redact=True)
+        )
         resource = _applied_definition(playbook)
         if resource:
             # in place of what a real run reads back, which others can depend on

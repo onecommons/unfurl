@@ -206,6 +206,9 @@ The following environment variables can be set to enable debugging features, tes
 **UNFURL_TEST_SKIP_LOADER**
   If set, disable the TOSCA DSL imports loader. The imports loader can sometimes confuse an interactive Python debugger, only use this in those scenarios.
 
+**UNFURL_RAW_LOGS**
+  If set, don't redact sensitive values in log files. Log files are redacted by default, but redaction can miss secrets, so only their owner can read them.
+
 **UNFURL_SKIP_VAULT_DECRYPT** Disable checking decrypting vault encrypted YAML and ``.secrets`` folders.
 
 **UNFURL_USE_CACHE** Unfurl saves each ensemble it loads in a cache file (``local/ensemble.yaml.pkl``) and loads the ensemble from it when its files haven't changed. The cache file can contain decrypted secrets, so only its owner can read it. Set this variable to disable the cache or change how it handles errors. It can contain any of the following strings:

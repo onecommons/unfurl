@@ -278,6 +278,10 @@ class WorkFolder:
             # don't encrypt files that arent' being commited to the repo
             # or already going to be encrypted (i.e. the secrets folders)
             yaml = cleartext_yaml
+        # owner-only: rendered files can contain secrets
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        os.chmod(path, 0o600)  # in case the file was copied from a previous job
         write_file(ctx, contents, path, self.location, encoding, yaml=yaml)
         return path
 

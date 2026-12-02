@@ -957,6 +957,7 @@ def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
             except OSError:
                 # handle [Errno 18] Invalid cross-device link
                 shutil.copy(tmplogfile, log_path)
+        os.chmod(log_path, 0o600)  # a copy has the mode of the user's logfile
     else:
         log_path = tmplogfile
     if verbose > -1:

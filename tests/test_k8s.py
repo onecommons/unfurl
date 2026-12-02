@@ -12,11 +12,13 @@ import pytest
 import time
 import yaml
 from pathlib import Path
+from unittest.mock import Mock
 
 from unfurl.job import JobOptions, Runner
-from unfurl.runtime import Status
+from unfurl.logs import add_log_file, is_sensitive
+from unfurl.runtime import CapabilityInstance, Status
 from unfurl.yamlmanifest import YamlManifest
-from unfurl.configurators.k8s import get_kubectl_args
+from unfurl.configurators.k8s import _get_connection_config, get_kubectl_args
 from unfurl.configurators import kompose
 from unfurl.configurators.kompose import render_compose
 from unfurl.result import serialize_value
@@ -144,6 +146,52 @@ def test_a_dry_run_sets_the_resource_it_would_apply():
     resource = instance.attributes["apiResource"]
     assert resource["kind"] == "ConfigMap" and resource["data"] == {"key": "3"}
     assert resource["status"] == {"phase": "Simulated"}
+
+
+def test_endpoint_token_is_sensitive() -> None:
+    endpoint = Mock(spec=CapabilityInstance, attributes=dict(token="dummy-k8s-token"))
+    assert is_sensitive(_get_connection_config(endpoint)["api_key"])
+
+
+def test_connection_token_is_not_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("UNFURL_RAW_LOGS", "1")  # check the redaction at the call sites
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        NO_CLUSTER.replace(
+            f"namespace: {TEST_NS}\n",
+            f"namespace: {TEST_NS}\n            api_server: https://127.0.0.1:1\n"
+            "            token: dummy-k8s-token\n",
+            1,
+        )
+    )
+    logfile = tmp_path / "job.log"
+    root_handlers = list(logging.getLogger().handlers)
+    add_log_file(str(logfile))
+    try:
+        with caplog.at_level(logging.DEBUG):
+            job = Runner(YamlManifest(path=str(ensemble))).run(JobOptions(dryrun=True))
+    finally:
+        for handler in logging.getLogger().handlers[:]:
+            if handler not in root_handlers:
+                logging.getLogger().removeHandler(handler)
+                handler.close()
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    log = logfile.read_text()
+    assert "Found k8s connection" in log and "dry run: generating playbook" in log
+    assert "dummy-k8s-token" not in log
+    assert "dummy-k8s-token" not in caplog.text
+    captured = capfd.readouterr()
+    assert "dummy-k8s-token" not in captured.out + captured.err
+    playbooks = list(tmp_path.rglob("playbook.yml"))
+    assert playbooks
+    for playbook in playbooks:
+        assert "dummy-k8s-token" in playbook.read_text()
+        assert playbook.stat().st_mode & 0o777 == 0o600
 
 
 def _get_resources(task):
