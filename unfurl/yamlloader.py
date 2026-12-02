@@ -1509,6 +1509,8 @@ class SimpleCacheResolver(ImportResolver):
             # clone git repository if necessary
             assert repo_view  # urls must have a repo_view
             path = self._resolve_repo_to_path(repo_view, base, file_name)
+        from .dsl import conversion_sources
+
         doc = self.get_cache((path, fragment))
         if doc is None:
             doc, cacheable = self._really_load_yaml(
@@ -1519,6 +1521,11 @@ class SimpleCacheResolver(ImportResolver):
             # Record mtime for cache invalidation (even if not cacheable)
             if os.path.isfile(path):
                 self.manifest.cache_mtimes[path] = os.path.getmtime(path)
+                for source in conversion_sources(path):
+                    if os.path.isfile(source):
+                        self.manifest.cache_mtimes.setdefault(
+                            source, os.path.getmtime(source)
+                        )
         else:
             cacheable = True
         return doc, cacheable

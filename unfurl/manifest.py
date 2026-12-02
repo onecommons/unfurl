@@ -336,6 +336,15 @@ class Manifest(AttributeManager):
             for key in keys_to_remove:
                 self.cache.pop(key, None)
 
+        if paths_to_remove:
+            from .dsl import conversion_sources
+
+            # also remove what was converted from Python that imported a changed file
+            changed = set(paths_to_remove)
+            for key in list(self.cache):
+                if not changed.isdisjoint(conversion_sources(key[0])):
+                    self.cache.pop(key, None)
+
         return invalidated
 
     def _ready(self, rootResource):

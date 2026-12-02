@@ -1459,6 +1459,8 @@ class YamlManifest(ReadOnlyManifest):
         if "nosave" not in use_cache and self.manifest.path:
             pickle_path = self.get_manifest_cache_path(self.manifest.path)
             os.makedirs(os.path.dirname(pickle_path), exist_ok=True)
+            # config_file_changed() only compares the file's size
+            self.cache_mtimes[self.manifest.path] = os.path.getmtime(self.manifest.path)
             try:
                 # owner-only: it can contain decrypted secrets
                 with open(

@@ -4,6 +4,7 @@ import os
 import sys
 import datetime
 import importlib
+from pathlib import Path
 import pprint
 import pytest
 import unfurl
@@ -11,6 +12,7 @@ import tosca
 from tosca import Size, MB, EvalData, operation
 from unfurl.eval import Ref, RefContext, UnfurlEvalError
 from unfurl.job import JobOptions, Runner
+from unfurl.localenv import LocalEnv
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.logs import is_sensitive, getLogger
 from unfurl.result import serialize_value
@@ -1068,6 +1070,118 @@ def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
         assert json.loads(deps_path.read_text())["unfurl"] != "0.0.1"
     finally:
         forget_modules()
+
+
+def test_manifest_cache_notices_an_edit_that_keeps_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    topology_template:\n      node_templates:\n"
+        "        thing:\n          type: tosca:Root\n          metadata:\n"
+        "            label: one\n"
+    )
+
+    def load() -> YamlManifest:
+        return LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+
+    def label(manifest: YamlManifest) -> str:
+        assert manifest.tosca
+        thing = manifest.tosca.get_template("thing")
+        assert thing
+        return thing.toscaEntityTemplate.entity_tpl["metadata"]["label"]
+
+    manifest = load()
+    manifest._save_cache()
+    assert label(manifest) == "one"
+    ensemble.write_text(ensemble.read_text().replace("one", "two"))
+    later = ensemble.stat().st_mtime_ns + 1_000_000_000
+    os.utime(ensemble, ns=(later, later))
+    assert label(load()) == "two"
+
+
+@pytest.mark.parametrize("include", [False, True])
+@pytest.mark.parametrize("ensemble_changed", [False, True])
+def test_manifest_cache_notices_a_changed_imported_module(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ensemble_changed: bool,
+    include: bool,
+) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "__pycache__").mkdir()
+    lib = tmp_path / "lib.py"
+    # Other's default is only in the YAML converted from lib.py
+    other = '\n\nclass Other(tosca.nodes.Root):\n    value: str = "%s"\n'
+    lib.write_text(CACHED_LIB % "one" + other % "one")
+    (tmp_path / "service_template.py").write_text(
+        "from .lib import Other, Thing\n\n"
+        "thing = Thing('thing')\nother = Other('other')\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n"
+        + (
+            "    +include: service_template.py\n"
+            if include
+            else "    imports:\n      - file: service_template.py\n"
+        )
+    )
+    cache = tmp_path / "__pycache__" / "service_template.yaml"
+
+    def load() -> YamlManifest:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+        return LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+
+    restored: List[Optional[YamlManifest]] = []
+    restore = YamlManifest.restore_from_pickle
+
+    def spy(pickle_path: str, local_env: LocalEnv) -> Optional[YamlManifest]:
+        restored.append(restore(pickle_path, local_env))
+        return restored[-1]
+
+    monkeypatch.setattr(YamlManifest, "restore_from_pickle", staticmethod(spy))
+    load()._save_cache()
+    assert "label: one" in cache.read_text()
+    # an unchanged project is loaded from the cache
+    assert load() is restored[-1]
+
+    lib.write_text(CACHED_LIB % "two" + other % "two")
+    later = cache.stat().st_mtime_ns + 1_000_000
+    os.utime(lib, ns=(later, later))
+    if ensemble_changed:
+        ensemble.write_text(ensemble.read_text() + "\n# changed\n")
+    manifest = load()
+    assert restored[-1] is None
+    assert "label: two" in cache.read_text()
+    assert manifest.tosca and manifest.tosca.topology
+    labels = [
+        template.properties["label"]
+        for template in manifest.tosca.topology.node_templates.values()
+        if "label" in template.properties
+    ]
+    # a TOSCA import doesn't add the imported file's templates to the topology
+    assert labels == (["two"] if include else []), labels
+    if include:
+        other_template = manifest.tosca.get_template("other")
+        assert other_template and other_template.properties["value"] == "two"
 
 
 @pytest.mark.parametrize("variant", ["edited", "regenerated", "handwritten"])

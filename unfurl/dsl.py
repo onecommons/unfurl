@@ -62,6 +62,7 @@ from tosca import (
     TypeInfo,
     is_newer_than,
     python_path_for,
+    yaml_path_for,
 )
 import tosca.loader
 from tosca._tosca import (
@@ -167,6 +168,24 @@ def _write_dependencies(yaml_path: str, sources: List[str]) -> None:
 
     with open(deps_path, "w") as f:
         json.dump(dict(unfurl=__version__(True), sources=sources), f, indent=1)
+
+
+def conversion_sources(path: str) -> List[str]:
+    """The Python files that ``path``, a Python file or the YAML generated from one, was converted from."""
+    python_path = Path(path)
+    if python_path.suffix == ".yaml":
+        python_path = python_path_for(python_path) or python_path.with_suffix(".py")
+    if python_path.suffix != ".py" or not python_path.is_file():
+        return []
+    sources = [str(python_path)]
+    deps_path = _dependencies_path(str(yaml_path_for(python_path)))
+    if not deps_path:
+        return sources
+    try:
+        with open(deps_path) as f:
+            return sources + (json.load(f).get("sources") or [])
+    except (OSError, ValueError):
+        return sources
 
 
 def dependencies_changed(yaml_path: str) -> bool:
