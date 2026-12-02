@@ -41,6 +41,8 @@ Sensitive Values
 
 You can mark configuration data as sensitive in their TOSCA definitions or by using the :std:ref:`sensitive` expression function. When those values are saved in YAML, if you have Ansible Vault secret associated with your ensemble, their encrypted values will be embedded, if not, they will be saved as "<<<Redacted>>>". When loading a YAML configuration file, any Vault data will be decrypted and any attribute with a value of "<<<Redacted>>>" will be omitted. 
 
+The Kubernetes configurator refuses to apply a resource definition that contains "<<REDACTED>>". This can happen without a vault password, when you run the task of a resource that was created from a container by itself: run the container's task in the same job.
+
 Vault secrets
 -------------
 

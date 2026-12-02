@@ -480,6 +480,13 @@ def get_job_status(resource: Mapping[str, Any]) -> Optional[Status]:
     return Status.pending
 
 
+def _has_redacted_value(definition: Mapping[str, Any]) -> bool:
+    """Whether the definition has "<<REDACTED>>" in it, or a Secret's data has it encoded."""
+    text = str(definition)
+    encoded = b64encode(sensitive.redacted_bytes).decode()
+    return sensitive.redacted_str in text or encoded in text
+
+
 def _without_kompose_command(value: object) -> object:
     """Remove the annotations that depend on where Kompose ran and on its version."""
     if isinstance(value, Mapping):
@@ -681,6 +688,13 @@ class ResourceConfigurator(AnsibleConfigurator):
             return playbook
 
         delete = task.configSpec.operation in ["Standard.delete", "delete"]
+        if not delete and _has_redacted_value(definition):
+            raise UnfurlTaskError(
+                task,
+                f'can\'t apply "{task.target.name}": its definition has "{sensitive.redacted_str}" in place of a sensitive value, '
+                "which was saved without a vault password or loaded without decrypting it. "
+                "If another task sets the definition, run that task in the same job.",
+            )
         state = "absent" if delete else "present"
         moduleSpec = dict(state=state, **connectionConfig)
         moduleSpec["resource_definition"] = definition

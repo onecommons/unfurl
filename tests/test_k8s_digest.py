@@ -219,3 +219,66 @@ def test_a_definition_digested_with_a_password_isnt_rerun_without_it(
     assert deploy(saved, "pw")[1] == []
     # the ensemble saved its values encrypted, so load them without decrypting
     assert deploy(saved, None)[1] == []
+
+
+APPLIES = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      relationship_templates:
+        k8sConnection:
+          default_for: ANY
+          type: unfurl.relationships.ConnectsTo.K8sCluster
+          properties:
+            context: no-such-context
+            namespace: octest-redacted
+      node_templates:
+        resource:
+          type: %s
+          properties:
+            name: resource
+            %s
+"""
+CONFIG_MAP = "definition: {apiVersion: v1, kind: ConfigMap, data: {key: '%s'}}"
+
+
+@pytest.mark.parametrize(
+    "type, properties, refused",
+    [
+        ("unfurl.nodes.K8sResource", CONFIG_MAP % "value", False),
+        ("unfurl.nodes.K8sResource", CONFIG_MAP % "<<REDACTED>>", True),
+        ("unfurl.nodes.K8sResource", CONFIG_MAP % "postgres://u:<<REDACTED>>@db", True),
+        ("unfurl.nodes.K8sSecretResource", "data: {password: value}", False),
+        ("unfurl.nodes.K8sSecretResource", "data: {password: <<REDACTED>>}", True),
+    ],
+)
+def test_a_definition_with_redacted_text_isnt_applied(
+    type: str, properties: str, refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = Runner(YamlManifest(APPLIES % (type, properties))).run(JobOptions(dryrun=True))
+    # the job stops before it runs any task
+    assert ('can\'t apply "resource"' in caplog.text) == refused
+    assert bool(job.workDone) != refused, job.summary()
+    assert (job.status == Status.error) == refused, job.summary()
+
+
+def test_a_resource_with_redacted_text_is_deleted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ensemble = APPLIES % ("unfurl.nodes.K8sResource", CONFIG_MAP % "<<REDACTED>>")
+    ensemble += """
+status:
+  instances:
+    resource:
+      template: resource
+      created: true
+      readyState: {local: ok, state: started}
+"""
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(dryrun=True, workflow="undeploy"))
+    assert [t.configSpec.operation for t in job.workDone.values()] == ["delete"], caplog.text
+    assert "can't apply" not in caplog.text
