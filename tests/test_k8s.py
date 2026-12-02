@@ -16,6 +16,7 @@ from typing import Dict
 from unittest.mock import Mock
 
 from unfurl.job import JobOptions, Runner, create_job
+from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
 from unfurl.runtime import CapabilityInstance, Status
 from unfurl.yamlmanifest import YamlManifest
@@ -389,6 +390,121 @@ def test_which_cluster_helm_uses(
         assert task.get_environment(False).get("HELM_KUBECONTEXT", "") == context
     warned = "using kubectl's current context" in caplog.text
     assert warned is (not refused and not context)
+
+
+# a release at the top level and one in a nested topology whose namespace is the outer one
+NESTED_HELM_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/helm.yaml
+      - file: nested.yaml
+    topology_template:
+      node_templates:
+        cluster:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {api_server: "https://staging.example", token: dummy, context: "", name: ""}
+        ns:
+          type: unfurl.nodes.K8sNamespace
+          requirements: [{host: cluster}]
+          properties: {name: outer-ns}
+        top_release:
+          type: unfurl.nodes.HelmRelease
+          requirements: [{host: ns}]
+          properties: {chart: c, release_name: top}
+        nested1:
+          type: Nested
+          directives: [substitute]
+          requirements: [{ns_placeholder: ns}]
+"""
+
+NESTED_HELM_IMPORT = """
+imports:
+  - repository: unfurl
+    file: configurators/templates/helm.yaml
+node_types:
+  Nested:
+    derived_from: tosca.nodes.Root
+    requirements:
+      - ns_placeholder: {node: unfurl.nodes.K8sNamespace, relationship: tosca.relationships.HostedOn}
+topology_template:
+  substitution_mappings:
+    node: nested
+  node_templates:
+    nested:
+      type: Nested
+      requirements:
+        - ns_placeholder: ns_placeholder
+        - dependency: inner_release
+    ns_placeholder:
+      type: unfurl.nodes.K8sNamespace
+      directives: [default]
+    inner_release:
+      type: unfurl.nodes.HelmRelease
+      requirements: [{host: ns_placeholder}]
+      properties: {chart: c, release_name: inner}
+"""
+
+STUB_HELM = """#!/bin/sh
+echo "$3 server=$HELM_KUBEAPISERVER token=$HELM_KUBETOKEN" >> "$STUB_DIR/calls"
+cat <<JSON
+{"info": {"status": "deployed"}, "manifest": "---\\napiVersion: v1\\nkind: ServiceAccount\\nmetadata:\\n  name: sa-$3\\n  namespace: outer-ns\\n"}
+JSON
+"""
+
+
+def test_a_nested_helm_release_records_its_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "helm").write_text(STUB_HELM)
+    (bin_dir / "helm").chmod(0o755)
+    for name in list(os.environ):
+        if name.startswith(("HELM_", "KUBE")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_DIR", str(tmp_path))
+    # or asdf's helm would come first
+    monkeypatch.setenv("ASDF_DATA_DIR", str(tmp_path / "asdf"))
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "nested.yaml").write_text(NESTED_HELM_IMPORT)
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(NESTED_HELM_ENSEMBLE)
+
+    def check(manifest: YamlManifest) -> None:
+        assert manifest.rootResource
+        for name in ("ServiceAccount-outer-ns-sa-top", "nested1:ServiceAccount-outer-ns-sa-inner"):
+            resource = manifest.rootResource.find_instance(name)
+            assert resource, name
+            assert [host.name for host in resource.hosted_on] == ["ns", "cluster"], name
+
+    manifest = LocalEnv(str(ensemble), homePath="").get_manifest()
+    job = Runner(manifest).run(JobOptions(dryrun=True, skip_local_install=True, startTime=1))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert job.status == Status.ok, job.summary()
+    # both got the cluster's settings
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == [
+        f"{release} server=https://staging.example token=dummy" for release in ("top", "inner")
+    ]
+    check(manifest)
+    # the next job loads what was recorded
+    ensemble.write_text(job.out.getvalue())
+    check(LocalEnv(str(ensemble), homePath="").get_manifest())
 
 
 def test_endpoint_token_is_sensitive() -> None:

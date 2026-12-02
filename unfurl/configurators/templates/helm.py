@@ -325,8 +325,11 @@ helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
 {% set json = stdout | from_json %}
 {%for doc in json.manifest | from_yaml_all %}
   {%if doc.kind is defined and doc.kind != 'Secret' %}
+  {# the namespace's template in this topology, or the outer one if it was replaced by it #}
+  {% set ns_template = doc.metadata.namespace is defined and "::*::[.template::type=unfurl.nodes.K8sNamespace][name=$namespace]::.template::name" | eval(namespace=doc.metadata.namespace) %}
+  {% set outer_template = doc.metadata.namespace is defined and not ns_template and ".hosted_on::[.type=unfurl.nodes.K8sNamespace][name=$namespace]::.template::name" | eval(namespace=doc.metadata.namespace) %}
   - name: {{doc.kind}}-{{doc.metadata.namespace | default('') }}-{{ doc.metadata.name }}
-    {%if doc.metadata.namespace is not defined %}
+    {%if not ns_template %}
     parent: HOST
     {% endif %}
     template:
@@ -334,10 +337,10 @@ helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
       type: unfurl.nodes.K8sSecretResource
       {% else %}
       type: unfurl.nodes.K8sResource
-      {% endif %}{%if doc.metadata.namespace is defined %}
+      {% endif %}{%if ns_template or outer_template %}
       requirements:
         - host:
-            node: {{ "::*::[.template::type=unfurl.nodes.K8sNamespace][name=$namespace]::.template::name" | eval(namespace=doc.metadata.namespace) }}
+            node: {{ ns_template or outer_template }}
       {%endif%}
     attributes:
       {%if doc.metadata.namespace is defined %}
