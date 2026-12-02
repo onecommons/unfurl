@@ -55,16 +55,20 @@ def rename_for_backup(dir):
     return new
 
 
-def _write_file(folder, filename, content) -> str:
+def _write_file(folder, filename, content, mode: int = 0o666) -> str:
     if not os.path.isdir(folder):
         os.makedirs(os.path.normpath(folder))
     filepath = os.path.join(folder, filename)
-    with open(filepath, "w") as f:
+    with open(filepath, "w", opener=lambda p, flags: os.open(p, flags, mode)) as f:
+        if mode != 0o666:
+            os.chmod(filepath, mode)  # in case the file already existed
         f.write(content)
     return filepath
 
 
-def write_template(folder, filename, template, vars, templateDir=None) -> str:
+def write_template(
+    folder, filename, template, vars, templateDir=None, mode: int = 0o666
+) -> str:
     from .eval import RefContext
     from .runtime import NodeInstance
     from .support import apply_template
@@ -93,7 +97,7 @@ def write_template(folder, filename, template, vars, templateDir=None) -> str:
     content = apply_template(source, RefContext(instance, vars), overrides)
     if folder is None:
         return cast(str, content)
-    return _write_file(folder, filename, content)
+    return _write_file(folder, filename, content, mode)
 
 
 def write_project_config(
@@ -102,11 +106,12 @@ def write_project_config(
     templatePath=DefaultNames.LocalConfig + ".j2",
     vars=None,
     templateDir=None,
+    mode: int = 0o666,
 ):
     _vars = dict(include="", manifestPath=None)
     if vars:
         _vars.update(vars)
-    return write_template(projectdir, filename, templatePath, _vars, templateDir)
+    return write_template(projectdir, filename, templatePath, _vars, templateDir, mode)
 
 
 def create_home(
@@ -296,6 +301,7 @@ def render_project(
         "unfurl.local.yaml.j2",
         vars,
         skeleton_dir,
+        0o600,
     )
 
     if localProjectConfig:
@@ -312,12 +318,16 @@ def render_project(
         localInclude = ""
 
     if use_vault:
+        secrets_dir = os.path.join(projectdir, "secrets")
+        os.makedirs(secrets_dir, exist_ok=True)
+        os.chmod(secrets_dir, 0o700)
         write_project_config(
-            os.path.join(projectdir, "secrets"),
+            secrets_dir,
             names.SecretsConfig,
             "secrets.yaml.j2",
             vars,
             skeleton_dir,
+            0o600,
         )
         value = os.path.join("secrets", names.SecretsConfig)
         if merge:
@@ -1603,6 +1613,7 @@ def _create_local_config(clonedProject, logger, vars):
             os.path.join(clonedProject.projectRoot, "local"),
             DefaultNames.LocalConfig,
             contents,
+            0o600,
         )
 
         logger.info(

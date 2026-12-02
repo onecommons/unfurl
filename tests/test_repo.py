@@ -1,6 +1,7 @@
 import contextlib
 import unittest
 import os
+import shutil
 import traceback
 import pytest
 from pathlib import Path
@@ -2961,3 +2962,31 @@ def test_a_shared_analysis_updates_its_own_clone(auth_git_server, tmp_path):
     finally:
         request_credentials.reset(token)
     assert (tmp_path / "analysis" / "repo" / "new").exists()
+
+
+def test_init_makes_secret_files_owner_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    runner = CliRunner()
+    old_umask = os.umask(0o022)
+    try:
+        args = ["--home", str(home), "init", "--mono", "project"]
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        for project in (home, tmp_path / "project"):
+            assert mode(project / "local" / "unfurl.yaml") == 0o600
+            assert mode(project / "secrets") == 0o700
+            assert mode(project / "secrets" / "secrets.yaml") == 0o600
+
+        # decrypting recreates them
+        shutil.rmtree(tmp_path / "project" / "secrets")
+        LocalEnv(str(tmp_path / "project"), homePath=str(home)).get_manifest()
+        assert mode(tmp_path / "project" / "secrets") == 0o700
+        assert mode(tmp_path / "project" / "secrets" / "secrets.yaml") == 0o600
+    finally:
+        os.umask(old_umask)

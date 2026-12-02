@@ -914,7 +914,13 @@ class RepoView:
                     dir = os.path.dirname(target_path)
                     if dir and not os.path.isdir(dir):
                         os.makedirs(dir)
-                    with open(target_path, "w") as f:
+                        for parent in (secretsdir, *secretsdir.parents):
+                            if parent.name == "secrets":
+                                parent.chmod(0o700)
+                                break
+                    with open(
+                        target_path, "w", opener=lambda p, flags: os.open(p, flags, 0o600)
+                    ) as f:
                         f.write(contents)
                     os.utime(target, (stinfo.st_atime, stinfo.st_mtime))
                     logger.verbose("decrypted secret file to %s", target)
