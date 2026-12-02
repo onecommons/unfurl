@@ -881,7 +881,7 @@ key that starts with **.** is an ordinary key.
 .deployment              Name of the ensemble
 .descendants             (including self)
 .file                    an artifact's file
-.hosted_on               Follow .targets, filtering by the ``HostedOn`` relationship
+.hosted_on               Follow only ``HostedOn`` relationships and ``host`` requirements, recursively
 .instances               child instances (via the ``HostedOn`` relationship)
 .intent                  an artifact's intent
 .key                     the instance's key

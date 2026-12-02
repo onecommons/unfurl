@@ -1391,15 +1391,14 @@ class NodeInstance(HasInstancesInstance):
 
     def _hosted_on(self, seen) -> Iterator["NodeInstance"]:
         for rel in self.requirements:
-            if rel.target:
+            if rel.target and (
+                rel.name == "host"
+                or rel.template.is_compatible_type("tosca.relationships.HostedOn")
+            ):
                 if id(rel.target) in seen:
                     continue
                 seen[id(rel.target)] = rel.target
-
-                if rel.name == "host" or rel.template.is_compatible_type(
-                    "tosca.relationships.HostedOn"
-                ):
-                    yield rel.target
+                yield rel.target
                 yield from rel.target._hosted_on(seen)
 
     @property

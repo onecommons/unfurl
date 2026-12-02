@@ -1716,7 +1716,16 @@ class NodeSpec(EntitySpec):
 
     def _hosted_on(self, seen) -> Iterator["NodeSpec"]:
         for req in self.requirements:
-            if req.relationship and req.relationship.target:
+            if (
+                req.relationship
+                and req.relationship.target
+                and (
+                    req.name == "host"
+                    or req.relationship.is_compatible_type(
+                        "tosca.relationships.HostedOn"
+                    )
+                )
+            ):
                 target = req.relationship.target
                 if id(target) in seen:
                     logger.debug(
@@ -1725,11 +1734,7 @@ class NodeSpec(EntitySpec):
                     )
                     continue
                 seen[id(target)] = target
-
-                if req.name == "host" or req.relationship.is_compatible_type(
-                    "tosca.relationships.HostedOn"
-                ):
-                    yield target
+                yield target
                 yield from target._hosted_on(seen)
 
     @property

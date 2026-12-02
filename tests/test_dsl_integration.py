@@ -14,6 +14,7 @@ from tosca import Size, MB, EvalData, operation
 from unfurl.eval import Ref, RefContext, UnfurlEvalError
 from unfurl.job import Job, JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
+from unfurl.planrequests import create_instance_from_spec
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.logs import is_sensitive, getLogger
 from unfurl.result import serialize_value
@@ -1071,6 +1072,81 @@ def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
         assert json.loads(deps_path.read_text())["unfurl"] != "0.0.1"
     finally:
         forget_modules()
+
+
+HOSTS_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Host:
+        derived_from: tosca:Root
+        capabilities:
+          host:
+            type: tosca.capabilities.Container
+      Hosted:
+        derived_from: Host
+        requirements:
+          - host:
+              node: Host
+              relationship: tosca.relationships.HostedOn
+              occurrences: [0, 1]
+    topology_template:
+      node_templates:
+        cluster: {type: Host}
+        other_cluster: {type: Host}
+        namespace:
+          type: Hosted
+          requirements: [{host: cluster}]
+        other_namespace:
+          type: Hosted
+          requirements: [{host: other_cluster}]
+        other_release:
+          type: Hosted
+          requirements: [{host: other_namespace}]
+        # lists what it depends on before its host
+        release:
+          type: Hosted
+          requirements:
+            - dependency: other_release
+            - host: namespace
+        # depends on its host too
+        depends_on_host:
+          type: Hosted
+          requirements:
+            - dependency: namespace
+            - host: namespace
+        only_depends:
+          type: Hosted
+          requirements: [{dependency: release}]
+"""
+
+
+@pytest.mark.parametrize(
+    "name, hosts",
+    [
+        ("release", ["namespace", "cluster"]),
+        ("depends_on_host", ["namespace", "cluster"]),
+        ("only_depends", []),
+    ],
+)
+def test_hosted_on_only_follows_hosts(name: str, hosts: List[str]) -> None:
+    manifest = YamlManifest(HOSTS_ENSEMBLE)
+    assert manifest.tosca
+    template = manifest.tosca.get_template(name)
+    assert template
+    assert [node.name for node in template.hosted_on] == hosts
+    runner = Runner(manifest)
+    runner.run(JobOptions(skip_save=True, template=name))
+    root = runner.manifest.rootResource
+    assert root
+    for node in manifest.tosca.topology.node_templates:
+        if not root.find_instance(node):
+            create_instance_from_spec(manifest, root, node, dict(template=node))
+    instance = root.find_instance(name)
+    assert instance
+    assert [node.name for node in instance.hosted_on] == hosts
 
 
 def test_an_external_job_keeps_the_jobs_modules(
