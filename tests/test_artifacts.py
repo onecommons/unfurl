@@ -2,10 +2,12 @@ from io import StringIO
 import os
 import sys
 from pathlib import Path
+from typing import Dict
 from click.testing import CliRunner, Result
 import pytest
 
 from unfurl.configurator import Status
+from unfurl.localenv import LocalEnv
 from .utils import DEFAULT_STEPS, isolated_lifecycle, lifecycle
 from unfurl.yamlmanifest import YamlManifest, save_task
 from unfurl.job import Runner, run_job, JobOptions
@@ -507,6 +509,119 @@ def test_asdf_tool_version_as_builtin_field(tmp_path, monkeypatch):
     assert check_status("1.2.3") == ["ok"]
     # the wrong version: asdf would install 1.2.3 (which fails here, but the check said absent)
     assert check_status("9.9.9") == ["absent"]
+
+
+ASDF_STUB = """#!/bin/sh
+# records each call and installs a faketool that prints its version
+echo "$@" >> "$ASDF_DATA_DIR/calls"
+if [ "$1" = install ]; then
+  bin="$ASDF_DATA_DIR/installs/$2/$3/bin"
+  mkdir -p "$bin"
+  printf '#!/bin/sh\\necho "faketool v%s"\\n' "$3" > "$bin/faketool"
+  chmod +x "$bin/faketool"
+elif [ "$1" = local ]; then
+  echo "$2 $3" > .tool-versions
+fi
+"""
+
+# "test" needs the tool at the given version, "other" doesn't declare it
+asdf_conflict_ensemble = f"""
+apiVersion: {API_VERSION}
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/artifacts.yaml
+    topology_template:
+      node_templates:
+        test:
+          type: unfurl.nodes.Generic
+          artifacts:
+            faketool-plugin:
+              type: artifact.AsdfTool
+              file: faketool-plugin
+              properties:
+                version: VERSION
+                executable: faketool
+                version_args: [version]
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: Cmd
+                    dependencies:
+                      - faketool-plugin
+                  inputs:
+                    cmd: faketool
+        other:
+          type: unfurl.nodes.Generic
+          requirements:
+            - dependency: test
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation:
+                    className: Cmd
+                  inputs:
+                    cmd: faketool
+"""
+
+
+def test_asdf_tool_version_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    data_dir = tmp_path / "asdf"
+    project = tmp_path / "project"
+    for path in (bin_dir, data_dir, project):
+        path.mkdir()
+    (bin_dir / "asdf").write_text(ASDF_STUB)
+    (bin_dir / "asdf").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("ASDF_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    (project / "unfurl.yaml").write_text(
+        f"apiVersion: {API_VERSION}\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    ensemble = project / "ensemble.yaml"
+    ensemble.write_text(asdf_conflict_ensemble.replace("VERSION", "1.0.0"))
+
+    def deploy(start: int, **options: object) -> Dict[str, str]:
+        """What faketool printed for each target."""
+        (data_dir / "calls").write_text("")
+        manifest = LocalEnv(str(ensemble), homePath="").get_manifest()
+        job = Runner(manifest).run(JobOptions(startTime=start, force=True, **options))
+        assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+        assert job.status == Status.ok, job.summary()
+        return {
+            task.target.name: task.result.result["stdout"].strip()
+            for task in job.workDone.values()
+            if task.target.name in ("test", "other")
+        }
+
+    def calls() -> str:
+        return (data_dir / "calls").read_text()
+
+    assert deploy(1) == {"test": "faketool v1.0.0", "other": "faketool v1.0.0"}
+    assert "local faketool-plugin 1.0.0" in calls()
+    default = (project / ".tool-versions").read_text()
+
+    # a later job needs another version: only the task that declares it uses it
+    ensemble.write_text(ensemble.read_text().replace("version: 1.0.0", "version: 2.0.0", 1))
+    assert deploy(2) == {"test": "faketool v2.0.0", "other": "faketool v1.0.0"}
+    assert "install faketool-plugin 2.0.0" in calls()
+    assert "local faketool-plugin 2.0.0" not in calls()
+    assert (project / ".tool-versions").read_text() == default
+
+    # "latest" accepts what's installed
+    ensemble.write_text(ensemble.read_text().replace("version: 2.0.0", "version: latest", 1))
+    assert deploy(3) == {"test": "faketool v1.0.0", "other": "faketool v1.0.0"}
+    assert "faketool-plugin--2.0.0" in ensemble.read_text()
+    assert "faketool-plugin--latest" not in ensemble.read_text()
 
 
 def test_python_package_installs_with_the_virtualenvs_own_pipfile(tmp_path, monkeypatch):

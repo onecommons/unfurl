@@ -29,6 +29,10 @@ artifact_types:
           type: string
         default: ["--version"]
         description: Arguments that make the tool print its version.
+      set_default:
+        type: boolean
+        default: true
+        description: Whether to make this version the project's default (in .tool-versions) when installing it.
     interfaces:
       Install:
         # a tool already on the PATH at this version (e.g. in the image) needs no asdf
@@ -47,7 +51,7 @@ artifact_types:
             fi
             asdf plugin add {{SELF.file}}
             asdf {%if task.operation == 'delete' %}uninstall{%else%}install{%endif%} {{SELF.file}} {{SELF.version}}
-            {%if task.operation != 'delete' %}asdf local {{SELF.file}} {{SELF.version}}{%endif%}
+            {%if task.operation != 'delete' and SELF.set_default %}asdf local {{SELF.file}} {{SELF.version}}{%endif%}
           # set cwd so .tool-versions is written to the project root
           cwd: '{{ "project" | get_dir }}'
           keeplines: true
@@ -56,9 +60,12 @@ artifact_types:
           resultTemplate:
             # update the current process' PATH so that the the tool is available right away
             eval:
-              to_env:
-                ^PATH: '{{ lookup("env", "ASDF_DATA_DIR") | default("asdf" | get_dir, true) }}/installs/{{ SELF.file }}/{{ SELF.version }}/bin'
-              update_os_environ: true
+              if: .::set_default
+              then:
+                eval:
+                  to_env:
+                    ^PATH: '{{ lookup("env", "ASDF_DATA_DIR") | default("asdf" | get_dir, true) }}/installs/{{ SELF.file }}/{{ SELF.version }}/bin'
+                  update_os_environ: true
       Standard:
         configure:
         delete:

@@ -564,17 +564,18 @@ class TaskRequest(PlanRequest):
     ) -> Optional["JobRequest"]:
         # the artifact has an interface so it needs to be installed on the operation_host
         if artifact and self._should_deploy(artifact):
-            # the same global artifact can have different local names when declared on a node template
-            # but are uniquely identified by (file, repository) so use that to generate a unique node template name
-            name = "__artifact__" + artifact.get_name_from_artifact_spec(
-                artifact.as_import_spec()
-            )
+            name = get_artifact_installer_name(artifact)
             operation_host = cast(
                 HasInstancesInstance,
                 find_operation_host(self.target, self.configSpec.operation_host)
                 or self.target.apex,
             )
             existing = operation_host.root.find_instance(name)
+            version = conflicting_asdf_version(artifact, existing)
+            if version:
+                # install this version alongside the one already installed
+                name += "--" + version
+                existing = operation_host.root.find_instance(name)
             if existing:
                 if existing.operational:
                     return None
@@ -586,6 +587,13 @@ class TaskRequest(PlanRequest):
                 if not operation_host.template.get_template(name):
                     # template isn't defined, define inline
                     artifact_tpl = artifact.toscaEntityTemplate.entity_tpl
+                    if version:
+                        artifact_tpl = dict(
+                            artifact_tpl,
+                            properties=dict(
+                                artifact_tpl.get("properties") or {}, set_default=False
+                            ),
+                        )
                     template = dict(
                         name=name,
                         directives=["protected"],
@@ -838,6 +846,37 @@ class JobRequest:
 
     def __repr__(self) -> str:
         return f"JobRequest({self.name})"
+
+
+def _asdf_version(artifact: Optional[ArtifactSpec]) -> str:
+    """The exact version an ``artifact.AsdfTool`` declares, or ""."""
+    if not artifact or not artifact.is_compatible_type("artifact.AsdfTool"):
+        return ""
+    version = (
+        artifact.toscaEntityTemplate.entity_tpl.get("version")
+        or artifact.properties.get("version")
+        or ""
+    )
+    return "" if version == "latest" else str(version)
+
+
+def conflicting_asdf_version(
+    artifact: ArtifactSpec, existing: Optional[EntityInstance]
+) -> str:
+    """The version ``artifact`` declares if ``existing``, the instance that installed it, has another one, or ""."""
+    if not existing or not isinstance(existing.template, NodeSpec):
+        return ""
+    declared = _asdf_version(artifact)
+    installed = _asdf_version(existing.template.artifacts.get("install"))
+    return declared if declared and installed and declared != installed else ""
+
+
+def get_artifact_installer_name(artifact: ArtifactSpec) -> str:
+    # the same global artifact can have different local names when declared on a node template
+    # but are uniquely identified by (file, repository) so use that to generate a unique node template name
+    return "__artifact__" + artifact.get_name_from_artifact_spec(
+        artifact.as_import_spec()
+    )
 
 
 def find_operation_host(

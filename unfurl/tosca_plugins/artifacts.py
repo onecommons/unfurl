@@ -22,6 +22,8 @@ class artifact_AsdfTool(unfurl.artifacts.ShellExecutable, tosca.interfaces.Insta
     """The tool's command, if it isn't named like its asdf plugin (``file``)."""
     version_args: List[str] = Property(factory=lambda: ["--version"])
     """Arguments that make the tool print its version."""
+    set_default: bool = True
+    """Whether to make this version the project's default (in .tool-versions) when installing it."""
 
     def check(self, **kw: Any) -> Any:
         # a tool already on the PATH at this version (e.g. in the image) needs no asdf
@@ -39,7 +41,7 @@ if ! [ -x "$(command -v asdf)" ]; then
 fi
 asdf plugin add {{SELF.file}}
 asdf {%if task.operation == 'delete' %}uninstall{%else%}install{%endif%} {{SELF.file}} {{SELF.version}}
-{%if task.operation != 'delete' %}asdf local {{SELF.file}} {{SELF.version}}{%endif%}
+{%if task.operation != 'delete' and SELF.set_default %}asdf local {{SELF.file}} {{SELF.version}}{%endif%}
 """
             ),
             cwd=Eval('{{ "project" | get_dir }}'),
@@ -48,14 +50,19 @@ asdf {%if task.operation == 'delete' %}uninstall{%else%}install{%endif%} {{SELF.
             resultTemplate=Eval(
                 {
                     "eval": {
-                        "to_env": {
-                            "^PATH": (
-                                '{{ lookup("env", "ASDF_DATA_DIR") '
-                                '| default("asdf" | get_dir, true) }}'
-                                "/installs/{{ SELF.file }}/{{ SELF.version }}/bin"
-                            ),
+                        "if": ".::set_default",
+                        "then": {
+                            "eval": {
+                                "to_env": {
+                                    "^PATH": (
+                                        '{{ lookup("env", "ASDF_DATA_DIR") '
+                                        '| default("asdf" | get_dir, true) }}'
+                                        "/installs/{{ SELF.file }}/{{ SELF.version }}/bin"
+                                    ),
+                                },
+                                "update_os_environ": True,
+                            }
                         },
-                        "update_os_environ": True,
                     }
                 }
             ),

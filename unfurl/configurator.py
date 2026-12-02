@@ -98,6 +98,8 @@ from .planrequests import (
     _find_implementation,
     create_task_request,
     find_operation_host,
+    conflicting_asdf_version,
+    get_artifact_installer_name,
     create_instance_from_spec,
     short_id,
 )
@@ -1071,6 +1073,36 @@ class TaskView:
 
         return env
 
+    def _get_asdf_paths(self) -> List[str]:
+        """The directories of the asdf tools this task needs at another version than the one installed by default."""
+        paths: List[str] = []
+        artifacts = list(self.configSpec.dependencies or [])
+        if self.configSpec.artifact:
+            artifacts.append(self.configSpec.artifact)
+        for artifact in artifacts:
+            host = (
+                find_operation_host(self.target, self.configSpec.operation_host)
+                or self.target.apex
+            )
+            version = conflicting_asdf_version(
+                artifact, host.root.find_instance(get_artifact_installer_name(artifact))
+            )
+            if version:
+                data_dir = os.getenv("ASDF_DATA_DIR") or os.path.expanduser("~/.asdf")
+                path = os.path.join(
+                    data_dir, "installs", artifact.file, version, "bin"
+                )
+                if os.path.isdir(path):
+                    paths.append(path)
+                else:
+                    self.logger.warning(
+                        "%s %s isn't installed at %s, using the version on the PATH",
+                        artifact.file,
+                        version,
+                        path,
+                    )
+        return paths
+
     def get_environment(self, addOnly: bool, env: Optional[dict] = None) -> dict:
         """Return a dictionary of environment variables applicable to this task.
 
@@ -1085,6 +1117,11 @@ class TaskView:
         """
         if env is None:
             env = self.target.environ
+
+        asdf_paths = self._get_asdf_paths()
+        if asdf_paths:
+            path = os.pathsep.join([*asdf_paths, env.get("PATH", "")])
+            env = dict(env, PATH=path)
 
         # build rules by order of preference (last overrides first):
         # 1. ensemble's environment
@@ -1102,6 +1139,8 @@ class TaskView:
             map_value(rules, self.inputs.context), resolveExternal=True
         )
         env = filter_env(rules, env, addOnly=addOnly)
+        if asdf_paths:
+            env.setdefault("PATH", path)  # missing if addOnly
 
         # add the variables required by TOSCA 1.3 spec
         targets: List[str] = []
