@@ -498,8 +498,8 @@ def cloudmap_gc(
     "--output",
     type=click.Choice(["text", "json", "yaml"]),
     default="text",
-    help="text: each record found and what it references, as `unfurl cloudmap "
-    "graph` prints it; json or yaml: the records found, as a cloud map "
+    help="text: each record found and what it references, as ``unfurl cloudmap "
+    "graph`` prints it; json or yaml: the records found, as a cloud map "
     "document. (Default: text)",
 )
 def search(

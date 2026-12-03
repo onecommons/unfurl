@@ -1671,7 +1671,7 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "      }"]
 #[doc = "    },"]
 #[doc = "    \"dependent\": {"]
-#[doc = "      \"description\": \"Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.\","]
+#[doc = "      \"description\": \"Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.\","]
 #[doc = "      \"type\": \"boolean\""]
 #[doc = "    },"]
 #[doc = "    \"last_checked\": {"]
@@ -1697,7 +1697,7 @@ pub struct Discovery {
     )]
     pub applied:
         ::std::collections::HashMap<DiscoveryAppliedKey, ::std::vec::Vec<::std::string::String>>,
-    #[doc = "Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."]
+    #[doc = "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependent: ::std::option::Option<bool>,
     #[doc = "Date and time of the last metadata check, conforming to RFC 3339."]

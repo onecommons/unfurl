@@ -150,7 +150,7 @@ If a job's installation of an operation's tools waits, that step shows in ``unfu
 The job stops before it runs any task, and ends ``pending``.
 
 This example uses a configurator that waits for a person.
-See `Writing a configurator that waits` for how to write one.
+To write one, see :py:meth:`unfurl.configurator.TaskView.awaiting` and :py:meth:`unfurl.configurator.TaskView.step_result`.
 
 .. tab-set-code::
 
@@ -303,7 +303,6 @@ Other cases log a warning and run the job:
 
 The step's instructions can't contain a sensitive value.
 If they do, the task fails and Unfurl hands out no step.
-See `Sensitive values in instructions`.
 
 Previewing with plan
 ~~~~~~~~~~~~~~~~~~~~

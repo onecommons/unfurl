@@ -33,7 +33,7 @@
         },
         "dependent": {
           "type": "boolean",
-          "description": "Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."
+          "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."
         }
       }
     },

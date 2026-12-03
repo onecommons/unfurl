@@ -51,7 +51,7 @@ pub struct ClearProjectResponseKeptClone {
     /// The work its remote lacks: uncommitted changes, or commits not pushed
     pub reason: String,
 }
-/// Request body for ``POST /cloudmap/analyze``; mirrors ``unfurl cloudmap --add``.
+/// Request body for ``POST /cloudmap/analyze``; mirrors ``unfurl cloudmap analyze``.
 #[derive(Debug, Clone, PartialEq, Deserialize, validator::Validate, oas3_gen_support::Default)]
 #[serde(default)]
 pub struct CloudMapAnalyzeRequest {
@@ -396,7 +396,7 @@ pub struct CloudmapComponent {
 pub struct CloudmapDiscovery {
     /// For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.
     pub applied: Option<std::collections::HashMap<String, Vec<String>>>,
-    /// Created by analysis. `unfurl cloudmap --gc` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.
+    /// Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.
     pub dependent: Option<bool>,
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
@@ -2141,7 +2141,7 @@ impl IntoResponse for PostClearProjectFileCacheResponse {
         }
     }
 }
-/// Like ``unfurl cloudmap --add``: analyze each URL and add the records it produces to ``cloudmap.yaml``; with ``analyze: yes``, a URL already there is analyzed again, and the records it no longer produces stay but no longer list it as a source. Records are written the same way as ``POST /cloudmap``, through the rust cloudmap server when one is configured. ``file:`` and ``git-local:`` URLs are rejected, and a bare name is always taken to be a container image.
+/// Like ``unfurl cloudmap analyze``: analyze each URL and add the records it produces to ``cloudmap.yaml``; with ``analyze: yes``, a URL already there is analyzed again, and the records it no longer produces stay but no longer list it as a source. Records are written the same way as ``POST /cloudmap``, through the rust cloudmap server when one is configured. ``file:`` and ``git-local:`` URLs are rejected, and a bare name is always taken to be a container image.
 ///
 /// ``deleted``, ``private`` and ``moved`` report what happened to repositories already in the cloudmap; their records are updated, never removed.
 #[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
