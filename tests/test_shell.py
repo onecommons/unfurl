@@ -575,7 +575,7 @@ def test_background_slow_command(caplog):
 
 
 def test_background_cancel_on_job_timeout(caplog):
-    """Job timeout sends Cancel to background shell, result is collected."""
+    """Job timeout stops a background shell, result is collected."""
     runner = Runner(YamlManifest(ENSEMBLE_BACKGROUND_SLOW))
     with caplog.at_level("DEBUG"):
         job = runner.run(JobOptions(instance="test_node", startTime=1, skip_save=True, timeout=1))
@@ -593,10 +593,11 @@ def test_background_cancel_on_job_timeout(caplog):
         "outputs": {},
         "tasks": [_BG_ERROR_TASK],
     }
-    # it fails now and then; say what the job did when it does
     messages = [f"{r.name} {r.levelname}: {r.getMessage()[:200]}" for r in caplog.records]
     assert any("shell task run failure" in m for m in messages), messages
-    assert any("Background shell cancelled" in m for m in messages), messages
+    # the task's timeout is capped at the job's remaining time, so either can stop it first
+    stopped = ("Background shell cancelled", "Background shell timed out")
+    assert any(s in m for m in messages for s in stopped), messages
     result = list(job.workDone.values())[0].result.result
     assert result["returncode"] is not None
     assert "stderr" in result
