@@ -21,6 +21,7 @@ from typing import (
 )
 from typing_extensions import TypeGuard
 from collections.abc import Mapping
+import base64
 import os
 import copy
 from tosca import ToscaInputs, ToscaOutputs
@@ -220,6 +221,11 @@ class AutoRegisterClass(type):
         if name:
             register_class(cls.__module__ + "." + cls.__name__, cls, name)
         return cls
+
+
+def _short_digest(digest: str) -> str:
+    """6 base32 characters of a hex digest, enough to tell which value changed."""
+    return base64.b32encode(bytes.fromhex(digest)).decode().lower()[:6]
 
 
 def redact_partly_sensitive(value: Result) -> Optional[object]:
@@ -467,6 +473,8 @@ class Configurator(metaclass=AutoRegisterClass):
             digestPut=",".join(changed),
             values=",".join(digests),
         )
+        if digests:
+            digest["digestParts"] = ",".join(_short_digest(d) for d in digests)
         if secret_keys:
             digest["digestSecretKeys"] = ",".join(secret_keys)
         task.logger.debug(
@@ -518,6 +526,7 @@ class Configurator(metaclass=AutoRegisterClass):
         }
         if old_inputs - current_inputs.keys():
             # an old input was removed
+            task._changed_keys = sorted(old_inputs - current_inputs.keys())
             task.logger.verbose(
                 "digest keys changed for %s: these inputs were removed: %s",
                 task.target.name,
@@ -547,6 +556,7 @@ class Configurator(metaclass=AutoRegisterClass):
         if new_inputs and new_inputs.intersection(resolved):
             # a new input was added and accessed while resolving old inputs and dependencies
             # XXX this check is incomplete if another new input is accessed while the task runs
+            task._changed_keys = sorted(new_inputs.intersection(resolved))
             task.logger.verbose(
                 "Digest keys changed: old %s, new %s",
                 old_inputs,
@@ -570,11 +580,13 @@ class Configurator(metaclass=AutoRegisterClass):
         digests, newDigest = digest_all(False)
         # note: digestValue attribute is set in Manifest.load_config_change
         mismatch = changeset.digestValue != newDigest
+        revealed: List[str] = []
         if mismatch:
             # A recorded value wasn't sensitive when the task ran, but it can be now: a template's
             # result is, if a map it reads has a sensitive value that was already evaluated.
             # Compare its text too. Don't log or save that digest, the text can have a secret in it.
-            mismatch = changeset.digestValue != digest_all(True)[1]
+            revealed, revealed_digest = digest_all(True)
+            mismatch = changeset.digestValue != revealed_digest
         values_mismatch = None
         if mismatch and "use_changelog" in _validation_mode:
             values_mismatch = self._check_values(task, changeset, old_keys, results)
@@ -583,6 +595,13 @@ class Configurator(metaclass=AutoRegisterClass):
             else:
                 mismatch = values_mismatch
         if mismatch:
+            parts = changeset.digestParts.split(",")
+            if len(parts) == len(old_keys):  # records from before it was added don't have it
+                task._changed_keys = [
+                    key
+                    for key, part, *current in zip(old_keys, parts, digests, revealed)
+                    if part not in map(_short_digest, current)
+                ]
             task.logger.verbose(
                 "Digests didn't match for %s: old %s, new %s",
                 _parameters,
@@ -797,6 +816,7 @@ class TaskView:
         self.messages: List[Any] = []
         self._addedResources: List[NodeInstance] = []
         self._dependenciesChanged = False
+        self._changed_keys: List[str] = []  # set by check_digest()
         self.dependencies: List["Operational"] = dependencies or []
         self._resourceChanges = ResourceChanges()
         self._workFolders: Dict[str, WorkFolder] = {}

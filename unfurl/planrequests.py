@@ -671,6 +671,11 @@ class TaskRequest(PlanRequest):
     def task_id(self) -> str:
         return task_id(self.target, self.configSpec)
 
+    @property
+    def changed_keys(self) -> List[str]:
+        """The inputs and attributes that changed since this operation last ran, if that's why it runs."""
+        return self.task._changed_keys if self.task else []
+
     def _summary_dict(self, include_rendered=True) -> Dict[str, Any]:
         summary: Dict[str, Any] = dict(
             operation=self.configSpec.operation or self.configSpec.name,
@@ -683,6 +688,8 @@ class TaskRequest(PlanRequest):
             summary["not_compared"] = self.not_compared
         if self.unchanged_reads:
             summary["may_run"] = True
+        if self.changed_keys:
+            summary["changed_keys"] = self.changed_keys
         rendered = {}
         if self.task and self.task._workFolders:
             for name, wf in self.task._workFolders.items():

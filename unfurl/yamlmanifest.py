@@ -203,7 +203,7 @@ def _last_applied_digest(task: "ConfigTask") -> Dict[str, Any]:
     if not previous:
         return {}
     digest = dict(previous.digest_extras or {})
-    for key in ("digestKeys", "digestValue", "digestPut", "digestSecretKeys"):
+    for key in ("digestKeys", "digestValue", "digestPut", "digestParts", "digestSecretKeys"):
         value = getattr(previous, key, "")
         if value:
             digest[key] = value

@@ -721,6 +721,7 @@ class ConfigTask(TaskView, ConfigChange):
                     self.target.last_config_change,
                 )
             return False
+        self._changed_keys = []
         return self.configurator.check_digest(self, changeset)
 
     def has_dependencies_changed(self):

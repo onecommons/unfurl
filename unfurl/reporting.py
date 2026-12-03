@@ -385,6 +385,9 @@ class JobReporter:
                                 " " * indent
                                 + f"   waiting for step {step['step_id']}: {step['instructions']}"
                             )
+                    changed_keys = getattr(request, "changed_keys", None)
+                    if changed_keys:
+                        output.append(" " * indent + f"   changed: {', '.join(changed_keys)}")
                     if request.task:
                         if request.task._workFolders:
                             for wf in request.task._workFolders.values():
