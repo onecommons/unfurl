@@ -217,7 +217,7 @@ def test_plan(local_storage_status, compute_status, total, expected_errors, mock
                 "template": "my_block_storage",
                 "type": "Volume",
                 "targetStatus": "pending" if compute_status == "error" else "ok",
-                "targetState": None if compute_status == "error" else "created",
+                "targetState": "creating" if compute_status == "error" else "created",
                 "changed": False if compute_status == "error" else True,
                 "configurator": "unfurl.configurators.shell.ShellConfigurator",
                 "priority": "required",
@@ -244,10 +244,12 @@ def test_plan(local_storage_status, compute_status, total, expected_errors, mock
             ]
         if compute_status == "error":
             expected[-1 if total <= 2 else -2]["error"] = (
-                "Never ran: non-operational dependencies: ['::my_server::public_address']"
+                "could not run: required dependencies not ready: :::my_server::public_address is error"
             )
             if total > 2:
-                expected[-1]["error"] = "Never ran: parent resource in error: my_block_storage"
+                expected[-1]["error"] = (
+                    "Never ran: non-operational dependencies: ['::my_block_storage::volume_id']"
+                )
         blocked = 2 if compute_status == "error" else 0
         expected_summary = {
             "job": {

@@ -2092,7 +2092,7 @@ class Dependency(Operational):
         elif len(results) > 1:
             return self.expected == results
         else:
-            return self.expected != results[0]
+            return self.expected == results[0]
 
     # def refresh(self, config: "ConfigTask") -> None:
     #     if self.expected is not None:

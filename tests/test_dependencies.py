@@ -260,12 +260,12 @@ class DependencyTest(unittest.TestCase):
                         "template": "nodeB",
                         "type": "tosca.nodes.Root",
                         "targetStatus": "pending",
-                        "targetState": "configuring",  # never ran
+                        "targetState": None,  # never ran
                         "changed": False,
                         "configurator": "unfurl.configurators.TemplateConfigurator",
                         "priority": "required",
                         "reason": "add",
-                        "error": "could not run: required dependencies not ready: :::nodeC::attr is error",
+                        "error": "Never ran: non-operational dependencies: ['::nodeC::attr']",
                     },
                 ],
             },
