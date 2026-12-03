@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from unfurl.configurator import Status, Cancel, TaskView
-from unfurl.configurators.shell import ShellConfigurator, subprocess
+from unfurl.configurators.shell import ShellConfigurator, _log_output, subprocess
 from unfurl.job import JobOptions, Runner
 from unfurl.yamlmanifest import YamlManifest
 
@@ -645,6 +645,7 @@ def test_background_abandoned_lets_command_stop_its_children(tmp_path):
     task = SimpleNamespace(
         inputs={},
         configSpec=SimpleNamespace(timeout=None),
+        job=None,
         logger=logging.getLogger("test_shell"),
         suspend=lambda pause: None,
     )
@@ -757,7 +758,7 @@ spec:
 
 def test_background_echo_streams_to_stdout(capsys):
     """With echo=true (the default for verbose>=0), background stdout/stderr
-    is streamed live to sys.stdout/sys.stderr via _BackgroundReader.pump()."""
+    is streamed live to sys.stdout/sys.stderr."""
     ensemble = ENSEMBLE_BACKGROUND_ECHO.format(extra_inputs="")
     runner = Runner(YamlManifest(ensemble))
     job = runner.run(JobOptions(instance="test_node", startTime=1, skip_save=True))
@@ -772,8 +773,7 @@ def test_background_echo_streams_to_stdout(capsys):
 
 
 def test_background_echo_disabled(capsys):
-    """echo=false suppresses live streaming; output reaches the final result
-    only (via proc.communicate())."""
+    """echo=false suppresses live streaming; output reaches the final result only."""
     ensemble = ENSEMBLE_BACKGROUND_ECHO.format(extra_inputs="echo: false")
     runner = Runner(YamlManifest(ensemble))
     job = runner.run(JobOptions(instance="test_node", startTime=1, skip_save=True))
@@ -788,7 +788,7 @@ def test_background_echo_disabled(capsys):
 
 def test_background_echo_progressive(capsys):
     """Output that arrives during the poll loop (not just at exit) is still
-    streamed live — verifies pump() runs across multiple poll iterations."""
+    streamed live — verifies echo() runs across multiple poll iterations."""
     # Three echos separated by sleeps so output trickles across poll cycles.
     ensemble = ENSEMBLE_BACKGROUND_ECHO.replace(
         "echo background-stdout-mark; echo background-stderr-mark 1>&2",
@@ -803,6 +803,144 @@ def test_background_echo_progressive(capsys):
     result = list(job.workDone.values())[0].result.result
     assert "line1" in result["stdout"]
     assert "line3" in result["stdout"]
+
+
+def background_task(tmp_path, skip_save=False):
+    job = SimpleNamespace(
+        log_path=lambda ext: str(tmp_path / "jobs" / f"job1{ext}"),
+        jobOptions=SimpleNamespace(skip_save=skip_save),
+    )
+    return SimpleNamespace(
+        inputs=dict(stop_grace_period=0),
+        configSpec=SimpleNamespace(timeout=20, operation="configure"),
+        job=job,
+        target=SimpleNamespace(name="test"),
+        logger=logging.getLogger("test_shell"),
+        suspend=lambda pause: None,
+    )
+
+
+def finish(run):
+    while True:
+        try:
+            next(run)
+            time.sleep(0.02)
+        except StopIteration as stop:
+            return stop.value
+
+
+@pytest.mark.parametrize("initial_sleep", [0, 10])
+@pytest.mark.parametrize("echo", [True, False])
+def test_background_output_larger_than_a_pipe(tmp_path, capsys, echo, initial_sleep):
+    task = background_task(tmp_path)
+    task.inputs["initial_sleep"] = initial_sleep
+    script = "import sys; sys.stdout.write('x' * 500000); sys.stderr.write('y' * 500000)"
+    start = time.monotonic()
+    result = finish(
+        ShellConfigurator()._run_subprocess_background(
+            task, [sys.executable, "-c", script], echo=echo
+        )
+    )
+    assert time.monotonic() - start < 9  # didn't block until initial_sleep or the timeout
+    assert (result.returncode, result.timeout) == (0, None)
+    assert (result.stdout, result.stderr) == ("x" * 500000, "y" * 500000)
+    assert "output_paths" not in result.__dict__  # it's saved
+    assert sorted((tmp_path / "jobs").iterdir()) == sorted(
+        Path(path) for path in result.output_paths.values()
+    )
+    logged = _log_output(task, result, "stdout")
+    assert logged.endswith(f"full output logged to {result.output_paths['stdout']}")
+    assert len(list((tmp_path / "jobs").iterdir())) == 2  # not written a second time
+    captured = capsys.readouterr()
+    assert captured.out.count("x") == (500000 if echo else 0)
+    assert captured.err.count("y") == (500000 if echo else 0)
+
+
+@pytest.mark.parametrize("skip_save", [True, False])
+def test_background_output_can_be_read_while_it_runs(tmp_path, monkeypatch, skip_save):
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    go = tmp_path / "go"
+    run = ShellConfigurator()._run_subprocess_background(
+        background_task(tmp_path, skip_save),
+        f"echo one; echo two >&2; while [ ! -e {go} ]; do sleep 0.05; done; echo three",
+        shell=True,
+        echo=False,
+    )
+    next(run)
+    folder = temp if skip_save else tmp_path / "jobs"
+    (stdout,) = folder.glob("*stdout*.log")
+    (stderr,) = folder.glob("*stderr*.log")
+    if not skip_save:
+        assert stdout.name.startswith("job1-test-configure-stdout-")
+        assert not list(temp.iterdir())
+    deadline = time.monotonic() + 10
+    while not (stdout.read_text() and stderr.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (stdout.read_text(), stderr.read_text()) == ("one\n", "two\n")
+    assert stdout.stat().st_mode & 0o777 == stderr.stat().st_mode & 0o777 == 0o600
+    go.touch()
+    assert finish(run).stdout == "one\nthree\n"
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("skip_save", [True, False])
+@pytest.mark.parametrize("how", ["exit", "timeout", "cancel"])
+def test_background_output_of_a_failed_command_is_kept(tmp_path, caplog, how, skip_save):
+    caplog.set_level(logging.INFO)
+    task = background_task(tmp_path, skip_save)
+    task.inputs["stop_grace_period"] = 5
+    if how == "timeout":
+        task.configSpec.timeout = 1
+    # exits with 0 when it's stopped
+    wait = "exit 3" if how == "exit" else "trap 'exit 0' TERM; while :; do sleep 0.05; done"
+    run = ShellConfigurator()._run_subprocess_background(
+        task, f"printf '\\033[31mred\\033[0m\\n'; {wait}", shell=True, echo=False
+    )
+    if how == "cancel":
+        next(run)
+        time.sleep(0.5)
+        with pytest.raises(StopIteration) as stop:
+            run.send(Cancel("stopped"))
+        result = stop.value.value
+    else:
+        result = finish(run)
+    starting = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("stdout is in ") for m in starting)
+    if skip_save:
+        assert result.output_paths == {}
+        return
+    (kept,) = (tmp_path / "jobs").iterdir()  # stderr is empty
+    assert result.output_paths == {"stdout": str(kept)}
+    assert kept.read_text() == "red\n"
+    assert kept.stat().st_mode & 0o777 == 0o600
+
+
+def test_background_output_files_are_removed_if_the_command_cant_start(tmp_path):
+    run = ShellConfigurator()._run_subprocess_background(
+        background_task(tmp_path), [str(tmp_path / "missing")], echo=False
+    )
+    with pytest.raises(FileNotFoundError):
+        next(run)
+    assert not list((tmp_path / "jobs").iterdir())
+
+
+def test_background_echo_keeps_split_characters(tmp_path, capsys):
+    go = tmp_path / "go"
+    run = ShellConfigurator()._run_subprocess_background(
+        background_task(tmp_path),
+        f"printf '\\303'; touch {go}.1; while [ ! -e {go} ]; do sleep 0.05; done; printf '\\251'",
+        shell=True,
+        echo=True,
+    )
+    next(run)
+    while not (tmp_path / "go.1").exists():
+        time.sleep(0.02)
+    next(run)
+    go.touch()
+    assert finish(run).stdout == "é"
+    assert capsys.readouterr().out == "é"
 
 
 @pytest.mark.parametrize(

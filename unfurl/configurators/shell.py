@@ -21,7 +21,8 @@ inputs:
 
 # see also 13.4.1 Shell scripts p 360
 
-import selectors
+import codecs
+import tempfile
 import time
 
 from ..eval import map_value
@@ -42,6 +43,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    TextIO,
     Tuple,
     Union,
     cast,
@@ -84,6 +86,9 @@ def _log_output(task: TaskView, result, attr: str):
     if len(data) <= FILELOG_TRUNCATE_LENGTH:
         return data
     head = data[: FILELOG_TRUNCATE_LENGTH // 2]
+    kept_path = getattr(result, "output_paths", {}).get(attr)
+    if kept_path:
+        return f"{attr} {head}... full output logged to {kept_path}"
     if task.job and not task.job.jobOptions.skip_save:
         log_path = task.job.log_path(ext=f"-{task.target.name}-{attr}.log")
         dir = os.path.dirname(log_path)
@@ -148,80 +153,95 @@ class _PrintOnAppendList(list):
                 raise
 
 
-class _BackgroundReader:
-    """Live-echo + accumulator for a background subprocess's stdout/stderr.
+class _BackgroundResult(types.SimpleNamespace):
+    __slots__ = ("output_paths",)  # not in __dict__, which is saved as the task's result
+    output_paths: Dict[str, str]
 
-    Call ``pump()`` from the poll loop to drain whatever is currently
-    available (non-blocking), echo it to sys.stdout/sys.stderr, and
-    accumulate it. ``drain()`` after the process exits flushes any
-    remaining bytes. POSIX-only.
 
-    Optional ``stdout_filter``/``stderr_filter`` callables are the same
-    ``(data, skip) -> bool`` shape used by ``_PrintOnAppendList``: each
-    chunk is passed through the filter, which returns the new ``skip``
-    state; chunks while skipping are accumulated but not echoed.
+class _OutputFile:
+    """A file a background command writes its stdout or stderr to, optionally echoed to ``sink``.
+
+    The file is next to the job's log, or in the temp directory if the job isn't saved.
+    Only its owner can read it, and ``close()`` removes it unless ``keep()`` was called.
+
+    ``filter`` has the same ``(data, skip) -> bool`` shape as in ``_PrintOnAppendList``.
     """
 
     def __init__(
         self,
-        proc: subprocess.Popen,
-        *,
-        stdout_filter: Optional[Callable[[str, bool], bool]] = None,
-        stderr_filter: Optional[Callable[[str, bool], bool]] = None,
+        task: TaskView,
+        attr: str,
+        sink: Optional[TextIO] = None,
+        filter: Optional[Callable[[str, bool], bool]] = None,
     ) -> None:
-        self.stdout_chunks: List[bytes] = []
-        self.stderr_chunks: List[bytes] = []
-        self._sel = selectors.DefaultSelector()
-        # per-fileobj filter state: (sink, buf, filter, skip_flag_list)
-        for stream, buf, sink, filt in (
-            (proc.stdout, self.stdout_chunks, sys.stdout, stdout_filter),
-            (proc.stderr, self.stderr_chunks, sys.stderr, stderr_filter),
-        ):
-            if stream is None:
-                continue
-            os.set_blocking(stream.fileno(), False)
-            # skip flag wrapped in a list so we can mutate it from pump()
-            self._sel.register(stream, selectors.EVENT_READ, (buf, sink, filt, [False]))
+        self.saved = False
+        self._kept = False
+        fd, self.path = self._create(task, attr)
+        os.close(fd)
+        # append, because keep() can rewrite the file while a process the command left is still writing
+        self.file = open(self.path, "ab")
+        self._reader = open(self.path, "rb")
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._sink = sink
+        self._filter = filter
+        self._skip = False
 
-    def pump(self, timeout: float = 0.0) -> None:
-        for key, _ in self._sel.select(timeout):
-            buf, sink, filt, skip_box = key.data
+    def _create(self, task: TaskView, attr: str) -> Tuple[int, str]:
+        if task.job and not task.job.jobOptions.skip_save:
+            log_path = task.job.log_path(
+                ext=f"-{task.target.name}-{task.configSpec.operation}-{attr}-"
+            )
             try:
-                chunk = key.fileobj.read()  # type: ignore[union-attr]
-            except (BlockingIOError, OSError):
-                continue
-            if not chunk:  # EOF — pipe closed
-                self._sel.unregister(key.fileobj)
-                continue
-            buf.append(chunk)
-            try:
-                text = chunk.decode(errors="replace")
-                if filt is not None:
-                    skip_box[0] = filt(text, skip_box[0])
-                    if skip_box[0]:
-                        continue
-                sink.write(text)
-                sink.flush()
-            except Exception:
-                if os.environ.get("UNFURL_RAISE_LOGGING_EXCEPTIONS"):
-                    raise
+                os.makedirs(os.path.dirname(log_path), exist_ok=True)
+                created = tempfile.mkstemp(
+                    ".log", os.path.basename(log_path), os.path.dirname(log_path)
+                )
+                self.saved = True
+                return created
+            except OSError as e:
+                task.logger.debug("can't write %s to the job's folder: %s", attr, e)
+        return tempfile.mkstemp(".log", f"unfurl-{attr}-")
 
-    def drain(self) -> None:
-        # process has exited; keep pumping until both pipes hit EOF.
-        while self._sel.get_map():
-            ready = self._sel.select(timeout=0.1)
-            if not ready:
-                break  # nothing more arriving; bail
-            self.pump()
+    def echo(self) -> None:
+        """Echo what the command wrote since the last call."""
+        if self._sink is None:
+            return
+        text = self._decoder.decode(self._reader.read())
+        if not text:
+            return
+        try:
+            if self._filter:
+                self._skip = self._filter(text, self._skip)
+                if self._skip:
+                    return
+            self._sink.write(text)
+            self._sink.flush()
+        except Exception:
+            if os.environ.get("UNFURL_RAISE_LOGGING_EXCEPTIONS"):
+                raise
+
+    def contents(self) -> bytes:
+        self._reader.seek(0)
+        return self._reader.read()
+
+    def keep(self) -> None:
+        """Leave the file after ``close()``, without terminal escapes."""
+        self._kept = True
+        try:
+            text = clean_output(self.contents().decode())
+            with open(self.path, "w", newline="") as f:
+                f.write(text)
+        except (OSError, UnicodeDecodeError):
+            pass  # leave it as the command wrote it
 
     def close(self) -> None:
-        self._sel.close()
-
-    def stdout(self) -> bytes:
-        return b"".join(self.stdout_chunks)
-
-    def stderr(self) -> bytes:
-        return b"".join(self.stderr_chunks)
+        self.file.close()
+        self._reader.close()
+        if not self._kept:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
 
 
 def _run(
@@ -509,6 +529,8 @@ class ShellConfigurator(TemplateConfigurator):
             self._log_env(task, env, "debug")
         else:
             task.logger.info("shell task run success: %s", result.cmd)
+        for attr, path in getattr(result, "output_paths", {}).items():
+            task.logger.info("%s was kept in %s", attr, path)
         if result.stderr:
             task.logger.info(
                 "shell task stderr: %s",
@@ -701,24 +723,25 @@ class ShellConfigurator(TemplateConfigurator):
         task_timeout = task.configSpec.timeout
         deadline = (time.monotonic() + task_timeout) if task_timeout else 0.0
 
+        # not pipes: the command blocks when one is full, and nothing reads them between polls
+        stdout = _OutputFile(task, "stdout", sys.stdout if echo else None, stdout_filter)
+        stderr = _OutputFile(task, "stderr", sys.stderr if echo else None, stderr_filter)
+        popen_kwargs.update(stdout=stdout.file, stderr=stderr.file)
         task.logger.verbose("starting background shell: %s", cmd_str)
-        proc = subprocess.Popen(popen_arg, **popen_kwargs)
-
-        if input_bytes is not None:
-            assert proc.stdin is not None
-            proc.stdin.write(input_bytes)
-            proc.stdin.close()
-
-        reader = (
-            _BackgroundReader(
-                proc,
-                stdout_filter=stdout_filter,
-                stderr_filter=stderr_filter,
-            )
-            if echo
-            else None
-        )
+        task.logger.info("stdout is in %s", stdout.path)
+        task.logger.info("stderr is in %s", stderr.path)
         try:
+            proc = subprocess.Popen(popen_arg, **popen_kwargs)
+        except BaseException:
+            stdout.close()
+            stderr.close()
+            raise
+        try:
+            if input_bytes is not None:
+                assert proc.stdin is not None
+                proc.stdin.write(input_bytes)
+                proc.stdin.close()
+
             initial_sleep = task.inputs.get("initial_sleep", 0)
             if initial_sleep:
                 if task_timeout:
@@ -727,14 +750,12 @@ class ShellConfigurator(TemplateConfigurator):
                     proc.wait(timeout=initial_sleep)
                 except subprocess.TimeoutExpired:
                     pass
-                if reader is not None:
-                    reader.pump()
                 if proc.poll() is not None:
-                    return self._collect_background_result(proc, cmd_str, reader)
+                    return self._collect_background_result(proc, cmd_str, stdout, stderr)
 
             while True:
-                if reader is not None:
-                    reader.pump()
+                stdout.echo()
+                stderr.echo()
 
                 if deadline and time.monotonic() >= deadline:
                     _terminate_process(proc, _stop_grace_period(task))
@@ -743,7 +764,9 @@ class ShellConfigurator(TemplateConfigurator):
                         task_timeout,
                         cmd_str,
                     )
-                    result = self._collect_background_result(proc, cmd_str, reader)
+                    result = self._collect_background_result(
+                        proc, cmd_str, stdout, stderr, failed=True
+                    )
                     result.timeout = task_timeout
                     return result
 
@@ -751,40 +774,50 @@ class ShellConfigurator(TemplateConfigurator):
                 if isinstance(signal, Cancel):
                     _terminate_process(proc, _stop_grace_period(task))
                     task.logger.debug("Background shell cancelled: %s", signal.reason)
-                    result = self._collect_background_result(proc, cmd_str, reader)
+                    result = self._collect_background_result(
+                        proc, cmd_str, stdout, stderr, failed=True
+                    )
                     result.error = signal
                     if signal.timeout:
                         result.timeout = signal.timeout
                     return result
 
                 if proc.poll() is not None:
-                    return self._collect_background_result(proc, cmd_str, reader)
+                    return self._collect_background_result(proc, cmd_str, stdout, stderr)
                 task.logger.trace("Background shell still running: %s", cmd_str)
         finally:
             # the job closed this generator or threw an exception into it
             if proc.poll() is None:
                 _terminate_process(proc, _stop_grace_period(task))
-            if reader is not None:
-                reader.close()
+            stdout.close()
+            stderr.close()
 
     @classmethod
     def _collect_background_result(
         cls,
         proc: subprocess.Popen,
         cmd_str: str,
-        reader: Optional["_BackgroundReader"] = None,
+        stdout: _OutputFile,
+        stderr: _OutputFile,
+        failed: bool = False,
     ):
-        if reader is None:
-            stdout, stderr = proc.communicate()
-        else:
-            reader.drain()
-            stdout, stderr = reader.stdout(), reader.stderr()
-        return cls._finalize_result(
-            types.SimpleNamespace(
-                stdout=stdout, stderr=stderr, returncode=proc.returncode
-            ),
-            cmd_str,
+        stdout.echo()
+        stderr.echo()
+        result = _BackgroundResult(
+            args=proc.args,  # as subprocess.CompletedProcess has
+            stdout=stdout.contents(),
+            stderr=stderr.contents(),
+            returncode=proc.returncode,
         )
+        result.output_paths = {}
+        for attr, output in (("stdout", stdout), ("stderr", stderr)):
+            size = len(getattr(result, attr))
+            if output.saved and size and (
+                failed or proc.returncode or size > FILELOG_TRUNCATE_LENGTH
+            ):
+                output.keep()
+                result.output_paths[attr] = output.path
+        return cls._finalize_result(result, cmd_str)
 
     def resolve_dry_run(self, cmd, task):
         is_string = isinstance(cmd, str)
