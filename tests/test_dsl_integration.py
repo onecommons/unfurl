@@ -21,7 +21,7 @@ from unfurl.result import serialize_value
 from unfurl.support import Status
 from unfurl.testing import runtime_test, create_runner, namespace2manifest
 from unfurl.tosca_plugins import expr, functions
-from typing import Callable, List, Optional, Type
+from typing import Callable, List, Optional, Tuple, Type
 from unfurl.util import UnfurlError
 import tosca._tosca
 from unfurl.tosca_plugins.expr import tfvar, tfoutput, find_connection
@@ -1377,6 +1377,96 @@ def test_a_changed_constant_is_noticed(
         constants.write_text("IMAGE = 'three'\n")
         set_time(constants, conversion)
         assert load() == "three"
+    finally:
+        forget_modules()
+
+
+READ_ONLY_BLUEPRINT = """
+from typing import Any, Dict, List, Union
+import unfurl
+import tosca
+from tosca import Attribute, Computed, Eval, Property
+from unfurl.configurators.templates.docker import unfurl_datatypes_DockerContainer
+
+
+class App(tosca.nodes.Root):
+    container: unfurl_datatypes_DockerContainer = Property(
+        factory=lambda: unfurl_datatypes_DockerContainer(image="i", entrypoint=["VERSION"])
+    )
+    names: List[str] = Property(factory=lambda: ["x", "y"])
+    maps: Dict[str, Any] = Property(
+        factory=lambda: {"v": "VERSION", "items": Eval({"eval": ".::names", "foreach": {"k": "$item"}})}
+    )
+
+    def _summary(self) -> Dict[str, Any]:
+        # deploy, command and pull_policy aren't set
+        c = self.container
+        return dict(entrypoint=list(c.entrypoint or []), unset=[c.deploy, c.command, c.pull_policy])
+
+    summary: Dict[str, Any] = Computed(factory=_summary)
+
+    def configure(self, **kw: Any) -> Any:
+        return unfurl.configurators.TemplateConfigurator(
+            unfurl.configurators.TemplateInputs(
+                run=Eval({"eval": ".::summary"}),
+                done=unfurl.configurators.DoneDict(status=Eval("ok")),
+                resultTemplate=Eval("{{ SELF.maps | map_value | to_json and '' }}"),
+            )
+        )
+
+
+app = App("app")
+"""
+
+
+def test_reading_a_property_doesnt_save_it_as_an_attribute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved attribute hides a default that changes later, even with --force."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "__pycache__").mkdir()
+    blueprint = tmp_path / "service_template.py"
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: service_template.py\n"
+    )
+
+    def forget_modules() -> None:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+
+    def deploy(version: str, **options: Any) -> Tuple[List[str], Any]:
+        forget_modules()
+        contents = READ_ONLY_BLUEPRINT.replace("VERSION", version)
+        if not blueprint.exists() or blueprint.read_text() != contents:
+            blueprint.write_text(contents)
+        manifest = LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+        job = Runner(manifest).run(JobOptions(skip_local_install=True, **options))
+        assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+        assert job.status == Status.ok, job.summary()
+        app = job.rootResource.find_instance("app")
+        assert app
+        assert not {"container", "maps"} & set(app._attributes)
+        tasks = [task for task in job.workDone.values() if task.result]
+        return [task.target.name for task in tasks], app.attributes
+
+    try:
+        ran, attributes = deploy("one")
+        assert ran == ["app"]
+        assert attributes["maps"]["v"] == "one"
+        assert deploy("one")[0] == []
+        ran, attributes = deploy("two", force=True)
+        assert ran == ["app"]
+        assert attributes["container"]["entrypoint"] == ["two"]
+        assert attributes["maps"]["v"] == "two"
     finally:
         forget_modules()
 

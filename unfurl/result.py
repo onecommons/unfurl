@@ -687,7 +687,10 @@ class ResultsItem(Result):
             # we need to checks these even if they are computed because
             # unlike simple computed value which can not be changed
             # these object have interior mutability
-            return self.original is _Missing or self.resolved.has_diff()
+            # (the items of a computed list have no original)
+            return (
+                self.original is _Missing and not self.is_computed()
+            ) or self.resolved.has_diff()
         elif not self.is_computed():
             # value was set, see if original changed
             return self.original != self.resolved

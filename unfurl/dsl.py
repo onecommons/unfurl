@@ -1290,6 +1290,9 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
                     raise AttributeError(name)
                 if isinstance(default, tosca.ToscaObject):  # e.g. a dataentity
                     default = default.to_yaml(tosca.yaml_cls)
+                if default is None:
+                    return None  # storing it would make the whole value look modified
+                # store it so that changes made to it are kept
                 self._values[name] = default
             proxy = _proxy_prop(field.get_type_info(), self._values[name])
             self._cache[name] = proxy
