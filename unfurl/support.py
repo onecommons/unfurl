@@ -1170,9 +1170,8 @@ def to_env(args, ctx: RefContext):
         envs: MutableSequence[Dict[str, str]] = [ctx.environ, cast(dict, os.environ)]
         if hasattr(ctx.currentResource, "apex"):
             envs.append(ctx.currentResource.apex._environ)
-            start = getattr(ctx.currentResource.apex, "_start_environ", None)
-            if start is not None:
-                envs.append(start)
+            # so the change outlasts the tasks running now
+            envs.extend(saved for _, saved in getattr(ctx.currentResource.apex, "_saved_environs", []))
         for env in envs:
             env.update(result)
             for key, value in rules.items():

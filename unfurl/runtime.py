@@ -18,6 +18,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Tuple,
     Union,
     TYPE_CHECKING,
     cast,
@@ -58,7 +59,7 @@ from .logs import getLogger
 from toscaparser.nodetemplate import NodeTemplate
 
 if TYPE_CHECKING:
-    from unfurl.configurator import Dependency
+    from unfurl.configurator import Dependency, TaskView
     import toscaparser.repositories
     from .yamlmanifest import YamlManifest
 
@@ -766,8 +767,8 @@ class EntityInstance(OperationalInstance, ResourceRef):
         # don't write environment variables to disk, YamlManifest._restore() resets them
         if "_environ" in state:
             state["_environ"] = {}
-        if "_start_environ" in state:
-            state["_start_environ"] = None
+        if "_saved_environs" in state:
+            state["_saved_environs"] = []
         return state
 
     def __repr__(self):
@@ -1532,13 +1533,14 @@ class TopologyInstance(HasInstancesInstance):
         self._rel_counter = 0
         self._tmpDir: Optional[str] = None
         self.parent_topology = parent_topology
-        self._start_environ: Optional[Dict[str, str]] = None
+        # what each set_envvars() replaced, innermost last
+        self._saved_environs: List[Tuple[Optional["TaskView"], Dict[str, str]]] = []
 
-    def set_envvars(self, env: Dict[str, str]) -> None:
+    def set_envvars(self, env: Dict[str, str], owner: Optional["TaskView"] = None) -> None:
         """
-        Update os.environ with the given env save the current one so it can be restored by `restore_envvars`.
+        Update os.environ with the given env and save the current one, so that `restore_envvars` with the same ``owner`` can restore it.
         """
-        self._start_environ = os.environ.copy()
+        self._saved_environs.append((owner, os.environ.copy()))
         for key in os.environ:
             current = env.get(key)
             if current is None:
@@ -1547,16 +1549,20 @@ class TopologyInstance(HasInstancesInstance):
             if value is not None:
                 os.environ[key] = str(value)
 
-    def restore_envvars(self) -> None:
-        """Restore the os.environ to the environment's state before this task ran."""
-        assert self._start_environ is not None, (
-            "start_environ should have been set by set_envvars()"
-        )
+    def restore_envvars(self, owner: Optional["TaskView"] = None) -> None:
+        """Restore os.environ to what it was before ``owner``'s `set_envvars`, and forget anything saved since. Does nothing if ``owner`` saved nothing."""
+        for index in range(len(self._saved_environs) - 1, -1, -1):
+            if self._saved_environs[index][0] is owner:
+                saved = self._saved_environs[index][1]
+                del self._saved_environs[index:]
+                break
+        else:
+            return
         for key in os.environ:
-            current = self._start_environ.get(key)
+            current = saved.get(key)
             if current is None:
                 del os.environ[key]
-        for key, value in self._start_environ.items():
+        for key, value in saved.items():
             if value is not None:
                 os.environ[key] = str(value)
 

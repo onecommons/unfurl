@@ -852,11 +852,11 @@ class TaskView:
         """
         Update os.environ with the task's environment variables and save the current one so it can be restored by `restore_envvars`.
         """
-        self.target.apex.set_envvars(self.environ)
+        self.target.apex.set_envvars(self.environ, self)
 
     def restore_envvars(self) -> None:
         """Restore the os.environ to the environment's state before this task ran."""
-        self.target.apex.restore_envvars()
+        self.target.apex.restore_envvars(self)
 
     @property
     def inputs(self) -> ResultsMap:
