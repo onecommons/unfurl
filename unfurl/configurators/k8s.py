@@ -188,6 +188,8 @@ def _check_cluster_is_chosen(
     instance = cast(EntityInstance, ctx.currentResource)
     if cluster:
         if connection and _names_its_target(cast(RelationshipSpec, connection.template)):
+            # deploying the cluster can set them, so wait if this job will do that
+            instance.get_attribute_manager().add_live_read(cluster, "default_connection")
             raise UnfurlError(
                 f'the connection to cluster "{cluster.nested_name}" has no settings, so "{instance.nested_name}" would use kubectl\'s current context'
             )

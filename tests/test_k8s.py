@@ -12,13 +12,14 @@ import pytest
 import time
 import yaml
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 from unittest.mock import Mock
 
+from unfurl.configurator import Configurator, TaskView
 from unfurl.job import JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
-from unfurl.runtime import CapabilityInstance, Status
+from unfurl.runtime import CapabilityInstance, NodeInstance, Status
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.configurators.k8s import _get_connection_config, get_kubectl_args
 from unfurl.configurators import kompose
@@ -293,6 +294,77 @@ def test_a_resource_waits_for_the_address_of_its_new_cluster(
     ]
     assert "127.0.0.1:1" in caplog.text
     assert "kubectl's current context" not in caplog.text
+
+
+class SetsConnectionConfigurator(Configurator):
+    """Deploys a cluster and sets the settings of its connection, as std's clusters do."""
+
+    def can_dry_run(self, task: TaskView) -> bool:
+        return True
+
+    def run(self, task: TaskView):
+        assert isinstance(task.target, NodeInstance)
+        if not task.inputs.get("fail"):
+            if task.inputs.get("context"):
+                (connection,) = task.target.get_requirements("default_connection")
+                connection.attributes["context"] = task.inputs["context"]
+            yield task.done(True, True, status=Status.ok)
+        else:
+            yield task.done(False, False, status=Status.error)
+
+
+DEPLOYED_CLUSTER = """
+        created:
+          type: unfurl.nodes.K8sCluster
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: SetsConnection
+                  inputs: %s
+"""
+
+
+@pytest.mark.parametrize(
+    "inputs,ran,error",
+    [
+        ("{context: a-context}", ["created", "a_config_map"], ""),
+        # the guard still applies once the cluster has been deployed
+        ("{context: ''}", ["created", "a_config_map"], "has no settings"),
+        ("{fail: true}", ["created", "a_config_map"], "Never ran"),
+    ],
+)
+def test_a_resource_waits_for_the_connection_of_its_new_cluster(
+    inputs: str,
+    ran: List[str],
+    error: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    ensemble = (
+        CLUSTER_CHOICE_START % ("other", "requirements: [{host: created}]")
+        + DEPLOYED_CLUSTER % inputs
+    )
+    plan = Runner(YamlManifest(ensemble)).static_plan(JobOptions(dryrun=True, skip_save=True))
+    ready, not_ready, errors = plan.render()
+    assert not errors
+    assert [req.target.name for req in not_ready] == ["a_config_map"]
+
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(dryrun=True, skip_save=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert [task.target.name for task in job.workDone.values()] == ran
+    assert job.status == (Status.error if error else Status.ok), job.summary()
+    assert error in caplog.text
+    assert "using kubectl's current context." not in caplog.text
 
 
 HELM_CHOICE_ENSEMBLE = """
