@@ -546,7 +546,7 @@ Unfurl then starts that file over and adds each line as it happens, so you can f
 
 Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
 
-  :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``.
+  :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``, but shorter: each node has its ``name``, ``type``, ``status``, ``local_status`` if it differs, ``pending_steps``, and ``connections``, its relationships with nodes other than the one it's nested in. The root's are the environment's.
   :planned: The plan, before you approve it. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan.
   :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. The event is repeated if that changes.
   :started: A task started. ``resumed`` means that a task continued after a wait.

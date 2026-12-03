@@ -76,7 +76,7 @@ from .configurator import (
     usage_error,
 )
 from .projectpaths import Folders, move_dirs
-from .events import EventLog, failed_output
+from .events import EventLog, failed_output, status_tree
 from .planrequests import (
     ConfigurationSpec,
     PlanRequest,
@@ -2790,7 +2790,7 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
     }
     job.create_plan()
     if job.events:  # after create_plan(), which can create instances
-        job.emit("status", status=manifest.status_summary(True)[1])
+        job.emit("status", status=status_tree(manifest.status_summary()[1]))
     job.find_tasks_after_run_until()
     if job.jobOptions.step_result:
         # check them all now that the plan named the external ensembles

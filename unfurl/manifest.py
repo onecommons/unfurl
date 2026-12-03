@@ -757,6 +757,8 @@ class Manifest(AttributeManager):
             setattr(obj, "class", instance.__class__.__name__)
             obj.name = instance.nested_name
             obj.key = instance.nested_key
+            if isinstance(instance, RelationshipInstance):
+                obj.target = instance.target and instance.target.nested_name
             if verbose:
                 instance_label += f"({instance.template.global_type})"
             obj.type = instance.template.global_type

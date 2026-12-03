@@ -86,7 +86,8 @@ def test_events_are_next_to_the_log(project: Path) -> None:
     assert root["name"] == "root"
     # instances that the initial plan created are included
     (first,) = [child for child in root["children"] if child["name"] == "first"]
-    assert "second" in [child["name"] for child in first["children"]]
+    # only the nodes, in short
+    assert first["children"] == [dict(name="second", type="Shell", status="pending")]
     planned = [node["instance"] for node in events[1]["plan"]]
     assert sorted(planned) == ["first", "second"]
     assert events[3]["task"]["status"] == "ok" and events[3]["task_id"]
@@ -224,3 +225,38 @@ def test_waiting_and_may_run(project: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert tasks["reader"]["may_run"] is True and "may_run" not in tasks["source"]
     assert ("waiting", "reader") not in names(events)
     assert ("started", "reader") in names(events)
+
+
+CONNECTED = (
+    (ENSEMBLE % "true")
+    .replace(
+        "    topology_template:",
+        """      Connects:
+        derived_from: Shell
+        requirements:
+          - db: {node: tosca:Root, relationship: tosca.relationships.DependsOn}
+    topology_template:""",
+    )
+    .rstrip()
+    + """
+        third: {type: Connects, properties: {command: "true"}, requirements: [{host: first}, {db: second}]}
+"""
+)
+
+
+def test_the_status_tree(project: Path) -> None:
+    (project / "ensemble.yaml").write_text(CONNECTED)
+    path = project / "events.jsonl"
+    result = run("plan", "--events", str(path))
+    assert result.exit_code == 0, result.output
+    (root,) = [e["status"] for e in read(path) if e["event"] == "status"]
+    # an environment's connection
+    assert "_default_provider" in [c["name"] for c in root["connections"]]
+    (first,) = [child for child in root["children"] if child["name"] == "first"]
+    third = [child for child in first["children"] if child["name"] == "third"]
+    connection = dict(
+        name="db", type="tosca.relationships.DependsOn", status="pending", target="second"
+    )
+    # not its relationship with "first", which the tree shows
+    expected = dict(name="third", type="Connects", status="pending", connections=[connection])
+    assert third == [expected]

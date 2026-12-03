@@ -49,6 +49,40 @@ class EventLog:
         self._write(json.dumps(line, default=str) + "\n", "a")
 
 
+def _short_status(summary: Dict[str, Any]) -> Dict[str, Any]:
+    return dict(
+        name=summary["name"],
+        type=summary["type"].partition("@")[0],  # without its namespace
+        status=summary["status"],
+    )
+
+
+def status_tree(summary: Dict[str, Any], parent: str = "") -> Dict[str, Any]:
+    """The nodes of a JSON status summary and what they connect to, in short."""
+    tree = _short_status(summary)
+    if summary["local_status"] not in ("", summary["status"]):
+        tree["local_status"] = summary["local_status"]
+    if summary.get("pending_steps"):
+        tree["pending_steps"] = summary["pending_steps"]
+    connections = [
+        dict(_short_status(child), **({"target": target} if target else {}))
+        for child in summary.get("children", [])
+        if child["class"] == "RelationshipInstance"
+        # the tree shows its parent; an environment's connection has no target
+        and (target := child["target"]) != parent
+    ]
+    if connections:
+        tree["connections"] = connections
+    children = [
+        status_tree(child, summary["name"])
+        for child in summary.get("children", [])
+        if child["class"] in ("NodeInstance", "TopologyInstance")
+    ]
+    if children:
+        tree["children"] = children
+    return tree
+
+
 def failed_output(task: "ConfigTask") -> Optional[str]:
     """The end of what a failed command wrote to stderr, redacted."""
     result = task.result and task.result.result
