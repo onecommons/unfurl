@@ -866,7 +866,7 @@ def test_background_output_can_be_read_while_it_runs(tmp_path, monkeypatch, skip
     go = tmp_path / "go"
     run = ShellConfigurator()._run_subprocess_background(
         background_task(tmp_path, skip_save),
-        f"echo one; echo two >&2; while [ ! -e {go} ]; do sleep 0.05; done; echo three",
+        f"echo one; echo two >&2; for i in $(seq 200); do [ -e {go} ] && break; sleep 0.05; done; echo three",
         shell=True,
         echo=False,
     )
@@ -953,7 +953,7 @@ def test_foreground_output_can_be_read_while_it_runs(tmp_path, capsys):
     watcher = threading.Thread(target=watch)
     watcher.start()
     result = ShellConfigurator().run_process(
-        f"echo one; while [ ! -e {go} ]; do sleep 0.05; done; echo two",
+        f"echo one; for i in $(seq 200); do [ -e {go} ] && break; sleep 0.05; done; echo two",
         shell=True,
         task=background_task(tmp_path),
     )
@@ -1028,7 +1028,7 @@ def test_background_echo_keeps_split_characters(tmp_path, capsys):
     go = tmp_path / "go"
     run = ShellConfigurator()._run_subprocess_background(
         background_task(tmp_path),
-        f"printf '\\303'; touch {go}.1; while [ ! -e {go} ]; do sleep 0.05; done; printf '\\251'",
+        f"printf '\\303'; touch {go}.1; for i in $(seq 200); do [ -e {go} ] && break; sleep 0.05; done; printf '\\251'",
         shell=True,
         echo=True,
     )
