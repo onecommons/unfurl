@@ -569,8 +569,12 @@ class TerraformConfigurator(ShellConfigurator):
         if not isinstance(tfvars, str):
             tfprops = task.inputs.get_copy("arguments", {})
             # old way:
+            attributes = task.target.attributes
             tfprops.update(
-                task._get_inputs_from_properties(task.target.attributes, "tfvar")
+                {
+                    name: attributes.get_copy(name)
+                    for name in task._get_inputs_from_properties(attributes, "tfvar")
+                }
             )
             if isinstance(tfvars, dict):
                 tfprops.update(tfvars)  # inputs override properties
