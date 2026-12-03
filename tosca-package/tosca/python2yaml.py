@@ -12,6 +12,7 @@ from typing import (
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Tuple,
     Type,
@@ -1101,6 +1102,18 @@ class _OperationProxy:
         return dataclasses.MISSING
 
 
+def _blueprint_sources(modules: Mapping[str, ModuleType]) -> List[str]:
+    """The source files of the loaded modules that belong to a project or a repository."""
+    sources: Dict[str, bool] = {}
+    for name, module in list(modules.items()):
+        if name.startswith(("service_template.", "tosca_repositories.")):
+            spec = getattr(module, "__spec__", None)
+            source = (spec and spec.origin) or getattr(module, "__file__", None)
+            if isinstance(source, str) and source.endswith(".py"):
+                sources[os.path.realpath(source)] = True
+    return list(sources)
+
+
 def python_src_to_yaml_obj(
     python_src: str,
     namespace: Optional[Dict[str, Any]] = None,
@@ -1114,7 +1127,8 @@ def python_src_to_yaml_obj(
     dependencies: Optional[List[str]] = None,
 ) -> dict:
     """Convert ``python_src`` to a TOSCA YAML document. If ``dependencies`` is given, the
-    source files of the modules it imported TOSCA types from are appended to it."""
+    source files of the blueprint modules loaded by then are appended to it, which can include
+    modules that another conversion imported."""
     if modules is None:
         if safe_mode:
             modules = get_allowed_modules()
@@ -1143,7 +1157,9 @@ def python_src_to_yaml_obj(
     )
     yaml_dict = converter.module2yaml()
     if dependencies is not None:
-        dependencies.extend(converter.dependencies)
+        dependencies.extend(
+            dict.fromkeys([*converter.dependencies, *_blueprint_sources(modules)])
+        )
     return yaml_dict
 
 

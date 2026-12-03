@@ -152,6 +152,10 @@ def is_python_file_newer(
     return str(python_path)
 
 
+# 2: all the blueprint modules that were loaded, not only those with TOSCA types
+DEPENDENCIES_FORMAT = 2
+
+
 def _dependencies_path(yaml_path: str) -> Optional[str]:
     """Where the dependencies of the conversion at ``yaml_path`` are recorded, or None
     if it isn't in a ``__pycache__`` directory (which is never committed)."""
@@ -167,7 +171,13 @@ def _write_dependencies(yaml_path: str, sources: List[str]) -> None:
     from . import __version__
 
     with open(deps_path, "w") as f:
-        json.dump(dict(unfurl=__version__(True), sources=sources), f, indent=1)
+        json.dump(
+            dict(
+                format=DEPENDENCIES_FORMAT, unfurl=__version__(True), sources=sources
+            ),
+            f,
+            indent=1,
+        )
 
 
 def conversion_sources(path: str) -> List[str]:
@@ -190,8 +200,8 @@ def conversion_sources(path: str) -> List[str]:
 
 def dependencies_changed(yaml_path: str) -> bool:
     """Whether what the conversion cached at ``yaml_path`` was generated from changed
-    after it, besides its own source: a module it imported TOSCA types from (whose
-    classes' code can create templates in it), or the version of unfurl that converted it.
+    after it, besides its own source: a blueprint module that was loaded (its code can
+    create templates and its values can be used in them), or the version of unfurl that converted it.
     Only for a conversion in ``__pycache__``, where they're recorded."""
     deps_path = _dependencies_path(yaml_path)
     if not deps_path:
@@ -203,6 +213,8 @@ def dependencies_changed(yaml_path: str) -> bool:
             recorded = json.load(f)
     except (OSError, ValueError):
         return True  # converted before they were recorded
+    if recorded.get("format") != DEPENDENCIES_FORMAT:
+        return True
     if recorded.get("unfurl") != __version__(True):
         return True
     for source in recorded.get("sources") or []:
@@ -349,7 +361,8 @@ def convert_to_yaml(
     )
     if write_policy.can_overwrite(path, yaml_path):
         _write_yaml(write_policy, yaml_src, path, yaml_path, module_name)
-        _write_dependencies(yaml_path, dependencies)
+        source = os.path.realpath(path)
+        _write_dependencies(yaml_path, [d for d in dependencies if d != source])
     logger.verbose("Saving imported python module as YAML at %s", yaml_path)
     if os.getenv("UNFURL_TEST_PRINT_YAML_SRC"):
         output = io.StringIO()

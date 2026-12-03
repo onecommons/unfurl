@@ -1298,6 +1298,89 @@ def test_manifest_cache_notices_a_template_removed_from_an_imported_module(
                 sys.modules.pop(name, None)
 
 
+@pytest.mark.parametrize("safe_mode", [False, True])
+@pytest.mark.parametrize("use_cache", ["abort", "noload,nosave"])
+@pytest.mark.parametrize("imported_by", ["blueprint", "type", "module of constants"])
+def test_a_changed_constant_is_noticed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    imported_by: str,
+    use_cache: str,
+    safe_mode: bool,
+) -> None:
+    """A module that only defines constants isn't converted, but its values are in the conversions."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", use_cache)
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "__pycache__").mkdir()
+    constants = tmp_path / "constants.py"
+    constants.write_text("IMAGE = 'one'\n")
+    app = "import tosca\nfrom .%s import IMAGE\n\n\nclass App(tosca.nodes.Root):\n    image: str = %s\n"
+    if imported_by == "type":
+        (tmp_path / "app_types.py").write_text(app % ("constants", "IMAGE"))
+        blueprint = "from .app_types import App\n\napp = App('app')\n"
+    elif imported_by == "blueprint":
+        blueprint = app % ("constants", "''") + "\n\napp = App('app', image=IMAGE)\n"
+    else:
+        (tmp_path / "more.py").write_text("from .constants import IMAGE\n")
+        blueprint = app % ("more", "''") + "\n\napp = App('app', image=IMAGE)\n"
+    (tmp_path / "service_template.py").write_text(blueprint)
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: service_template.py\n"
+    )
+
+    def forget_modules() -> None:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+
+    def load() -> str:
+        forget_modules()
+        caplog.clear()
+        manifest = LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest(safe_mode=safe_mode)
+        manifest._save_cache()
+        assert manifest.tosca
+        template = manifest.tosca.get_template("app")
+        assert template
+        return template.properties["image"]
+
+    def set_time(path: Path, after: Path) -> None:
+        later = after.stat().st_mtime_ns + 1_000_000
+        os.utime(path, ns=(later, later))
+
+    conversion = tmp_path / "__pycache__" / "service_template.yaml"
+    try:
+        assert load() == "one"
+        # an unchanged project is loaded from a cache
+        assert load() == "one"
+        assert "converting Python to YAML" not in caplog.text
+
+        constants.write_text("IMAGE = 'two'\n")
+        set_time(constants, conversion)
+        assert load() == "two"
+
+        # a list of sources from an older version only has modules with types
+        deps_path = conversion.with_suffix(".deps.json")
+        deps = json.loads(deps_path.read_text())
+        assert str(constants.resolve()) in deps["sources"]
+        del deps["format"]
+        deps_path.write_text(json.dumps(dict(deps, sources=[])))
+        constants.write_text("IMAGE = 'three'\n")
+        set_time(constants, conversion)
+        assert load() == "three"
+    finally:
+        forget_modules()
+
+
 def test_manifest_cache_notices_an_edit_that_keeps_the_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
