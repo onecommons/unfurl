@@ -9,7 +9,12 @@ from base64 import b64encode, b64decode
 from typing import Any, Dict, List, Mapping, Optional, Union, cast
 
 from ..projectpaths import get_path
-from ..configurator import Configurator, TaskView, ConfiguratorResult
+from ..configurator import (
+    Configurator,
+    TaskView,
+    ConfiguratorResult,
+    redact_partly_sensitive,
+)
 from ..planrequests import ConfigurationSpecKeywords
 from ..spec import EntitySpec, RelationshipSpec
 from ..support import Status, Priority, to_dns_label, find_connection
@@ -505,20 +510,14 @@ class ResourceConfigurator(AnsibleConfigurator):
         "dryrun_resource",  # only affects dry runs
     )
 
-    def _redact_dependency(self, task: TaskView, expr: str, value: Result) -> Optional[object]:
+    def _redact_partly_sensitive(
+        self, task: TaskView, key: str, value: Result
+    ) -> Optional[object]:
         """Compare the rest of the target's definition when part of it is sensitive."""
-        if expr != f"{task.target.nested_key}::definition":
+        if key != f"{task.target.nested_key}::definition":
             return None
-        if not isinstance(value.resolved, Mapping) or isinstance(value.resolved, sensitive):
-            return None
-        # what save_dependency() writes to the change record
-        redacted = SensitiveFilter.sanitize_value(
-            serialize_value(value, redact=True, inert=True)
-        )
-        # sensitive values that weren't decrypted are loaded as this text too
-        if sensitive.redacted_str not in str(redacted):
-            return None
-        return _without_kompose_command(redacted)
+        redacted = redact_partly_sensitive(value)
+        return None if redacted is None else _without_kompose_command(redacted)
 
     @classmethod
     def set_config_spec_args(

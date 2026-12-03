@@ -221,6 +221,19 @@ class AutoRegisterClass(type):
         return cls
 
 
+def redact_partly_sensitive(value: Result) -> Optional[object]:
+    """Return a map or list as it's saved in a change record if only part of it is sensitive, otherwise None."""
+    if not isinstance(value.resolved, (Mapping, MutableSequence)) or isinstance(
+        value.resolved, sensitive
+    ):
+        return None
+    redacted = SensitiveFilter.sanitize_value(
+        serialize_value(value, redact=True, inert=True)
+    )
+    # sensitive values that weren't decrypted are loaded as this text too
+    return redacted if sensitive.redacted_str in str(redacted) else None
+
+
 class Configurator(metaclass=AutoRegisterClass):
     """
     Base class for implementing `Configurators`.
@@ -374,8 +387,10 @@ class Configurator(metaclass=AutoRegisterClass):
             return True
         return False
 
-    def _redact_dependency(self, task: "TaskView", expr: str, value: Result) -> Optional[object]:
-        """Return what to digest for a dependency with a sensitive value in it, or None to leave it out."""
+    def _redact_partly_sensitive(
+        self, task: "TaskView", key: str, value: Result
+    ) -> Optional[object]:
+        """Return what to digest for an input or dependency with a sensitive value in it, or None to leave it out."""
         return None
 
     def save_digest(self, task: "TaskView") -> Dict[str, str]:
@@ -399,17 +414,25 @@ class Configurator(metaclass=AutoRegisterClass):
         # XXX might throw AttributeError
         inputs = cast("ConfigTask", task)._resolved_inputs
 
-        # sensitive values are always redacted so no point in including them in the digest
-        # (for cleaner output and security-in-depth)
-        keys: List[str] = [
-            k
-            for k in inputs.keys()
-            if not is_sensitive(inputs[k].resolved) and not self._exclude_input(k, task)
-        ]
-        values: List[Any] = [inputs[key] for key in keys]
         manifest = task._manifest
         vault = manifest.manifest.vault if isinstance(manifest, YamlManifest) else None
         has_vault_password = bool(vault and vault.secrets)
+        keys: List[str] = []
+        values: List[Any] = []
+        for name, input_result in inputs.items():
+            if self._exclude_input(name, task):
+                continue
+            value: Any = input_result
+            redacted = self._redact_partly_sensitive(task, name, input_result)
+            if redacted is not None or is_sensitive(input_result.resolved):
+                # sensitive values are always redacted so no point in including them in the digest
+                # (for cleaner output and security-in-depth)
+                # (see below for why a vault password is needed)
+                value = redacted if has_vault_password else None
+                if value is None:
+                    continue
+            keys.append(name)
+            values.append(value)
         changed = set(task._resourceChanges.get_changes_as_expr())
         for dep in task.dependencies:
             assert isinstance(dep, Dependency)
@@ -420,7 +443,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 changed.add(dep.expr)
             elif dep.expected:
                 result: Any = dep.expected
-                redacted = self._redact_dependency(task, dep.expr, dep.expected)
+                redacted = self._redact_partly_sensitive(task, dep.expr, dep.expected)
                 if redacted is not None or is_sensitive(result):
                     # without a vault password its sensitive values reload as "<<REDACTED>>",
                     # so a task that reads them isn't safe to rerun
@@ -510,12 +533,14 @@ class Configurator(metaclass=AutoRegisterClass):
                 result = Ref(key).resolve(ctx, wantList="result")
                 # resolve_one semantics but with a Result (in order to preserve external values)
                 if len(result) == 1:
-                    redacted = self._redact_dependency(task, key, result[0])
+                    redacted = self._redact_partly_sensitive(task, key, result[0])
                     results.append(result[0] if redacted is None else Result(redacted))
                 else:
                     results.append(Result(result if result else None))
             else:
-                results.append(task.inputs._getresult(key))
+                input_result = task.inputs._getresult(key)
+                redacted = self._redact_partly_sensitive(task, key, input_result)
+                results.append(input_result if redacted is None else Result(redacted))
         new_inputs = current_inputs.keys() - old_inputs
         resolved = task.inputs.get_resolved()
         if new_inputs and new_inputs.intersection(resolved):

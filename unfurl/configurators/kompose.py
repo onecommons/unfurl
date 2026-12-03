@@ -39,8 +39,8 @@ Note overlays and extras won't be in the rendered kompose files but applied when
 from typing import cast, Union, Optional, TYPE_CHECKING, Dict, Any, List, Tuple
 from toscaparser.elements.portspectype import PortSpec
 from ..tosca_plugins.functions import to_dns_label
-from ..result import serialize_value
-from ..configurator import TaskView
+from ..result import Result, serialize_value
+from ..configurator import TaskView, redact_partly_sensitive
 from ..planrequests import ConfigurationSpecKeywords
 from ..spec import EntitySpec
 from .shell import ShellConfigurator, ShellInputs
@@ -58,6 +58,9 @@ import re
 import shlex
 import subprocess
 from pathlib import Path
+
+if TYPE_CHECKING:
+    from ..manifest import ChangeRecordRecord
 
 
 TIMEOUT = int(os.getenv("UNFURL_KOMPOSE_TIMEOUT") or 180)  # default timeout in seconds (3 minutes)
@@ -235,6 +238,15 @@ def get_ingress_extras(task, ingress_extras):
 
 
 class KomposeConfigurator(ShellConfigurator):
+    # inputs that often have a sensitive value among others
+    _compared_inputs = (
+        "container",
+        "env",
+        "files",
+        "ingress_extras",
+        "init_containers",
+        "overlays",
+    )
     _default_cmd = "kompose"
     _default_dryrun_arg = "--dry-run='client'"
     _output_dir = "kompose"
@@ -248,6 +260,32 @@ class KomposeConfigurator(ShellConfigurator):
             if artifact:
                 kw["dependencies"].append(artifact)
         return kw
+
+    def _redact_partly_sensitive(
+        self, task: TaskView, key: str, value: Result
+    ) -> Optional[object]:
+        """Compare the rest of these inputs when part of one is sensitive."""
+        return redact_partly_sensitive(value) if key in self._compared_inputs else None
+
+    def check_digest(self, task: TaskView, changeset: "ChangeRecordRecord") -> bool:
+        if super().check_digest(task, changeset):
+            return True
+        recorded = (changeset.digestKeys or "").split(",")
+        missing = [
+            name
+            for name in self._compared_inputs
+            if name in task.inputs and name not in recorded
+        ]
+        if missing:
+            # not task.logger, which lowers the level while planning
+            logger.warning(
+                'Can\'t tell if %s changed for "%s": sensitive values aren\'t compared. '
+                "If it has other values, set a vault password and run the task to compare those. "
+                "Use --force or --change-detection always to run it anyway.",
+                ", ".join(missing),
+                task.target.name,
+            )
+        return False
 
     def _validate(self, task, compose):
         services = isinstance(compose, dict) and compose.get("services")
@@ -304,7 +342,7 @@ class KomposeConfigurator(ShellConfigurator):
         if task.verbose:
             cmd.append("-v")
         main_service = _get_service(compose)
-        labels = task.inputs.get("labels") or {}
+        labels = task.inputs.get_copy("labels") or {}
         for key in list(labels):
             if (
                 key.startswith("kompose.service.healthcheck.liveness")

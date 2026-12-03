@@ -1053,6 +1053,18 @@ def _stub_calls(log: Path) -> list:
     return [line.split()[0] for line in log.read_text().splitlines()]
 
 
+def test_kompose_doesnt_change_its_labels_input(kompose_stub):
+    """Or the digest saved after it runs never matches the next job's, so it always reruns."""
+    labels = {"my.label": "value", "kompose.service.healthcheck.liveness.tcp_port": None}
+    inputs = f"labels: {json.dumps(labels)}\n                    service_name: app\n"
+    manifest = KOMPOSE_INIT.replace("service_name: app\n", inputs)
+    manifest = manifest.replace("image: wordpress:6\n", "image: wordpress:6\n                      ports: ['80:80']\n")
+    tasks, errors = _render_kompose(manifest)
+    assert tasks and not errors
+    # what the digest is made from
+    assert serialize_value(tasks[0]._resolved_inputs["labels"]) == labels
+
+
 @pytest.mark.parametrize("version", ["1.26.1 (a9d05d509)", "v1.27.0"])
 def test_kompose_too_old(kompose_stub, monkeypatch, caplog, version):
     monkeypatch.setenv("KOMPOSE_STUB_VERSION", version)

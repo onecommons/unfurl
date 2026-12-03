@@ -6,6 +6,7 @@ import pytest
 
 from unfurl.configurator import Configurator, TaskView
 from unfurl.configurators.k8s import ResourceConfigurator
+from unfurl.configurators.kompose import KomposeConfigurator
 from unfurl.job import JobOptions, Runner
 from unfurl.planrequests import ConfigurationSpecKeywords
 from unfurl.spec import EntitySpec
@@ -219,6 +220,93 @@ def test_a_definition_digested_with_a_password_isnt_rerun_without_it(
     assert deploy(saved, "pw")[1] == []
     # the ensemble saved its values encrypted, so load them without decrypting
     assert deploy(saved, None)[1] == []
+
+
+class ReadsContainerConfigurator(KomposeConfigurator):
+    """Reads its inputs as Kompose does, without running it."""
+
+    def render(self, task: TaskView) -> None:
+        for name in ("container", "env", "overlays", "labels"):
+            task.inputs.get_copy(name)
+
+    def run(self, task: TaskView):
+        yield task.done(True, True)
+
+    def get_generator(self, task: TaskView):
+        return self.run(task)
+
+
+CONTAINER_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+metadata:
+  uri: https://example.com/test.git#:ensemble.yaml
+spec:
+  service_template:
+    node_types:
+      Host:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: ReadsContainer
+                inputs:
+                  labels: {a: b}
+                  container:
+                    image: {get_env: TEST_IMAGE}
+                    command: ["--password", {get_env: TEST_SECRET}]
+                    environment:
+                      LOG_LEVEL: {get_env: TEST_REF}
+                      PASSWORD: {eval: {sensitive: {get_env: TEST_SECRET}}}
+                      URL: {eval: {concat: ["pg://u:", {eval: {sensitive: {get_env: TEST_SECRET}}}, "@db"]}}
+    topology_template:
+      node_templates:
+        host: {type: Host}
+"""
+
+
+@pytest.mark.parametrize(
+    "name, value, reruns",
+    [
+        ("TEST_IMAGE", "v2", True),
+        ("TEST_REF", "debug", True),
+        ("TEST_SECRET", "second-secret", False),
+    ],
+)
+def test_a_change_beside_a_secret_in_a_container(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, reruns: bool
+) -> None:
+    saved, ran = deploy(CONTAINER_ENSEMBLE, "pw")
+    assert ran == ["host"]
+    first = digests(saved, "pw")["host"]
+    assert sorted(first[0].split(",")) == ["container", "labels"]
+    assert deploy(saved, "pw")[1] == []
+
+    monkeypatch.setenv(name, value)
+    # the digest doesn't depend on the secret, marked or not
+    assert (digests(deploy(CONTAINER_ENSEMBLE, "pw")[0], "pw")["host"] == first) != reruns
+    saved, ran = deploy(saved, "pw")
+    assert ran == (["host"] if reruns else [])
+    assert deploy(saved, "pw")[1] == []
+
+
+def test_a_container_that_cant_be_compared_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    saved, ran = deploy(CONTAINER_ENSEMBLE, None)
+    assert digests(saved, None)["host"][0] == "labels"
+    monkeypatch.setenv("TEST_IMAGE", "v2")
+    caplog.clear()
+    assert deploy(saved, None)[1] == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert [w for w in warnings if "Can't tell if container changed for \"host\"" in w]
+
+    # one that can be compared doesn't warn
+    saved, ran = deploy(CONTAINER_ENSEMBLE, "pw")
+    caplog.clear()
+    assert deploy(saved, "pw")[1] == []
+    assert "Can't tell if" not in caplog.text
 
 
 APPLIES = """
