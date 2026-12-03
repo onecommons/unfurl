@@ -833,20 +833,32 @@ class Results(ABC, metaclass=ProxyableType):
 
     @staticmethod
     def _map_value(
-        val, context: "RefContext", applyTemplates=True, defs=None
+        val, context: "RefContext", applyTemplates=True, defs=None, as_list=False
     ) -> Union[Result, "Results", Any]:
         "Recursively and lazily resolve any expressions in a value"
         # lists and maps are returned as Results, expressions resolve to a Result, None or ResultsList[ResultsItem]
         # otherwise the value returned as is, including ExternalValues (which maybe returned by apply_template)
         # since ResultsMap and ResultsList resolve Result and ExternalValue objects,
         # those embedded objects will never be observed when accessing them like regular dicts and lists.
-        from .eval import Ref
+        # If as_list, a function's list stays a list and so does a path's single match.
+        from .eval import ListValueResults, Ref
 
         if isinstance(val, Results):
             return val
         elif Ref.is_ref(val):
             results = Ref(val).resolve(context, wantList="result")
-            if "foreach" in val or len(results) > 1:
+            if as_list:
+                from .support import is_template
+
+                path = val.get("eval", val.get("ref"))
+                as_list = isinstance(results, ListValueResults) or (
+                    isinstance(path, str)
+                    and not is_template(path, context)
+                    and len(results) == 1
+                    and results[0].resolved is not None
+                    and not isinstance(results[0].resolved, MutableSequence)
+                )
+            if "foreach" in val or len(results) > 1 or as_list:
                 # the whole list was computed, so mark items as computed (by setting the change_count)
                 items = [
                     ResultsItem(r, seen=context.referenced.change_count)
@@ -975,7 +987,9 @@ class Results(ABC, metaclass=ProxyableType):
         ctx = ctx or self.context
         ctx.trace("Results._mapValue", key, val)
         defs = self.get_datatype_defs(key)
-        resolved = self._map_value(val, ctx, self.applyTemplates, defs)
+        property = self.defs.get(key)
+        as_list = bool(property and property.schema.type == "list")
+        resolved = self._map_value(val, ctx, self.applyTemplates, defs, as_list)
         # will return a Result if it was val was an expression that was evaluated
         if isinstance(resolved, Result):
             result = resolved

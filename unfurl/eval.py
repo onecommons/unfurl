@@ -29,7 +29,7 @@ from collections.abc import Mapping, MutableSequence
 from ruamel.yaml.comments import CommentedMap
 from toscaparser.common.exception import ExceptionCollector
 from toscaparser.elements.statefulentitytype import StatefulEntityType
-from unfurl.logs import UnfurlLogger
+from unfurl.logs import UnfurlLogger, sensitive
 from tosca import global_state
 
 from .util import validate_schema, UnfurlError, assert_form
@@ -1032,6 +1032,8 @@ def eval_ref(
                         return [val]
                     else:
                         return [Result(val)]
+                if isinstance(val, MutableSequence) and not isinstance(val, sensitive):
+                    return ListValueResults(_eval_ref_results(val, ctx))
                 break
         else:
             if "ref" not in val and "eval" not in val:
@@ -1060,6 +1062,10 @@ def eval_ref(
             ctx.trace("expr.resolve", results)
             return results
     return _eval_ref_results(val, ctx)
+
+
+class ListValueResults(List[Result]):
+    """The items of a list that an expression function returned, not a list of matches."""
 
 
 def _eval_ref_results(val, ctx) -> List[Result]:
