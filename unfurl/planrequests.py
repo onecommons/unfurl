@@ -35,6 +35,7 @@ import tosca.loader
 from tosca import get_annotations
 
 if TYPE_CHECKING:
+    from .yamlmanifest import YamlManifest
     from .job import Job, ConfigTask, JobOptions
     from .configurator import Dependency, Configurator
     from .manifest import Manifest
@@ -484,6 +485,8 @@ class TaskRequest(PlanRequest):
         self.task: Optional["ConfigTask"] = None
         # set if its task has no change but read live attributes
         self.unchanged_reads: Dict[InstanceKey, List["Dependency"]] = {}
+        # set if its task was skipped: the sensitive values that weren't compared
+        self.not_compared: List[str] = []
         self._completed = False
 
     def __completed():  # type: ignore
@@ -676,6 +679,8 @@ class TaskRequest(PlanRequest):
         )
         if self.pending_step:
             summary["pending_step"] = self.pending_step
+        if self.not_compared:
+            summary["not_compared"] = self.not_compared
         rendered = {}
         if self.task and self.task._workFolders:
             for name, wf in self.task._workFolders.items():
@@ -987,6 +992,12 @@ def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
     assert req.task
     req.unchanged_reads = {}
     req.required = False
+    if msg == NO_CHANGE:
+        previous = cast("YamlManifest", req.task._manifest).find_last_operation(
+            req.target, req.configSpec.operation
+        )
+        if previous and previous.digestSecretKeys:
+            req.not_compared = previous.digestSecretKeys.split(",")
     reassigned = req.reassign_final_for_workflow()
     logger.debug(
         "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",

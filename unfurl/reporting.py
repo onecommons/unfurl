@@ -24,8 +24,10 @@ from .result import Results
 from .runtime import EntityInstance, ListedStep, NodeInstance
 from .planrequests import (
     PlanRequest,
+    TaskRequest,
     TaskRequestGroup,
     JobRequest,
+    get_render_requests,
 )
 from .support import Status
 from .logs import SensitiveFilter, getLogger, getConsole
@@ -426,7 +428,27 @@ class JobReporter:
         _summary(plan_requests, None, 0)
         if not count:
             output.append("Nothing to do.")
+        output.extend(JobReporter._not_compared_summary(job))
         return "\n".join(output), count
+
+    @staticmethod
+    def _not_compared_summary(job: "Job") -> List[str]:
+        skipped = [
+            request
+            for request in get_render_requests(job.plan_requests or [])
+            if isinstance(request, TaskRequest) and request.not_compared
+        ]
+        if not skipped:
+            return []
+        total = sum(len(request.not_compared) for request in skipped)
+        verbose = job.jobOptions.verbose > 0
+        line = f"Sensitive values that weren't compared: {total}, in {len(skipped)} unchanged task(s)"
+        if not verbose:
+            return ["", line + " (-v lists them)."]
+        return ["", line + ":"] + [
+            f"  {r.target.nested_name}:{r.configSpec.operation}: {', '.join(r.not_compared)}"
+            for r in skipped
+        ]
 
     @staticmethod
     def summary_table(job: "Job") -> str:

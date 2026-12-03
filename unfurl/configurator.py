@@ -378,15 +378,7 @@ class Configurator(metaclass=AutoRegisterClass):
             return True
         if name in self.exclude_from_digest:
             return True
-        defs = task.configSpec.input_defs
-        if not defs:
-            return False
-        prop = defs.get(name)
-        if not prop:
-            return False
-        if prop.schema.metadata.get("sensitive"):
-            return True
-        return False
+        return is_sensitive_schema(task.configSpec.input_defs or {}, name)
 
     def _redact_partly_sensitive(
         self, task: "TaskView", key: str, value: Result
@@ -420,8 +412,12 @@ class Configurator(metaclass=AutoRegisterClass):
         has_vault_password = bool(vault and vault.secrets)
         keys: List[str] = []
         values: List[Any] = []
+        # sensitive values that are left out or only compared in their redacted form
+        secret_keys: List[str] = []
         for name, input_result in inputs.items():
             if self._exclude_input(name, task):
+                if name != "arguments" and name not in self.exclude_from_digest:
+                    secret_keys.append(name)
                 continue
             value: Any = input_result
             redacted = self._redact_partly_sensitive(task, name, input_result)
@@ -429,6 +425,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 # sensitive values are always redacted so no point in including them in the digest
                 # (for cleaner output and security-in-depth)
                 # (see below for why a vault password is needed)
+                secret_keys.append(name)
                 value = redacted if has_vault_password else None
                 if value is None:
                     continue
@@ -448,6 +445,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 if redacted is not None or is_sensitive(result):
                     # without a vault password its sensitive values reload as "<<REDACTED>>",
                     # so a task that reads them isn't safe to rerun
+                    secret_keys.append(dep.expr)
                     result = redacted if has_vault_password else None
                 # make sure the instance in the expression is persisted
                 if result is not None and Ref(dep.expr).resolve(
@@ -469,6 +467,8 @@ class Configurator(metaclass=AutoRegisterClass):
             digestPut=",".join(changed),
             values=",".join(digests),
         )
+        if secret_keys:
+            digest["digestSecretKeys"] = ",".join(secret_keys)
         task.logger.debug(
             "digest for %s: %s=%s (%s)",
             task.target.name,

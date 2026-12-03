@@ -130,6 +130,7 @@ class ChangeRecordRecord(ChangeRecord, OperationalInstance):
     digestValue: str = ""
     digestKeys: str = ""
     digestPut: str = ""
+    digestSecretKeys: str = ""
     digest_extras: Optional[Dict[str, str]] = None
     inputs: Optional[Dict[str, Any]] = None
     changes: Optional[ResourceChanges] = None
