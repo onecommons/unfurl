@@ -74,7 +74,7 @@ from tosca._tosca import (
     EvalData,
     _get_field_from_prop_ref,
 )
-from .logs import getLogger
+from .logs import getLogger, sensitive
 from .eval import RefContext, _map_value, set_eval_func, Ref
 from .result import ResultsItem, CollectionProxy
 from .runtime import (
@@ -766,6 +766,25 @@ def eval_validate(arg, ctx: RefContext):
 set_eval_func("validate", eval_validate)
 
 
+def _is_saved_as(simple_type: type, value: Any) -> bool:
+    """Whether YAML represents ``simple_type`` with a value of a more basic type, like this one."""
+    if issubclass(simple_type, str):
+        return isinstance(value, str)
+    if issubclass(simple_type, float):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if issubclass(simple_type, tuple):
+        return isinstance(value, MutableSequence)
+    return False
+
+
+def _to_yaml_value(val: Any) -> Any:
+    if isinstance(val, tosca.ToscaObject):
+        return val.to_yaml(tosca.yaml_cls)
+    if isinstance(val, tuple):
+        return list(val)
+    return val
+
+
 class ProxyCollection(CollectionProxy):
     """
     For proxying lists and maps set on a ToscaType template to a value usable by the runtime.
@@ -794,8 +813,7 @@ class ProxyCollection(CollectionProxy):
             self._cache[key] = val
             val = val._values
         else:
-            if isinstance(val, tosca.ToscaObject):
-                val = val.to_yaml(tosca.yaml_cls)
+            val = _to_yaml_value(val)
             self._cache.pop(key, None)
         self._values[key] = val
 
@@ -820,8 +838,8 @@ class ProxyList(ProxyCollection, MutableSequence):
         # unwrap proxied datatypes
         if isinstance(val, (DataTypeProxyBase, ProxyCollection)):
             val = val._values
-        elif isinstance(val, tosca.ToscaObject):
-            val = val.to_yaml(tosca.yaml_cls)
+        else:
+            val = _to_yaml_value(val)
         self._values.insert(index, val)
 
 
@@ -855,6 +873,9 @@ def _proxy_prop(
                 + (f" for property {name}" if name else "")
             )
     elif not type_info.instance_check(value):
+        for simple_type in type_info.simple_types:
+            if _is_saved_as(simple_type, value):
+                return value if isinstance(value, sensitive) else simple_type(value)
         raise TypeError(
             f"value of type {type(value)} is not type {prop_type}: {value}"
             + (f" for property {name}" if name else "")
@@ -1126,8 +1147,8 @@ class InstanceProxyBase(InstanceProxy, Generic[PT]):
         field = self._get_field(name)
         if isinstance(val, (DataTypeProxyBase, ProxyCollection)):
             val = val._values
-        elif isinstance(val, tosca.ToscaObject):
-            val = val.to_yaml(tosca.yaml_cls)
+        else:
+            val = _to_yaml_value(val)
         attr_name = field.tosca_name if isinstance(field, _Tosca_Field) else name
         self._instance.attributes[attr_name] = val
 
@@ -1272,8 +1293,7 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
             self._cache[name] = val
         else:
             self._cache.pop(name, None)
-            if isinstance(val, tosca.ToscaObject):
-                val = val.to_yaml(tosca.yaml_cls)
+            val = _to_yaml_value(val)
         self._values[name] = val
 
     def to_yaml(self, dict_cls=dict):
