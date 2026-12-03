@@ -43,6 +43,7 @@ from .util import (
     to_yaml_text,
     filter_env,
     find_unpickleable,
+    sensitive,
 )
 from .merge import patch_dict
 from .yamlloader import YamlConfig, load_yaml, make_yaml, cleartext_yaml
@@ -176,6 +177,8 @@ def save_status(operational, status: Optional[CommentedMap] = None) -> Commented
 
 
 def save_result(value):
+    if isinstance(value, sensitive):
+        return value
     if isinstance(value, Mapping):
         return CommentedMap(
             (key, save_result(v)) for key, v in value.items() if v is not None

@@ -61,6 +61,7 @@ from .result import (
     Results,
     ResultsMap,
     get_digest,
+    is_sensitive_schema,
     Result,
 )
 from .util import (
@@ -1289,6 +1290,17 @@ class TaskView:
     #     outputs to share operation outputs so far
     #     """
 
+    def _is_sensitive_output(self, key: str) -> bool:
+        if is_sensitive_schema(self.configSpec.output_defs or {}, key):
+            return True
+        mapping = self.configSpec.outputs.get(key)
+        if isinstance(mapping, dict):
+            mapping = mapping.get("mapping")
+        if isinstance(mapping, list) and mapping:
+            mapping = mapping[-1]
+        attribute = mapping if isinstance(mapping, str) else key
+        return is_sensitive_schema(self.target.template.attributeDefs, attribute)
+
     def _set_outputs(self, outputs: Dict[str, Any]) -> None:
         metadata_key = self.configurator.attribute_output_metadata_key  # type: ignore
         for key, value in outputs.items():
@@ -1484,6 +1496,12 @@ class TaskView:
 
         if outputs:
             error_count = len(self._errors)
+            if isinstance(outputs, Mapping):
+                # before validating, because outputs are saved even if they're invalid
+                outputs = {
+                    key: wrap_sensitive_value(value) if self._is_sensitive_output(key) else value
+                    for key, value in outputs.items()
+                }
             self._validate_outputs(outputs)
             if len(self._errors) > error_count:
                 success = False  # new errors
