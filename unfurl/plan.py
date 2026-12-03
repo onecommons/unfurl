@@ -56,6 +56,14 @@ from .logs import getLogger
 from toscaparser.nodetemplate import NodeTemplate
 
 logger = getLogger("unfurl")
+
+
+def _may_exist(instance: EntityInstance) -> bool:
+    if instance.local_status == Status.absent:
+        return False  # it keeps its "created" field when it's deleted
+    return bool(instance.created) or instance.local_status not in (None, Status.pending)
+
+
 MAX_MISSING_PARENT_INSTANCES = 20
 
 
@@ -156,6 +164,56 @@ class Plan:
                 root = self.root
             for resource in find_resources_from_template_name(root, template.name):
                 yield cast(NodeInstance, resource)
+
+    def _find_changed_host(self, instance: EntityInstance) -> Optional[str]:
+        """The name of the template's host if ``instance`` was saved under another one."""
+        if (
+            not isinstance(instance, NodeInstance)
+            or instance.shadow
+            or not isinstance(instance.parent, NodeInstance)
+            or filter_config(self.jobOptions, "", instance)
+        ):
+            return None
+        host, host_template = find_parent_resource(self.root, instance.template)
+        if not host_template or host is instance.parent:
+            return None
+        if isinstance(host, TopologyInstance):  # its host is in another topology
+            return None
+        if instance.parent.template.name == host_template.name:
+            return None  # another instance of its host
+        return host_template.name
+
+    def _refuse_changed_host(self, instance: EntityInstance, host: str) -> None:
+        assert instance.parent
+        name, old_host = instance.nested_name, instance.parent.name
+        raise UnfurlError(
+            f'"{name}" was created on "{old_host}", but its template\'s host is now "{host}", so its tasks would use "{host}".'
+            f' To keep it on "{old_host}", set the host back.'
+            f' To create it on "{host}", remove its entry from the ensemble\'s status: the one on "{old_host}" stays there, and Unfurl no longer manages it.'
+            f' If it\'s already on "{host}", put its entry under "{host}" instead.'
+            f' Undeploying it from "{old_host}" deletes it and any data in it.'
+        )
+
+    def check_host(self, instance: NodeInstance) -> None:
+        """If its template's host changed, move an instance that doesn't exist yet and refuse any other."""
+        host_name = self._find_changed_host(instance)
+        if not host_name:
+            return
+        if any(_may_exist(child) for child in instance.get_self_and_descendants()):
+            self._refuse_changed_host(instance, host_name)
+        host, _ = find_parent_resource(self.root, instance.template)
+        if not host:
+            return  # the plan doesn't include its host
+        old_host = cast(HasInstancesInstance, instance.parent)
+        old_host.instances.remove(instance)
+        instance.parent = host
+        host.instances.append(instance)
+        logger.info(
+            'moved "%s" from "%s" to "%s": its template\'s host changed and it doesn\'t exist yet',
+            instance.nested_name,
+            old_host.name,
+            host.name,
+        )
 
     def create_resource(self, template: NodeSpec, missing=0) -> Optional[NodeInstance]:
         parent, parent_template = find_parent_resource(self.root, template)
@@ -538,6 +596,10 @@ class Plan:
                 return "cancelled"
             else:
                 return None
+        host = self._find_changed_host(resource)
+        if host:
+            # its delete operation would use the new host
+            self._refuse_changed_host(resource, host)
         return reason
 
     def _generate_delete_configurations(self, resource: EntityInstance, reason: str):
@@ -817,7 +879,8 @@ class Plan:
         for template in templates:
             found = False
             resource: Optional[NodeInstance]
-            for resource in self.find_resources_from_template(template):
+            # a list because check_host() can move them
+            for resource in list(self.find_resources_from_template(template)):
                 found = True
                 visited.add(id(resource))
                 yield from self._generate_workflow_configurations(resource, template)
@@ -971,6 +1034,8 @@ class DeployPlan(Plan):
     def _generate_workflow_configurations(
         self, instance: NodeInstance, oldTemplate: Optional[NodeSpec]
     ):
+        if oldTemplate:
+            self.check_host(instance)
         reported = self._reported_operations(instance)
         if not reported:
             yield from self._generate_instance_configurations(instance, oldTemplate)
