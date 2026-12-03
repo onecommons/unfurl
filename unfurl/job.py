@@ -76,6 +76,7 @@ from .configurator import (
     usage_error,
 )
 from .projectpaths import Folders, move_dirs
+from .events import EventLog, failed_output
 from .planrequests import (
     ConfigurationSpec,
     PlanRequest,
@@ -598,6 +599,13 @@ class ConfigTask(TaskView, ConfigChange):
             self._set_customized()
         self.target_status = self.target.local_status
         self.target_state = self.target.state
+        output = failed_output(self) if self.local_status == Status.error else None
+        self.job.emit_task(
+            "finished",
+            self,
+            task=self.summary(asJson=True),
+            **(dict(stderr=output) if output else {}),
+        )
         return self
 
     def _set_customized(self) -> bool:
@@ -1047,6 +1055,11 @@ class Job(ConfigChange):
                 local_budgets(manifest.localEnv), **(jobOptions.budgets or {})
             )
         self._outer: Optional[Job] = outer
+        # shared with the jobs it runs
+        events_path = jobOptions.userConfig.get("_events_path")
+        self.events: Optional[EventLog] = (
+            outer.events if outer else EventLog(events_path) if events_path else None
+        )
         self.usage: Usage = {}
         self.usage_by_configurator: Dict[str, Usage] = {}
         # meter to the number of tasks its budget paused
@@ -2077,6 +2090,7 @@ class Job(ConfigChange):
             task.logger.info(
                 "resuming task.", extra=dict(json=task.summary(asJson=True))
             )
+            self.emit_task("resumed", task)
         else:
             test, msg = self._entry_test(req, workflow)
             if not test:
@@ -2343,6 +2357,7 @@ class Job(ConfigChange):
                     task.configSpec.timeout = capped
 
             task.start()
+            self.emit_task("started", task)
 
         change: Union[ConfigTask, Job, None] = None
         if completed_reqs:
@@ -2470,6 +2485,19 @@ class Job(ConfigChange):
             )
             for meter, count in self.budget_pauses.items()
         ]
+
+    def emit(self, event: str, **fields: Any) -> None:
+        if self.events:
+            self.events.emit(event, self.changeId, **fields)
+
+    def emit_task(self, event: str, subject: ConfigTask, **fields: Any) -> None:
+        self.emit(
+            event,
+            task_id=task_id(subject.target, subject.configSpec),
+            instance=subject.target.nested_name,
+            operation=subject.configSpec.operation,
+            **fields,
+        )
 
     def increment_task_count(self) -> int:
         if self.jobOptions.parentJob:
@@ -2767,6 +2795,7 @@ def _render(job: Job):
         requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
         msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
+        job.emit("planned", plan=job._json_plan_summary(include_rendered=False))
     return (ready, notReady, errors), count
 
 

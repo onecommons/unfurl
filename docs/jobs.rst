@@ -540,6 +540,20 @@ Below is an example showing the directory of a simple ensemble with one resource
 
  ``job2024-01-31-23-33-37-A41VNXbB.log`` are a copy of the log messages logged to console when the job was run.
 
+``job2024-01-31-23-33-37-A41VNXbB.events.jsonl`` lists what happened in the job, in order. Each line is a JSON object.
+Use it to follow a job without reading its log. To choose the file, set ``--events FILE`` or ``UNFURL_EVENTS``.
+Unfurl then starts that file over and adds each line as it happens, so you can follow it with ``tail -f FILE``.
+
+Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
+
+  :planned: The plan, before you approve it.
+  :started: A task started. ``resumed`` means that a task continued after a wait.
+  :finished: A task ended. ``task`` is its entry in the job's JSON summary. A blocked or waiting task has this event but no ``started``. If a command failed, ``stderr`` has the end of its error output.
+  :skipped: Unfurl didn't run a task. ``reason`` says why, and ``not_compared`` names the sensitive values it didn't compare.
+  :job_finished: The last line. ``outcome`` is "finished", "declined" or "aborted". ``job`` is the ``job`` object of the JSON summary.
+
+Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
+
 ``active/secrets/ec2compute/terraform.tfstate.yaml`` -- the Terraform configurator needs to commit its Terraform state as a secret because it may contain confidential data.
 
 The files in ``active/tasks/ec2compute`` are used during deployment by Terraform and left in place for review even though they not committed and will be regenerated if missing.

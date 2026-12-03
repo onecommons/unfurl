@@ -411,7 +411,17 @@ jobexitcodeOption = click.option(
     help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error always exits with 64. (Default: never)",
 )
 
+eventsOption = click.option(
+    "--events",
+    metavar="FILE",
+    envvar="UNFURL_EVENTS",
+    show_envvar=True,
+    type=click.Path(dir_okay=False),
+    help="Write the job's events to this file, one JSON object per line, as they happen. (Default: a file next to the job's log, when the job ends)",
+)
+
 readonlyJobControlOptions = option_group(
+    eventsOption,
     click.option(
         "--dryrun",
         default=False,
@@ -940,6 +950,27 @@ def _json_output(options: dict) -> bool:
     return options.get("output") == "json"
 
 
+def _finish_events(job: Optional[Job], options, declined: bool, folder: str) -> None:
+    """Write the last event and, unless --events was given, move the file next to the job's log."""
+    if not job or not job.events:
+        return
+    if declined:
+        outcome = "declined"
+    elif job.aborted or job.unexpectedAbort:
+        outcome = "aborted"
+    else:
+        outcome = "finished"
+    job.emit("job_finished", outcome=outcome, job=job.json_summary()["job"])
+    if options.get("events") or not job.log_path():
+        return
+    path = job.log_path(folder, ext=".events.jsonl")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.move(job.events.path, path)
+    except OSError as err:
+        logging.getLogger("unfurl").warning("Can't move the events file to %s: %s", path, err)
+
+
 def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
     tmplogfile = options["logfile"]
     if summary:
@@ -984,13 +1015,14 @@ def _run_local(ensemble: Optional[str], options: dict):
         if _json_output(options)
         else contextlib.nullcontext()
     )
+    options["_events_path"] = options.get("events") or options["logfile"] + ".events.jsonl"
     with quiet_stdout:
         job, rendered, proceed = start_job(ensemble, options)
     _latestJobs.append(job)  # testing only
     summary = ""
     folder = ""
+    declined = False
     if job:
-        declined = False
         if not job.unexpectedAbort and not job.jobOptions.planOnly and proceed:
             # --interactive asks before each task instead
             if (
@@ -1023,6 +1055,7 @@ def _run_local(ensemble: Optional[str], options: dict):
     else:
         click.echo("Unable to create job", err=_json_output(options))
 
+    _finish_events(job, options, declined, folder)
     _stop_logging(job, options, verbose, summary, folder)
     return _exit(job, options)
 
@@ -1196,6 +1229,7 @@ def stop(ctx: Context, ensemble=None, **options):
 @stepResultOption
 @budgetOption
 @jobexitcodeOption
+@eventsOption
 def plan(ctx: Context, ensemble=None, **options):
     """Print the given deployment plan"""
     options.update(ctx.obj)

@@ -717,7 +717,7 @@ class SetStateRequest(PlanRequest):
     def name(self) -> str:
         return self.set_state
 
-    def _summary_dict(self) -> Dict[str, Any]:
+    def _summary_dict(self, include_rendered=True) -> Dict[str, Any]:
         return dict(set_state=self.set_state)
 
     def set_final_for_workflow(self, is_final: bool):
@@ -1010,6 +1010,12 @@ def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
     )
     # we want to track and save skipped tasks
     job.add_work(req.task)
+    job.emit_task(
+        "skipped",
+        req.task,
+        reason=msg,
+        **(dict(not_compared=req.not_compared) if req.not_compared else {}),
+    )
 
 
 def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) -> bool:

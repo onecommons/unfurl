@@ -1,0 +1,60 @@
+# Copyright (c) 2026 Adam Souzis
+# SPDX-License-Identifier: MIT
+"""Write what happens in a job to a file, one JSON object per line, for a person or an agent to follow."""
+
+import json
+import os
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Dict, Optional
+
+from .logs import SensitiveFilter, getLogger
+
+if TYPE_CHECKING:
+    from .job import ConfigTask
+
+logger = getLogger("unfurl")
+
+MAX_OUTPUT = 500
+
+
+class EventLog:
+    """A file of events. A job goes on if it can't be written."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._failed = False
+        self._write("", "w")
+
+    def _write(self, text: str, mode: str) -> None:
+        if self._failed:
+            return
+        try:
+            directory = os.path.dirname(self.path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            # owner-only: redaction can miss secrets
+            with open(self.path, mode, opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+                f.write(text)
+        except OSError as err:
+            self._failed = True
+            logger.warning("Can't write the events file %s: %s", self.path, err)
+
+    def emit(self, event: str, job_id: str, **fields: Any) -> None:
+        line: Dict[str, Any] = dict(
+            event=event,
+            time=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            job_id=job_id,
+        )
+        line.update(fields)
+        self._write(json.dumps(line, default=str) + "\n", "a")
+
+
+def failed_output(task: "ConfigTask") -> Optional[str]:
+    """The end of what a failed command wrote to stderr, redacted."""
+    result = task.result and task.result.result
+    stderr = result.get("stderr") if isinstance(result, dict) else None
+    if not isinstance(stderr, str) or not stderr.strip():
+        return None
+    # redact before cutting, so that a cut can't hide the start of a secret
+    text = SensitiveFilter.sanitize_str(str(SensitiveFilter.redact(stderr))).strip()
+    return text if len(text) <= MAX_OUTPUT else "... " + text[-MAX_OUTPUT:]
