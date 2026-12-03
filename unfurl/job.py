@@ -552,8 +552,10 @@ class ConfigTask(TaskView, ConfigChange):
                 accum = cast(AttributesChanges, merge_dicts(accum, changes.pop(0)))
 
             # note: this might set _lastConfigChange on instances other than this target
+            # a blocked task's record isn't committed, so don't refer to it
+            change_id = self.changeId if ran or result.waiting else None
             self._resourceChanges.update_changes(
-                accum, self._attributeManager.statuses, self.target, self.changeId
+                accum, self._attributeManager.statuses, self.target, change_id
             )
             # XXX implement:
             # if not result.applied:
@@ -561,8 +563,9 @@ class ConfigTask(TaskView, ConfigChange):
 
         # now that resourceChanges finalized:
         self._update_status(result)
-        # a task that waits without having run hasn't changed anything
-        targetChanged = (ran or not result.waiting) and self._update_last_change(result)
+        # a task that waits or is blocked without having run hasn't changed anything
+        # (rendering it can set attributes)
+        targetChanged = ran and self._update_last_change(result)
         self.result = result
         if result.waiting:
             self.waiting = True
