@@ -681,6 +681,8 @@ class TaskRequest(PlanRequest):
             summary["pending_step"] = self.pending_step
         if self.not_compared:
             summary["not_compared"] = self.not_compared
+        if self.unchanged_reads:
+            summary["may_run"] = True
         rendered = {}
         if self.task and self.task._workFolders:
             for name, wf in self.task._workFolders.items():

@@ -74,6 +74,7 @@ def test_events_are_next_to_the_log(project: Path) -> None:
     assert path.with_name(path.name.replace(".events.jsonl", ".log")).exists()
     events = read(path)
     assert names(events) == [
+        "status",
         "planned",
         ("started", "first"),
         ("finished", "first"),
@@ -81,9 +82,14 @@ def test_events_are_next_to_the_log(project: Path) -> None:
         ("finished", "second"),
         "job_finished",
     ]
-    planned = [node["instance"] for node in events[0]["plan"]]
+    root = events[0]["status"]
+    assert root["name"] == "root"
+    # instances that the initial plan created are included
+    (first,) = [child for child in root["children"] if child["name"] == "first"]
+    assert "second" in [child["name"] for child in first["children"]]
+    planned = [node["instance"] for node in events[1]["plan"]]
     assert sorted(planned) == ["first", "second"]
-    assert events[2]["task"]["status"] == "ok" and events[2]["task_id"]
+    assert events[3]["task"]["status"] == "ok" and events[3]["task_id"]
     assert events[-1]["outcome"] == "finished" and events[-1]["job"]["ok"] == 2
 
 
@@ -134,7 +140,7 @@ def test_jobs_that_dont_run(project: Path, args: List[str], outcome: str) -> Non
     path = project / "events.jsonl"
     run(*args, "--events", str(path))
     events = read(path)
-    assert names(events) == ["planned", "job_finished"]
+    assert names(events) == ["status", "planned", "job_finished"]
     assert events[-1]["outcome"] == outcome
 
 
@@ -149,3 +155,72 @@ def test_no_secret_is_written(project: Path) -> None:
     run("deploy")
     (path,) = (project / "jobs").glob("*.events.jsonl")
     assert "hush" not in path.read_text()
+
+
+READS = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Shell:
+        derived_from: tosca:Root
+        properties: {command: {type: string}}
+        attributes: {value: {type: string}}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: {className: unfurl.configurators.shell.ShellConfigurator}
+                inputs:
+                  command: {eval: .::command}
+                  shell: true
+                  resultTemplate:
+                    attributes: {value: "{{ stdout | trim }}"}
+    topology_template:
+      node_templates:
+        last: {type: Shell, properties: {command: "echo {{ '::reader::value' | eval }}"}}
+        reader: {type: Shell, properties: {command: "echo got {{ '::source::value' | eval }}"}}
+        source: {type: Shell, properties: {command: {eval: {concat: ["echo ", {get_env: TEST_SOURCE}]}}}}
+"""
+
+
+def plan_tasks(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    (planned,) = [e for e in events if e["event"] == "planned"]
+    tasks: Dict[str, Dict[str, Any]] = {}
+
+    def add(instance: str, items: List[Dict[str, Any]]) -> None:
+        for item in items:
+            if "task_id" in item:
+                tasks[instance] = item
+            add(item.get("instance", instance), item.get("plan") or item.get("sequence") or [])
+
+    add("", planned["plan"])
+    return tasks
+
+
+def test_waiting_and_may_run(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (project / "ensemble.yaml").write_text(READS)
+    path = project / "events.jsonl"
+    monkeypatch.setenv("TEST_SOURCE", "one")
+    assert run("deploy", "--events", str(path)).exit_code == 0
+    events = read(path)
+    waiting = [e for e in events if e["event"] == "waiting"]
+    # "last" waits for two rounds, but for the same attribute
+    assert {e["instance"]: e["waits_for"] for e in waiting} == {
+        "last": ["::reader::value"],
+        "reader": ["::source::value"],
+    }
+    assert len(waiting) == 2 and all(e["task_id"] and e["operation"] for e in waiting)
+    order = names(events)
+    assert order.index(("waiting", "reader")) < order.index(("started", "source"))
+    assert order.index(("finished", "source")) < order.index(("started", "reader"))
+    assert all("rendered" in t and "may_run" not in t for t in plan_tasks(events).values())
+
+    monkeypatch.setenv("TEST_SOURCE", "two")
+    assert run("deploy", "--events", str(path)).exit_code == 0
+    events = read(path)
+    tasks = plan_tasks(events)
+    assert tasks["reader"]["may_run"] is True and "may_run" not in tasks["source"]
+    assert ("waiting", "reader") not in names(events)
+    assert ("started", "reader") in names(events)

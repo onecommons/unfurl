@@ -1060,6 +1060,7 @@ class Job(ConfigChange):
         self.events: Optional[EventLog] = (
             outer.events if outer else EventLog(events_path) if events_path else None
         )
+        self._waiting_for: Dict[str, List[str]] = {}  # by task ID, in its last event
         self.usage: Usage = {}
         self.usage_by_configurator: Dict[str, Usage] = {}
         # meter to the number of tasks its budget paused
@@ -1230,6 +1231,7 @@ class Job(ConfigChange):
 
             # XXX need to call self.run_external() here if update_plan() adds external job
             # create and run tasks for requests that have their dependencies fulfilled
+            self._emit_waiting(notReady)
             self.apply(ready, notReady)
 
             # the jobRequestQueue will have jobs that were added dynamically by a configurator
@@ -2490,7 +2492,26 @@ class Job(ConfigChange):
         if self.events:
             self.events.emit(event, self.changeId, **fields)
 
-    def emit_task(self, event: str, subject: ConfigTask, **fields: Any) -> None:
+    def _emit_waiting(self, not_ready: Sequence[PlanRequest]) -> None:
+        """Write an event for each task that waits for something else than in its last one."""
+        if not self.events:
+            return
+        for req in get_render_requests(not_ready):
+            if (
+                not isinstance(req, TaskRequest)
+                or req.required is False
+                or req.unchanged_reads
+                or (self.jobOptions.workflow == "deploy" and not req.include_in_plan())
+            ):
+                continue
+            waits_for = sorted({dep.name for dep in req.get_unfulfilled_refs()})
+            if waits_for and self._waiting_for.get(req.task_id) != waits_for:
+                self._waiting_for[req.task_id] = waits_for
+                self.emit_task("waiting", req, waits_for=waits_for)
+
+    def emit_task(
+        self, event: str, subject: Union[ConfigTask, TaskRequest], **fields: Any
+    ) -> None:
         self.emit(
             event,
             task_id=task_id(subject.target, subject.configSpec),
@@ -2767,6 +2788,8 @@ def _plan(manifest: "YamlManifest", jobOptions: JobOptions):
         if step["step_id"] in job.step_results
     }
     job.create_plan()
+    if job.events:  # after create_plan(), which can create instances
+        job.emit("status", status=manifest.status_summary(True)[1])
     job.find_tasks_after_run_until()
     if job.jobOptions.step_result:
         # check them all now that the plan named the external ensembles
@@ -2795,7 +2818,7 @@ def _render(job: Job):
         requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
         msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
-        job.emit("planned", plan=job._json_plan_summary(include_rendered=False))
+        job.emit("planned", plan=job._json_plan_summary())
     return (ready, notReady, errors), count
 
 
