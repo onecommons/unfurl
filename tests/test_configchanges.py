@@ -1,11 +1,16 @@
 import unittest
+import logging
 import os
 import json
 import traceback
 from click.testing import CliRunner
 from unfurl.__main__ import cli, _latestJobs
 from unfurl.configurator import Configurator, TaskView
+from unfurl.job import JobOptions, Runner
 from unfurl.plan import DeployPlan
+from unfurl.result import get_digest
+from unfurl.support import Status
+from unfurl.yamlmanifest import YamlManifest
 from .utils import init_project, run_job_cmd
 
 
@@ -472,3 +477,69 @@ def test_topology_input_change():
         assert summary["job"]["skipped"] == 1
         assert summary["job"]["total"] == 1
         assert summary["outputs"]["test_output"] == input_value
+
+
+class ReadsValuesFirstConfigurator(Configurator):
+    def run(self, task):
+        assert task.inputs["values"]
+        assert task.inputs["flag"]
+        yield task.done(True, False)
+
+
+TEMPLATE_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Provider:
+        derived_from: tosca:Root
+        properties:
+          settings: {type: map}
+      Release:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: ReadsValuesFirst
+                inputs:
+                  # not sensitive, but evaluates the key
+                  flag: {eval: {if: "::provider::settings::key", then: {q: "yes"}, else: {q: "no"}}}
+                  values: {eval: {template: "{% set s = '::provider::settings' | eval %}project: {{ s.project }}"}}
+    topology_template:
+      node_templates:
+        provider:
+          type: Provider
+          properties:
+            settings:
+              project: {get_env: TEST_PROJECT}
+              key: {eval: {sensitive: {get_env: TEST_KEY}}}
+        release: {type: Release}
+"""
+
+
+def test_a_value_that_is_only_sensitive_when_checked(monkeypatch, caplog):
+    """The task evaluates the template before the key, and the check evaluates the key first."""
+
+    def deploy(ensemble):
+        job = Runner(YamlManifest(ensemble)).run(JobOptions())
+        assert not job.unexpectedAbort, job.unexpectedAbort
+        assert job.status == Status.ok, job.summary()
+        return job.out.getvalue(), [t.target.name for t in job.workDone.values() if t.result]
+
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_KEY", "made-up-secret")
+    saved, ran = deploy(TEMPLATE_ENSEMBLE)
+    assert ran == ["release"]
+    assert "digestKeys: flag,values" in saved
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        assert deploy(saved)[1] == []
+    # its text was digested when the task ran, so the record already has this digest
+    assert get_digest("project: one") not in caplog.text
+
+    monkeypatch.setenv("TEST_PROJECT", "two")
+    with caplog.at_level(logging.DEBUG):
+        assert deploy(saved)[1] == ["release"]
+    assert "made-up-secret" not in caplog.text

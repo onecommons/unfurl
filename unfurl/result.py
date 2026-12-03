@@ -64,7 +64,7 @@ def _get_digest(value, kw, parents=()):
     inc = kw.get("inc")
     if inc and not inc(value, parents):
         return  # skip this value
-    if isinstance(value, sensitive):
+    if isinstance(value, sensitive) and not kw.get("reveal"):
         yield sensitive.redacted_bytes
     else:
         if isinstance(value, Mapping):

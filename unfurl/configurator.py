@@ -552,13 +552,28 @@ class Configurator(metaclass=AutoRegisterClass):
                 current_inputs,
             )
             return True
-        digests = [
-            get_digest(v, manifest=task._manifest, redact=False, inert=True)
-            for v in results
-        ]
-        newDigest = get_digest(digests) if len(digests) > 1 else digests[0]
+
+        def digest_all(reveal: bool) -> Tuple[List[str], str]:
+            digests = [
+                get_digest(
+                    v,
+                    manifest=task._manifest,
+                    redact=False,
+                    inert=True,
+                    reveal=reveal and isinstance(v.resolved, sensitive),
+                )
+                for v in results
+            ]
+            return digests, get_digest(digests) if len(digests) > 1 else digests[0]
+
+        digests, newDigest = digest_all(False)
         # note: digestValue attribute is set in Manifest.load_config_change
         mismatch = changeset.digestValue != newDigest
+        if mismatch:
+            # A recorded value wasn't sensitive when the task ran, but it can be now: a template's
+            # result is, if a map it reads has a sensitive value that was already evaluated.
+            # Compare its text too. Don't log or save that digest, the text can have a secret in it.
+            mismatch = changeset.digestValue != digest_all(True)[1]
         values_mismatch = None
         if mismatch and "use_changelog" in _validation_mode:
             values_mismatch = self._check_values(task, changeset, old_keys, results)
