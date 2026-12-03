@@ -1116,6 +1116,11 @@ def _render_request(
         # a future request may change the value of these attributes
         req._set_dependencies(liveDependencies, requests)
         dependent_refs = [dep.name for dep in req.get_unfulfilled_refs(check_target)]
+        if not req.dependencies and any(
+            not getattr(e, "dependency", None) for e in req.render_errors or []
+        ):
+            # no task this one waits for can fix that error, such as a template's
+            dependent_refs = None
     else:
         dependent_refs = req.render_errors
     if dependent_refs:
