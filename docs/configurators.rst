@@ -745,13 +745,14 @@ Inputs
          should be echoed to Unfurl's stdout while the command is being run.
          If omitted, true unless running with ``--quiet``.
          (Doesn't affect the capture of stdout and stderr.)
+         While the command runs, its stdout and stderr are in two files next to the job's log,
+         so you can follow them. Unfurl logs their paths when it starts the command.
+         It keeps them if the command fails or the output is long, and removes them otherwise.
   :input: Optional string to pass as stdin.
   :keeplines: (*Default: false*) If true, preserve line breaks in the given command.
   :background: (*Default: false*) If true, run the command in the background using a non-blocking subprocess.
                The task will yield control back to the job loop so other tasks can run concurrently,
                and periodically resume to check if the process has completed.
-               While it runs, its output is in two files next to the job's log. Unfurl logs their paths when it starts the command.
-               It keeps them if the command fails or the output is long, and removes them otherwise.
   :initial_sleep: (*Default: 0*) Seconds to wait for the background process to complete before
                   yielding control. If the process finishes within this time, it completes synchronously
                   without entering the resume loop. Capped by the task timeout if set.

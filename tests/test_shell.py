@@ -2,6 +2,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -805,10 +806,10 @@ def test_background_echo_progressive(capsys):
     assert "line3" in result["stdout"]
 
 
-def background_task(tmp_path, skip_save=False):
+def background_task(tmp_path, skip_save=False, dryrun=False):
     job = SimpleNamespace(
-        log_path=lambda ext: str(tmp_path / "jobs" / f"job1{ext}"),
-        jobOptions=SimpleNamespace(skip_save=skip_save),
+        log_path=lambda folder, ext: str(tmp_path / folder / f"job1{ext}"),
+        jobOptions=SimpleNamespace(skip_save=skip_save, planOnly=False, dryrun=dryrun),
     )
     return SimpleNamespace(
         inputs=dict(stop_grace_period=0),
@@ -915,6 +916,102 @@ def test_background_output_of_a_failed_command_is_kept(tmp_path, caplog, how, sk
     assert result.output_paths == {"stdout": str(kept)}
     assert kept.read_text() == "red\n"
     assert kept.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("echo", [True, False])
+def test_foreground_output_larger_than_a_pipe(tmp_path, capsys, echo):
+    script = "import sys; sys.stdout.write('x' * 500000); sys.stderr.write('y' * 10)"
+    result = ShellConfigurator().run_process(
+        [sys.executable, "-c", script], echo=echo, task=background_task(tmp_path)
+    )
+    assert (result.returncode, result.timeout) == (0, None)
+    assert (result.stdout, result.stderr) == ("x" * 500000, "y" * 10)
+    # too long for the log: kept, and the short stderr isn't
+    assert list(result.output_paths) == ["stdout"]
+    assert [p.name for p in (tmp_path / "jobs").iterdir()] == [Path(result.output_paths["stdout"]).name]
+    assert capsys.readouterr().out.count("x") == (500000 if echo else 0)
+
+
+def test_foreground_output_can_be_read_while_it_runs(tmp_path, capsys):
+    go = tmp_path / "go"
+    seen = {}
+
+    def watch():
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not seen.get("stdout"):
+            for path in (tmp_path / "jobs").glob("*stdout*.log") if (tmp_path / "jobs").exists() else []:
+                seen["stdout"] = path.read_text()
+            time.sleep(0.02)
+        echoed = ""
+        while time.monotonic() < deadline and not echoed:  # echoed at the next poll
+            echoed += capsys.readouterr().out
+            time.sleep(0.02)
+        seen["echoed"] = echoed
+        go.touch()
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    result = ShellConfigurator().run_process(
+        f"echo one; while [ ! -e {go} ]; do sleep 0.05; done; echo two",
+        shell=True,
+        task=background_task(tmp_path),
+    )
+    watcher.join()
+    assert seen["stdout"] == "one\n"
+    assert seen["echoed"] == "one\n"  # before the command ended
+    assert result.stdout == "one\ntwo\n"
+    assert not list((tmp_path / "jobs").iterdir())
+
+
+def test_foreground_timeout_keeps_the_output(tmp_path):
+    # exits with 0 when it's stopped
+    result = ShellConfigurator().run_process(
+        "trap 'exit 0' TERM; echo started; while :; do sleep 0.05; done",
+        shell=True,
+        timeout=1,
+        task=background_task(tmp_path),
+        stop_grace_period=5,
+    )
+    assert result.timeout == 1 and result.returncode == 0
+    assert result.stdout == "started\n"
+    assert Path(result.output_paths["stdout"]).read_text() == "started\n"
+
+
+def test_dispatch_run_streams_a_foreground_command(tmp_path):
+    run = ShellConfigurator()._dispatch_run(
+        background_task(tmp_path), "echo hi; exit 3", shell=True, background=False
+    )
+    with pytest.raises(StopIteration) as stop:
+        next(run)  # the foreground branch doesn't yield
+    result = stop.value.value
+    assert result.stdout == "hi\n"
+    assert Path(result.output_paths["stdout"]).read_text() == "hi\n"
+
+
+def test_a_dry_run_writes_its_output_files_with_its_log(tmp_path):
+    result = ShellConfigurator().run_process(
+        "echo hi; exit 1", shell=True, task=background_task(tmp_path, dryrun=True)
+    )
+    assert [p.parent.name for p in map(Path, result.output_paths.values())] == ["planned"]
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_foreground_without_a_task_uses_pipes(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    result = ShellConfigurator().run_process("echo hi", shell=True)
+    assert result.stdout == "hi\n"
+    assert not hasattr(result, "output_paths")
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_shell_task_streams_its_output(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    ensemble = ENSEMBLE_BACKGROUND_ECHO.replace("      background: true\n", "").format(extra_inputs="")
+    runner = Runner(YamlManifest(ensemble))
+    job = runner.run(JobOptions(instance="test_node", startTime=1, skip_save=True))
+    assert job.json_summary()["job"]["ok"] == 1
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("stdout is in " in m for m in messages)
 
 
 def test_background_output_files_are_removed_if_the_command_cant_start(tmp_path):

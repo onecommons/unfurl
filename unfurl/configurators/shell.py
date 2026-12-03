@@ -60,6 +60,8 @@ FILELOG_TRUNCATE_LENGTH = DEFAULT_TRUNCATE_LENGTH
 
 DEFAULT_STOP_GRACE_PERIOD = 5.0
 
+FOREGROUND_POLL_INTERVAL = 0.1  # seconds between echoing a running command's new output
+
 
 def _terminate_process(
     proc: subprocess.Popen, grace_period: float = DEFAULT_STOP_GRACE_PERIOD
@@ -188,8 +190,11 @@ class _OutputFile:
 
     def _create(self, task: TaskView, attr: str) -> Tuple[int, str]:
         if task.job and not task.job.jobOptions.skip_save:
+            options = task.job.jobOptions
             log_path = task.job.log_path(
-                ext=f"-{task.target.name}-{task.configSpec.operation}-{attr}-"
+                # where the job's own log goes
+                folder="planned" if options.planOnly or options.dryrun else "jobs",
+                ext=f"-{task.target.name}-{task.configSpec.operation}-{attr}-",
             )
             try:
                 os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -442,6 +447,7 @@ class ShellConfigurator(TemplateConfigurator):
                 stderr_filter=stderr_filter,
                 input=input,
                 stop_grace_period=_stop_grace_period(task),
+                task=task,
             )
         finally:
             if lock_cwd and cwd is not None:
@@ -460,8 +466,12 @@ class ShellConfigurator(TemplateConfigurator):
         stderr_filter=None,
         input=None,
         stop_grace_period: float = DEFAULT_STOP_GRACE_PERIOD,
+        task: Optional[TaskView] = None,
     ):
         """
+        With ``task``, the command's output goes to files that can be followed while it runs
+        (see ``_OutputFile``), otherwise to pipes.
+
         Returns an object with the following attributes:
 
         cmd
@@ -475,6 +485,19 @@ class ShellConfigurator(TemplateConfigurator):
             cmd, shell, env, cwd, input, keeplines
         )
         try:
+            if task is not None:
+                return self._run_with_output_files(
+                    task,
+                    cmd_str,
+                    popen_arg,
+                    popen_kwargs,
+                    input_bytes,
+                    echo=echo,
+                    stdout_filter=stdout_filter,
+                    stderr_filter=stderr_filter,
+                    timeout=timeout,
+                    stop_grace_period=stop_grace_period,
+                )
             # hack to echo results
             if hasattr(subprocess.Popen, "_save_input"):
                 run = _run
@@ -654,6 +677,7 @@ class ShellConfigurator(TemplateConfigurator):
             echo=echo,
             input=input,
             stop_grace_period=_stop_grace_period(task),
+            task=task,
         )
         success, status, outputs = self._process_result(task, result, cwd)
         yield self.done(
@@ -723,19 +747,11 @@ class ShellConfigurator(TemplateConfigurator):
         task_timeout = task.configSpec.timeout
         deadline = (time.monotonic() + task_timeout) if task_timeout else 0.0
 
-        # not pipes: the command blocks when one is full, and nothing reads them between polls
-        stdout = _OutputFile(task, "stdout", sys.stdout if echo else None, stdout_filter)
-        stderr = _OutputFile(task, "stderr", sys.stderr if echo else None, stderr_filter)
-        popen_kwargs.update(stdout=stdout.file, stderr=stderr.file)
         task.logger.verbose("starting background shell: %s", cmd_str)
-        task.logger.info("stdout is in %s", stdout.path)
-        task.logger.info("stderr is in %s", stderr.path)
-        try:
-            proc = subprocess.Popen(popen_arg, **popen_kwargs)
-        except BaseException:
-            stdout.close()
-            stderr.close()
-            raise
+        # not pipes: the command blocks when one is full, and nothing reads them between polls
+        proc, stdout, stderr = self._start_with_output_files(
+            task, popen_arg, popen_kwargs, echo, stdout_filter, stderr_filter
+        )
         try:
             if input_bytes is not None:
                 assert proc.stdin is not None
@@ -789,6 +805,74 @@ class ShellConfigurator(TemplateConfigurator):
             # the job closed this generator or threw an exception into it
             if proc.poll() is None:
                 _terminate_process(proc, _stop_grace_period(task))
+            stdout.close()
+            stderr.close()
+
+    @staticmethod
+    def _start_with_output_files(
+        task: TaskView,
+        popen_arg,
+        popen_kwargs: Dict[str, Any],
+        echo: bool,
+        stdout_filter: Optional[Callable[[str, bool], bool]],
+        stderr_filter: Optional[Callable[[str, bool], bool]],
+    ) -> Tuple[subprocess.Popen, _OutputFile, _OutputFile]:
+        """Start the command with its stdout and stderr in files, and log their paths."""
+        stdout = _OutputFile(task, "stdout", sys.stdout if echo else None, stdout_filter)
+        stderr = _OutputFile(task, "stderr", sys.stderr if echo else None, stderr_filter)
+        task.logger.info("stdout is in %s", stdout.path)
+        task.logger.info("stderr is in %s", stderr.path)
+        try:
+            proc = subprocess.Popen(
+                popen_arg, **dict(popen_kwargs, stdout=stdout.file, stderr=stderr.file)
+            )
+        except BaseException:
+            stdout.close()
+            stderr.close()
+            raise
+        return proc, stdout, stderr
+
+    def _run_with_output_files(
+        self,
+        task: TaskView,
+        cmd_str: str,
+        popen_arg,
+        popen_kwargs: Dict[str, Any],
+        input_bytes: Optional[bytes],
+        *,
+        echo: bool,
+        stdout_filter: Optional[Callable[[str, bool], bool]],
+        stderr_filter: Optional[Callable[[str, bool], bool]],
+        timeout: Optional[float],
+        stop_grace_period: float,
+    ):
+        """Run the command to the end, echoing its output files while it runs."""
+        proc, stdout, stderr = self._start_with_output_files(
+            task, popen_arg, popen_kwargs, echo, stdout_filter, stderr_filter
+        )
+        deadline = (time.monotonic() + timeout) if timeout else 0.0
+        try:
+            if input_bytes is not None:
+                assert proc.stdin is not None
+                proc.stdin.write(input_bytes)
+                proc.stdin.close()
+            while True:
+                try:
+                    proc.wait(timeout=FOREGROUND_POLL_INTERVAL)
+                    return self._collect_background_result(proc, cmd_str, stdout, stderr)
+                except subprocess.TimeoutExpired:
+                    stdout.echo()
+                    stderr.echo()
+                if deadline and time.monotonic() >= deadline:
+                    _terminate_process(proc, stop_grace_period)
+                    result = self._collect_background_result(
+                        proc, cmd_str, stdout, stderr, failed=True
+                    )
+                    result.timeout = timeout
+                    return result
+        finally:  # also on KeyboardInterrupt
+            if proc.poll() is None:
+                _terminate_process(proc, stop_grace_period)
             stdout.close()
             stderr.close()
 
