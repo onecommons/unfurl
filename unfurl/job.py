@@ -2388,9 +2388,11 @@ class Job(ConfigChange):
                             err_msg = "render failed"
                             if error_reqs and error_reqs[0].render_errors:
                                 err_msg = str(error_reqs[0].render_errors[0])
-                            return result.task.finished(
+                            # hand the failed subtask to the parent, as if it had run and failed
+                            result.task.finished(
                                 ConfiguratorResult(False, False, result=err_msg)
                             )
+                            self.add_work(result.task)
                     if ready:
                         change = self.apply(ready, not_ready, depth + 1)
                         # If this apply() added new resume tasks, propagate resume to parent
