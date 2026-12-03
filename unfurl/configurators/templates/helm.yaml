@@ -175,7 +175,7 @@ node_types:
                       {% endif %}
                       {% if task.verbose > 0 %}{{" --debug" | inert}}{%endif%}
                       {% if task.timeout %}--timeout {{task.timeout | inert}}{%endif%}
-                      {% if 'upgrade' in inputs.helmcmd %}--reuse-values{%endif%}
+                      {% if 'upgrade' in inputs.helmcmd %}--reset-then-reuse-values{%endif%}
                       {% if inputs.flags is defined -%}
                         {% for flag, value in inputs.flags.items() %}
                           --{{flag}} {%if value is not none %}"{{ value | quote }}"{% endif %}

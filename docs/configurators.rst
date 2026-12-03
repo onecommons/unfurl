@@ -1119,7 +1119,7 @@ Example
 Helm
 ====
 
-Requires Helm 3, which will be installed automatically if missing.
+Requires Helm 3.14 or later, which will be installed automatically if missing.
 
 Required TOSCA import: ``configurators/templates/helm.yaml`` (in the ``unfurl`` repository)
 
@@ -1146,7 +1146,12 @@ Inputs
 ~~~~~~
   All operations can be passed the following input parameters:
 
-  :flags: A list of flags to pass to the ``helm`` command
+  :flags: A map of flags to pass to the ``helm`` command. Use ``null`` for a flag without a value, for example ``wait: null``.
+
+An upgrade uses the new chart's defaults, the release's current values and ``chart_values``, in increasing precedence.
+So a key removed from ``chart_values`` stays in the release, as do values set outside of Unfurl.
+If you want the blueprint to be the whole truth, set ``flags: {reset-values: null}`` on the ``configure`` operation:
+an upgrade then uses only the new chart's defaults and ``chart_values``.
 
 unfurl.nodes.HelmRepository
 ---------------------------

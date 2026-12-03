@@ -1,13 +1,18 @@
+import json
 import os
 import os.path
+import subprocess
 import sys
 import threading
 import unittest
 from functools import partial
+from pathlib import Path
 import shutil
 import urllib.request
 from click.testing import CliRunner
+import pytest
 
+from unfurl.__main__ import cli
 from unfurl.job import JobOptions, Runner
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
@@ -337,3 +342,90 @@ def test_helm_env_exists():
         config_task = [req.task for req in runner.rendered[0]][-1]
         # check that the environment is set when forwarding operations with implementation "invoke" key
         assert "+HELM_KUBECONTEXT" in config_task.configSpec.environment
+
+
+UPGRADE_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/helm.yaml
+    topology_template:
+      node_templates:
+        ns:
+          type: unfurl.nodes.K8sNamespace
+          properties: {name: %s}
+        release:
+          type: unfurl.nodes.HelmRelease
+          requirements: [{host: ns}]
+          properties:
+            chart: %s
+            release_name: upgrade-test
+            chart_values: %s
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  inputs: {flags: %s}
+"""
+
+
+def write_chart(path: Path, version: str) -> Path:
+    (path / "templates").mkdir(parents=True)
+    (path / "Chart.yaml").write_text(f"apiVersion: v2\nname: demo\nversion: {version}\n")
+    (path / "values.yaml").write_text(f"default: from-{version}\n")
+    (path / "templates" / "configmap.yaml").write_text(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: upgrade-test}\n"
+        "data: {{ .Values | toJson }}\n"
+    )
+    return path
+
+
+@unittest.skipIf("helm" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+@pytest.mark.parametrize("reset", [False, True])
+def test_upgrade_uses_the_new_charts_defaults(tmp_path, monkeypatch, reset):
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.chdir(tmp_path)
+    # its own, because the other test's can still be terminating
+    namespace = f"unfurl-helm-upgrade-{'reset' if reset else 'reuse'}"
+    ensemble = tmp_path / "ensemble.yaml"
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    old = write_chart(tmp_path / "v1", "1.0.0")
+    new = write_chart(tmp_path / "v2", "2.0.0")
+
+    def run(command: str) -> None:
+        args = [command, "--approve", "--dirty=ok", "--jobexitcode=error", "ensemble.yaml"]
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+
+    def helm(*args: str) -> str:
+        return subprocess.check_output(["helm", *args, "--namespace", namespace], text=True)
+
+    try:
+        ensemble.write_text(UPGRADE_ENSEMBLE % (namespace, old, "{kept: a, removed: b}", "{}"))
+        run("deploy")
+        # set outside of Unfurl, with the flag Unfurl used to pass
+        helm("upgrade", "upgrade-test", str(old), "--reuse-values", "--set", "by_hand=c")
+
+        flags = "{reset-values: null}" if reset else "{}"
+        text = ensemble.read_text()
+        for before, after in (
+            (str(old), str(new)),
+            ("{kept: a, removed: b}", "{kept: a2}"),
+            ("{flags: {}}", "{flags: %s}" % flags),
+        ):
+            assert before in text
+            text = text.replace(before, after)
+        ensemble.write_text(text)
+        run("deploy")
+        values = json.loads(helm("get", "values", "upgrade-test", "--all", "-o", "json"))
+        expected = dict(default="from-2.0.0", kept="a2")
+        if not reset:
+            expected.update(removed="b", by_hand="c")
+        assert values == expected
+    finally:
+        run("undeploy")
