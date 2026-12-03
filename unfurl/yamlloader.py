@@ -260,10 +260,28 @@ AnsibleConstructor.add_constructor("!vault-json", construct_vaultjson)
 AnsibleConstructor.add_constructor("!vault-binary", construct_vaultbinary)
 
 
+class _ReusableYAML(YAML):
+    """A YAML object that can still dump after a dump failed."""
+
+    def dump_all(self, documents, stream, *, transform=None):
+        try:
+            return super().dump_all(documents, stream, transform=transform)
+        except BaseException:
+            # ruamel.yaml only resets these when a dump succeeds
+            self._output = None
+            self._context_manager = None
+            for name in ("_serializer", "_emitter"):
+                self.__dict__.pop(name, None)
+            self.representer.represented_objects = {}
+            self.representer.object_keeper = []
+            self.representer.alias_key = None
+            raise
+
+
 def make_yaml(vault=None):
     if not vault:
         vault = VaultLib(secrets=None)
-    yaml = YAML()
+    yaml = _ReusableYAML()
     yaml.preserve_quotes = True  # type:ignore[assignment]
 
     # monkey patch for better error message
