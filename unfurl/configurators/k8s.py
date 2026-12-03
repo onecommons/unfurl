@@ -6,7 +6,7 @@ import re
 import os
 import time
 from base64 import b64encode, b64decode
-from typing import Any, Dict, List, Mapping, Optional, Union, cast
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union, cast
 
 from ..projectpaths import get_path
 from ..configurator import (
@@ -169,6 +169,20 @@ def _find_clusters_with_connection(instance: EntityInstance) -> List[str]:
     ]
 
 
+def _is_cluster_chosen(
+    config: Dict[str, Any], connection: Optional[RelationshipInstance]
+) -> bool:
+    """Whether the connection says which cluster to use, instead of kubectl's current context."""
+    if config.get("host") or config.get("context"):
+        return True
+    return bool(
+        config.get("kubeconfig")
+        and connection
+        # not from $KUBECONFIG
+        and connection.template.is_property_set("KUBECONFIG")
+    )
+
+
 def _check_cluster_is_chosen(
     ctx: RefContext,
     config: Dict[str, Any],
@@ -176,14 +190,7 @@ def _check_cluster_is_chosen(
     connection: Optional[RelationshipInstance],
 ) -> None:
     """Raise an error or warn if kubectl's current context would decide which cluster the task uses."""
-    if config.get("host") or config.get("context"):
-        return
-    if (
-        config.get("kubeconfig")
-        and connection
-        # not from $KUBECONFIG
-        and connection.template.is_property_set("KUBECONFIG")
-    ):
+    if _is_cluster_chosen(config, connection):
         return
     instance = cast(EntityInstance, ctx.currentResource)
     if cluster:
@@ -208,9 +215,10 @@ def _check_cluster_is_chosen(
     )
 
 
-def _get_connection(ctx: RefContext, check: bool = True) -> dict:
-    # get the cluster that the target resource is hosted on
-    ctx = ctx.copy(cast(EntityInstance, ctx.currentResource).owner)
+def _find_cluster_connection(
+    ctx: RefContext,
+) -> Tuple[Optional[NodeInstance], Optional[RelationshipInstance], Dict[str, Any]]:
+    """The cluster the context's instance is hosted on, the connection to use and its settings."""
     cluster = Ref(".hosted_on::[.type=unfurl.nodes.K8sCluster]").resolve_one(ctx)
     relation = "unfurl.relationships.ConnectsTo.K8sCluster"
     if cluster:
@@ -223,15 +231,35 @@ def _get_connection(ctx: RefContext, check: bool = True) -> dict:
             rel_instance = relationships[0]
         else:
             rel_instance = None
-    if rel_instance:
-        config = _get_connection_config(rel_instance)
-    else:
-        config = {}
+    config = _get_connection_config(rel_instance) if rel_instance else {}
+    return cast(Optional[NodeInstance], cluster), rel_instance, config
+
+
+def _can_dry_run_contact_cluster(task: TaskView) -> bool:
+    """Whether a cluster is set for the task's target. Warn if not, a dry run doesn't use the current context."""
+    ctx = task.inputs.context
+    ctx = ctx.copy(cast(EntityInstance, ctx.currentResource).owner)
+    cluster, connection, config = _find_cluster_connection(ctx)
+    if _is_cluster_chosen(config, connection):
+        return True
+    if cluster:
+        # deploying the cluster can set its connection, so wait if this job will do that
+        task.target.get_attribute_manager().add_live_read(cluster, "default_connection")
+    task.logger.warning(
+        'No Kubernetes cluster is set for "%s", so this dry run doesn\'t contact one.',
+        task.target.nested_name,
+        extra=dict(log_once=True),
+    )
+    return False
+
+
+def _get_connection(ctx: RefContext, check: bool = True) -> dict:
+    # get the cluster that the target resource is hosted on
+    ctx = ctx.copy(cast(EntityInstance, ctx.currentResource).owner)
+    cluster, rel_instance, config = _find_cluster_connection(ctx)
     empty_config = not config
     if check and ctx.task:
-        _check_cluster_is_chosen(
-            ctx, config, cast(Optional[NodeInstance], cluster), rel_instance
-        )
+        _check_cluster_is_chosen(ctx, config, cluster, rel_instance)
     # check if we are in a namespace
     namespace = Ref(".hosted_on::[.type=unfurl.nodes.K8sNamespace]").resolve(ctx)
     if namespace:
@@ -393,6 +421,13 @@ class ConnectionConfigurator(ClusterConfigurator):
         connection = task.target
         assert isinstance(connection, RelationshipInstance)
         connectionConfig = _get_connection_config(connection)
+        if task.dry_run and not _is_cluster_chosen(connectionConfig, connection):
+            task.logger.warning(
+                'Connection "%s" doesn\'t set a Kubernetes cluster, so this dry run doesn\'t contact one.',
+                connection.nested_name,
+            )
+            yield task.done(True, False, Status.ok)
+            return
         try:
             # try connect and save the resolved host
             task.logger.debug(
@@ -536,7 +571,37 @@ class ResourceConfigurator(AnsibleConfigurator):
         else:
             return self.run(task)
 
+    def _dry_run_read(self, task: TaskView):
+        """Look up the resource, or use the "dryrun_resource" input. Warn if it can't be found, don't fail."""
+        # what a check finds decides if the resource is created, so don't simulate that
+        discovering = task.configSpec.operation == "discover"
+        simulated = discovering and task.inputs.get_copy("dryrun_resource")
+        if simulated:
+            resource = merge_dicts(self.get_definition(task)[0], simulated)
+            mark_sensitive(task, resource)
+            task.target.attributes["apiResource"] = resource
+            yield task.done(True, False, Status.ok)
+            return
+        if task.inputs.get("playbook"):
+            reason = 'it has a "playbook" input, which might change something'
+        elif not _can_dry_run_contact_cluster(task):
+            reason = "no cluster is set for it"
+        else:
+            error_count = len(task._errors)
+            (result,) = self.run(task)
+            if result.success and result.status not in (Status.absent, Status.error):
+                yield result
+                return
+            del task._errors[error_count:]
+            reason = "it wasn't found or the cluster couldn't be reached"
+        task.logger.warning('This dry run continues without "%s": %s.', task.target.nested_name, reason)
+        # as if it was discovered, like the resources a dry run would create
+        yield task.done(True, False, Status.ok if discovering else None)
+
     def dry_run(self, task: TaskView):
+        if task.configSpec.operation in ["check", "discover"]:
+            yield from self._dry_run_read(task)
+            return
         playbook = self.find_playbook(task)
         task.logger.info(
             "dry run: generating playbook:\n%s", serialize_value(playbook, redact=True)
@@ -668,7 +733,10 @@ class ResourceConfigurator(AnsibleConfigurator):
         if kind == "Secret" and "data" in definition:
             definition["data"] = wrap_sensitive_value(definition["data"])
 
-        connectionConfig = _get_connection(task.inputs.context)
+        # a dry run only contacts the cluster to read, see _dry_run_read()
+        connectionConfig = _get_connection(task.inputs.context, check=not task.dry_run)
+        if task.dry_run:
+            _can_dry_run_contact_cluster(task)
         self.update_metadata(definition, task, connectionConfig.get("namespace"))
         extra_configuration = task.inputs.get("configuration")
         extra_playbook = task.inputs.get("playbook")

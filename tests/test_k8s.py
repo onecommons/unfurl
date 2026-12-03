@@ -21,12 +21,16 @@ from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
 from unfurl.runtime import CapabilityInstance, NodeInstance, Status
 from unfurl.yamlmanifest import YamlManifest
-from unfurl.configurators.k8s import _get_connection_config, get_kubectl_args
+from unfurl.configurators.k8s import (
+    ResourceConfigurator,
+    _get_connection_config,
+    get_kubectl_args,
+)
 from unfurl.configurators import kompose
 from unfurl.configurators.kompose import render_compose
 from unfurl.planrequests import create_instance_from_spec, create_task_request
 from unfurl.result import serialize_value
-from unfurl.util import UnfurlError
+from unfurl.util import UnfurlError, UnfurlTaskError
 
 from .utils import lifecycle, Step, init_project, run_job_cmd
 from click.testing import CliRunner
@@ -237,15 +241,138 @@ def test_which_cluster_is_used(
     if kubeconfig:
         # its current context isn't the ensemble's choice
         monkeypatch.setenv("KUBECONFIG", kubeconfig)
-    manifest = YamlManifest(CLUSTER_CHOICE_START % (default_for, hosted) + clusters)
+    ensemble = CLUSTER_CHOICE_START % (default_for, hosted) + clusters
+    manifest = YamlManifest(ensemble)
+    job = create_job(manifest, JobOptions(skip_save=True, skip_local_install=True))
+    # its host first
+    for name in sorted(manifest.tosca.topology.node_templates, key=lambda n: n == "a_config_map"):
+        if not manifest.rootResource.find_instance(name):
+            create_instance_from_spec(manifest, manifest.rootResource, name, dict(template=name))
+    target = manifest.rootResource.find_instance("a_config_map")
+    request = create_task_request(job.jobOptions, "Standard.configure", target, "test")
+    assert request
+    task = job.create_task(request.configSpec, target)
+    task.target.root.set_attribute_manager(task._attributeManager)
+    if refused:
+        with pytest.raises(UnfurlError, match=refused):
+            get_kubectl_args(task.inputs.context)
+    else:
+        get_kubectl_args(task.inputs.context)
+    assert ("using kubectl's current context." in caplog.text) is warned
+
+    # a dry run doesn't need a cluster, and doesn't use the current context
+    caplog.clear()
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(dryrun=True, skip_save=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert job.status == Status.ok, job.summary()
+    assert ("so this dry run doesn't contact one." in caplog.text) is bool(refused or warned)
+    assert "using kubectl's current context." not in caplog.text
+
+
+LOOKUP = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      node_templates:
+        a_node:
+          type: unfurl.nodes.K8sRawResource
+          directives: [discover]
+          requirements: [{host: cluster}]
+          properties:
+            definition: {apiVersion: v1, kind: Node, metadata: {labels: {role: a-role}}}
+          interfaces:
+            Install:
+              operations:
+                discover:
+                  implementation: {className: unfurl.configurators.k8s.ResourceConfigurator}
+                  inputs: %s
+        reads_it:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    dryrun: {read: {eval: "::a_node::apiResource::metadata::name"}}
+                    done: {status: ok}
+        cluster:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  %s
+"""
+FOUND_NODE = dict(apiVersion="v1", kind="Node", metadata=dict(name="found"))
+
+
+@pytest.mark.parametrize(
+    "inputs,connection,lookup,contacted,name,warning",
+    [
+        ("{}", CONTEXT, "found", True, "found", ""),
+        ("{}", CONTEXT, "missing", True, None, "wasn't found"),
+        ("{}", CONTEXT, "failed", True, None, "couldn't be reached"),
+        # never kubectl's current context
+        ("{}", "", "found", False, None, "no cluster is set"),
+        ("{dryrun_resource: {metadata: {name: simulated}}}", "", "found", False, "simulated", ""),
+        ("{dryrun_resource: {metadata: {name: simulated}}}", CONTEXT, "found", False, "simulated", ""),
+        ("{playbook: {register: x}}", CONTEXT, "found", False, None, "might change something"),
+    ],
+)
+def test_a_dry_run_looks_up_resources(
+    inputs: str,
+    connection: str,
+    lookup: str,
+    contacted: bool,
+    name: str,
+    warning: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for variable in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(variable, raising=False)
+    ran = []
+
+    def run(self, task: TaskView):
+        ran.append(task.target.name)
+        if lookup == "found":
+            task.target.attributes["apiResource"] = FOUND_NODE
+        elif lookup == "failed":
+            UnfurlTaskError(task, "connection refused")
+        statuses = dict(found=Status.ok, missing=Status.absent, failed=None)
+        yield task.done(lookup != "failed", False, statuses[lookup])
+
+    monkeypatch.setattr(ResourceConfigurator, "run", run)
+    manifest = YamlManifest(LOOKUP % (inputs, connection))
     job = Runner(manifest).run(JobOptions(dryrun=True, skip_save=True))
     assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
-    if refused:
-        assert job.status == Status.error
-        assert refused in caplog.text
+    assert ran == (["a_node"] if contacted else [])
+    node = job.rootResource.find_instance("a_node")
+    assert node and node.local_status != Status.error, job.summary()
+    resource = node.attributes.get("apiResource")
+    assert (resource and resource["metadata"].get("name")) == name
+    assert "using kubectl's current context" not in caplog.text
+    if warning:
+        assert 'This dry run continues without "a_node"' in caplog.text
+        assert warning in caplog.text
     else:
-        assert job.status == Status.ok, job.summary()
-    assert ("using kubectl's current context." in caplog.text) is warned
+        assert "This dry run continues without" not in caplog.text
+    # what depends on it runs too
+    assert job.status == Status.ok, job.summary()
+    assert node.local_status == Status.ok
+    (reader,) = [t for t in job.workDone.values() if t.target.name == "reads_it"]
+    assert reader.local_status == Status.ok
+    assert reader.rendered == dict(read=name)
 
 
 # the cluster's address is an attribute its configure operation sets
@@ -334,8 +461,7 @@ DEPLOYED_CLUSTER = """
     "inputs,ran,error",
     [
         ("{context: a-context}", ["created", "a_config_map"], ""),
-        # the guard still applies once the cluster has been deployed
-        ("{context: ''}", ["created", "a_config_map"], "has no settings"),
+        ("{context: ''}", ["created", "a_config_map"], ""),
         ("{fail: true}", ["created", "a_config_map"], "Never ran"),
     ],
 )
