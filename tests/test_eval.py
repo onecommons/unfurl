@@ -525,10 +525,8 @@ a_dict:
         assert map_value(dict(eval={"is_function_defined": "get_env"}), ctx2)
 
         ctx3 = SafeRefContext(resource, strict=False)
-        assert (
-            map_value(dict(eval="{{ foo | to_json }}"), ctx3)
-            == "<<Error rendering template: No filter named 'to_json'.>>"
-        )
+        # Unfurl's wrappers of Ansible's combine, json and yaml filters are safe
+        assert map_value(dict(eval="{{ {'a': [1]} | to_json }}"), ctx3) in ('{"a": [1]}', {"a": [1]})
         assert (
             map_value(dict(eval="{{ foo | abspath }}"), ctx3)
             == "<<Error rendering template: No filter named 'abspath'.>>"

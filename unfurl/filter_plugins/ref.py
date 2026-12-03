@@ -1,7 +1,7 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
 import io
-from typing import Callable, Dict
+from typing import Any, Callable, Dict, Optional
 from unfurl.eval import Ref, map_value
 from unfurl.projectpaths import _abspath, _getdir
 from unfurl.tosca_plugins.functions import (
@@ -12,10 +12,21 @@ from unfurl.tosca_plugins.functions import (
     to_label,
 )
 from unfurl.util import which, wrap_sensitive_value, to_text, to_native, escape_chars
-from unfurl.result import InertValue
+from unfurl.result import InertValue, to_plain
 from jinja2 import pass_context
 from unfurl.yamlloader import cleartext_yaml
 from ansible.errors import AnsibleFilterError
+from ansible.parsing.yaml.dumper import AnsibleDumper
+from ansible.plugins.filter import core
+from ansible.utils.unsafe_proxy import AnsibleUnsafeText
+from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
+    FoldedScalarString,
+    LiteralScalarString,
+    PlainScalarString,
+    SingleQuotedScalarString,
+)
+import yaml
 
 
 def _ref(refContext, ref, *args, **vars):
@@ -74,29 +85,65 @@ def inert(context, val, substitute=True):
     return _inert(context["__unfurl"], val, substitute)
 
 
-def to_yaml(a, *args, **kw):
-    """Override ansible's built-in filter so we use our own yaml object"""
-    default_flow_style = kw.pop("default_flow_style", None)  # XXX
+# Ansible's filters expect plain data, not the lazily evaluated Results
+def combine(*terms, **kw):
+    return core.combine(*to_plain(terms), **kw)
+
+
+def to_json(a, *args, **kw):
+    return core.to_json(to_plain(a), *args, **kw)
+
+
+def to_nice_json(a, *args, **kw):
+    return core.to_nice_json(to_plain(a), *args, **kw)
+
+
+class _YamlDumper(AnsibleDumper):
+    """Writes ruamel's strings in the style they were loaded with, and other multi-line strings double-quoted."""
+
+
+def _string_style(style: Optional[str]) -> Callable[[_YamlDumper, str], yaml.ScalarNode]:
+    def represent(dumper: _YamlDumper, data: str) -> yaml.ScalarNode:
+        chosen = style if style is not None or "\n" not in data else '"'
+        # libyaml's emitter only takes an exact str
+        return dumper.represent_scalar("tag:yaml.org,2002:str", str.__str__(data), style=chosen)
+
+    return represent
+
+
+for _cls, _style in (
+    (str, None),
+    (AnsibleUnsafeText, None),
+    (PlainScalarString, None),
+    (DoubleQuotedScalarString, '"'),
+    (SingleQuotedScalarString, "'"),
+    (LiteralScalarString, "|"),
+    (FoldedScalarString, ">"),
+):
+    _YamlDumper.add_representer(_cls, _string_style(_style))
+
+
+def _dump_yaml(name: str, a: Any, **kw: Any) -> str:
+    # AnsibleDumper can't represent a sensitive map or list
     try:
-        output = io.StringIO()
-        cleartext_yaml.dump(a, output)
-        transformed = output.getvalue()
+        return to_text(
+            yaml.dump(to_plain(a, keep_sensitive=False), Dumper=_YamlDumper, allow_unicode=True, **kw)
+        )
     except Exception as e:
-        raise AnsibleFilterError("to_yaml - %s" % to_native(e), orig_exc=e)
-    return to_text(transformed)
+        raise AnsibleFilterError(f"{name} - {to_native(e)}", orig_exc=e)
 
 
-# XXX
-# def to_nice_yaml(context, a, indent=4, *args, **kw):
-#     transformed = yaml.dump(
-#         a,
-#         Dumper=AnsibleDumper,
-#         indent=indent,
-#         allow_unicode=True,
-#         default_flow_style=False,
-#         **kw
-#     )
-#     return to_text(transformed)
+def to_yaml(a, *args, **kw):
+    # the order and block style Unfurl's own to_yaml wrote
+    kw.setdefault("sort_keys", False)
+    kw.setdefault("default_flow_style", False)
+    return _dump_yaml("to_yaml", a, **kw)
+
+
+def to_nice_yaml(a, indent=4, *args, **kw):
+    kw.setdefault("default_flow_style", False)
+    return _dump_yaml("to_nice_yaml", a, indent=indent, **kw)
+
 
 SAFE_FILTERS = {
     "ref": ref,
@@ -111,6 +158,10 @@ SAFE_FILTERS = {
     "to_googlecloud_label": to_googlecloud_label,
     "scalar": scalar,
     "to_yaml": to_yaml,
+    "combine": combine,
+    "to_json": to_json,
+    "to_nice_json": to_nice_json,
+    "to_nice_yaml": to_nice_yaml,
     "escape_chars": escape_chars,
 }
 

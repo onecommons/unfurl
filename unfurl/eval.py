@@ -32,7 +32,13 @@ from toscaparser.elements.statefulentitytype import StatefulEntityType
 from unfurl.logs import UnfurlLogger, sensitive
 from tosca import global_state
 
-from .util import validate_schema, UnfurlError, assert_form
+from .util import (
+    validate_schema,
+    UnfurlError,
+    assert_form,
+    sensitive_dict,
+    sensitive_list,
+)
 from .result import (
     ResultsList,
     Result,
@@ -116,10 +122,11 @@ def _map_value(
             ctx.base_dir = getattr(value, "base_dir", oldBaseDir)
             if ctx.base_dir and ctx.base_dir != oldBaseDir:
                 ctx.trace("found base_dir", ctx.base_dir)
-            return {
+            items = {
                 key: _map_value(v, ctx, wantList, applyTemplates)
                 for key, v in value.items()
             }
+            return sensitive_dict(items) if isinstance(value, sensitive) else items
         finally:
             ctx.base_dir = oldBaseDir
     elif isinstance(value, (MutableSequence, tuple)):
@@ -133,7 +140,14 @@ def _map_value(
                     result.append(item_val)
             return result
         else:
-            return [_map_value(item, ctx, wantList, applyTemplates) for item in value]
+            items_list = [
+                _map_value(item, ctx, wantList, applyTemplates) for item in value
+            ]
+            return (
+                sensitive_list(items_list)
+                if isinstance(value, sensitive)
+                else items_list
+            )
     elif applyTemplates and is_template(value, ctx):
         value = apply_template(value, ctx.copy(wantList=wantList))
         if wantList == "result":

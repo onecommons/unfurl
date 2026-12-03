@@ -155,9 +155,8 @@ def test_combine_doesnt_change_the_property_it_reads(deploy: Callable[[Any], Any
         assert used == {"base": 1, "group": {"size": 1, "add": ["none"]}}
 
 
-@pytest.mark.parametrize("deploy", [WITH_MAP_VALUE], ids=["map_value"], indirect=True)
+@pytest.mark.parametrize("deploy", [COMBINE, WITH_MAP_VALUE], ids=["", "map_value"], indirect=True)
 def test_a_changed_or_removed_key_reaches_the_task(deploy: Callable[[Any], Any]) -> None:
-    """Without map_value, the result is saved as an attribute, which hides later changes."""
     deploy({"group": {"add": ["none"]}})
     used = deploy({"group": {"add": ["nofollow"]}})
     assert used == {"base": 1, "group": {"size": 1, "add": ["nofollow"]}}
