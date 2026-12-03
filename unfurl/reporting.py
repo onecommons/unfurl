@@ -387,7 +387,12 @@ class JobReporter:
                         if request.task._workFolders:
                             for wf in request.task._workFolders.values():
                                 output.append(" " * indent + f"   rendered at {wf.cwd}")
-                        if request.not_ready:
+                        if getattr(request, "unchanged_reads", None):
+                            output.append(
+                                " " * indent
+                                + "   (may run: no change yet, but it reads from a task that will run)"
+                            )
+                        elif request.not_ready:
                             # don't report error if waiting
                             if request.dependencies:
                                 msg = "render waiting for dependents"

@@ -84,7 +84,9 @@ from .planrequests import (
     SetStateRequest,
     JobRequest,
     RenderRequests,
+    NO_CHANGE,
     do_render_requests,
+    skip_request,
     get_render_requests,
     set_fulfilled,
     set_fulfilled_stragglers,
@@ -1290,6 +1292,11 @@ class Job(ConfigChange):
 
             failed.extend(errored)
             if not ready and not completed and next_resume == float("inf"):
+                notReady.extend(
+                    req
+                    for req in unfulfilled
+                    if isinstance(req, TaskRequest) and req.unchanged_reads
+                )
                 break  # none of the stragglers are ready, give up
             if unfulfilled:
                 logger.trace("marking unfulfilled as not ready %s", unfulfilled)
@@ -1303,6 +1310,16 @@ class Job(ConfigChange):
             self._add_unrendered_task(
                 req, err_msg, self._unrendered_waits_for_waiting(req)
             )
+
+        # nothing changed for these, the tasks they read from couldn't run
+        for req in get_render_requests(notReady):
+            if isinstance(req, TaskRequest) and req.unchanged_reads:
+                skip_request(self, req, NO_CHANGE)
+        notReady = [
+            req
+            for req in notReady
+            if not (isinstance(req, TaskRequest) and req.required is False)
+        ]
 
         # if there were circular dependencies or errors then notReady won't be empty
         if notReady:
@@ -1807,7 +1824,7 @@ class Job(ConfigChange):
             if task.has_inputs_changed() or task.has_dependencies_changed():
                 return True, "change detected"
             else:
-                return False, "no change detected"
+                return False, NO_CHANGE
 
         return True, "proceed"
 

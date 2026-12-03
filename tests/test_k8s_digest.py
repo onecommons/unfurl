@@ -159,7 +159,7 @@ def digests(saved: str, password: Optional[str]) -> Dict[str, Tuple[str, str]]:
 
 
 @pytest.mark.parametrize(
-    "name, value, next_job",
+    "name, value, dependents",
     [
         ("TEST_IMAGE", "v2", ["app"]),
         ("TEST_REF", "key2", ["app"]),
@@ -169,7 +169,7 @@ def digests(saved: str, password: Optional[str]) -> Dict[str, Tuple[str, str]]:
     ],
 )
 def test_a_change_to_a_partly_sensitive_definition(
-    monkeypatch: pytest.MonkeyPatch, name: str, value: str, next_job: List[str]
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, dependents: List[str]
 ) -> None:
     saved, ran = deploy(ENSEMBLE, "pw")
     assert sorted(ran) == ["app", "host", "other"]
@@ -177,10 +177,8 @@ def test_a_change_to_a_partly_sensitive_definition(
 
     monkeypatch.setenv(name, value)
     saved, ran = deploy(saved, "pw")
-    # a changed secret isn't detected; the app is checked before its host runs
-    assert ran == ([] if name == "TEST_SECRET" else ["host"])
-    saved, ran = deploy(saved, "pw")
-    assert ran == next_job
+    # a changed secret isn't detected; the app is checked again after its host runs
+    assert ran == ([] if name == "TEST_SECRET" else ["host"] + dependents)
     for _ in range(2):
         saved, ran = deploy(saved, "pw")
         assert ran == []

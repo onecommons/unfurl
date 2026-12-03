@@ -482,6 +482,8 @@ class TaskRequest(PlanRequest):
         self.error = configSpec.name == "#error"
         self.startState = startState
         self.task: Optional["ConfigTask"] = None
+        # set if its task has no change but read live attributes
+        self.unchanged_reads: Dict[InstanceKey, List["Dependency"]] = {}
         self._completed = False
 
     def __completed():  # type: ignore
@@ -977,9 +979,32 @@ def set_fulfilled_stragglers(
     return ready, notReady
 
 
+# what should_run_task() returns for a task that doesn't need to be reconfigured
+NO_CHANGE = "no change detected"
+
+
+def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
+    assert req.task
+    req.unchanged_reads = {}
+    req.required = False
+    reassigned = req.reassign_final_for_workflow()
+    logger.debug(
+        "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",
+        req.configSpec.operation,
+        req.target.name,
+        req.target.state,
+        req.target.status,
+        reassigned,
+        msg,
+    )
+    # we want to track and save skipped tasks
+    job.add_work(req.task)
+
+
 def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) -> bool:
     if not isinstance(req, TaskRequest):
         return True
+    req.unchanged_reads = {}
     if req.task:
         task = req.task
         from .dsl import DslMethodConfigurator
@@ -998,23 +1023,18 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
         task.set_envvars()
         proceed, msg = job.should_run_task(task)
         if not proceed:
-            req.required = False
-            reassigned = req.reassign_final_for_workflow()
             if task._errors:
                 error = task._errors[0]
             else:
                 job.clear_pause(req)
-            logger.debug(
-                "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",
-                req.configSpec.operation,
-                req.target.name,
-                req.target.state,
-                req.target.status,
-                reassigned,
-                msg,
-            )
-            # we want to track and save skipped tasks
-            job.add_work(task)
+                if msg == NO_CHANGE:
+                    req.unchanged_reads = {
+                        key: deps
+                        for key, deps in task._attributeManager.find_live_dependencies().items()
+                        if key != req.target.key
+                    }
+            if not req.unchanged_reads:
+                skip_request(job, req, msg)
     except Exception:
         proceed = False
         # note: failed rendering may be re-tried later if it has dependencies
@@ -1118,6 +1138,40 @@ def _render_request(
         return None, None
 
 
+def _is_required(job: "Job", request: PlanRequest) -> bool:
+    # we dont require default templates that aren't referenced
+    # (but skip this check if the job already specified specific instances)
+    return job.jobOptions.workflow != "deploy" or job.is_filtered() or request.include_in_plan()
+
+
+def _prepare_requests(
+    job: "Job",
+    requests: Sequence[PlanRequest],
+    future_requests: Sequence[PlanRequest],
+    errors: List[PlanRequest],
+) -> List[PlanRequest]:
+    """Return the requests that will run, and those that will if a task they read from makes a change."""
+    prepared = list(get_render_requests(requests))
+    included = {id(r) for r in prepared if _prepare_request(job, r, errors)}
+    may_change = {
+        r.target.key
+        for r in (*(r for r in prepared if id(r) in included), *get_render_requests(future_requests))
+        if not r.completed and _is_required(job, r)
+    }
+    unchanged = [r for r in prepared if isinstance(r, TaskRequest) and r.unchanged_reads]
+    while True:
+        # a task that reads from one of these may change too
+        waiting = [r for r in unchanged if not may_change.isdisjoint(r.unchanged_reads)]
+        if not waiting:
+            break
+        unchanged = [r for r in unchanged if r not in waiting]
+        included.update(id(r) for r in waiting)
+        may_change.update(r.target.key for r in waiting)
+    for request in unchanged:
+        skip_request(job, request, NO_CHANGE)
+    return [r for r in prepared if id(r) in included]
+
+
 def _add_to_req_list(reqs, request):
     if request not in reqs:
         reqs.append(request)
@@ -1149,9 +1203,7 @@ def do_render_requests(
     ready: List[PlanRequest] = []
     notReady: List[PlanRequest] = []
     errors: List[PlanRequest] = []
-    flattened_requests = list(
-        r for r in get_render_requests(requests) if _prepare_request(job, r, errors)
-    )
+    flattened_requests = _prepare_requests(job, requests, future_requests, errors)
     not_required: List[PlanRequest] = []
     render_requests = collections.deque(flattened_requests)
 
@@ -1160,12 +1212,7 @@ def do_render_requests(
         request = render_requests.popleft()
         if request.completed or request.suspended:
             continue
-        # we dont require default templates that aren't referenced
-        # (but skip this check if the job already specified specific instances)
-        required = (
-            job.workflow != "deploy" or job.is_filtered() or request.include_in_plan()
-        )
-        if not required:
+        if not _is_required(job, request):
             logger.trace("request isn't required by the plan, skipping: %s", request)
             not_required.append(request)
         else:
@@ -1177,6 +1224,13 @@ def do_render_requests(
             if not request.task:
                 # i.e (for now): a setstate request
                 _add_to_req_list(ready, request)
+                continue
+            if isinstance(request, TaskRequest) and request.unchanged_reads:
+                # it's checked again when those tasks have run
+                request._set_dependencies(
+                    request.unchanged_reads, flattened_requests + future_requests
+                )
+                _add_to_req_list(notReady, request)
                 continue
             deps, error = _render_request(
                 job, request, flattened_requests + future_requests, check_target
