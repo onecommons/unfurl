@@ -209,14 +209,12 @@ def test_input():
     result = configurator.run_process(cmd="read in; echo $in", shell=True, input="hello world")
     assert result.stdout.strip() == "hello world"
 
-    result2 = configurator.run_process(cmd="python -c 'import sys; print(sys.stdin.read())'", input="hello world")
+    # this interpreter: "python" may not be on the PATH, or may be a shim without a version
+    echo_stdin = [sys.executable, "-c", "import sys; print(sys.stdin.read())"]
+    result2 = configurator.run_process(cmd=echo_stdin, input="hello world")
     assert result2.stdout.strip() == "hello world"
 
-    result3 = configurator.run_process(
-        cmd="python -c 'import sys; print(sys.stdin.read())'",
-        input="hello world",
-        echo=False,
-    )
+    result3 = configurator.run_process(cmd=echo_stdin, input="hello world", echo=False)
     assert result3.stdout.strip() == "hello world"
 
 
@@ -595,8 +593,10 @@ def test_background_cancel_on_job_timeout(caplog):
         "outputs": {},
         "tasks": [_BG_ERROR_TASK],
     }
-    assert any("shell task run failure" in r.message for r in caplog.records)
-    assert any("Background shell cancelled" in r.message for r in caplog.records)
+    # it fails now and then; say what the job did when it does
+    messages = [f"{r.name} {r.levelname}: {r.getMessage()[:200]}" for r in caplog.records]
+    assert any("shell task run failure" in m for m in messages), messages
+    assert any("Background shell cancelled" in m for m in messages), messages
     result = list(job.workDone.values())[0].result.result
     assert result["returncode"] is not None
     assert "stderr" in result
