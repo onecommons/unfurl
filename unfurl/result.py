@@ -657,6 +657,9 @@ class ResultsItem(Result):
         assert not isinstance(original, Result)
         self.original = original
 
+    def copy(self) -> "ResultsItem":
+        return ResultsItem(self, self.original, self.last_computed)
+
     def set_resolved(self, result: Result, seen: int):
         # the value was computed again
         assert self.is_computed(), (
@@ -785,6 +788,15 @@ class Results(ABC, metaclass=ProxyableType):
 
     def copy(self) -> Self:
         copy = self.__class__(self._attributes, self.context, self.validate, self.defs)
+        # setting an item's value modifies it, so don't share them
+        items = (
+            copy._attributes.items()
+            if isinstance(copy._attributes, Mapping)
+            else enumerate(copy._attributes)
+        )
+        for key, item in list(items):
+            if isinstance(item, ResultsItem):
+                copy._attributes[key] = item.copy()
         copy._deleted = self._deleted.copy()
         copy.applyTemplates = self.applyTemplates
         return copy
