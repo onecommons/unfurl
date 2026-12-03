@@ -471,7 +471,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 3
+    CACHE_VERSION = 4
 
     def __init__(
         self,
@@ -1371,7 +1371,6 @@ class YamlManifest(ReadOnlyManifest):
 
         if not local_env.parent:
             # the loader cache is shared across manifests
-            # set this now so we reuse the cache even if we can't reuse the manifest
             local_env.loader_cache = self.cache
             local_env.loader_cache_mtimes = self.cache_mtimes
 

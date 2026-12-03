@@ -197,6 +197,8 @@ class Manifest(AttributeManager):
         state = super().__getstate__()
         state["modules"] = None
         state["localEnv"] = None
+        # converted documents can be stale even if their own file did not change
+        state["cache"] = {}
         # only used during yaml generation so ok to drop from pickle
         state["_patched_templates"] = {}
         return state
@@ -311,10 +313,10 @@ class Manifest(AttributeManager):
         return m.hexdigest()
 
     def remove_invalidated_cache(self) -> int:
-        """Check each cached path's mtime and remove from cache if changed.
+        """Stop watching the files that changed since the manifest was saved.
 
         Returns:
-            Number of cache entries that were invalidated.
+            Number of files that changed.
         """
         invalidated = 0
         paths_to_remove = []
@@ -331,19 +333,6 @@ class Manifest(AttributeManager):
 
         for path in paths_to_remove:
             self.cache_mtimes.pop(path, None)
-            # Remove all cache entries for this path (with any fragment)
-            keys_to_remove = [k for k in self.cache if k[0] == path]
-            for key in keys_to_remove:
-                self.cache.pop(key, None)
-
-        if paths_to_remove:
-            from .dsl import conversion_sources
-
-            # also remove what was converted from Python that imported a changed file
-            changed = set(paths_to_remove)
-            for key in list(self.cache):
-                if not changed.isdisjoint(conversion_sources(key[0])):
-                    self.cache.pop(key, None)
 
         return invalidated
 

@@ -216,7 +216,7 @@ The following environment variables can be set to enable debugging features, tes
 :noload: Don't load ensembles from the cache.
 :nosave: Don't save ensembles to the cache.
 :commit: Don't load ensembles from a cache saved by a different git commit of Unfurl, or saved without this setting. Use it when running Unfurl from a git checkout, whose installed version doesn't change with each commit. It doesn't notice uncommitted changes to Unfurl.
-:abort: Stop with an error if Unfurl can't save an ensemble to the cache, or can't load one using the files in the cache. (By default, it logs the error and carries on, without the cached files if loading failed.)
+:abort: Stop with an error if Unfurl can't save an ensemble to the cache. (By default, it logs the error and carries on.)
 :keep_corrupt: When saving to the cache fails, keep the incomplete cache file instead of removing it.
 
 Unfurl also saves the YAML it converts a Python blueprint to (in ``__pycache__``), and converts it again only when the blueprint or a file it imports changes. It doesn't notice that a check such as ``os.path.exists()`` in the blueprint would now give a different answer, even with ``noload``. After adding or removing a file that a blueprint checks for, touch the blueprint.

@@ -1242,76 +1242,60 @@ def test_an_external_job_keeps_the_jobs_modules(
     assert "tosca_repositories.other" not in sys.modules
 
 
-@pytest.mark.parametrize(
-    "use_cache, blueprint_is_bad", [("", False), ("", True), ("abort", False)]
-)
-def test_a_bad_cached_document_doesnt_stop_the_ensemble_from_loading(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    use_cache: str,
-    blueprint_is_bad: bool,
+def test_manifest_cache_notices_a_template_removed_from_an_imported_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """ensemble.py imports service_template.py, which imports cloud.py.
+
+    A conversion of ensemble.py beside ensemble.yaml isn't saved, so nothing records what it imported.
+    """
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
     monkeypatch.setenv("UNFURL_HOME", "")
     monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
     (tmp_path / "unfurl.yaml").write_text(
         "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
     )
-    blueprint = tmp_path / "blueprint.yaml"
-    template = "topology_template:\n  node_templates:\n    thing:\n      type: %s\n"
-    blueprint.write_text(template % "tosca:Root")
-    ensemble = tmp_path / "ensemble.yaml"
-    spec = "spec:\n  service_template:\n    +include: blueprint.yaml\n"
-    header = "apiVersion: unfurl/v1alpha1\nkind: Ensemble\n"
-    ensemble.write_text(
-        header
-        + "environment:\n  external:\n    other:\n      manifest:\n        file: other/ensemble.yaml\n"
-        + "      instance: root\n"
-        + spec
+    (tmp_path / "__pycache__").mkdir()
+    cloud = tmp_path / "cloud.py"
+    thing = "import tosca\n\n\nclass Thing(tosca.nodes.Root):\n    pass\n\n\nkeep = Thing('keep')\n"
+    cloud.write_text(thing + "gone = Thing('gone')\n")
+    (tmp_path / "service_template.py").write_text(
+        "from typing import Sequence\nimport tosca\nfrom . import cloud\nfrom .cloud import Thing\n\n\n"
+        "class Top(tosca.nodes.Root):\n    parts: Sequence[Thing] = ()\n\n\n"
+        "things = [getattr(cloud, name, None) for name in ('keep', 'gone')]\n"
+        "top = Top('top', parts=[thing for thing in things if thing])\n"
     )
-    # an imported ensemble, whose cached document is wrong but loads
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "ensemble.yaml").write_text(header + spec)
-    other_blueprint = other / "blueprint.yaml"
-    other_blueprint.write_text(template % "tosca:Root")
+    (tmp_path / "ensemble.py").write_text("from .service_template import top\n")
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: ensemble.py\n"
+    )
 
-    def load() -> YamlManifest:
-        return LocalEnv(
+    def load() -> List[str]:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+        manifest = LocalEnv(
             str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
         ).get_manifest()
+        manifest._save_cache()
+        assert manifest.tosca and manifest.tosca.topology
+        templates = manifest.tosca.topology.node_templates
+        return sorted(name for name in templates if name in ("keep", "gone", "top"))
 
-    manifest = load()
-    for (path, _), (doc, _) in manifest.cache.items():
-        if path == str(blueprint):
-            doc["topology_template"]["node_templates"]["thing"]["type"] = "Missing"
-            break
-    else:
-        assert False, list(manifest.cache)
-    for (path, _), (doc, _) in manifest.cache.items():
-        if path == str(other_blueprint):
-            doc["topology_template"]["node_templates"]["stale"] = dict(type="tosca:Root")
-            break
-    else:
-        assert False, list(manifest.cache)
-    manifest._save_cache()
-    monkeypatch.setenv("UNFURL_USE_CACHE", use_cache)
-    # the manifest can't be reused, only the cached documents
-    os.utime(ensemble, (1, 1))
-    message = "using cached documents, loading it without them"
-    if blueprint_is_bad or use_cache == "abort":
-        if blueprint_is_bad:
-            blueprint.write_text(template % "Missing")
-        with pytest.raises(UnfurlError):
-            load()
-        assert (message in caplog.text) == (use_cache != "abort")
-    else:
-        loaded = load()
-        assert loaded.tosca and loaded.tosca.get_template("thing")
-        assert message in caplog.text
-        (imported,) = [m for m, _ in loaded._importedManifests.values()]
-        assert imported.tosca and imported.tosca.get_template("thing")
-        assert not imported.tosca.get_template("stale")
+    try:
+        assert load() == ["gone", "keep", "top"]
+        cloud.write_text(thing)
+        later = cloud.stat().st_mtime_ns + 1_000_000_000
+        os.utime(cloud, ns=(later, later))
+        assert load() == ["keep", "top"]
+        assert load() == ["keep", "top"]
+    finally:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
 
 
 def test_manifest_cache_notices_an_edit_that_keeps_the_size(
