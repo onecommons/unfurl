@@ -1299,6 +1299,67 @@ Attributes
   :apiResource: (map) The YAML representation for the resource as retrieved from the Kubernetes cluster.
   :name: (string) The Kubernetes name of the resource.
 
+.. _discover_k8s_resource:
+
+Discovering a resource
+----------------------
+
+To use a Kubernetes resource that your ensemble doesn't create, add the ``discover`` directive to its template.
+Unfurl then looks the resource up instead of creating it.
+If the definition has labels, Unfurl looks for a resource with those labels.
+Unfurl saves what it finds in the ``apiResource`` attribute.
+
+The resource might not exist yet when Unfurl looks, for example if a DaemonSet adds the label later.
+To keep looking, set ``wait`` in the ``configuration`` input:
+
+.. code-block:: yaml
+
+  labeled_node:
+    type: unfurl.nodes.K8sRawResource
+    directives: [discover]
+    requirements:
+      - host: cluster
+    properties:
+      definition:
+        apiVersion: v1
+        kind: Node
+        metadata:
+          labels:
+            example.com/ready: "true"
+    interfaces:
+      Install:
+        operations:
+          discover:
+            inputs:
+              configuration:
+                wait: true
+                wait_timeout: 600  # in seconds, default: 120
+                wait_sleep: 10     # seconds between attempts, default: 5
+
+Unfurl continues as soon as it finds the resource.
+If it doesn't find one in time, the instance's status is "absent" and the tasks that depend on it are blocked.
+
+In a dry run
+~~~~~~~~~~~~
+
+A dry run (``unfurl deploy --dryrun``) also looks up the resource, because that only reads from the cluster.
+It only contacts a cluster that the connection sets, with a host, a context or its own ``KUBECONFIG`` property.
+It never uses kubectl's current context.
+
+If the dry run can't look up the resource, or doesn't find it, it logs a warning.
+It then continues as if it had discovered the resource, but ``apiResource`` is empty.
+To give the tasks that depend on it something to read, set the ``dryrun_resource`` input:
+
+.. code-block:: yaml
+
+  discover:
+    inputs:
+      dryrun_resource:
+        metadata:
+          name: a-node
+
+The dry run merges that map with the definition and doesn't contact the cluster.
+
 .. _sup:
 
 Supervisor
