@@ -1917,3 +1917,40 @@ def test_get_property_not_found_operation_input(expr: str) -> None:
 def test_operator_on_missing_value_fails() -> None:
     with pytest.raises(UnfurlEvalError, match="error evaluating gt"):
         _resolve_probe_value("{eval: {gt: [{eval: '::other::opt'}, 5]}}")
+
+
+def test_a_python_blueprint_named_like_its_ensemble_is_converted_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """ensemble.yaml beside an ensemble.py isn't its conversion: that's kept in __pycache__."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    caplog.set_level(1)
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "ensemble.py").write_text("import tosca\n\napp = tosca.nodes.Root('app')\n")
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: ensemble.py\n"
+    )
+    original = ensemble.read_text()
+
+    def load() -> None:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+        caplog.clear()
+        manifest = LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+        assert manifest.tosca and manifest.tosca.get_template("app")
+
+    load()
+    assert (tmp_path / "__pycache__" / "ensemble.yaml").exists()
+    load()
+    assert "converting Python to YAML" not in caplog.text
+    assert ensemble.read_text() == original
