@@ -9,7 +9,6 @@ For each configuration, run it if required, then record the result
 
 import functools
 import getpass
-import inspect
 import json
 import logging
 import os
@@ -112,10 +111,18 @@ _latestJobs: List[Optional[Job]] = []  # for testing
 _args: List[str] = []  # for testing
 
 
+def _closure_vars(func) -> Dict[str, Any]:
+    # like inspect.getclosurevars(func).nonlocals, without disassembling func, which slowed every command
+    return {
+        name: cell.cell_contents
+        for name, cell in zip(func.__code__.co_freevars, func.__closure__ or ())
+    }
+
+
 def _get_option_names(options):
     option_names = []
     for o in options:
-        nonlocals = inspect.getclosurevars(o).nonlocals
+        nonlocals = _closure_vars(o)
         names = nonlocals.get("param_decls")
         if names:
             option_names.append(names[0])

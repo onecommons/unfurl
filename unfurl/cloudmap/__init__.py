@@ -87,6 +87,22 @@ from typing_extensions import Required, Literal, Protocol, TypedDict, get_args
 if TYPE_CHECKING:
     from .gitsync_db import Backend
     from .proxy import CloudMapProxy
+    from .github import GithubManager
+    from .gitlab import GitlabManager
+else:
+
+    def __getattr__(name: str):
+        # PyGithub and python-gitlab take about half a second to import
+        if name == "GithubManager":
+            from .github import GithubManager
+
+            return GithubManager
+        if name == "GitlabManager":
+            from .gitlab import GitlabManager
+
+            return GitlabManager
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 from urllib.parse import ParseResult, urlparse, quote
 import git
 import git.cmd
@@ -136,8 +152,6 @@ from .db import CloudMapDB
 from .db import CloudMapStore
 from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref, unfurl_ref
 from .upstream import compare_with_upstream, save_local_clones
-from .github import GithubManager
-from .gitlab import GitlabManager
 from .host import LocalRepositoryHost, RepositoryHost, _LocalGitRepos
 
 logger = getLogger("unfurl")
@@ -1646,6 +1660,9 @@ class CloudMap:
             if not name:
                 name = urlparse(host_config["url"]).hostname or ""
                 assert name
+            # imported here: PyGithub and python-gitlab take about half a second to import
+            from .github import GithubManager
+
             if GithubManager is None:
                 raise ImportError(
                     "PyGithub is required for GitHub integration. "
@@ -1657,6 +1674,8 @@ class CloudMap:
         if not name:
             name = urlparse(host_config["url"]).hostname or ""
             assert name
+        from .gitlab import GitlabManager
+
         return GitlabManager(name, host_config, namespace, repo_filter, logger)
 
     @staticmethod

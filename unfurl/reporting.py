@@ -51,15 +51,15 @@ from .tosca_plugins.cloudmap_defs import (
     TypeRefs,
 )
 
-from .server.schemas import (
-    GraphJson,
-    GraphNodeJson,
-    RecordRef,
-    RelEntry,
-    TypeRefJson,
-)
-
 if TYPE_CHECKING:
+    # importing unfurl.server loads its Flask app, so the functions that need these at runtime import them
+    from .server.schemas import (
+        GraphJson,
+        GraphNodeJson,
+        RecordRef,
+        RelEntry,
+        TypeRefJson,
+    )
     from .yamlmanifest import YamlManifest
     from rich.console import RenderableType
     from rich.style import StyleType
@@ -1358,22 +1358,24 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
         self._current_section_name: str = ""
         self.result: GraphJson = {}
 
-    def _sections(self) -> Dict[str, Dict[str, GraphNodeJson]]:
+    def _sections(self) -> "Dict[str, Dict[str, GraphNodeJson]]":
         return self.result.setdefault("sections", {})
 
-    def _ensure_record(self, kind: str, url: str) -> GraphNodeJson:
+    def _ensure_record(self, kind: str, url: str) -> "GraphNodeJson":
         """Return the node for *url*, creating it in the appropriate section if new."""
         section_name = _SECTION_FOR_KIND.get(kind, kind)
         section = self._sections().setdefault(section_name, {})
         if url not in section:
+            from .server.schemas import GraphNodeJson
+
             section[url] = GraphNodeJson(kind=kind, url=url)
         return section[url]
 
-    def _current_rel_list(self) -> Optional[List[RelEntry]]:
+    def _current_rel_list(self) -> "Optional[List[RelEntry]]":
         """Get the rels list where new entries should be appended, or None at section top-level."""
         if not self._stack:
             if "roots" in self.result:
-                return cast(List[RelEntry], self.result["roots"])
+                return cast("List[RelEntry]", self.result["roots"])
             return None
         node, rel_label = self._stack[-1]
         if rel_label:
@@ -1406,6 +1408,8 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
             # Add a ref to the current rels list (roots or parent rel); skip at section top-level
             rel_list = self._current_rel_list()
             if rel_list is not None:
+                from .server.schemas import RecordRef
+
                 ref = RecordRef(url=url, kind=kind)
                 if type_refs:
                     ref["type_refs"] = [
@@ -1446,6 +1450,8 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
     ) -> None:
         rel_list = self._current_rel_list()
         if rel_list is not None:
+            from .server.schemas import RecordRef
+
             ref = RecordRef(url=url)
             if missing:
                 ref["missing"] = missing
@@ -1467,6 +1473,8 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
             rel_list.append(_make_type_ref_json(name, constraints, label))
 
     def not_found(self, url: str) -> None:
+        from .server.schemas import GraphJson
+
         self.result = GraphJson(error=f"Record not found: {url}")
 
 
@@ -1474,7 +1482,9 @@ def _make_type_ref_json(
     name: str,
     constraints: Optional[Dict[str, Any]] = None,
     label: str = "",
-) -> TypeRefJson:
+) -> "TypeRefJson":
+    from .server.schemas import TypeRefJson
+
     ref = TypeRefJson(type=name)
     if constraints:
         ref["constraints"] = constraints
@@ -1483,7 +1493,7 @@ def _make_type_ref_json(
     return ref
 
 
-def cloudmap_graph_json(view: "CloudMapView", start_url: str = "") -> GraphJson:
+def cloudmap_graph_json(view: "CloudMapView", start_url: str = "") -> "GraphJson":
     """Return a JSON-serializable graph of the CloudMap."""
     visitor = JsonGraphVisitor()
     if start_url:
