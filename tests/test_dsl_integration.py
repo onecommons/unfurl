@@ -1993,3 +1993,42 @@ def test_an_imported_module_is_converted_once(
                 sys.modules.pop(name, None)
     saved = [r for r in caplog.records if "saving imported python module as YAML at" in r.getMessage()]
     assert [r.getMessage().rsplit("/", 1)[-1] for r in saved] == ["app_types.yaml"]
+
+
+def test_manifest_cache_is_used_with_connections_in_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loading added a connection's settings and variables to the context the cache compares."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+        "environments:\n  defaults:\n    variables:\n      FROM_PROJECT: one\n"
+        "    connections:\n      cluster:\n        type: unfurl.relationships.ConnectsTo.K8sCluster\n"
+        "        metadata: {note: kept}\n"
+        "        properties:\n          KUBECONFIG: /a/kubeconfig\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n  service_template:\n"
+        "    imports:\n      - repository: unfurl\n        file: tosca_plugins/k8s.yaml\n"
+        "    topology_template:\n      node_templates:\n        n: {type: tosca.nodes.Root}\n"
+    )
+
+    def load() -> YamlManifest:
+        return LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+
+    restored: List[Optional[YamlManifest]] = []
+    restore = YamlManifest.restore_from_pickle
+
+    def spy(pickle_path: str, local_env: LocalEnv) -> Optional[YamlManifest]:
+        restored.append(restore(pickle_path, local_env))
+        return restored[-1]
+
+    monkeypatch.setattr(YamlManifest, "restore_from_pickle", staticmethod(spy))
+    first = load()
+    assert first.rootResource and first.rootResource._environ.get("KUBECONFIG") == "/a/kubeconfig"
+    first._save_cache()
+    assert load() is restored[-1]

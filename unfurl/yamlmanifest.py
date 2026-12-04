@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Loads and saves a ensemble manifest."""
 
+import copy
 import glob
 import io
 import json
@@ -676,7 +677,8 @@ class YamlManifest(ReadOnlyManifest):
         # but os.environ is only set to this when a task is active.
         root = self.rootResource
         assert root
-        rules = self.context.get("variables") or CommentedMap()
+        # a copy: the manifest cache compares the context with a fresh one
+        rules = copy.copy(self.context.get("variables") or CommentedMap())
         _previous_validate = self.validate
         # values maybe wrong before we set up the env vars so disable validation to suppress validation exceptions
         self.validate = False
@@ -766,9 +768,11 @@ class YamlManifest(ReadOnlyManifest):
             for prefix, imp_defs in prefixes.items():
                 if c["type"].startswith(prefix):
                     imports.extend(imp_defs)
+            # a copy: the manifest cache compares the context with a fresh one
+            c = connections[name] = copy.copy(c)
             if "default_for" not in c:
                 c["default_for"] = "ANY"
-            metadata = c.setdefault("metadata", {})
+            metadata = c["metadata"] = dict(c.get("metadata") or {})
             metadata["from_environment"] = True
         if "primary_provider" not in connections:
             connections["_default_provider"] = dict(
