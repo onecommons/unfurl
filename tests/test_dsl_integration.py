@@ -1354,7 +1354,8 @@ def test_a_changed_constant_is_noticed(
         return template.properties["image"]
 
     def set_time(path: Path, after: Path) -> None:
-        later = after.stat().st_mtime_ns + 1_000_000
+        # after every conversion the load wrote, as a real edit would be
+        later = max(f.stat().st_mtime_ns for f in after.parent.iterdir()) + 1_000_000
         os.utime(path, ns=(later, later))
 
     conversion = tmp_path / "__pycache__" / "service_template.yaml"
@@ -1621,7 +1622,8 @@ def test_manifest_cache_notices_a_changed_imported_module(
     assert load() is restored[-1]
 
     lib.write_text(CACHED_LIB % "two" + other % "two")
-    later = cache.stat().st_mtime_ns + 1_000_000
+    # after every conversion the load wrote, as a real edit would be
+    later = max(f.stat().st_mtime_ns for f in cache.parent.iterdir()) + 1_000_000
     os.utime(lib, ns=(later, later))
     if ensemble_changed:
         ensemble.write_text(ensemble.read_text() + "\n# changed\n")
@@ -1954,3 +1956,40 @@ def test_a_python_blueprint_named_like_its_ensemble_is_converted_once(
     load()
     assert "converting Python to YAML" not in caplog.text
     assert ensemble.read_text() == original
+
+
+def test_an_imported_module_is_converted_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each type a blueprint uses from another module used to convert that module again."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    caplog.set_level(logging.INFO)
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "app_types.py").write_text(
+        "import tosca\n\n\nclass App(tosca.nodes.Root):\n    pass\n\n\n"
+        "class Db(tosca.nodes.Root):\n    pass\n"
+    )
+    (tmp_path / "service_template.py").write_text(
+        "from .app_types import App, Db\n\napp = App('app')\ndb = Db('db')\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: service_template.py\n"
+    )
+    try:
+        manifest = LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+        assert manifest.tosca and manifest.tosca.get_template("db")
+    finally:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+    saved = [r for r in caplog.records if "saving imported python module as YAML at" in r.getMessage()]
+    assert [r.getMessage().rsplit("/", 1)[-1] for r in saved] == ["app_types.yaml"]
