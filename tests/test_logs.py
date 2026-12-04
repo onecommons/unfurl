@@ -95,14 +95,9 @@ def test_job_log_copied_from_user_logfile_is_owner_only(tmp_path: Path) -> None:
 
 
 class TestLogLevelDetection:
-    def setup_method(self):
-        self.old_env_level = os.environ.get("UNFURL_LOGGING")
-        if self.old_env_level:
-            del os.environ["UNFURL_LOGGING"]
-
-    def teardown_method(self):
-        if self.old_env_level:
-            os.environ["UNFURL_LOGGING"] = self.old_env_level
+    @pytest.fixture(autouse=True)
+    def _no_env_level(self, monkeypatch):
+        monkeypatch.delenv("UNFURL_LOGGING", raising=False)
 
     def test_default(self):
         level = detect_log_level(loglevel=None, quiet=False, verbose=0)
@@ -112,8 +107,8 @@ class TestLogLevelDetection:
         level = detect_log_level(loglevel=None, quiet=True, verbose=0)
         assert level is Levels.CRITICAL
 
-    def test_from_env_var(self):
-        os.environ["UNFURL_LOGGING"] = "DEBUG"
+    def test_from_env_var(self, monkeypatch):
+        monkeypatch.setenv("UNFURL_LOGGING", "DEBUG")
         level = detect_log_level(loglevel=None, quiet=False, verbose=0)
         assert level is Levels.DEBUG
 
