@@ -1612,7 +1612,7 @@ def test_the_cache_keys_a_record_by_its_key_and_skips_one_it_cant_build() -> Non
     ``name`` says, and one its class refuses is skipped, not the read."""
     import copy
 
-    from tests.test_cloudmap import UNLOADABLE_DOCUMENT
+    from tests.cloudmap_utils import UNLOADABLE_DOCUMENT
 
     proxy, _ = _make_proxy(get_returns=[])
     hydrated = proxy._cache.ingest_document(copy.deepcopy(UNLOADABLE_DOCUMENT))

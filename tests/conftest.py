@@ -1,11 +1,24 @@
-"""Kill processes the tests leaked, e.g. tofu and its provider plugins, when the session ends."""
+"""Kill processes the tests leaked, e.g. tofu and its provider plugins, when the session ends.
+Also the cloudmap store fixtures."""
 
+import io
 import os
 import sys
 import uuid
-from typing import Iterator, List
+from pathlib import Path
+from typing import Dict, Iterator, List, Tuple
 
 import pytest
+
+from unfurl.cloudmap import CloudMapDB
+from unfurl.cloudmap.gitsync_db import GitSyncCloudMapDB
+from tests.cloudmap_utils import (
+    OpenStore,
+    MemoryStore,
+    has_git_sync,
+    open_git_sync_db,
+    round_trip_failure,
+)
 
 try:
     import psutil
@@ -156,3 +169,66 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
             session,
             "WARNING: killed processes leaked by the tests:\n  " + "\n  ".join(killed),
         )
+
+
+@pytest.fixture(params=["python", "gitsync"])
+def store_kind(request: pytest.FixtureRequest) -> str:
+    """The store a test runs on."""
+    if request.param == "gitsync" and not has_git_sync():
+        pytest.skip("built without the cloudmap-sync feature")
+    return request.param
+
+
+@pytest.fixture
+def open_store(store_kind: str, tmp_path_factory: pytest.TempPathFactory) -> OpenStore:
+    """Opens the cloudmap at a path with the store ``store_kind`` names: git-sync
+    through ``open_cloudmap_db``, with a database for each file."""
+    if store_kind == "python":
+        return CloudMapDB
+    db_dirs: Dict[str, Path] = {}
+
+    def open_git_sync(path: str) -> CloudMapDB:
+        if path not in db_dirs:
+            db_dirs[path] = tmp_path_factory.mktemp("gitsync")
+        return open_git_sync_db(path, db_dirs[path])
+
+    return open_git_sync
+
+
+@pytest.fixture
+def memory_store(
+    store_kind: str,
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
+) -> Iterator[MemoryStore]:
+    """Builds a store from an in-memory document: CloudMapDB from the
+    document, as ``CloudMapDB("", contents=…)``, or git-sync from a file
+    CloudMapDB's writer makes of it (``{}`` as ``make_empty_cloudmap()``). On
+    teardown each git-sync store is saved, reopened and checked against
+    itself and against what CloudMapDB writes for its records, value and
+    text."""
+    built: List[Tuple[GitSyncCloudMapDB, str, Path]] = []
+
+    def build(
+        contents: Dict[str, object], validate: bool = False, *, unsaveable: str = ""
+    ) -> CloudMapDB:
+        if store_kind == "python":
+            return CloudMapDB("", contents=contents, validate=validate)
+        directory = tmp_path_factory.mktemp("memory")
+        path = directory / "cloudmap.yaml"
+        python = CloudMapDB(
+            "", contents=contents or CloudMapDB.make_empty_cloudmap(), validate=validate
+        )
+        written = io.StringIO()
+        python.config.dump(written)
+        path.write_text(written.getvalue())
+        db = open_git_sync_db(str(path), directory / "db")
+        if not unsaveable:
+            built.append((db, str(path), directory / "db"))
+        return db
+
+    yield build
+    for db, path, db_dir in built:
+        failure = round_trip_failure(db, path, db_dir)
+        if failure:
+            pytest.fail(f"{request.node.nodeid}: {failure}", pytrace=False)

@@ -1,0 +1,1337 @@
+"""Cloudmap repository hosts: the GitHub and GitLab managers, syncing and analysis through a host."""
+
+from pathlib import Path
+from typing import Dict, List, Tuple
+from click.testing import CliRunner
+import pytest
+from unfurl.__main__ import cli
+import git
+from unfurl.tosca_plugins.cloudmap_defs import (
+    Artifact,
+    ArtifactMetadata,
+    Discovery,
+    EntitySchema,
+    Repository,
+    RepositoryMetadata,
+    TypeRefs,
+    UpstreamRef,
+)
+from unfurl.util import UnfurlError
+from unfurl.repo import GitRepo
+from functools import partial
+from unittest.mock import Mock, patch
+from unfurl.cloudmap.host import ReportedMetadata, ReportedRepository
+from unfurl.cloudmap.provenance import ProvenanceTrackingContext
+from unfurl.cloudmap import (
+    CloudMap,
+    Directory,
+    GitlabManager,
+    GithubManager,
+    CloudMapDB,
+)
+
+from tests.cloudmap_utils import (
+    MemoryStore,
+)
+
+
+@pytest.mark.parametrize(
+    "attrs, status",
+    [
+        ({"archived": False}, None),
+        ({"archived": True}, "archived"),
+        ({"archived": True, "marked_for_deletion_at": "2026-10-01"}, "deleted"),
+        ({"archived": False, "marked_for_deletion_on": "2026-10-01"}, "deleted"),
+        ({}, None),
+    ],
+)
+def test_gitlab_project_status(attrs, status):
+    import gitlab
+    from gitlab.v4.objects import Project
+    from unfurl.cloudmap.gitlab import _project_status
+
+    manager = gitlab.Gitlab("https://gitlab.example.com").projects
+    assert _project_status(Project(manager, {"id": 1, **attrs})) == status
+
+
+def _cloudmap_on(host_branch: str, commit: bool) -> CloudMap:
+    """A cloudmap whose host branch is ``host_branch``, the source branch if
+    empty."""
+    db = CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
+    return CloudMap(None, host_branch, commit=commit, db=db)
+
+
+@pytest.mark.parametrize(
+    "host_branch, commit, refused",
+    [("hosts/h", False, True), ("hosts/h", True, False), ("", False, False)],
+)
+def test_a_sync_through_a_host_branch_needs_commit(
+    host_branch: str, commit: bool, refused: bool
+):
+    cloud_map = _cloudmap_on(host_branch, commit)
+    with patch.object(CloudMap, "from_host", return_value=False) as from_host, patch.object(
+        CloudMap, "to_host", return_value=False
+    ) as to_host:
+        if refused:
+            with pytest.raises(UnfurlError, match="needs --commit"):
+                cloud_map.sync(Mock())
+            from_host.assert_not_called()
+        else:
+            cloud_map.sync(Mock())
+            to_host.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "args, refused",
+    [
+        (["sync", "h"], True),
+        (["sync", "h", "--commit"], False),
+        (["import", "h"], False),
+        (["export", "h"], False),
+    ],
+)
+def test_the_cli_syncs_through_a_host_branch_only_with_commit(
+    tmp_path: Path, monkeypatch, args: List[str], refused: bool
+):
+    monkeypatch.chdir(tmp_path)
+    cloud_map = _cloudmap_on("hosts/h", "--commit" in args)
+    with patch.object(
+        CloudMap, "get_host", return_value=Mock(host_branch="hosts/h")
+    ), patch.object(CloudMap, "from_name", return_value=cloud_map), patch.object(
+        CloudMap, "from_host", return_value=False
+    ) as from_host, patch.object(CloudMap, "to_host", return_value=False):
+        result = CliRunner().invoke(cli, ["--home", "", "cloudmap", *args])
+    if refused:
+        assert result.exit_code != 0
+        assert "needs --commit" in str(result.exception)
+        from_host.assert_not_called()
+    else:
+        assert result.exit_code == 0, result.output
+
+
+@pytest.mark.skipif(GithubManager is None, reason="PyGithub not installed")
+class TestGithubManager:
+    """Unit tests for GithubManager using mock GitHub API objects."""
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_init_github_com(self, mock_auth, mock_github_class):
+        """Test GithubManager initialization with github.com."""
+        config = {
+            "type": "github",
+            "url": "https://github.com",
+            "password": "test_token_123",
+        }
+
+        manager = GithubManager("test_github", config)
+
+        assert manager.name == "test_github"
+        assert manager.hostname == "github.com"
+        assert manager.token == "test_token_123"
+        assert manager.base_url == "https://github.com"
+        mock_auth.Token.assert_called_once_with("test_token_123")
+        mock_github_class.assert_called_once()
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_init_github_enterprise(self, mock_auth, mock_github_class):
+        """Test GithubManager initialization with GitHub Enterprise."""
+        config = {
+            "type": "github",
+            "url": "https://github.company.com",
+            "password": "enterprise_token",
+        }
+
+        manager = GithubManager("test_enterprise", config)
+
+        assert manager.hostname == "github.company.com"
+        assert manager.base_url == "https://github.company.com"
+        # Verify Enterprise API endpoint was used
+        call_kwargs = mock_github_class.call_args[1]
+        assert call_kwargs["base_url"] == "https://github.company.com/api/v3"
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_has_repository_github_url(self, mock_auth, mock_github_class):
+        """Test has_repository identifies GitHub repos correctly."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        manager = GithubManager("test", config)
+
+        repo = Repository(
+            name="test-repo",
+            url="git://github.com/user/test-repo.git",
+            path="user/test-repo",
+            initial_revision="",
+            protocols=["https"],
+            default_branch="main",
+        )
+
+        assert manager.has_repository(repo)
+
+        repo2 = Repository(
+            name="test-repo",
+            url="git://gitlab.com/user/test-repo.git",
+            path="user/test-repo",
+            initial_revision="",
+            protocols=["https"],
+            default_branch="main",
+        )
+
+        assert not manager.has_repository(repo2)
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_github_repository_to_repository(self, mock_auth, mock_github_class):
+        """Test conversion from PyGithub Repository to cloudmap Repository."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        manager = GithubManager("test", config)
+
+        # Mock PyGithub Repository object
+        mock_repo = Mock()
+        mock_repo.name = "test-repo"
+        mock_repo.full_name = "testuser/test-repo"
+        mock_repo.description = "Test repository"
+        mock_repo.private = False
+        mock_repo.archived = False
+        mock_repo.clone_url = "https://github.com/testuser/test-repo.git"
+        mock_repo.ssh_url = "git@github.com:testuser/test-repo.git"
+        mock_repo.html_url = "https://github.com/testuser/test-repo"
+        mock_repo.default_branch = "main"
+        mock_repo.homepage = "https://example.com"
+        mock_repo.get_topics.return_value = ["python", "testing"]
+        mock_repo.id = 12345
+
+        # Mock license
+        mock_license = Mock()
+        mock_license.spdx_id = "MIT"
+        mock_repo.license = mock_license
+
+        # Mock owner
+        mock_owner = Mock()
+        mock_owner.login = "testuser"
+        mock_repo.owner = mock_owner
+        mock_repo.has_issues = True
+
+        # Mock branches
+        mock_branch_main = Mock()
+        mock_branch_main.name = "main"
+        mock_branch_main.commit = Mock()
+        mock_branch_main.commit.sha = "abc123"
+
+        mock_branch_dev = Mock()
+        mock_branch_dev.name = "develop"
+        mock_branch_dev.commit = Mock()
+        mock_branch_dev.commit.sha = "def456"
+
+        mock_repo.get_branches.return_value = [mock_branch_main, mock_branch_dev]
+
+        # Mock tags
+        mock_tag_v1 = Mock()
+        mock_tag_v1.name = "v1.0.0"
+        mock_tag_v1.commit = Mock()
+        mock_tag_v1.commit.sha = "tag123"
+
+        mock_tag_v2 = Mock()
+        mock_tag_v2.name = "v2.0.0"
+        mock_tag_v2.commit = Mock()
+        mock_tag_v2.commit.sha = "tag456"
+
+        mock_repo.get_tags.return_value = [mock_tag_v1, mock_tag_v2]
+
+        # an import overwrites only the metadata reported, so every key must
+        # be, even when empty; GitHub has no thumbnails or CI variables
+        _, metadata = manager.github_repository_fields(mock_repo)
+        assert set(metadata) == ReportedMetadata.__optional_keys__ - {
+            "thumbnail_url",
+            "ci_variables",
+        }
+
+        # Convert to cloudmap Repository
+        result = manager.github_repository_to_repository(mock_repo)
+
+        assert result.name == "test-repo"
+        assert result.url == "git://github.com/testuser/test-repo.git"
+        assert result.path == "testuser/test-repo"
+        assert result.private is False
+        assert result.status is None
+        assert result.default_branch == "main"
+        assert result.metadata.description == "Test repository"
+        assert result.metadata.topics == ["python", "testing"]
+        assert result.metadata.spdx_licenses == "MIT"
+        assert result.metadata.homepage_url == "https://example.com"
+        assert (
+            result.metadata.issues_url == "https://github.com/testuser/test-repo/issues"
+        )
+        # Verify branches and tags
+        assert result.branches == {"main": "abc123", "develop": "def456"}
+        assert result.tags == {"v1.0.0": "tag123", "v2.0.0": "tag456"}
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_get_owner_user(self, mock_auth, mock_github_class):
+        """Test get_owner returns authenticated user."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+
+        # Mock authenticated user
+        mock_user = Mock()
+        mock_user.login = "testuser"
+        mock_github_instance = mock_github_class.return_value
+        mock_github_instance.get_user.return_value = mock_user
+
+        manager = GithubManager("test", config, namespace="")
+
+        result = manager.get_owner("")
+
+        assert result == mock_user
+        mock_github_instance.get_user.assert_called_once()
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_get_owner_organization(self, mock_auth, mock_github_class):
+        """Test get_owner returns organization."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+
+        # Mock organization
+        mock_org = Mock()
+        mock_org.login = "testorg"
+        mock_github_instance = mock_github_class.return_value
+        mock_github_instance.get_organization.return_value = mock_org
+
+        manager = GithubManager("test", config, namespace="testorg")
+
+        result = manager.get_owner("testorg")
+
+        assert result == mock_org
+        mock_github_instance.get_organization.assert_called_once_with("testorg")
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_get_owner_org_not_found(self, mock_auth, mock_github_class):
+        """Test get_owner raises error when organization not found."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+
+        # Mock GithubException for 404
+        from github import GithubException
+
+        mock_exception = GithubException(404, {"message": "Not found"}, None)
+        mock_github_instance = mock_github_class.return_value
+        mock_github_instance.get_organization.side_effect = mock_exception
+        mock_github_instance.get_user.side_effect = mock_exception
+
+        manager = GithubManager("test", config)
+        assert manager.get_owner("nonexistent") is None
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_github_repository_to_repository_conversion(
+        self, mock_auth, mock_github_class
+    ):
+        """Test converting PyGithub Repository to cloudmap Repository with all features."""
+        config = {
+            "type": "github",
+            "url": "https://github.com",
+            "password": "token",
+            "save_internal": True,
+        }
+        manager = GithubManager("test", config)
+
+        # Mock PyGithub Repository with all features
+        mock_owner = Mock()
+        mock_owner.login = "testuser"
+
+        mock_license = Mock()
+        mock_license.spdx_id = "MIT"
+
+        mock_repo = Mock()
+        mock_repo.name = "test-repo"
+        mock_repo.full_name = "testuser/test-repo"
+        mock_repo.description = "Test repository with all features"
+        mock_repo.private = True
+        mock_repo.archived = True
+        mock_repo.clone_url = "https://github.com/testuser/test-repo.git"
+        mock_repo.ssh_url = "git@github.com:testuser/test-repo.git"
+        mock_repo.html_url = "https://github.com/testuser/test-repo"
+        mock_repo.default_branch = "develop"
+        mock_repo.homepage = "https://example.com"
+        mock_repo.get_topics.return_value = ["python", "testing"]
+        mock_repo.license = mock_license
+        mock_owner.avatar_url = "https://avatars.githubusercontent.com/u/12345"
+        mock_repo.owner = mock_owner
+        mock_repo.has_issues = True
+        mock_repo.id = 12345
+
+        # Mock multiple branches
+        mock_branch_main = Mock()
+        mock_branch_main.name = "main"
+        mock_branch_main.commit = Mock()
+        mock_branch_main.commit.sha = "abc123def456"
+
+        mock_branch_dev = Mock()
+        mock_branch_dev.name = "develop"
+        mock_branch_dev.commit = Mock()
+        mock_branch_dev.commit.sha = "789ghi012jkl"
+
+        mock_repo.get_branches.return_value = [mock_branch_main, mock_branch_dev]
+
+        # Mock multiple tags
+        mock_tag_v1 = Mock()
+        mock_tag_v1.name = "v1.0.0"
+        mock_tag_v1.commit = Mock()
+        mock_tag_v1.commit.sha = "tag111aaa222"
+
+        mock_tag_v2 = Mock()
+        mock_tag_v2.name = "v2.0.0"
+        mock_tag_v2.commit = Mock()
+        mock_tag_v2.commit.sha = "tag333bbb444"
+
+        mock_repo.get_tags.return_value = [mock_tag_v1, mock_tag_v2]
+
+        # an import overwrites only the metadata reported, so every key must
+        # be, even when empty; GitHub has no thumbnails or CI variables
+        _, metadata = manager.github_repository_fields(mock_repo)
+        assert set(metadata) == ReportedMetadata.__optional_keys__ - {
+            "thumbnail_url",
+            "ci_variables",
+        }
+
+        # Convert to cloudmap Repository
+        result = manager.github_repository_to_repository(mock_repo)
+
+        # Verify basic properties
+        assert result.name == "test-repo"
+        assert result.url == "git://github.com/testuser/test-repo.git"
+        assert result.path == "testuser/test-repo"
+        assert result.private is True
+        assert result.status == "archived"
+        assert result.default_branch == "develop"
+        assert result.metadata.description == "Test repository with all features"
+        assert result.metadata.topics == ["python", "testing"]
+        assert result.metadata.homepage_url == "https://example.com"
+        assert result.metadata.spdx_licenses == "MIT"
+        # a license file GitHub couldn't identify
+        mock_license.spdx_id = "NOASSERTION"
+        _, metadata = manager.github_repository_fields(mock_repo)
+        assert metadata["spdx_licenses"] == ""
+
+        # Verify internal_id is saved when save_internal=True
+        assert result.internal_id == "12345"
+
+        # Verify branches were correctly extracted
+        assert result.branches == {"main": "abc123def456", "develop": "789ghi012jkl"}
+
+        # Verify tags were correctly extracted
+        assert result.tags == {"v1.0.0": "tag111aaa222", "v2.0.0": "tag333bbb444"}
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_create_project_organization(self, mock_auth, mock_github_class):
+        """Test creating a repository in an organization."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        manager = GithubManager("test", config)
+        manager.dryrun = False
+
+        # Mock organization
+        mock_org = Mock()
+        mock_org.login = "testorg"
+
+        # Mock created repo with all required attributes
+        mock_created_repo = Mock()
+        mock_created_repo.full_name = "testorg/new-repo"
+        mock_created_repo.description = "New repository"
+        mock_created_repo.private = True
+        mock_created_repo.get_topics.return_value = []  # Return list for get_topics
+        mock_org.create_repo.return_value = mock_created_repo
+
+        # Mock repo to create
+        repo_info = Repository(
+            name="new-repo",
+            url="git://github.com/testorg/new-repo.git",
+            path="testorg/new-repo",
+            initial_revision="",
+            protocols=["https"],
+            default_branch="main",
+            metadata=RepositoryMetadata(
+                description="New repository",
+                topics=["new"],
+            ),
+            private=True,
+        )
+
+        result = manager.create_project(repo_info, mock_org)
+
+        assert result == mock_created_repo
+        mock_org.create_repo.assert_called_once_with(
+            name="new-repo",
+            description="New repository",
+            private=True,
+            auto_init=False,
+        )
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_create_project_user(self, mock_auth, mock_github_class):
+        """Test creating a repository for authenticated user."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+
+        # Mock authenticated user
+        mock_user = Mock()
+        mock_user.login = "testuser"
+
+        # Mock created repo with all required attributes
+        mock_created_repo = Mock()
+        mock_created_repo.full_name = "testuser/user-repo"
+        mock_created_repo.description = "User repository"
+        mock_created_repo.private = False
+        mock_created_repo.get_topics.return_value = []  # Return list for get_topics
+        mock_user.create_repo.return_value = mock_created_repo
+
+        manager = GithubManager("test", config)
+        manager.dryrun = False
+
+        # Mock repo to create
+        repo_info = Repository(
+            name="user-repo",
+            url="git://github.com/testuser/user-repo.git",
+            path="testuser/user-repo",
+            initial_revision="",
+            protocols=["https"],
+            default_branch="main",
+            metadata=RepositoryMetadata(
+                description="User repository",
+                topics=[],
+            ),
+            private=False,
+        )
+
+        result = manager.create_project(repo_info, mock_user)
+
+        assert result == mock_created_repo
+        mock_user.create_repo.assert_called_once_with(
+            name="user-repo",
+            description="User repository",
+            private=False,
+            auto_init=False,
+        )
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_create_project_private_unset_is_public(self, mock_auth, mock_github_class):
+        """A record only records ``private`` when it's true, so unset is public."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        mock_user = Mock()
+        mock_user.login = "testuser"
+        mock_user.create_repo.return_value = Mock(get_topics=Mock(return_value=[]))
+        manager = GithubManager("test", config)
+        manager.dryrun = False
+        repo_info = Repository(
+            name="user-repo",
+            url="git://github.com/testuser/user-repo.git",
+            path="testuser/user-repo",
+        )
+        manager.create_project(repo_info, mock_user)
+        assert mock_user.create_repo.call_args.kwargs["private"] is False
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_update_project_metadata(self, mock_auth, mock_github_class):
+        """Test updating repository metadata."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        manager = GithubManager("test", config)
+        manager.dryrun = False
+
+        # Mock existing repo
+        mock_repo = Mock()
+        mock_repo.full_name = "testuser/test-repo"
+        mock_repo.description = "Old description"
+        mock_repo.private = True
+        mock_repo.get_topics.return_value = ["old"]
+
+        # New metadata
+        repo_info = Repository(
+            name="test-repo",
+            url="git://github.com/testuser/test-repo.git",
+            path="testuser/test-repo",
+            initial_revision="",
+            protocols=["https"],
+            default_branch="main",
+            metadata=RepositoryMetadata(
+                description="New description",
+                topics=["new", "updated"],
+            ),
+            private=False,
+        )
+
+        result = manager.update_project_metadata(repo_info, mock_repo)
+
+        assert result is True
+        mock_repo.edit.assert_called()  # Called for description and visibility
+        mock_repo.replace_topics.assert_called_once_with(["new", "updated"])
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_git_url_with_auth(self, mock_auth, mock_github_class):
+        """Test generating authenticated git URL."""
+        config = {
+            "type": "github",
+            "url": "https://github.com",
+            "password": "secret_token",
+        }
+        manager = GithubManager("test", config)
+
+        mock_repo = Mock()
+        mock_repo.clone_url = "https://github.com/user/repo.git"
+
+        result = manager.git_url_with_auth(mock_repo)
+
+        assert result == "https://secret_token@github.com/user/repo.git"
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_canonize_with_canonical_url(self, mock_auth, mock_github_class):
+        """Test URL canonization with canonical URL set."""
+        config = {
+            "type": "github",
+            "url": "https://github.com",
+            "password": "token",
+            "canonical_url": "https://canonical.example.com",
+        }
+        manager = GithubManager("test", config)
+
+        url = "https://github.com/user/repo.git"
+        result = manager.canonize(url)
+
+        assert result == "https://canonical.example.com/user/repo.git"
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_canonize_without_canonical_url(self, mock_auth, mock_github_class):
+        """Test URL canonization without canonical URL."""
+        config = {"type": "github", "url": "https://github.com", "password": "token"}
+        manager = GithubManager("test", config)
+
+        url = "https://github.com/user/repo.git"
+        result = manager.canonize(url)
+
+        assert result == url
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_url_credentials_priority(self, mock_auth, mock_github_class):
+        """Test that URL credentials take priority over config credentials."""
+        config = {
+            "type": "github",
+            "url": "https://urluser:urltoken@github.com",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+        manager = GithubManager("test", config)
+
+        assert manager.user == "urluser"
+        assert manager.token == "urltoken"
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_config_credentials_fallback(self, mock_auth, mock_github_class):
+        """Test that config credentials are used when URL has none."""
+        config = {
+            "type": "github",
+            "url": "https://github.com",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+        manager = GithubManager("test", config)
+
+        assert manager.user == "configuser"
+        assert manager.token == "configtoken"
+
+    @patch("unfurl.cloudmap.github.Github")
+    @patch("unfurl.cloudmap.github.Auth")
+    def test_url_user_only_priority(self, mock_auth, mock_github_class):
+        """Test that URL username takes priority even without URL password."""
+        config = {
+            "type": "github",
+            "url": "https://urluser@github.com",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+        manager = GithubManager("test", config)
+
+        assert manager.user == "urluser"
+        assert manager.token == "configtoken"  # Falls back to config password
+
+
+class TestGitlabManager:
+    """Unit tests for GitlabManager using mock GitLab API objects."""
+
+    @patch("unfurl.cloudmap.gitlab.gitlab.Gitlab")
+    def test_url_credentials_priority(self, mock_gitlab_class):
+        """Test that URL credentials take priority over config credentials."""
+        config = {
+            "type": "gitlab",
+            "url": "https://urluser:urltoken@gitlab.example.com/namespace",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+
+        # Mock the Gitlab instance to avoid auth attempt
+        mock_gitlab_instance = Mock()
+        mock_gitlab_class.return_value = mock_gitlab_instance
+
+        manager = GitlabManager("test", config)
+
+        assert manager.user == "urluser"
+        assert manager.token == "urltoken"
+
+    @patch("unfurl.cloudmap.gitlab.gitlab.Gitlab")
+    def test_config_credentials_fallback(self, mock_gitlab_class):
+        """Test that config credentials are used when URL has none."""
+        config = {
+            "type": "gitlab",
+            "url": "https://gitlab.example.com/namespace",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+
+        # Mock the Gitlab instance to avoid auth attempt
+        mock_gitlab_instance = Mock()
+        mock_gitlab_class.return_value = mock_gitlab_instance
+
+        manager = GitlabManager("test", config)
+
+        assert manager.user == "configuser"
+        assert manager.token == "configtoken"
+
+    @patch("unfurl.cloudmap.gitlab.gitlab.Gitlab")
+    def test_url_user_only_priority(self, mock_gitlab_class):
+        """Test that URL username takes priority even without URL password."""
+        config = {
+            "type": "gitlab",
+            "url": "https://urluser@gitlab.example.com/namespace",
+            "user": "configuser",
+            "password": "configtoken",
+        }
+
+        # Mock the Gitlab instance to avoid auth attempt
+        mock_gitlab_instance = Mock()
+        mock_gitlab_class.return_value = mock_gitlab_instance
+
+        manager = GitlabManager("test", config)
+
+        assert manager.user == "urluser"
+        assert manager.token == "configtoken"  # Falls back to config password
+
+    @patch("unfurl.cloudmap.gitlab.gitlab.Gitlab")
+    def test_no_credentials(self, mock_gitlab_class):
+        """Test manager initialization with no credentials at all."""
+        config = {
+            "type": "gitlab",
+            "url": "https://gitlab.example.com/namespace",
+        }
+
+        # Mock the Gitlab instance to avoid auth attempt
+        mock_gitlab_instance = Mock()
+        mock_gitlab_class.return_value = mock_gitlab_instance
+
+        manager = GitlabManager("test", config)
+
+        assert manager.user is None
+        assert manager.token is None
+
+
+def _host_repo(url: str, internal_id: str = "7", **kw) -> Repository:
+    return Repository(url=url, path=url.split("/", 3)[-1], internal_id=internal_id, **kw)
+
+
+REPORTED_FIELDS = ReportedRepository.__required_keys__
+
+
+def _reported(record: Repository):
+    """What a host reporting ``record`` returns."""
+    fields = {name: getattr(record, name) for name in REPORTED_FIELDS}
+    metadata = {
+        name: getattr(record.metadata, name)
+        for name in ReportedMetadata.__optional_keys__
+    }
+    return fields, metadata
+
+
+class _SyncSession:
+    """Imports repositories the way one host sync does: through the host's own
+    import method, reusing one host and directory, with only the host API
+    conversion stubbed out."""
+
+    def __init__(self, manager_cls, db: CloudMapDB) -> None:
+        self.manager_cls = manager_cls
+        self.manager = manager_cls.__new__(manager_cls)
+        self.manager.logger = Mock()
+        self.directory = Mock()
+        self.directory.context = db
+
+    def import_repo(self, repo_info: Repository, download: bool = False) -> None:
+        if self.manager_cls is GitlabManager:
+            with patch.object(
+                GitlabManager, "gitlab_project_fields", return_value=_reported(repo_info)
+            ):
+                self.manager._import_project(Mock(), self.directory, download)
+        else:
+            with patch.object(
+                GithubManager, "github_repository_fields", return_value=_reported(repo_info)
+            ):
+                self.manager._import_repository(
+                    Mock(full_name="x"), self.directory, download
+                )
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_sync_records_moved_repository(manager_cls, memory_store: MemoryStore):
+    old_url = "git://example.com/team/old.git"
+    new_url = "git://example.com/team/new.git"
+    db = memory_store({})
+    db.add_record(_host_repo(old_url))
+    # same id on another host is a different repository
+    db.add_record(_host_repo("git://other.com/team/old.git"))
+    sync = _SyncSession(manager_cls, db)
+
+    sync.import_repo(_host_repo(new_url))
+    old = db.get_repository(old_url)
+    assert old and (old.status, old.moved_to) == ("moved", new_url)
+    other = db.get_repository("git://other.com/team/old.git")
+    assert other and other.status is None
+    new = db.get_repository(new_url)
+    assert new and new.status is None
+
+    # moved back: the record it left behind is marked instead
+    sync.import_repo(_host_repo(old_url))
+    new = db.get_repository(new_url)
+    assert new and (new.status, new.moved_to) == ("moved", old_url)
+    old = db.get_repository(old_url)
+    assert old and (old.status, old.moved_to) == (None, None)
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_sync_runs_before_analysis_analyzers(manager_cls, memory_store: MemoryStore):
+    url = "git://example.com/team/repo.git"
+    db = memory_store({})
+    sync = _SyncSession(manager_cls, db)
+    sync.directory.before_analysis = Mock(
+        side_effect=lambda r: setattr(r, "mirror_of", "git://github.com/team/repo.git")
+    )
+    sync.import_repo(_host_repo(url))
+    repo = db.get_repository(url)
+    assert repo and repo.mirror_of == "git://github.com/team/repo.git"
+
+
+@pytest.mark.parametrize("local_commit", [False, True])
+def test_downloading_a_repository_only_fast_forwards_its_branch(
+    tmp_path: Path, local_commit: bool
+):
+    """A host's newer default branch fast-forwards the local one; a local
+    branch with commits the host lacks is kept, and the host's is checked
+    out detached."""
+
+    def commit(repo: git.Repo, message: str) -> str:
+        path = Path(repo.working_dir) / message
+        path.write_text(message)
+        repo.index.add([str(path)])
+        return repo.index.commit(message).hexsha
+
+    upstream = git.Repo.init(tmp_path / "upstream", initial_branch="main")
+    commit(upstream, "first")
+    clone = git.Repo.clone_from(upstream.working_dir, tmp_path / "clone")
+    local = commit(clone, "local") if local_commit else ""
+    host_head = commit(upstream, "second")
+
+    manager = GitlabManager.__new__(GitlabManager)
+    manager.logger = Mock()
+    directory = Mock()
+    directory.find_repo.return_value = GitRepo(clone)
+    directory.may_update.return_value = True
+    directory.git_env.return_value = {}
+    record = _host_repo("git://example.com/team/repo.git", default_branch="main")
+    manager._fetch_and_analyze_repo(record, directory, None, upstream.working_dir)
+
+    manager.logger.error.assert_not_called()
+    directory.maybe_analyze.assert_called_once()
+    assert clone.head.commit.hexsha == host_head
+    if local_commit:
+        assert clone.head.is_detached
+        assert clone.heads.main.commit.hexsha == local
+    else:
+        assert clone.active_branch.name == "main"
+        assert clone.heads.main.commit.hexsha == host_head
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_resync_keeps_fields_the_host_doesnt_supply(manager_cls, memory_store: MemoryStore):
+    url = "git://example.com/team/repo.git"
+    analyzed = url + "#main:ensemble.yaml"
+    db = memory_store({})
+    stored = _host_repo(
+        url,
+        status="archived",
+        initial_revision="a" * 40,
+        mirror_of="git://example.com/original/repo.git",
+        metadata=RepositoryMetadata(
+            description="old",
+            title="Repo",
+            documentation_url="https://example.com/docs",
+            discovery=Discovery(
+                sources={analyzed: None}, applied={analyzed: ["metadata/title"]}
+            ),
+        ),
+    )
+    stored.contains = TypeRefs.urls_fromdict({"ensemble.yaml": None}, keys_are_urls=True)
+    db.add_record(stored)
+    sync = _SyncSession(manager_cls, db)
+    sync.directory.context = ProvenanceTrackingContext(db)
+
+    sync.import_repo(
+        _host_repo(url, metadata=RepositoryMetadata(description="new"))
+    )
+    repo = db.get_repository(url)
+    # what the host reports replaces what was stored, even when it's empty
+    assert repo and repo.metadata.description == "new"
+    assert repo.status is None
+    kept = {
+        "initial_revision": repo.initial_revision,
+        "mirror_of": repo.mirror_of,
+        "title": repo.metadata.title,
+        "documentation_url": repo.metadata.documentation_url,
+        "sources": repo.metadata.discovery and list(repo.metadata.discovery.sources),
+        "contains": list(repo.contains),
+    }
+    assert kept == {
+        "initial_revision": "a" * 40,
+        "mirror_of": "git://example.com/original/repo.git",
+        "title": "Repo",
+        "documentation_url": "https://example.com/docs",
+        "sources": [("", analyzed)],
+        "contains": [("", "ensemble.yaml")],
+    }
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_failed_analysis_on_resync_restores_contains(manager_cls, memory_store: MemoryStore):
+    url = "git://example.com/team/repo.git"
+    db = memory_store({})
+    stored = _host_repo(url)
+    stored.contains = TypeRefs.urls_fromdict({"ensemble.yaml": None}, keys_are_urls=True)
+    db.add_record(stored)
+    sync = _SyncSession(manager_cls, db)
+    directory = sync.directory
+    directory.context = ProvenanceTrackingContext(db)
+    directory.do_analysis = True
+
+    def analyze(repo_info, repo, paths=None):
+        repo_info.contains[("", "half-done.yaml")] = None
+        raise RuntimeError("analyzer failed")
+
+    directory.analyze = analyze
+    directory.maybe_analyze = partial(Directory.maybe_analyze, directory)
+    checkout = Mock()
+    checkout.repo.references = []
+    with patch.object(
+        manager_cls, "fetch_repo", return_value=(checkout, False)
+    ), patch.object(manager_cls, "git_url_with_auth", return_value=url):
+        sync.import_repo(_host_repo(url), download=True)
+    repo = db.get_repository(url)
+    assert repo and list(repo.contains) == [("", "ensemble.yaml")]
+
+
+def test_gitlab_reports_all_metadata():
+    """An import overwrites only the metadata reported, so every key must be,
+    even when empty."""
+    manager = GitlabManager.__new__(GitlabManager)
+    manager.logger = Mock()
+    manager.canonical_url = ""
+    manager.token = ""
+    manager.save_internal = False
+    manager.visibility = "public"
+    project = Mock(
+        attributes={"license": {"key": "apache-2.0", "name": "Apache License 2.0"}},
+        default_branch="main",
+        http_url_to_repo="https://gitlab.example.com/g/p.git",
+        web_url="https://gitlab.example.com/g/p",
+        path_with_namespace="g/p",
+        forked_from_project=None,
+        avatar_url="",
+        issues_enabled=False,
+    )
+    project.branches.list.return_value = []
+    project.branches.get.return_value.commit = {"id": "c"}
+    project.tags.list.return_value = []
+    _, metadata = manager.gitlab_project_fields(project)
+    assert set(metadata) == ReportedMetadata.__optional_keys__
+    # GitLab's key for a license is its SPDX id, lower-cased
+    assert metadata["spdx_licenses"] == "Apache-2.0"
+    project.attributes = {"license": {"key": "gpl-3.0"}}
+    _, metadata = manager.gitlab_project_fields(project)
+    assert metadata["spdx_licenses"] == "GPL-3.0"
+
+    project.attributes = {"license": {"key": "other", "name": "Other"}}
+    _, metadata = manager.gitlab_project_fields(project)
+    assert metadata["spdx_licenses"] == ""
+    project.attributes = {"license": None}
+    _, metadata = manager.gitlab_project_fields(project)
+    assert metadata["spdx_licenses"] == ""
+
+
+def test_gitlab_fetches_a_projects_license():
+    manager = GitlabManager.__new__(GitlabManager)
+    manager.gitlab = Mock()
+    manager.extract_project_path = Mock(return_value="g/p")
+    manager._import_project = Mock()
+    manager.import_project_url("https://gitlab.example.com/g/p.git", Mock(), False)
+    manager.gitlab.projects.get.assert_called_once_with("g/p", license=True)
+
+    manager.gitlab.projects.get.reset_mock()
+    manager.repo_filter = ""
+    manager.visibility = "public"
+    manager.token = ""
+    manager._import_projects_from_host([Mock(id=5)], Mock())
+    manager.gitlab.projects.get.assert_called_once_with(5, license=True)
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_resync_keeps_the_record_keyed_by_its_git_url(manager_cls, memory_store: MemoryStore):
+    url = "git://example.com/team/repo.git"
+    db = memory_store({})
+    db.add_record(_host_repo(url, initial_revision="a" * 40))
+    sync = _SyncSession(manager_cls, db)
+    sync.directory.context = ProvenanceTrackingContext(db)
+    fields, metadata = _reported(_host_repo(url))
+    # hosts report the url they serve the repository at
+    fields["url"] = "https://example.com/team/repo.git"
+    fields["project_url"] = "https://example.com/team/repo"
+    with patch.object(
+        manager_cls,
+        "gitlab_project_fields"
+        if manager_cls is GitlabManager
+        else "github_repository_fields",
+        return_value=(fields, metadata),
+    ):
+        if manager_cls is GitlabManager:
+            sync.manager._import_project(Mock(), sync.directory, False)
+        else:
+            sync.manager._import_repository(Mock(full_name="x"), sync.directory, False)
+    assert list(db.repositories) == [url]
+    repo = db.get_repository(url)
+    assert repo and repo.url == url and repo.initial_revision == "a" * 40
+
+
+@pytest.mark.parametrize("manager_cls", [GitlabManager, GithubManager])
+def test_forks_are_compared_after_the_import(manager_cls, memory_store: MemoryStore):
+    upstream_url = "git://example.com/team/upstream.git"
+    fork_url = "git://example.com/team/fork.git"
+    db = memory_store({})
+    sync = _SyncSession(manager_cls, db)
+    directory = sync.directory
+    directory.context = ProvenanceTrackingContext(db)
+    directory._forks = set()
+    for method in ("note_fork", "compare_forks", "compare_upstreams"):
+        setattr(directory, method, partial(getattr(Directory, method), directory))
+    directory.find_repo = Mock(return_value=None)
+
+    # the fork comes first, before its upstream is in the cloudmap
+    sync.import_repo(
+        _host_repo(fork_url, internal_id="1", fork_of=upstream_url, branches={"main": "a"})
+    )
+    sync.import_repo(_host_repo(upstream_url, internal_id="2", branches={"main": "b"}))
+    directory.compare_forks()
+    fork = db.get_repository(fork_url)
+    assert fork and fork.upstream_refs[upstream_url].branches == {
+        "main": UpstreamRef("differs", commit="b", local_commit="a")
+    }
+    upstream = db.get_repository(upstream_url)
+    assert upstream and not upstream.upstream_refs
+
+
+def test_sync_without_internal_id_records_no_move(memory_store: MemoryStore):
+    old_url = "git://example.com/team/old.git"
+    db = memory_store({})
+    db.add_record(_host_repo(old_url))
+    _SyncSession(GitlabManager, db).import_repo(
+        _host_repo("git://example.com/team/new.git", internal_id="")
+    )
+    old = db.get_repository(old_url)
+    assert old and old.status is None
+
+
+def test_resync_records_no_move(memory_store: MemoryStore):
+    url = "git://example.com/team/repo.git"
+    db = memory_store({})
+    db.add_record(_host_repo(url))
+    _SyncSession(GitlabManager, db).import_repo(_host_repo(url))
+    repo = db.get_repository(url)
+    assert repo and (repo.status, repo.moved_to) == (None, None)
+
+
+def test_graph_walk_follows_moved_to(memory_store: MemoryStore):
+    from unfurl.reporting import CollectVisitor, walk_cloudmap_graph_from
+
+    old_url = "git://example.com/team/old.git"
+    new_url = "git://example.com/team/new.git"
+    db = memory_store({})
+    db.add_record(_host_repo(old_url, status="moved", moved_to=new_url))
+    db.add_record(_host_repo(new_url))
+    root = ("repositories", old_url)
+    visitor = CollectVisitor({root}, limit=10)
+    walk_cloudmap_graph_from(db, visitor, [root])
+    assert list(visitor.result.get("repositories", {})) == [new_url]
+
+
+class _GitlabHostFixture:
+    """A cloudmap whose GitLab host keys records under a canonical url that
+    differs from the urls GitLab itself reports."""
+
+    @pytest.fixture(autouse=True)
+    def _memory_store(self, memory_store: MemoryStore) -> None:
+        self.memory_store = memory_store
+
+    CANONICAL = "git://unfurl.cloud/group/project.git"
+    # what a GitLab instance with canonical_url https://unfurl.cloud sends
+    SENT = "http://gdk.test:3000/group/project.git"
+
+    def _cloudmap(self, db: CloudMapDB, with_host: bool = True):
+        cloud_map = CloudMap(None, "", db=db)
+        if with_host:
+            cloud_map.local_env = Mock()
+        manager = GitlabManager.__new__(GitlabManager)
+        manager.gitlab = Mock()
+        manager.hostname = "gdk.test"
+        manager.canonical_url = "https://unfurl.cloud"
+        manager.logger = Mock()
+        return cloud_map, manager
+
+    def _record(self, description: str, **kw) -> Repository:
+        return Repository(
+            url=self.CANONICAL,
+            path="group/project",
+            name="project",
+            metadata=RepositoryMetadata(description=description),
+            **kw,
+        )
+
+    def _db_with_existing(self) -> CloudMapDB:
+        db = self.memory_store({})
+        existing = self._record("old")
+        existing.contains = TypeRefs.urls_fromdict(
+            {"ensemble.yaml": None}, keys_are_urls=True
+        )
+        db.add_record(existing)
+        return db
+
+
+class TestAddThroughACanonicalHost(_GitlabHostFixture):
+    """``--add`` of a url that a host with ``canonical_url`` keys elsewhere."""
+
+    def test_the_repository_keeps_what_its_analysis_produced(self, tmp_path):
+        from unfurl.cloudmap import Directory, LoadedAnalyzer
+        from unfurl.cloudmap.gc import find_garbage
+        from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
+
+        # nothing names what these add: only their sources lead to it
+        class _Produces(RepositoryAnalyzer):
+            def analyze(self, directory, repo_info, root_path):
+                directory.add_record(CloudType(name="product.Type", kind="component"))
+                return None
+
+        # runs within the import, outside any file's analysis
+        class _Early(RepositoryAnalyzer):
+            def analyze(self, directory, repo_info, root_path):
+                directory.add_record(CloudType(name="early.Type", kind="component"))
+                return None
+
+        db = self.memory_store({})
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        cloud_map.custom_analyzers = [_Early]
+        cloud_map.analyzer_config = {_Early: LoadedAnalyzer(_Early, "before-analysis", {})}
+        checkout = Mock()
+        checkout.repo.references = []
+        checkout.working_dir = str(tmp_path)
+        def analyze() -> Dict[Tuple[str, str], dict]:
+            from unfurl.cloudmap.provenance import record_identity
+
+            with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+                GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+            ), patch.object(GitlabManager, "fetch_repo", return_value=(checkout, False)), patch.object(
+                GitlabManager, "git_url_with_auth", return_value=self.SENT
+            ), patch.object(Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]):
+                cloud_map.analyze_url(self.SENT, "yes")
+            return {record_identity(r): r.asdict() for r in db.records()}
+
+        stale = "pkg:generic/stale"
+        db.add_record(
+            Artifact(
+                url=stale,
+                metadata=ArtifactMetadata(
+                    discovery=Discovery(sources={CloudMap._canonical_source(self.SENT): None})
+                ),
+            )
+        )
+        first = analyze()
+        # the import analyzed the repository, so what it no longer produces goes
+        stale_record = db.get_artifact(stale)
+        assert stale_record and stale_record.metadata.discovery
+        assert not stale_record.metadata.discovery.sources
+        # analyzing it again changes nothing
+        assert analyze() == first
+
+        repository = db.get_repository(self.CANONICAL)
+        assert repository
+        assert not (repository.metadata.discovery and repository.metadata.discovery.dependent)
+        for name in ("product.Type", "early.Type"):
+            product = db.get_type(name)
+            assert product and product.metadata.discovery, name
+            assert product.metadata.discovery.dependent, name
+        assert find_garbage(db) == []
+        # what the before-analysis analyzer wrote, it claims
+        early = db.get_type("early.Type")
+        assert early and early.metadata.discovery
+        claim = early.metadata.discovery.sources[("", self.CANONICAL)].types
+        assert claim[EntitySchema.CloudMapAnalyzer]["instantiated_by"] == {
+            cloud_map.analyzer_ref(_Early).url: None
+        }
+
+
+class TestAFailedFetchThroughAHost(_GitlabHostFixture):
+    """A repository the host can't fetch isn't analyzed, so ``--analyze yes``
+    retracts nothing."""
+
+    def test_the_sweep_is_skipped(self, tmp_path):
+        from unfurl.cloudmap.provenance import discovery_sources
+
+        source = CloudMap._canonical_source(self.SENT)
+        db = self.memory_store({})
+        db.add_record(
+            Artifact(
+                url="pkg:generic/null",
+                metadata=ArtifactMetadata(discovery=Discovery(sources={source: None})),
+            )
+        )
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+        ), patch.object(
+            GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
+        ) as fetch, patch.object(
+            GitlabManager, "git_url_with_auth", return_value=self.SENT
+        ):
+            cloud_map.analyze_url(self.SENT, "yes")
+        assert fetch.called
+        record = db.get_artifact("pkg:generic/null")
+        assert record and discovery_sources(record) == [source]
+
+    def test_within_an_analyzer_it_fails_the_analyzer(self, tmp_path: Path) -> None:
+        from unfurl.cloudmap.provenance import AnalyzerRef
+
+        db = self.memory_store({})
+        cloud_map, manager = self._cloudmap(db)
+        cloud_map.directory.repos_root = str(tmp_path / "repos")
+        context = cloud_map.directory.context
+        ref = AnalyzerRef("git://e.com/a.git#:a.py#A")
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
+        ), patch.object(
+            GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
+        ), patch.object(GitlabManager, "git_url_with_auth", return_value=self.SENT):
+            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+                with context._tracking_analyzer(ref):
+                    cloud_map.analyze_url(self.SENT, "yes")
+        assert ref.identity in provenance.failed
+
+
+class TestAnalyzeMetadata(_GitlabHostFixture):
+    """``CloudMap.analyze_url(url, "metadata")`` refreshes a repository record
+    from its host without cloning it."""
+
+    def _analyze(self, db: CloudMapDB, fresh: Repository, with_host: bool = True):
+        cloud_map, manager = self._cloudmap(db, with_host)
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "gitlab_project_fields", return_value=_reported(fresh)
+        ):
+            return cloud_map.analyze_url(self.SENT, "metadata")
+
+    def test_refreshes_existing_record_and_keeps_contains(self):
+        db = self._db_with_existing()
+        record = self._analyze(db, self._record("new", status="archived"))
+        assert record is not None and record.key == self.CANONICAL
+        stored = db.get_repository(self.CANONICAL)
+        assert stored and stored.metadata.description == "new"
+        assert stored.status == "archived"
+        assert ("", "ensemble.yaml") in stored.contains
+
+    def test_unchanged_record_is_skipped(self):
+        db = self._db_with_existing()
+        before = db.get_repository(self.CANONICAL)
+        assert self._analyze(db, self._record("old")) is None
+        assert db.get_repository(self.CANONICAL) is before
+
+    def test_new_url_is_added(self):
+        db = self.memory_store({})
+        record = self._analyze(db, self._record("new"))
+        assert record is not None
+        assert db.get_repository(self.CANONICAL)
+
+    def test_without_a_host_the_record_is_left_alone(self):
+        db = self._db_with_existing()
+        before = db.get_repository(self.CANONICAL)
+        assert self._analyze(db, self._record("new"), with_host=False) is None
+        assert db.get_repository(self.CANONICAL) is before
+
+    def test_host_without_the_project_leaves_the_record_alone(self):
+        db = self._db_with_existing()
+        before = db.get_repository(self.CANONICAL)
+        cloud_map, manager = self._cloudmap(db)
+        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+            GitlabManager, "import_project_url", return_value=None
+        ):
+            assert cloud_map.analyze_url(self.SENT, "metadata") is None
+        assert db.get_repository(self.CANONICAL) is before
+
+
+class TestUpdateRepository(_GitlabHostFixture):
+    """``CloudMap.update_repository`` records what happened to a repository
+    without contacting its host, under the key the host gives it."""
+
+    def _update(self, db: CloudMapDB, url: str, **kw):
+        cloud_map, manager = self._cloudmap(db)
+        with patch.object(CloudMap, "get_host", return_value=manager):
+            return cloud_map.update_repository(url, **kw)
+
+    def test_deleted_keeps_the_record(self):
+        db = self._db_with_existing()
+        record = self._update(db, self.SENT, status="deleted")
+        assert record is not None and record.key == self.CANONICAL
+        stored = db.get_repository(self.CANONICAL)
+        assert stored and stored.status == "deleted"
+        assert ("", "ensemble.yaml") in stored.contains
+        # already deleted: nothing to change
+        assert self._update(db, self.SENT, status="deleted") is None
+
+    def test_private(self):
+        db = self._db_with_existing()
+        assert self._update(db, self.SENT, private=True) is not None
+        stored = db.get_repository(self.CANONICAL)
+        assert stored and stored.private is True and stored.status is None
+
+    def test_moved_to_is_the_canonical_key(self):
+        db = self._db_with_existing()
+        record = self._update(
+            db,
+            self.SENT,
+            status="moved",
+            moved_to="http://gdk.test:3000/other/project.git",
+        )
+        assert record is not None
+        assert (record.status, record.moved_to) == (
+            "moved",
+            "git://unfurl.cloud/other/project.git",
+        )
+
+    def test_missing_record_is_skipped(self):
+        db = self.memory_store({})
+        assert self._update(db, self.SENT, status="deleted") is None
+        assert db.get_repository(self.CANONICAL) is None
