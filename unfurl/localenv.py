@@ -1581,14 +1581,21 @@ class LocalEnv:
         path: Optional[str] = None,
         skip_validation: bool = False,
         safe_mode: Optional[bool] = None,
+        save_invalidated_cache: bool = True,
     ) -> "YamlManifest":
+        """Load the ensemble, from the manifest cache if it's still valid.
+
+        With ``save_invalidated_cache``, a cache that couldn't be used is saved again after the load.
+        """
         from .yamlmanifest import YamlManifest
 
         if path and path != self.manifestPath:
             # share projects and ensembles
             localEnv = LocalEnv(path, parent=self, readonly=self.readonly)
             return localEnv.get_manifest(
-                skip_validation=skip_validation, safe_mode=safe_mode
+                skip_validation=skip_validation,
+                safe_mode=safe_mode,
+                save_invalidated_cache=save_invalidated_cache,
             )
         else:
             assert self.manifestPath, "check manifestPath before calling get_manifest"
@@ -1602,6 +1609,7 @@ class LocalEnv:
                 # Try to load from pickle cache first (unless disabled via env var)
                 use_cache = os.getenv("UNFURL_USE_CACHE") or ""
                 pickle_path = YamlManifest.get_manifest_cache_path(self.manifestPath)
+                invalidated = False
                 if (
                     not self.parent  # only load top-level manifest from cache
                      # safe_mode disables cache unless overridden with use_local_cache
@@ -1609,6 +1617,7 @@ class LocalEnv:
                     and "noload" not in use_cache
                     and os.path.exists(pickle_path)
                 ):
+                    invalidated = True
                     try:
                         manifest = YamlManifest.restore_from_pickle(pickle_path, self)
                         if manifest:
@@ -1631,6 +1640,9 @@ class LocalEnv:
                     safe_mode=bool(safe_mode),
                 )
                 self._manifests[self.manifestPath] = manifest
+                if invalidated and save_invalidated_cache:
+                    # commands that don't save the ensemble would otherwise leave the cache invalid
+                    manifest._save_cache()
             return manifest
 
     def get_project(

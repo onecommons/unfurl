@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import (
     Dict,
+    Iterable,
     List,
     Optional,
     Any,
@@ -314,29 +315,27 @@ class Manifest(AttributeManager):
             m.update(json.dumps(tpl, sort_keys=True).encode("utf-8"))
         return m.hexdigest()
 
+    def find_invalidated_cache(self) -> Iterable[str]:
+        for path, cached_mtime in self.cache_mtimes.items():
+            try:
+                current_mtime = os.path.getmtime(path)
+                if current_mtime != cached_mtime:
+                    yield path
+            except OSError:
+                # File no longer exists, yield it
+                yield path
+
     def remove_invalidated_cache(self) -> int:
         """Stop watching the files that changed since the manifest was saved.
 
         Returns:
             Number of files that changed.
         """
-        invalidated = 0
-        paths_to_remove = []
-        for path, cached_mtime in self.cache_mtimes.items():
-            try:
-                current_mtime = os.path.getmtime(path)
-                if current_mtime != cached_mtime:
-                    paths_to_remove.append(path)
-                    invalidated += 1
-            except OSError:
-                # File no longer exists
-                paths_to_remove.append(path)
-                invalidated += 1
-
-        for path in paths_to_remove:
+        invalidated = list(self.find_invalidated_cache())
+        for path in invalidated:
             self.cache_mtimes.pop(path, None)
 
-        return invalidated
+        return len(invalidated)
 
     def _ready(self, rootResource):
         """

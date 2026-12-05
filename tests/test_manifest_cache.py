@@ -1,0 +1,224 @@
+"""When a changed file stops an ensemble being loaded from the manifest cache."""
+
+import os
+import sys
+from pathlib import Path
+from typing import Dict, Iterator, List, Optional
+
+import pytest
+from click.testing import CliRunner
+
+from unfurl.localenv import LocalEnv
+from unfurl.testing import init_project
+from unfurl.yamlmanifest import YamlManifest
+
+# like a project made with `unfurl init`: its root is the "spec" repository, the
+# blueprint is included from it and ensemble.py imports modules from both
+ENSEMBLE_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
++include-blueprint:
+  file: ensemble-template.yaml
+  repository: spec
+spec:
+  service_template:
+    +?include: ensemble.py
+    metadata:
+      in_ensemble: one
+"""
+
+TEMPLATE_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    metadata:
+      in_template: one
+"""
+
+ENSEMBLE_PY = """\
+import tosca
+import tosca_repositories.spec.spec_module as spec_module
+from .lib import HELPER, LIB
+
+
+class Thing(tosca.nodes.Root):
+    ensemble: str
+    lib: str
+    helper: str
+    spec: str
+    more: str
+
+
+thing = Thing(
+    "thing",
+    ensemble="one",
+    lib=LIB,
+    helper=HELPER,
+    spec=spec_module.SPEC,
+    more=spec_module.MORE,
+)
+"""
+
+FILES = {
+    "ensemble/ensemble.yaml": ENSEMBLE_YAML,
+    "ensemble-template.yaml": TEMPLATE_YAML,
+    "ensemble/ensemble.py": ENSEMBLE_PY,
+    "ensemble/lib.py": "from .helper import HELPER\n\nLIB = 'one'\n",
+    "ensemble/helper.py": "HELPER = 'one'\n",
+    "spec_module.py": "from .more import MORE\n\nSPEC = 'one'\n",
+    "more.py": "MORE = 'one'\n",
+}
+
+# the value each file sets
+VALUES = {
+    "ensemble/ensemble.yaml": "in_ensemble",
+    "ensemble-template.yaml": "in_template",
+    "ensemble/ensemble.py": "ensemble",
+    "ensemble/lib.py": "lib",
+    "ensemble/helper.py": "helper",
+    "spec_module.py": "spec",
+    "more.py": "more",
+}
+
+
+def _forget_modules() -> None:
+    for name in list(sys.modules):
+        if name.startswith(("service_template", "tosca_repositories.spec")):
+            sys.modules.pop(name, None)
+
+
+@pytest.fixture
+def project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[Path]:
+    """A project whose ensemble.py is converted as ``request.param`` says, returning its ensemble's path."""
+    conversions = getattr(request, "param", "pycache")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "abort")
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    monkeypatch.setattr(sys, "dont_write_bytecode", conversions == "beside")
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    for name, content in FILES.items():
+        (tmp_path / name).write_text(content)
+    if conversions == "pycache":
+        (tmp_path / "__pycache__").mkdir(exist_ok=True)
+        (tmp_path / "ensemble" / "__pycache__").mkdir(exist_ok=True)
+    _forget_modules()
+    yield tmp_path / "ensemble" / "ensemble.yaml"
+    _forget_modules()
+
+
+@pytest.fixture
+def restored(monkeypatch: pytest.MonkeyPatch) -> List[Optional[YamlManifest]]:
+    """What each load got from the cache: the manifest, or None if the cache wasn't used."""
+    results: List[Optional[YamlManifest]] = []
+    restore = YamlManifest.restore_from_pickle
+
+    def spy(pickle_path: str, local_env: LocalEnv) -> Optional[YamlManifest]:
+        results.append(restore(pickle_path, local_env))
+        return results[-1]
+
+    monkeypatch.setattr(YamlManifest, "restore_from_pickle", staticmethod(spy))
+    return results
+
+
+def _load(ensemble: Path) -> YamlManifest:
+    _forget_modules()
+    return LocalEnv(
+        str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+    ).get_manifest()
+
+
+def _values(manifest: YamlManifest) -> Dict[str, str]:
+    assert manifest.tosca
+    thing = manifest.tosca.get_template("thing")
+    assert thing
+    values = {name: thing.properties[name] for name in ("ensemble", "lib", "helper", "spec", "more")}
+    metadata = manifest.manifest.expanded["spec"]["service_template"]["metadata"]
+    values.update((name, metadata[name]) for name in ("in_ensemble", "in_template"))
+    return values
+
+
+def _edit(path: Path, root: Path) -> None:
+    """Change "one" to "two", keeping the size, and give it a time after every file the loads wrote."""
+    path.write_text(path.read_text().replace("one", "two"))
+    later = max(
+        os.stat(os.path.join(d, f)).st_mtime_ns for d, _, files in os.walk(root) for f in files
+    ) + 1_000_000_000
+    os.utime(path, ns=(later, later))
+
+
+@pytest.mark.parametrize("project", ["pycache", "beside"], indirect=True)
+@pytest.mark.parametrize("changed", list(FILES))
+def test_a_changed_file_stops_the_cache_being_used(
+    project: Path, restored: List[Optional[YamlManifest]], changed: str
+) -> None:
+    """``project`` names where ensemble.py's conversion goes: ``__pycache__``, or beside it
+    when bytecode isn't written, where it isn't saved since ensemble.yaml is the manifest."""
+    first = _load(project)
+    assert set(_values(first).values()) == {"one"}
+    first._save_cache()  # as a job does
+    assert _load(project) is restored[-1], "an unchanged project should use the cache"
+
+    _edit(project.parent.parent / changed, project.parent.parent)
+    manifest = _load(project)
+    assert restored[-1] is None, f"the cache was used after {changed} changed"
+    assert _values(manifest)[VALUES[changed]] == "two"
+
+
+def test_an_invalidated_cache_is_saved_again_by_a_load_that_doesnt_save(
+    project: Path, restored: List[Optional[YamlManifest]]
+) -> None:
+    _load(project)._save_cache()
+    _edit(project.parent.parent / "more.py", project.parent.parent)
+    assert _load(project) is not restored[-1]
+    # a read-only command doesn't save the manifest, but it can save the cache it couldn't use
+    manifest = _load(project)
+    assert manifest is restored[-1], "the next load should use the cache the last one saved"
+    assert _values(manifest)["more"] == "two"
+
+
+OTHER_ENSEMBLE = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        remote:
+          type: tosca.nodes.Root
+          metadata:
+            label: one
+"""
+
+
+def test_a_changed_external_ensemble_stops_the_cache_being_used(
+    project: Path, restored: List[Optional[YamlManifest]]
+) -> None:
+    other = project.parent.parent / "other" / "ensemble.yaml"
+    other.parent.mkdir()
+    other.write_text(OTHER_ENSEMBLE)
+    project.write_text(
+        project.read_text()
+        + "environment:\n  external:\n    other:\n      instance: root\n      manifest:\n        file: ../other/ensemble.yaml\n"
+    )
+
+    def label(manifest: YamlManifest) -> str:
+        externals = [external for external, _ in manifest._importedManifests.values()]
+        assert len(externals) == 1, externals
+        assert externals[0].tosca
+        remote = externals[0].tosca.get_template("remote")
+        assert remote
+        return remote.toscaEntityTemplate.entity_tpl["metadata"]["label"]
+
+    first = _load(project)
+    assert label(first) == "one"
+    first._save_cache()
+    assert _load(project) is restored[-1]
+
+    _edit(other, project.parent.parent)
+    manifest = _load(project)
+    assert restored[-1] is None, "the cache was used after the external ensemble changed"
+    assert label(manifest) == "two"

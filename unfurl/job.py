@@ -2841,7 +2841,9 @@ def start_job(
     if not opts.planOnly:
         logger.info("Creating %s job for %s", opts.workflow, path)
     try:
-        manifest = localEnv.get_manifest()
+        # a job saves the cache when it saves the ensemble, unless it's a plan or a dry run (see save_as_dry_run())
+        saves_ensemble = not opts.planOnly and not (opts.dryrun and opts.skip_save != "never")
+        manifest = localEnv.get_manifest(save_invalidated_cache=not saves_ensemble)
     except Exception as e:
         logger.error(
             "Failed to load manifest at %s: %s",

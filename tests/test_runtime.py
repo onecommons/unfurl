@@ -765,7 +765,8 @@ spec:
             f.write("\n")
         result, job, summary = run_job_cmd(runner)
         assert summary["job"]["changed"] == 0, summary
-        assert "cache invalidated: imported manifest changed" in caplog.text
+        # the cache watches the external ensemble's file
+        assert "cache invalidated: file(s) changed" in caplog.text
 
 
 def test_an_external_ensemble_in_a_repository():

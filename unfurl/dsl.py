@@ -359,6 +359,11 @@ def convert_to_yaml(
         import_resolver,
         dependencies,
     )
+    # the dependencies file isn't written if the conversion isn't saved
+    cache_mtimes = import_resolver.manifest.cache_mtimes
+    for dependency in dependencies:
+        if os.path.isfile(dependency):
+            cache_mtimes.setdefault(dependency, os.path.getmtime(dependency))
     if write_policy.can_overwrite(path, yaml_path):
         _write_yaml(write_policy, yaml_src, path, yaml_path, module_name)
         source = os.path.realpath(path)

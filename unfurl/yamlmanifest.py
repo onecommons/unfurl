@@ -864,6 +864,10 @@ class YamlManifest(ReadOnlyManifest):
             importedManifest = localEnv.get_manifest(
                 skip_validation=not self.validate, safe_mode=self.safe_mode
             )
+        external_path = importedManifest.manifest.path
+        if external_path and os.path.isfile(external_path):
+            # it isn't loaded as an import, which would record it
+            self.cache_mtimes.setdefault(external_path, os.path.getmtime(external_path))
 
         uri = value.get("uri")
         if uri and not importedManifest.has_uri(uri):
@@ -1376,15 +1380,8 @@ class YamlManifest(ReadOnlyManifest):
             logger.debug("cache invalidated: UNFURL_PACKAGE_RULES override present")
             return False
 
-        if not local_env.parent:
-            # the loader cache is shared across manifests
-            local_env.loader_cache = self.cache
-            local_env.loader_cache_mtimes = self.cache_mtimes
-
-        # Remove any cached files that have changed since the pickle was created
-        invalidated = self.remove_invalidated_cache()
-        if invalidated:
-            logger.debug("cache invalidated: %d file(s) changed", invalidated)
+        for _ in self.find_invalidated_cache():
+            logger.debug("cache invalidated: file(s) changed")
             return False
 
         if self.manifest.config_file_changed():
@@ -1409,11 +1406,20 @@ class YamlManifest(ReadOnlyManifest):
             logger.debug("cache invalidated: environment changed")
             return False
 
+        if not local_env.parent:
+            # the loader cache is shared across manifests; only now, as a load
+            # after a failed check would keep the times of the files that changed
+            local_env.loader_cache = self.cache
+            local_env.loader_cache_mtimes = self.cache_mtimes
+
         # Restore the localEnv and vault that were excluded from pickle
         self.localEnv = local_env
         self._renew_import_resolver()
         if not self._restore_external_manifests():
             logger.debug("cache invalidated: imported manifest changed")
+            if not local_env.parent:
+                local_env.loader_cache = {}
+                local_env.loader_cache_mtimes = {}
             return False
 
         vault = local_env.get_vault()
