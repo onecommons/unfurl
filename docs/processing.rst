@@ -49,6 +49,20 @@ A leading '?' indicates that reference maybe missing, otherwise the processing w
 
 ``path``: [/path]+ A path that is resolved following <jsonpointer> RFC
 
+``+%``: a merge strategy directive. It sets how its map merges with the target map or array item. Its value is one of\:
+
+  ``whiteout``: remove the target key.
+
+  ``nullout``: set the target key to null.
+
+  ``error``: abort the merge with an error.
+
+  ``merge``: in an array, merge the item with the target array's item at the same position.
+
+  ``append``: in an array, add the item as a separate item, even if the target array has an item with the same single key.
+
+The rules below describe each value.
+
 If the directive contains "include", its value can be a map or a string. If it is a string, treat the value as a file path or a URL to a YAML or JSON file.
 If it is a map, it must have a ``file`` key whose value is file path or URL, and optionally a "repository" key and a "merge" key whose value is a merge directive value.
 
@@ -96,13 +110,35 @@ The resolved value is merged into the map containing the directive using the fol
                            merge the items
 
                         Otherwise, replace target item with the result item.
-                    or it contains a single key and there is object in the target array with the same key\:
+                    it contains a merge directive with the value "append" (``+%: append``)\:
+                      append the item without the directive, unless the target array has an equal item
+                    or it contains a single key, and that key is the only key of exactly one object in each array\:
                       merge the object into the target array item following the rules above
 
                  Otherwise if the item is not found in the target array, append the item to the target array.
 
         Otherwise, merge the result object value and target object value following these rules.
 
+Imports in a merged service template
+------------------------------------
+
+When an ensemble includes its blueprint with ``+include-blueprint``, the merged service template comes from two files.
+Unfurl looks for a relative import first in the blueprint's directory.
+If the file isn't there, Unfurl looks in the directory of the file that declares the import.
+
+An import with only a ``file`` key merges into the blueprint's import with only a ``file`` key, if each file declares one.
+To keep both imports, add ``+%: append`` to the ensemble's import:
+
+.. code-block:: YAML
+
+  +include-blueprint:
+    file: ensemble-template.yaml
+    repository: spec
+  spec:
+    service_template:
+      imports:
+        - +%: append
+          file: types.yaml  # in the ensemble's directory
 
 
 Restoring merge directives

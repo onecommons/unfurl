@@ -265,6 +265,29 @@ class ExpandDocTest(unittest.TestCase):
                 merged = merge_dicts({"list": base}, {"list": override})
                 assert merged == {"list": expected}
 
+    def test_listmerge_append(self):
+        """An item with "+%: append" is added beside an item with the same single key, without the directive."""
+        imports = [{"file": "bp_types.yaml"}]
+        item = CommentedMap([("+%", "append"), ("file", "types.yaml")])
+        setattr(item, "base_dir", "/project/ensemble")
+        merged = merge_dicts({"imports": imports}, {"imports": [item]})
+        assert merged == {"imports": [{"file": "bp_types.yaml"}, {"file": "types.yaml"}]}
+        assert getattr(merged["imports"][1], "base_dir", None) == "/project/ensemble"
+        # without the directive it merges into the item with the same key
+        assert merge_dicts({"imports": imports}, {"imports": [{"file": "types.yaml"}]}) == {
+            "imports": [{"file": "types.yaml"}]
+        }
+        # an equal item isn't added again
+        equal = {"+%": "append", "file": "bp_types.yaml"}
+        assert merge_dicts({"imports": imports}, {"imports": [equal]}) == {"imports": imports}
+
+    def test_an_unused_append_directive_is_removed(self):
+        doc = CommentedMap([("imports", [CommentedMap([("+%", "append"), ("file", "types.yaml")])])])
+        includes, expanded = expand_doc(doc, cls=CommentedMap)
+        assert expanded == {"imports": [{"file": "types.yaml"}]}
+        # the document itself keeps it
+        assert doc["imports"][0]["+%"] == "append"
+
     def test_listmerge_replace_keys(self):
         base = {
             "flags": [1, 2],

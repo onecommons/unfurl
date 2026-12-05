@@ -80,7 +80,7 @@ def make_map_with_base(doc, baseDir, cls):
 
 # XXX?? because json keys are strings allow number keys to merge with lists
 # other values besides delete not supported because current code can leave those keys in final result
-mergeStrategyKey = "+%"  # supported values: "whiteout", "nullout", "merge", "error"
+mergeStrategyKey = "+%"  # supported values: "whiteout", "nullout", "merge", "append", "error"
 
 MappingMergeStrategy = Union[str, Callable[[str, Mapping, Mapping], Mapping]]
 
@@ -206,6 +206,12 @@ def _merge_lists(
         bval = bval[:]
         for i, item in enumerate(val):
             if isinstance(item, Mapping):
+                if item.get(mergeStrategyKey) == "append":
+                    # not merged with an item that has the same single key
+                    item = _without_directive(item, mergeStrategyKey)
+                    if item not in bval:
+                        bval.append(item)
+                    continue
                 if item.get(mergeStrategyKey) == "merge":
                     if i >= len(bval):
                         bval.append(item)
@@ -250,6 +256,25 @@ def _merge_lists(
     #           newlist.append(a1)
     #       return newlist
     return bval
+
+
+def _without_directive(item: Mapping, mergeStrategyKey: str) -> Mapping:
+    """A copy of ``item`` without its merge directive, keeping its ``base_dir``."""
+    cp = copy(item)
+    del cp[mergeStrategyKey]
+    return cp
+
+
+def _strip_append_directives(value: Any, mergeStrategyKey: str) -> None:
+    """Remove the "append" directives no merge used from the list items in ``value``."""
+    if isinstance(value, MutableMapping):
+        for child in value.values():
+            _strip_append_directives(child, mergeStrategyKey)
+    elif isinstance(value, MutableSequence):
+        for i, item in enumerate(value):
+            if isinstance(item, Mapping) and item.get(mergeStrategyKey) == "append":
+                value[i] = item = _without_directive(item, mergeStrategyKey)
+            _strip_append_directives(item, mergeStrategyKey)
 
 
 def _cache_anchors(_anchorCache, obj):
@@ -607,6 +632,7 @@ def expand_doc(
         if len(missing) == 0:
             # remove any stray merge directive that weren't applied
             _delete_deleted_keys(expanded, mergeStrategyKey)
+            _strip_append_directives(expanded, mergeStrategyKey)
             return includes, expanded
         if len(missing) == last:  # no progress
             required_missing = [
