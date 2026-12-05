@@ -5825,10 +5825,9 @@ def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
     assert leaf["metadata"]["thumbnail_url"] == "https://example.com/leaf.png"
     # inherited from Base, titled by the template's own categories
     assert leaf["metadata"]["topics"] == ["Databases"]
+    # inherited from Base, so its own as far as the chart is concerned
     assert leaf[TOSCA_METADATA_EXTENSION] == {
         "implementations": ["configure"],
-        # inherited from Base, so its own as far as the chart is concerned
-        "operations": ["configure"],
         "deployable": True,
     }
     assert leaf["dependencies"] == {
@@ -5843,7 +5842,6 @@ def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
     compound = db.types["Compound@example.com/org/lib"].asdict()
     assert compound[TOSCA_METADATA_EXTENSION] == {
         "implementations": ["create"],
-        "operations": [],
         # built from its requirements, but not an application
         "deployable": True,
     }
@@ -6147,7 +6145,7 @@ def test_a_mirrored_blueprint_owns_its_root_type(tmp_path, monkeypatch):
     assert root[TOSCA_METADATA_EXTENSION]["implementations"] == ["create"]
     # creatable through its requirements, with no operations of its own, yet
     # deployable: the blueprint instantiates it
-    assert root[TOSCA_METADATA_EXTENSION]["operations"] == []
+    assert "operations" not in root[TOSCA_METADATA_EXTENSION]
     assert root[TOSCA_METADATA_EXTENSION]["deployable"] is True
     assert root["metadata"]["topics"] == ["Application"]
     assert root["source"] == (

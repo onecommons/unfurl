@@ -1601,6 +1601,15 @@
           ]
         }
       },
+      "unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types": {
+        "kind": "Type",
+        "url": "unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types",
+        "rels": {
+          "extends": [
+            "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ]
+        }
+      },
       "unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types": {
         "kind": "Type",
         "url": "unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types",

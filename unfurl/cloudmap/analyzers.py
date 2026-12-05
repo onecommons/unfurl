@@ -805,8 +805,10 @@ def _catalog_cloud_type(
 ) -> CloudType:
     """The full record for a type its package owns: what /cloud reads.
 
-    ``operations`` are the ones the type defines itself; ``implementations``
-    also has the ``create`` a leaf gets for its requirements alone.
+    ``operations`` are the ones the type implements, inherited ones included;
+    they only decide ``deployable``. The exported ``implementations`` are
+    those adjusted by ``mark_leaf_types``: ``create`` for a leaf built from
+    its requirements alone, none for an abstract type.
     ``instantiated``: the analyzed artifact instantiates it (a blueprint's
     root type), which then takes the artifact's description and thumbnail
     (``artifact_metadata``) where the type has none of its own."""
@@ -837,7 +839,6 @@ def _catalog_cloud_type(
     extensions: Dict[str, Any] = {
         TOSCA_METADATA_EXTENSION: {
             "implementations": implementations,
-            "operations": operations,
             "deployable": _deployable(
                 info, category, implementations, operations, instantiated
             ),

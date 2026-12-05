@@ -844,6 +844,9 @@ CloudMap
     ├── Type unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     │   └── extends
     │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    ├── Type unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── extends
+    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     ├── Type unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
     │   └── extends
     │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
