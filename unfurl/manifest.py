@@ -934,6 +934,11 @@ class Manifest(AttributeManager):
         for name, tpl in repositories.items():
             # only set if we haven't seen this repository before
             toscaRepository = resolver.get_repository(name, tpl)
+            existing = self.repositories.get(name)
+            if existing and existing.repository is toscaRepository:
+                # already registered under this name, e.g. "spec" as the project's
+                # repository, which has no name of its own
+                continue
             if toscaRepository:
                 try:
                     self.add_repository(toscaRepository, "")

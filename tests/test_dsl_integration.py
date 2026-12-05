@@ -2032,3 +2032,48 @@ def test_manifest_cache_is_used_with_connections_in_the_environment(
     assert first.rootResource and first.rootResource._environ.get("KUBECONFIG") == "/a/kubeconfig"
     first._save_cache()
     assert load() is restored[-1]
+
+
+def test_an_ensemble_importing_a_type_from_its_spec_repository_loads_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conversion of ensemble.py declares the "spec" repository, which is the project itself."""
+    from click.testing import CliRunner
+    from unfurl.testing import init_project
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    (tmp_path / "spec_types.py").write_text(
+        "import tosca\n\n\nclass Shared(tosca.nodes.Root):\n    size: int = 1\n"
+    )
+    (tmp_path / "ensemble" / "ensemble.py").write_text(
+        "from tosca_repositories.spec.spec_types import Shared\n\nshared = Shared('shared')\n"
+    )
+    ensemble = tmp_path / "ensemble" / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n  service_template:\n    +?include: ensemble.py\n"
+    )
+    (tmp_path / "__pycache__").mkdir(exist_ok=True)
+    (tmp_path / "ensemble" / "__pycache__").mkdir(exist_ok=True)
+
+    def load() -> YamlManifest:
+        for name in list(sys.modules):
+            if name.startswith(("service_template", "tosca_repositories.spec")):
+                sys.modules.pop(name, None)
+        return LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+
+    try:
+        for _ in range(2):  # the second load reuses the conversions
+            manifest = load()
+            assert manifest.tosca and manifest.tosca.get_template("shared")
+            assert "" not in manifest.repositories
+    finally:
+        for name in list(sys.modules):
+            if name.startswith(("service_template", "tosca_repositories.spec")):
+                sys.modules.pop(name, None)
