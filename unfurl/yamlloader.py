@@ -671,7 +671,12 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         # # XXX this will use the wrong RepoView if url has path fragment
         if not repo_view.name:
             repo_view.repository.name = name
-        link_name, target_path = repo_view.get_link(base_path or project_base_path)
+        local_env = self.manifest.localEnv
+        # the ensemble's own copy is linked from its folder, so the shared link is left alone
+        ensemble_link_base = local_env and local_env.link_base_for(repo_view.repo)
+        link_name, target_path = repo_view.get_link(
+            ensemble_link_base or base_path or project_base_path
+        )
         if link_name:
             return target_path
         return None
@@ -1034,7 +1039,14 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         for repo_view in self.manifest.repositories.values():
             if not repo_view.repo:
                 if self.local_env:
-                    repo_view.repo = self.local_env.find_repo(repo_view.url)
+                    # the declared revision, as the package's isn't resolved yet
+                    revision = repo_view.revision_tag or repo_view.repository.revision
+                    found, _, exact = self.local_env._find_repo(
+                        repo_view.url, revision or None
+                    )
+                    # a copy at another revision is left for find_or_clone_repo()
+                    if found and exact:
+                        repo_view.repo = found.repo
             wd = repo_view.working_dir
             if not wd:
                 continue

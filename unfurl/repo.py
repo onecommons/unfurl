@@ -751,6 +751,11 @@ class RepoLockDict(TypedDict, total=False):
 class RepoView:
     # view of Repo optionally filtered by path (relative to the repo root)
     # XXX and revision too
+
+    # the ensemble's own YAML declares its revision, so it gets a copy of its own
+    # rather than switching a shared one
+    pinned_by_ensemble = False
+
     def __init__(
         self, repository: Union[dict, Repository], repo: Optional[Repo], path=""
     ) -> None:

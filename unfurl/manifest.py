@@ -157,6 +157,15 @@ class ChangeRecordRecord(ChangeRecord, OperationalInstance):
         return key.startswith("digest") and key != "digest"
 
 
+def _declares_revision(tpl: Any) -> bool:
+    """Whether a repository declaration names a revision, as ``revision`` or in its url's fragment."""
+    if isinstance(tpl, str):
+        return bool(split_git_url(tpl)[2])
+    if isinstance(tpl, Mapping):
+        return bool(tpl.get("revision") or split_git_url(tpl.get("url") or "")[2])
+    return False
+
+
 class Manifest(AttributeManager):
     """
     Base class for managing an ensemble.
@@ -888,7 +897,11 @@ class Manifest(AttributeManager):
                 )
                 return repo, None
         repo, _, created = self.localEnv.find_or_create_working_dir(
-            url, repo_view.revision_tag, base, package=repo_view.package or None
+            url,
+            repo_view.revision_tag,
+            base,
+            package=repo_view.package or None,
+            pinned_by_ensemble=repo_view.pinned_by_ensemble,
         )
         return repo, created
 
@@ -941,7 +954,9 @@ class Manifest(AttributeManager):
                 continue
             if toscaRepository:
                 try:
-                    self.add_repository(toscaRepository, "")
+                    repo_view = self.add_repository(toscaRepository, "")
+                    if _declares_revision(tpl):
+                        repo_view.pinned_by_ensemble = True
                 except UnfurlError:
                     # warn if the repository is redefined
                     rv = self.repositories.get(toscaRepository.name)
@@ -980,13 +995,14 @@ class Manifest(AttributeManager):
                 if repo_view.repo and name not in ["self", "project"]:
                     if repo_view.repository.tpl.get("metadata", {}).get("inline"):
                         continue
-                    # create tosca_repositories symlink if needed
-                    project_base_path = (
+                    # create tosca_repositories symlink if needed:
+                    # in the ensemble's folder for its own copy
+                    link_base = self.localEnv.link_base_for(repo_view.repo) or (
                         self.localEnv.project.projectRoot
                         if self.localEnv.project
                         else self.get_base_dir()
                     )
-                    repo_view.get_link(project_base_path, name)
+                    repo_view.get_link(link_base, name)
 
     @staticmethod
     def _get_repositories(tpl) -> Dict:

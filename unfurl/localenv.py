@@ -369,27 +369,41 @@ class Project:
     def is_path_in_project(self, path: str) -> bool:
         return not self.get_relative_path(path).startswith("..")
 
-    def _create_path_for_git_repo(self, gitUrl: str) -> str:
+    def _create_path_for_git_repo(self, gitUrl: str, parent_dir: Optional[str] = None) -> str:
         name = Repo.get_path_for_git_repo(gitUrl)
-        return self.get_unique_path(name)
+        return self.get_unique_path(name, parent_dir)
 
-    def get_unique_path(self, name: str) -> str:
+    def get_unique_path(self, name: str, parent_dir: Optional[str] = None) -> str:
+        """A path for ``name`` in ``parent_dir`` (the project root by default) that doesn't exist yet."""
+        parent = parent_dir or self.projectRoot
         basename = name
         counter = 1
-        while os.path.exists(os.path.join(self.projectRoot, name)):
+        while os.path.exists(os.path.join(parent, name)):
             name = basename + str(counter)
             counter += 1
-        return os.path.join(self.projectRoot, name)
+        return os.path.join(parent, name)
+
+    def _in_other_ensemble(self, working_dir: str, ensemble_dir: Optional[str]) -> bool:
+        """Whether ``working_dir`` is a copy in the folder of an ensemble other than the one in ``ensemble_dir``."""
+        parent = os.path.realpath(os.path.dirname(os.path.normpath(working_dir)))
+        if parent == os.path.realpath(self.projectRoot) or parent == ensemble_dir:
+            return False
+        return os.path.isfile(os.path.join(parent, DefaultNames.Ensemble))
 
     def _find_repo(
-        self, repoURL: str, revision: Optional[str] = None
+        self,
+        repoURL: str,
+        revision: Optional[str] = None,
+        ensemble_dir: Optional[str] = None,
     ) -> Tuple[Optional[RepoView], str, bool]:
-        # if repo isn't found, return the repo url, possibly rewritten to include server credentials
+        """
+        if repo isn't found, return the repo url, possibly rewritten to include server credentials
+        """
         candidate = None
         normalized = normalize_git_url_hard(repoURL)
         for dir, repository in self.workingDirs.items():
             repo = repository.repo
-            if not repo:
+            if not repo or self._in_other_ensemble(dir, ensemble_dir):
                 continue
             if repoURL.startswith("git-local://"):
                 initialCommit = urlparse(repoURL).netloc.partition(":")[0]
@@ -476,8 +490,9 @@ class Project:
         username: Optional[str] = None,
         password: Optional[str] = None,
         symlinks: bool = True,
+        parent_dir: Optional[str] = None,
     ) -> Repo:
-        localRepoPath = self._create_path_for_git_repo(gitUrl)
+        localRepoPath = self._create_path_for_git_repo(gitUrl, parent_dir)
         if package and ref and is_semver(ref, True):
             repo = ProxiedRepo.create_repo(gitUrl, localRepoPath, ref)
         else:
@@ -1913,7 +1928,15 @@ class LocalEnv:
     def _find_repo(
         self, repoURL: str, revision: Optional[str] = None
     ) -> Tuple[Optional[RepoView], str, bool]:
+        """
+        Find a repository matching the URL and revision.
+
+        Returns (repoview, url, match) where match is True if the revision matches.
+        The URL may be rewritten to include credentials.
+        RepoView is None if not found.
+        """
         project = self.project or self.homeProject
+        ensemble_dir = self._ensemble_dir()
         count = 0
         candidate = None
         while project:
@@ -1922,11 +1945,39 @@ class LocalEnv:
                 project.projectRoot,
                 project.parentProject and project.parentProject.projectRoot,
             )
-            candidate, repoURL, match = project._find_repo(repoURL, revision)
-            if candidate and match:
-                return candidate, repoURL, match
+            found, repoURL, match = project._find_repo(repoURL, revision, ensemble_dir)
+            if found and match:
+                return found, repoURL, match
+            # keep the first copy at another revision, unless this one is the ensemble's own
+            if found and (candidate is None or self._is_ensemble_copy(found.repo)):
+                candidate = found
             project = project.parentProject
         return candidate, repoURL, False
+
+    def _ensemble_dir(self) -> Optional[str]:
+        """The folder of this ensemble, if it's inside a project and isn't its root:
+        where it keeps its own copies of repositories."""
+        if not self.manifestPath or not self.project:
+            return None
+        ensemble_dir = os.path.realpath(os.path.dirname(self.manifestPath))
+        if ensemble_dir == os.path.realpath(self.project.projectRoot):
+            return None
+        return ensemble_dir
+
+    def _is_ensemble_copy(self, repo: Optional[Repo]) -> bool:
+        """Whether ``repo`` is a copy in this ensemble's folder."""
+        ensemble_dir = self._ensemble_dir()
+        return bool(
+            ensemble_dir
+            and repo
+            and repo.working_dir
+            and os.path.realpath(os.path.dirname(os.path.normpath(repo.working_dir)))
+            == ensemble_dir
+        )
+
+    def link_base_for(self, repo: Optional[Repo]) -> Optional[str]:
+        """The folder whose ``tosca_repositories`` links to ``repo`` if it's this ensemble's own copy."""
+        return self._ensemble_dir() if self._is_ensemble_copy(repo) else None
 
     def find_repo(self, repoURL: str, revision: Optional[str] = None) -> Optional[Repo]:
         repoview, _, _ = self._find_repo(repoURL, revision)
@@ -1935,8 +1986,14 @@ class LocalEnv:
         return repoview.repo
 
     def _create_working_dir(
-        self, repoURL, revision, basepath, package: Optional[Package] = None
+        self,
+        repoURL,
+        revision,
+        basepath,
+        package: Optional[Package] = None,
+        ensemble_dir: Optional[str] = None,
     ) -> Optional[Repo]:
+        """Clone ``repoURL``, into ``ensemble_dir`` if given, otherwise into the project ``basepath`` is in."""
         start = project = self.project or self.homeProject
         if not start:
             logger.warning(
@@ -1948,12 +2005,17 @@ class LocalEnv:
             # the hosted server's: clone with them, but don't store them in
             # the clone, which other users' requests share
             repoURL, username, password = split_url_credentials(repoURL)
-        while project:
-            if basepath is None or project.is_path_in_project(basepath):
-                break
-            project = project.parentProject
-        else:  # no break
-            project = start
+        if ensemble_dir:
+            # the ensemble's own project if it has one, so a later run finds the copy there
+            project = start.parentProject if self._is_ensemble_project(start.parentProject) else start
+        else:
+            while project:
+                if basepath is None or project.is_path_in_project(basepath):
+                    break
+                project = project.parentProject
+            else:  # no break
+                project = start
+        assert project
         return project.create_working_dir(
             repoURL,
             revision,
@@ -1963,6 +2025,15 @@ class LocalEnv:
             # an untrusted project's: a committed symlink could expose a file
             # outside the clone
             symlinks=not self.overrides.get("safe_mode"),
+            parent_dir=ensemble_dir,
+        )
+
+    def _is_ensemble_project(self, project: Optional[Project]) -> bool:
+        """Whether ``project`` is the one in this ensemble's folder."""
+        return bool(
+            project
+            and project is not self.homeProject
+            and os.path.realpath(project.projectRoot.rstrip("/")) == self._ensemble_dir()
         )
 
     def _keep_out_symlinks(self, repo: GitRepo) -> None:
@@ -2002,13 +2073,38 @@ class LocalEnv:
         basepath: Optional[str] = None,
         checkout_args: dict = {},
         package: Optional["Package"] = None,
+        pinned_by_ensemble: bool = False,
     ) -> Tuple[Optional[Repo], Optional[str], Optional[bool]]:
+        """Find or clone a copy of ``repoURL`` at ``revision``. If the ensemble's own YAML
+        declares the revision (``pinned_by_ensemble``) and the copy found is at another,
+        clone it into the ensemble's folder instead of checking it out in that copy."""
         repoview, url, exact = self._find_repo(repoURL, revision)
         created = False
         locked = package and package.locked or False
         if repoview is not None:
             repo = repoview.repo
             assert repo
+            ensemble_dir = self._ensemble_dir()
+            if (
+                pinned_by_ensemble
+                and revision
+                and not exact
+                and ensemble_dir
+                and not self._is_ensemble_copy(repo)
+            ):
+                # don't check out another revision in a copy other ensembles use
+                logger.info(
+                    "Cloning revision %s into %s: the copy at %s is at another revision",
+                    revision,
+                    ensemble_dir,
+                    repo.working_dir,
+                )
+                own = self._create_working_dir(url, revision, basepath, package, ensemble_dir)
+                if not own:
+                    return None, None, None
+                if checkout_args and isinstance(own, GitRepo):
+                    own.checkout(revision, **checkout_args)
+                return own, own.revision, True
             logger.verbose(
                 "Using existing repository at %s for %s", repo.working_dir, repoURL
             )
@@ -2045,7 +2141,9 @@ class LocalEnv:
             if url.startswith("git-local://"):
                 return None, None, None
 
-            repo = self._create_working_dir(url, revision, basepath, package)
+            # a copy pinned by the ensemble isn't the shared one: others would use it at its revision
+            own_dir = self._ensemble_dir() if pinned_by_ensemble and revision else None
+            repo = self._create_working_dir(url, revision, basepath, package, own_dir)
             created = True
             if not repo:
                 return None, None, None
