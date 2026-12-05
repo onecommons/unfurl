@@ -6,7 +6,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Dict, Iterator
+from typing import Dict, Iterator, List
 
 import pytest
 
@@ -24,6 +24,8 @@ node_types:
       version:
         type: string
         default: {version}
+        metadata:
+          user_settable: true  # so an export includes it
 """
 
 
@@ -67,7 +69,7 @@ from tosca_repositories.lib.lib_module import VERSION
 
 
 class FromPython(tosca.nodes.Root):
-    version: str = VERSION
+    version: str = tosca.Property(default=VERSION, metadata={"user_settable": True})
 
 
 from_python = FromPython("from_python")
@@ -131,9 +133,17 @@ def project(
         folder = root / name
         folder.mkdir()
         if layout == "own project":
+            # like an ensemble that `unfurl init` creates without --mono: its own project and repository
             (folder / "unfurl.yaml").write_text(PROJECT)
+            _git(folder, "init", "-q", "-b", "main")
         (folder / "ensemble.yaml").write_text(_ensemble(revision).replace("{url}", url))
         (folder / "ensemble.py").write_text(ENSEMBLE_PY)
+        if layout == "own project":
+            _git(folder, "add", ".")
+            _git(folder, "commit", "-q", "-m", "ensemble")
+    # an export reads the last commit of each ensemble
+    _git(root, "add", "unfurl.yaml", *([] if layout == "own project" else ["a_pinned", "unpinned"]))
+    _git(root, "commit", "-q", "-m", "project")
     _forget_modules()
     yield root
     _forget_modules()
@@ -224,3 +234,40 @@ def test_a_pinned_ensemble_gets_its_version_while_the_shared_copy_is_dirty(proje
     (shared / "lib_module.py").write_text("VERSION = 'edited'\n")
     assert _versions(project / "a_pinned") == ONE
     assert (shared / "lib_module.py").read_text() == "VERSION = 'edited'\n"
+
+
+def _exported_versions(project: Path, order: List[str]) -> Dict[str, Dict[str, str]]:
+    """Export all of the project's deployments in one process, as `unfurl export --format deployments` does."""
+    from unfurl.to_json import to_deployments
+
+    (project / "unfurl.yaml").write_text(
+        PROJECT
+        + "ensembles:\n"
+        + "".join(f"  - file: {name}/ensemble.yaml\n    environment: defaults\n" for name in order)
+    )
+    _forget_modules()
+    local_env = LocalEnv(
+        str(project), homePath="", can_be_empty=True, overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+    )
+    db = to_deployments(local_env)
+    exported: Dict[str, Dict[str, str]] = {}
+    for path, deployment in zip(order, db["deployments"]):
+        values = {}
+        for name in ("from_yaml", "from_python"):
+            type_name = deployment["ResourceTemplate"][name]["type"]
+            schema = deployment["ResourceType"][type_name]["inputsSchema"]
+            values[name] = schema["properties"]["version"]["default"]
+        exported[path] = values
+    return exported
+
+
+@pytest.mark.parametrize("order", [["a_pinned", "unpinned"], ["unpinned", "a_pinned"]])
+def test_exporting_all_deployments_uses_each_ensembles_copy(project: Path, order: List[str]) -> None:
+    assert _versions(project / "unpinned") == TWO
+    assert _versions(project / "a_pinned") == ONE
+    shared, own = _link(project), _link(project / "a_pinned")
+    copies = sorted(p.name for p in (project / "a_pinned").iterdir())
+    assert _exported_versions(project, order) == {"a_pinned": ONE, "unpinned": TWO}
+    # nothing cloned again, and the links are where they were
+    assert sorted(p.name for p in (project / "a_pinned").iterdir()) == copies
+    assert _link(project) == shared and _link(project / "a_pinned") == own

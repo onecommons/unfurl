@@ -1977,6 +1977,7 @@ def to_deployments(
     db = GraphqlDB.get_deployment_paths(localEnv.project)
     deployments: List[GraphqlDB] = []
     db["deployments"] = deployments
+    default_parent = localEnv.project.parentProject
     for manifest_path, dp in db["DeploymentPath"].items():
         # start_time = perf_counter()
         try:
@@ -1984,6 +1985,8 @@ def to_deployments(
             localEnv.manifestPath = os.path.join(
                 localEnv.project.projectRoot, manifest_path, "ensemble.yaml"
             )
+            # so it finds the copies of repositories in an ensemble's own project
+            localEnv.use_ensemble_project(default_parent)
             localEnv.instance_repoview = localEnv._get_instance_repoview()
             environment = dp.get("environment") or "defaults"
             localEnv.manifest_environment_name = environment

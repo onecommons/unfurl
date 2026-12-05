@@ -2028,6 +2028,20 @@ class LocalEnv:
             parent_dir=ensemble_dir,
         )
 
+    def use_ensemble_project(self, default_parent: Optional[Project]) -> None:
+        """After ``manifestPath`` changes, make the project in the ensemble's folder the
+        parent of ``self.project``, as loading the ensemble on its own does; or
+        ``default_parent`` if the ensemble has no project of its own."""
+        assert self.project and self.manifestPath
+        parent = default_parent
+        config = os.path.join(os.path.dirname(self.manifestPath), DefaultNames.LocalConfig)
+        if os.path.exists(config) and os.path.realpath(
+            os.path.dirname(config)
+        ) != os.path.realpath(self.project.projectRoot):
+            parent = self.get_project(config, self.homeProject)
+        if self.project.parentProject is not parent:
+            self.project._set_parent_project(parent, False)
+
     def _is_ensemble_project(self, project: Optional[Project]) -> bool:
         """Whether ``project`` is the one in this ensemble's folder."""
         return bool(
