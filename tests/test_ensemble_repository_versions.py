@@ -211,12 +211,25 @@ def test_a_pin_in_the_projects_environment_switches_the_shared_copy(project: Pat
         PROJECT + "environments:\n  defaults:\n    repositories:\n      lib:\n"
         f"        url: {url}\n        revision: {revision}\n"
     )
-    assert _versions(project / "unpinned")["from_yaml"] == "one"
-    # ensemble.py's conversion is checked before the load checks out the revision,
-    # so only the next load converts it from the new one
+    # ensemble.py's conversion is converted again from the checked-out revision
     assert _versions(project / "unpinned") == ONE
     assert _link(project) == shared
     assert not (project / "unpinned" / "lib").exists()
+
+
+def test_pinning_an_ensemble_converts_its_python_again(project: Path) -> None:
+    """ensemble.py's conversion was made from the shared copy; now the ensemble has its own."""
+    assert _versions(project / "unpinned") == TWO
+    pinned = (project / "a_pinned" / "ensemble.yaml").read_text()
+    revision = next(line for line in pinned.splitlines() if "revision: " in line)
+    ensemble = project / "unpinned" / "ensemble.yaml"
+    ensemble.write_text(
+        "\n".join(
+            line + ("\n" + revision if "url: " in line else "") for line in ensemble.read_text().splitlines()
+        )
+        + "\n"
+    )
+    assert _versions(project / "unpinned") == ONE
 
 
 def test_a_pinned_ensemble_doesnt_make_the_shared_copy(project: Path) -> None:

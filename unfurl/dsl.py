@@ -161,7 +161,40 @@ def _dependencies_path(yaml_path: str) -> Optional[str]:
     return yaml_path[: -len(".yaml")] + ".deps.json"
 
 
-def _write_dependencies(yaml_path: str, sources: List[str]) -> None:
+def _source_repositories(
+    import_resolver: "ImportResolver", sources: List[str]
+) -> Dict[str, str]:
+    """The repositories whose copies hold ``sources``: each name with its copy's folder."""
+    manifest = import_resolver.manifest
+    if not manifest:
+        return {}
+    copies: Dict[str, str] = {}
+    for name, repo_view in manifest.repositories.items():
+        # skip the entries keyed by url, which can't be resolved by name, and unfurl,
+        # the installed package, which the version recorded covers
+        if name in ("self", "project", "unfurl") or "/" in name or ":" in name:
+            continue
+        url = repo_view.repository.url or ""
+        if url.startswith(("file:", "git-local:", "/")):
+            continue  # a local folder, not a copy of a remote repository at a revision
+        if repo_view.working_dir:
+            copies[name] = os.path.realpath(repo_view.working_dir)
+    found: Dict[str, str] = {}
+    for source in sources:
+        matches = [
+            (len(folder), name, folder)
+            for name, folder in copies.items()
+            if source.startswith(folder + os.sep)
+        ]
+        if matches:
+            _, name, folder = max(matches)  # the deepest: a copy can be inside "spec"
+            found[name] = folder
+    return found
+
+
+def _write_dependencies(
+    yaml_path: str, sources: List[str], repositories: Dict[str, str]
+) -> None:
     deps_path = _dependencies_path(yaml_path)
     if not deps_path:
         return
@@ -170,7 +203,10 @@ def _write_dependencies(yaml_path: str, sources: List[str]) -> None:
     with open(deps_path, "w") as f:
         json.dump(
             dict(
-                format=DEPENDENCIES_FORMAT, unfurl=__version__(True), sources=sources
+                format=DEPENDENCIES_FORMAT,
+                unfurl=__version__(True),
+                sources=sources,
+                repositories=repositories,
             ),
             f,
             indent=1,
@@ -195,10 +231,13 @@ def conversion_sources(path: str) -> List[str]:
         return sources
 
 
-def dependencies_changed(yaml_path: str) -> bool:
+def dependencies_changed(
+    yaml_path: str, import_resolver: Optional["ImportResolver"] = None
+) -> bool:
     """Whether what the conversion cached at ``yaml_path`` was generated from changed
     after it, besides its own source: a blueprint module that was loaded (its code can
-    create templates and its values can be used in them), or the version of unfurl that converted it.
+    create templates and its values can be used in them), the copy of a repository it
+    came from, or the version of unfurl that converted it.
     Only for a conversion in ``__pycache__``, where they're recorded."""
     deps_path = _dependencies_path(yaml_path)
     if not deps_path:
@@ -214,6 +253,16 @@ def dependencies_changed(yaml_path: str) -> bool:
         return True
     if recorded.get("unfurl") != __version__(True):
         return True
+    repositories = recorded.get("repositories")
+    if repositories is None:
+        return True  # recorded before the repositories were
+    if import_resolver is not None:
+        for name, folder in repositories.items():
+            # resolving it now checks out the revision this load wants, so a change
+            # shows in the sources' times below; a different copy is a change too
+            resolved = import_resolver.find_repository_path(name)
+            if not resolved or os.path.realpath(resolved) != folder:
+                return True
     for source in recorded.get("sources") or []:
         if not os.path.exists(source) or not is_newer_than(yaml_path, source):
             return True
@@ -364,7 +413,10 @@ def convert_to_yaml(
     if write_policy.can_overwrite(path, yaml_path):
         _write_yaml(write_policy, yaml_src, path, yaml_path, module_name)
         source = os.path.realpath(path)
-        _write_dependencies(yaml_path, [d for d in dependencies if d != source])
+        recorded = [d for d in dependencies if d != source]
+        _write_dependencies(
+            yaml_path, recorded, _source_repositories(import_resolver, recorded)
+        )
     logger.verbose("Saving imported python module as YAML at %s", yaml_path)
     if os.getenv("UNFURL_TEST_PRINT_YAML_SRC"):
         output = io.StringIO()
