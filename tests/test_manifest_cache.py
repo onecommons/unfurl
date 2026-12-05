@@ -39,6 +39,7 @@ spec:
 ENSEMBLE_PY = """\
 import tosca
 import tosca_repositories.spec.spec_module as spec_module
+from tosca_repositories.spec.spec_types import Shared
 from .lib import HELPER, LIB
 
 
@@ -58,6 +59,7 @@ thing = Thing(
     spec=spec_module.SPEC,
     more=spec_module.MORE,
 )
+shared = Shared("shared")
 """
 
 FILES = {
@@ -68,6 +70,8 @@ FILES = {
     "ensemble/helper.py": "HELPER = 'one'\n",
     "spec_module.py": "from .more import MORE\n\nSPEC = 'one'\n",
     "more.py": "MORE = 'one'\n",
+    # a type, so ensemble.py's conversion imports this module's conversion
+    "spec_types.py": "import tosca\n\n\nclass Shared(tosca.nodes.Root):\n    label: str = 'one'\n",
 }
 
 # the value each file sets
@@ -79,6 +83,7 @@ VALUES = {
     "ensemble/helper.py": "helper",
     "spec_module.py": "spec",
     "more.py": "more",
+    "spec_types.py": "shared",
 }
 
 
@@ -136,6 +141,9 @@ def _values(manifest: YamlManifest) -> Dict[str, str]:
     thing = manifest.tosca.get_template("thing")
     assert thing
     values = {name: thing.properties[name] for name in ("ensemble", "lib", "helper", "spec", "more")}
+    shared = manifest.tosca.get_template("shared")
+    assert shared
+    values["shared"] = shared.properties["label"]
     metadata = manifest.manifest.expanded["spec"]["service_template"]["metadata"]
     values.update((name, metadata[name]) for name in ("in_ensemble", "in_template"))
     return values
@@ -166,6 +174,31 @@ def test_a_changed_file_stops_the_cache_being_used(
     manifest = _load(project)
     assert restored[-1] is None, f"the cache was used after {changed} changed"
     assert _values(manifest)[VALUES[changed]] == "two"
+
+
+def test_a_regenerated_conversion_doesnt_stop_the_cache_being_used(
+    project: Path, restored: List[Optional[YamlManifest]]
+) -> None:
+    """Another ensemble's load can regenerate a conversion this one imports, from the same sources."""
+    root = project.parent.parent
+    _load(project)._save_cache()
+    conversion = root / "__pycache__" / "spec_types.yaml"
+    assert conversion.exists()
+    later = conversion.stat().st_mtime_ns + 1_000_000_000
+    os.utime(conversion, ns=(later, later))
+    assert _load(project) is restored[-1]
+
+
+def test_an_edit_doesnt_regenerate_the_conversions_that_dont_depend_on_it(
+    project: Path,
+) -> None:
+    root = project.parent.parent
+    _load(project)
+    conversion = root / "__pycache__" / "spec_types.yaml"
+    written = conversion.stat().st_mtime_ns
+    _edit(root / "ensemble" / "ensemble.py", root)
+    assert _values(_load(project))["ensemble"] == "two"
+    assert conversion.stat().st_mtime_ns == written, "spec_types.py's conversion was regenerated"
 
 
 def test_an_invalidated_cache_is_saved_again_by_a_load_that_doesnt_save(

@@ -97,6 +97,7 @@ from .support import Status
 from .repo import RepoView
 from .util import UnfurlError, UnfurlTaskError, get_base_dir
 from tosca.python2yaml import (
+    DEPENDENCIES_FORMAT,
     _OperationProxy,
     python_src_to_yaml_obj,
     WritePolicy,
@@ -150,10 +151,6 @@ def is_python_file_newer(
             )
         return None
     return str(python_path)
-
-
-# 2: all the blueprint modules that were loaded, not only those with TOSCA types
-DEPENDENCIES_FORMAT = 2
 
 
 def _dependencies_path(yaml_path: str) -> Optional[str]:

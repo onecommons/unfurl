@@ -1548,7 +1548,10 @@ class SimpleCacheResolver(ImportResolver):
                 self.set_cache((path, fragment), doc)
             # Record mtime for cache invalidation (even if not cacheable)
             if os.path.isfile(path):
-                self.manifest.cache_mtimes[path] = os.path.getmtime(path)
+                if not (python_path_for(Path(path)) and _is_generated(path)):
+                    # a conversion in __pycache__ is watched through its sources: it's
+                    # rewritten whenever it's regenerated, even when nothing changed
+                    self.manifest.cache_mtimes[path] = os.path.getmtime(path)
                 for source in conversion_sources(path):
                     if os.path.isfile(source):
                         self.manifest.cache_mtimes.setdefault(
