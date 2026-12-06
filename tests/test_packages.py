@@ -188,6 +188,18 @@ def test_find_canonical():
         assert expected == find_canonical(specs, canonical, namespace_id)
 
 
+def test_find_canonical_reverses_an_exact_rule():
+    # the rule that points std at a mirror: types loaded from it are named for std
+    specs = _build_package_specs("unfurl.cloud/onecommons/std https://gitlab.com/onecommons/std")
+    canonical = "unfurl.cloud"
+    for namespace_id, expected in [
+        ("gitlab.com/onecommons/std:aws/compute", "unfurl.cloud/onecommons/std:aws/compute"),
+        ("gitlab.com/onecommons/std", "unfurl.cloud/onecommons/std"),
+        ("gitlab.com/onecommons/unfurl-types", "gitlab.com/onecommons/unfurl-types"),
+    ]:
+        assert find_canonical(specs, canonical, namespace_id) == expected
+
+
 @pytest.mark.parametrize(
     "file, qualifier",
     [

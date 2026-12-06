@@ -353,12 +353,14 @@ def find_canonical(
     if not namespace_id.startswith(canonical):
         reverse_rules = reverse_rules_for_canonical(package_specs, canonical)
         if reverse_rules:
-            package = Package(namespace_id, None, None)
+            # a type's namespace names a module in the package: "<package>:<module>"
+            package_id, sep, module = namespace_id.partition(":")
+            package = Package(package_id, None, None)
             # first applies rules that might map the given namespace_id to the host
             PackageSpec.update_package(package_specs, package)
             # then apply the reverse rules to map the host to the canonical
             PackageSpec.update_package(reverse_rules, package)
-            return package.package_id
+            return package.package_id + sep + module
     return namespace_id
 
 
@@ -366,11 +368,12 @@ def reverse_rules_for_canonical(package_specs: List["PackageSpec"], canonical: s
     # find the package_specs that map the canonical package_id to a different host
     # the reverse them to return a list of package_specs that map a host to back to the canonical package_id
     # gitlab.com/onecommons/* staging.unfurl.cloud/onecommons/* unfurl.cloud/onecommons/* staging.unfurl.cloud/onecommons/*
+    # a rule reverses only if both sides are wildcards or neither is
     reverse_rules = [
         PackageSpec(spec.package_id, spec.package_spec)
         for spec in package_specs
         if spec.package_id
-        and "*" in spec.package_id
+        and ("*" in spec.package_id) == ("*" in spec.package_spec)
         and spec.package_spec.rstrip("*").startswith(canonical)
     ]
     return reverse_rules
