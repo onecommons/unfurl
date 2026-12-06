@@ -930,3 +930,76 @@ def test_directory_repo_locator(tmp_path, memory_store: MemoryStore):
     ).directory.find_repo(url, "")
     assert found and os.path.samefile(found.working_dir, located)
     assert clones == [False, True, False]
+
+
+
+def test_a_url_nested_analyses_ask_for_is_analyzed_once(
+    memory_store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+):
+    """Each blueprint asks for the repositories it imports: a host sync, or
+    an outermost analysis, analyzes each once."""
+    cloud_map = CloudMap(None, "", db=memory_store({}))
+    calls: List[str] = []
+    real = cloud_map._analyze_url
+
+    def counted(context, url, analyze, is_local_path=False):
+        calls.append(url)
+        return real(context, url, analyze, is_local_path)
+
+    monkeypatch.setattr(cloud_map, "_analyze_url", counted)
+    shared = "https://example.com/shared-service"
+    tracked = cloud_map.directory.context
+
+    def blueprint(name: str) -> None:
+        with tracked._tracking_provenance(f"https://example.com/{name}", new_analysis=True):
+            cloud_map.analyze_url(shared, "yes")
+            cloud_map.analyze_url(shared, "yes")
+
+    blueprint("first")
+    blueprint("second")
+    # once in each outermost analysis
+    assert calls == [shared, shared]
+    calls.clear()
+    with tracked._syncing_host():
+        blueprint("first")
+        blueprint("second")
+    # once in the whole sync
+    assert calls == [shared]
+
+
+def test_a_repository_is_analyzed_whole_once_per_sync(
+    tmp_path, memory_store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+):
+    """A host sync analyzes a project a blueprint already asked for: the
+    second analysis reuses the first's notables."""
+    from unfurl.repo import GitRepo
+
+    repo = git.Repo.init(tmp_path / "project", initial_branch="main")
+    (tmp_path / "project" / "Dockerfile").write_text("FROM scratch\n")
+    repo.index.add(["Dockerfile"])
+    repo.index.commit("initial")
+    url = "git://unfurl.cloud/group/project.git"
+    db = memory_store({})
+    db.add_record(Repository(url=url, path="group/project", default_branch="main"))
+    cloud_map = CloudMap(None, "", db=db)
+    directory = cloud_map.directory
+    runs: List[str] = []
+    real = directory.analyze_repo
+
+    def counted(repo_info, gitrepo):
+        runs.append(repo_info.url)
+        return real(repo_info, gitrepo)
+
+    monkeypatch.setattr(directory, "analyze_repo", counted)
+    record = db.get_repository(url)
+    assert record
+    with directory.context._syncing_host():
+        first = directory.analyze(record, GitRepo(repo))
+        second = directory.analyze(record, GitRepo(repo))
+    assert runs == [url]
+    assert [n.path for n in second] == [n.path for n in first]
+    assert {key for _, key in record.contains} == {"Dockerfile"}
+    # the next sync analyzes it afresh
+    with directory.context._syncing_host():
+        directory.analyze(record, GitRepo(repo))
+    assert runs == [url, url]

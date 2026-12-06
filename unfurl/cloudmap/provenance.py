@@ -61,6 +61,7 @@ from ..tosca_plugins.cloudmap_defs import (
     Instantiation,
     RECORD_SECTIONS,
     Repository,
+    RepositoryAnalyzer,
     Service,
     get_repository_url,
     section_of,
@@ -1315,6 +1316,12 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # progress first wrote it, None for one it created: a record written
         # more than once can change and change back.
         self._originals: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        # what a nested analysis of each url produced, so a repeat request in
+        # the same host sync or outermost analysis returns it
+        self._nested_analyses: Dict[str, Optional[CloudMapRecord]] = {}
+        # likewise the notables of each repository analyzed whole, by the url
+        # it's analyzed at: a host sync analyzes a project a blueprint asked for
+        self._repository_analyses: Dict[str, List[RepositoryAnalyzer]] = {}
         # where in `_sources` each analysis in progress starts
         self._analysis_starts: List[int] = []
         # the analyzers running, innermost last; None where an analysis starts
@@ -1350,6 +1357,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         previous, self._host_sync = self._host_sync, True
         if not previous and not self._sources:
             self._originals = {}
+            self._nested_analyses = {}
+            self._repository_analyses = {}
         try:
             yield
         finally:
@@ -1386,6 +1395,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self._writers = {}
             if not self._host_sync:
                 self._originals = {}
+                self._nested_analyses = {}
+                self._repository_analyses = {}
         if new_analysis:
             self._analysis_starts.append(len(self._sources))
             self._analyzers.append(None)

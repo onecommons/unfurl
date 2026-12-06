@@ -745,16 +745,23 @@ class Directory(_LocalGitRepos):
             repo_info.contains = dict(mirrored.contains)
             return []
         if paths is None:
-            self.logger.verbose("analyzing %s", repo_info.url)
-            analyze_queue = self.analyze_repo(repo_info, repo)
-            with self.context._tracking_provenance(repo_info.source_url()):
-                notables = self._analyze_notables(
-                    repo_info, repo, analyze_queue, keep_existing
-                )
+            source = repo_info.source_url()
+            done = self.context._repository_analyses.get(source)
+            if done is not None:
+                self.logger.verbose("already analyzed %s", source)
+                notables = done
+            else:
+                self.logger.verbose("analyzing %s", repo_info.url)
+                analyze_queue = self.analyze_repo(repo_info, repo)
+                with self.context._tracking_provenance(source):
+                    notables = self._analyze_notables(
+                        repo_info, repo, analyze_queue, keep_existing
+                    )
+                self.context._repository_analyses[source] = notables
             # so the claims of an analyzer that found no files are retracted,
             # as are those of the fallback for files no analyzer matches
             self._take_part([*self.analyzer.classes, RepositoryAnalyzer])
-            self.context._analyzed(repo_info.source_url())
+            self.context._analyzed(source)
             repo_info.add_notables(notables)
             return notables
         analyze_queue = [
@@ -1781,6 +1788,10 @@ class CloudMap:
         # on. Not "default" either: it returns early for a known url, after
         # its lookup marked the record in use.
         sweep = analyze == "yes" and top_level
+        # each blueprint asks for the repositories it imports, which many share
+        repeat = analyze == "yes" and not top_level
+        if repeat and source in tracked._nested_analyses:
+            return tracked._nested_analyses[source]
         with tracked._tracking_provenance(source, new_analysis=True) as provenance:
             record = self._analyze_url(tracked, url, analyze, is_local_path)
             if record is not None and top_level:
@@ -1788,6 +1799,8 @@ class CloudMap:
                 tracked.add_record(record, dependent=False)
         if sweep:
             tracked.replace_from_source(source, provenance)
+        if repeat:
+            tracked._nested_analyses[source] = record
         return record
 
     def analyze_checkout(
