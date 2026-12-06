@@ -727,7 +727,23 @@ class Directory(_LocalGitRepos):
 
         ``keep_existing`` keeps an artifact already in the cloudmap (it has the
         git digest) instead of replacing it.
+
+        A mirror of a repository that analysis has recorded the files of
+        (``contains``) isn't analyzed: its artifacts are that repository's, so
+        it takes that repository's ``contains``. Otherwise the mirror stands in
+        for it.
         """
+        mirrored = (
+            self.context.get_repository(get_repository_url(repo_info.mirror_of))
+            if repo_info.mirror_of
+            else None
+        )
+        if mirrored is not None and mirrored.contains:
+            self.logger.verbose(
+                "not analyzing %s: it mirrors %s", repo_info.url, mirrored.url
+            )
+            repo_info.contains = dict(mirrored.contains)
+            return []
         if paths is None:
             self.logger.verbose("analyzing %s", repo_info.url)
             analyze_queue = self.analyze_repo(repo_info, repo)

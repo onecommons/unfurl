@@ -521,6 +521,78 @@ class TestAnalyzeCheckout:
         # nor the branch's the default branch's
         assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
 
+    def test_a_mirror_s_artifacts_are_keyed_by_what_it_mirrors(self, tmp_path):
+        upstream = "git://github.com/group/project.git"
+        db = self.memory_store({})
+        db.add_record(
+            Repository(
+                url=self.URL,
+                path="group/project",
+                default_branch="main",
+                mirror_of="https://github.com/group/project.git",
+            )
+        )
+        record = self._analyze(db, self._checkout(tmp_path), "main", [])
+        assert db.get_artifact(f"{upstream}#:Dockerfile")
+        assert db.get_artifact(f"{self.URL}#:Dockerfile") is None
+        assert record and record.contains_artifact_url("Dockerfile") == (
+            f"{upstream}#:Dockerfile"
+        )
+        # still found as what analyzing the mirror produced
+        assert f"{upstream}#:Dockerfile" in {
+            key for _, key in db.find_by_source(self.URL)
+        }
+
+    def test_a_mirror_leaves_what_it_mirrors_to_its_own_analysis(self, tmp_path):
+        upstream = "git://github.com/group/project.git"
+        artifact = Artifact(
+            url=f"{upstream}#:Dockerfile",
+            metadata=ArtifactMetadata(description="from the upstream"),
+        )
+        db = self.memory_store({})
+        db.add_record(
+            Repository(
+                url=upstream,
+                path="group/project",
+                default_branch="main",
+                contains={"Dockerfile": None},
+            )
+        )
+        db.add_record(artifact)
+        db.add_record(
+            Repository(
+                url=self.URL,
+                path="group/project",
+                default_branch="main",
+                mirror_of=upstream,
+            )
+        )
+        before = self._dump(db)
+        record = self._analyze(db, self._checkout(tmp_path), "main", [])
+        assert record and {key for _, key in record.contains} == {"Dockerfile"}
+        after = self._dump(db)
+        # only the mirror's record changes
+        after.pop(("Repository", self.URL))
+        before.pop(("Repository", self.URL))
+        assert after == before
+
+    def test_a_mirror_stands_in_for_what_it_mirrors_until_that_is_analyzed(
+        self, tmp_path
+    ):
+        upstream = "git://github.com/group/project.git"
+        db = self.memory_store({})
+        db.add_record(Repository(url=upstream, path="group/project"))
+        db.add_record(
+            Repository(
+                url=self.URL,
+                path="group/project",
+                default_branch="main",
+                mirror_of=upstream,
+            )
+        )
+        self._analyze(db, self._checkout(tmp_path), "main", [])
+        assert db.get_artifact(f"{upstream}#:Dockerfile")
+
     def test_other_branches_are_qualified(self, tmp_path):
         db = self._db()
         repo = self._checkout(tmp_path)

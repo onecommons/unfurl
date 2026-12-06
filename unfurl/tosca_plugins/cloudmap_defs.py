@@ -1490,10 +1490,12 @@ class Repository(CloudMapRecord):
 
     def artifact_url(self, file_path: str, revision: Optional[str] = None) -> str:
         """URL to reference a file in the repository as an artifact, on
-        ``revision`` (by default :attr:`revision`)."""
+        ``revision`` (by default :attr:`revision`). A mirror's files are
+        referenced in the repository it mirrors."""
         if revision is None:
             revision = self.revision
-        return f"{self.url}#{revision}:{quote(file_path)}"
+        base = get_repository_url(self.mirror_of) if self.mirror_of else self.url
+        return f"{base}#{revision}:{quote(file_path)}"
 
     def source_url(self) -> str:
         """The url records found by analyzing this repository are discovered
