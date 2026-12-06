@@ -976,6 +976,59 @@ def test_gitlab_reports_all_metadata():
     assert metadata["spdx_licenses"] == ""
 
 
+@pytest.mark.parametrize(
+    "attributes, mirror_of",
+    [
+        (
+            {"mirror": True, "import_url": "https://user:secret@github.com/org/p.git"},
+            "git://github.com/org/p.git",
+        ),
+        # mirroring turned off: import_url only names where it was imported from
+        ({"mirror": False, "import_url": "https://github.com/org/p.git"}, None),
+        # not reported: not a maintainer, or no pull mirroring on the instance
+        ({}, None),
+    ],
+)
+def test_gitlab_reports_a_pull_mirror_s_upstream(
+    attributes: Dict[str, object], mirror_of: str, memory_store: MemoryStore
+):
+    manager = GitlabManager.__new__(GitlabManager)
+    manager.logger = Mock()
+    manager.canonical_url = "https://unfurl.cloud"
+    manager.token = ""
+    manager.save_internal = False
+    manager.visibility = "public"
+    project = Mock(
+        attributes=attributes,
+        description="",
+        topics=[],
+        ssh_url_to_repo="",
+        default_branch="main",
+        http_url_to_repo="https://gitlab.example.com/g/p.git",
+        web_url="https://gitlab.example.com/g/p",
+        path_with_namespace="g/p",
+        forked_from_project=None,
+        avatar_url="",
+        issues_enabled=False,
+    )
+    project.name = "p"
+    project.branches.list.return_value = []
+    project.branches.get.return_value.commit = {"id": "c"}
+    project.tags.list.return_value = []
+    fields, _ = manager.gitlab_project_fields(project)
+    assert fields.get("mirror_of") == mirror_of
+
+    # a mirror_of set by hand survives a sync that reports none
+    url = "git://unfurl.cloud/g/p.git"
+    db = memory_store({})
+    db.add_record(Repository(url=url, path="g/p", mirror_of="git://example.org/g/p.git"))
+    sync = _SyncSession(GitlabManager, db)
+    with patch.object(GitlabManager, "gitlab_project_fields", return_value=(fields, {})):
+        sync.manager._import_project(Mock(), sync.directory, False)
+    record = db.get_repository(url)
+    assert record and record.mirror_of == (mirror_of or "git://example.org/g/p.git")
+
+
 def test_gitlab_fetches_a_projects_license():
     manager = GitlabManager.__new__(GitlabManager)
     manager.gitlab = Mock()

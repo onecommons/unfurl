@@ -95,6 +95,20 @@ def _project_status(project: Project) -> Optional[RepositoryStatus]:
     return None
 
 
+def _pull_mirror_of(project: Project) -> str:
+    """The repository ``project`` pull-mirrors, without credentials, or "".
+
+    GitLab reports ``mirror`` and ``import_url`` only to a project's
+    maintainers, on instances with pull mirroring.
+    """
+    import_url = project.attributes.get("import_url")
+    if not project.attributes.get("mirror") or not import_url:
+        return ""
+    parts = urlparse(import_url)
+    host = parts.netloc.rpartition("@")[2]
+    return get_repository_url(parts._replace(netloc=host).geturl())
+
+
 def _clean_ci_var(envvar):
     envvar = envvar.copy()
     envvar.pop("project_id")
@@ -512,6 +526,9 @@ class GitlabManager(RepositoryHost):
                 )
             },
         )
+        mirror_of = _pull_mirror_of(project)
+        if mirror_of:
+            fields["mirror_of"] = mirror_of
         return fields, metadata
 
     def _branches(self, project: Project) -> Dict[str, str]:

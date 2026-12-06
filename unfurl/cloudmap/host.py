@@ -49,9 +49,7 @@ if TYPE_CHECKING:
 logger = getLogger("unfurl")
 
 
-class ReportedRepository(TypedDict):
-    """The fields of a repository record that its host reports."""
-
+class _ReportedFields(TypedDict):
     url: str
     path: str
     name: str
@@ -65,6 +63,13 @@ class ReportedRepository(TypedDict):
     default_branch: str
     branches: Dict[str, str]
     tags: Dict[str, str]
+
+
+class ReportedRepository(_ReportedFields, total=False):
+    """The fields of a repository record that its host reports."""
+
+    # only when the host reports one, so a mirror_of set by hand isn't cleared
+    mirror_of: str
 
 
 class ReportedMetadata(TypedDict, total=False):
