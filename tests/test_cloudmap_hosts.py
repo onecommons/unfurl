@@ -1083,6 +1083,64 @@ def test_only_a_host_with_a_canonical_url_has_its_own_branch(config, branch):
     assert host.host_branch == branch
 
 
+def _cloudmap_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A project with a clone of a cloudmap repository whose branches "main"
+    and "hosts/other" are at the same commit, the clone on "hosts/other"."""
+    import uuid
+    from unfurl.localenv import LocalEnv
+    from tests.test_ensemble_repository_versions import PROJECT, _git
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    (upstream / "cloudmap.yaml").write_text("apiVersion: unfurl/v1.0.0\nkind: CloudMap\n")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-q", "-m", "cloudmap")
+    _git(upstream, "branch", "hosts/other")
+    url = f"https://example.com/{uuid.uuid4().hex}/cloudmap.git"
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{upstream}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "unfurl.yaml").write_text(PROJECT)
+    _git(project, "init", "-q", "-b", "main")
+    clone = project / "cloudmap"
+    _git(project, "clone", "-q", url, "cloudmap")
+    _git(clone, "checkout", "-q", "hosts/other")
+    local_env = LocalEnv(str(project / "unfurl.yaml"), homePath="", can_be_empty=True)
+    return url, clone, local_env
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_cloudmap_with_no_branch_set_is_on_its_default_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dirty: bool
+):
+    """A clone a sync left on another host's branch goes back to the default
+    branch, unless it has uncommitted changes."""
+    url, clone, local_env = _cloudmap_clone(tmp_path, monkeypatch)
+    if dirty:
+        (clone / "cloudmap.yaml").write_text("changed\n")
+    repo, branch = CloudMap._checkout_cloudmap(local_env, url, "", "")
+    assert branch == ""
+    assert Path(repo.working_dir).resolve() == clone.resolve()
+    assert repo.active_branch == ("hosts/other" if dirty else "main")
+
+
+def test_a_host_branch_at_the_default_s_commit_is_checked_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    url, clone, local_env = _cloudmap_clone(tmp_path, monkeypatch)
+    from tests.test_ensemble_repository_versions import _git
+
+    _git(clone, "checkout", "-q", "main")
+    repo, branch = CloudMap._checkout_cloudmap(local_env, url, "", "hosts/other")
+    assert branch == "hosts/other"
+    assert repo.active_branch == "hosts/other"
+
+
 def test_a_host_sync_stamps_only_what_it_changes(
     memory_store: MemoryStore, monkeypatch
 ):

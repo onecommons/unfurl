@@ -1150,6 +1150,11 @@ class CloudMap:
         if not host_branch or host_branch == revision:
             branch = ""
             branch_exists = True
+            if not revision:
+                # a clone a sync left on another host's branch goes back to the default
+                local_repo = local_env.find_repo(url)
+                if isinstance(local_repo, GitRepo):
+                    revision = local_repo.default_branch
         else:
             branch = host_branch
             local_repo = local_env.find_repo(url, branch)
@@ -1185,6 +1190,32 @@ class CloudMap:
         if not isinstance(repo, GitRepo):
             # XXX add find_or_create_working_dir variant that always returns GitRepo
             raise UnfurlError(f"couldn't clone {url}")
+
+        # the clone counts as at the revision when it's at the same commit, but
+        # a sync commits to whichever branch it's on
+        wanted = branch or revision
+        if (
+            branch_exists
+            and wanted
+            and repo.active_branch != wanted
+            and (
+                wanted in repo.repo.heads
+                or any(
+                    ref.remote_head == wanted
+                    for remote in repo.repo.remotes
+                    for ref in remote.refs
+                )
+            )
+        ):
+            if repo.is_dirty():
+                logger.warning(
+                    "%s has uncommitted changes, so it stays on %s instead of %s",
+                    repo.working_dir,
+                    repo.active_branch or "a detached head",
+                    wanted,
+                )
+            else:
+                repo.checkout(wanted)
 
         return repo, branch
 
