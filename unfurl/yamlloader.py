@@ -72,6 +72,7 @@ from .repo import (
     memoized_remote_tags,
 )
 from .packages import (
+    Package,
     PackageSpec,
     ProxiedRepo,
     UnfurlPackageUpdateNeeded,
@@ -1021,6 +1022,18 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                 return tags
         return memoized_remote_tags(url, pattern="*")
 
+    def _moved_by_package_rule(self, repo_view: RepoView) -> bool:
+        """Whether a package rule gives ``repo_view``, whose package isn't resolved yet, another url."""
+        if repo_view.package is not None or not self.manifest:
+            return False
+        package_id, url, revision = get_package_id_from_url(repo_view.url)
+        if not package_id:
+            return False
+        package = Package(package_id, url or "", revision)
+        return any(
+            spec.url and spec.matches(package) for spec in self.manifest.package_specs
+        )
+
     def _find_repoview_from_path(self, base: str) -> Optional[RepoView]:
         assert base
         if not self.manifest:
@@ -1038,7 +1051,7 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         candidate = None
         for repo_view in self.manifest.repositories.values():
             if not repo_view.repo:
-                if self.local_env:
+                if self.local_env and not self._moved_by_package_rule(repo_view):
                     # the declared revision, as the package's isn't resolved yet
                     revision = repo_view.revision_tag or repo_view.repository.revision
                     found, _, exact = self.local_env._find_repo(
@@ -1186,8 +1199,11 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         ), f"{file_name} isn't absolute and base isn't set"
         url = os.path.join(base, file_name)
         if repository_root and toscaparser.imports.is_url(repository_root):
-            # we're resolving a path inside a repository
-            root_view = self._find_repoview(repository_root)
+            # we're resolving a path inside a repository: the clone the
+            # manifest loaded it from, which a package rule may have chosen
+            root_view = self._find_repoview_by_url(split_git_url(repository_root)[0])
+            if root_view is None or not root_view.repo:
+                root_view = self._find_repoview(repository_root)
             if root_view.repo:  # so we must have resolved it before
                 repository_root = root_view.working_dir
             else:
