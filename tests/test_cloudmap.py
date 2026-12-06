@@ -239,7 +239,10 @@ def _without_std_refs(cloudmap: str) -> str:
 
 
 @skip_integration
-def test_create(runner: CliRunner, caplog):
+def test_create(runner: CliRunner, caplog, monkeypatch):
+    from unfurl.cloudmap import provenance
+
+    monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
     run_cmd(
         runner,
         ["--home", ""]

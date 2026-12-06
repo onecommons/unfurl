@@ -1671,8 +1671,13 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "      }"]
 #[doc = "    },"]
 #[doc = "    \"dependent\": {"]
-#[doc = "      \"description\": \"Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.\","]
+#[doc = "      \"description\": \"Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.\","]
 #[doc = "      \"type\": \"boolean\""]
+#[doc = "    },"]
+#[doc = "    \"last_changed\": {"]
+#[doc = "      \"description\": \"Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
 #[doc = "    },"]
 #[doc = "    \"last_checked\": {"]
 #[doc = "      \"description\": \"Date and time of the last metadata check, conforming to RFC 3339.\","]
@@ -1697,9 +1702,12 @@ pub struct Discovery {
     )]
     pub applied:
         ::std::collections::HashMap<DiscoveryAppliedKey, ::std::vec::Vec<::std::string::String>>,
-    #[doc = "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."]
+    #[doc = "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependent: ::std::option::Option<bool>,
+    #[doc = "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_changed: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     #[doc = "Date and time of the last metadata check, conforming to RFC 3339."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub last_checked: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
@@ -1712,6 +1720,7 @@ impl ::std::default::Default for Discovery {
         Self {
             applied: Default::default(),
             dependent: Default::default(),
+            last_changed: Default::default(),
             last_checked: Default::default(),
             sources: Default::default(),
         }
@@ -2709,14 +2718,6 @@ impl ::std::convert::From<f64> for ReleaseScheduleItemVersion {
 #[doc = "              \"description\": \"URL to the issue tracker for the repository.\","]
 #[doc = "              \"$ref\": \"#/definitions/urlString\""]
 #[doc = "            },"]
-#[doc = "            \"lastupdate_digest\": {"]
-#[doc = "              \"description\": \"Digest hash of the metadata at the time of the last update.\","]
-#[doc = "              \"type\": \"string\""]
-#[doc = "            },"]
-#[doc = "            \"lastupdate_time\": {"]
-#[doc = "              \"description\": \"Timestamp of the last metadata update.\","]
-#[doc = "              \"type\": \"string\""]
-#[doc = "            },"]
 #[doc = "            \"license_url\": {"]
 #[doc = "              \"description\": \"URL to the license file or license information.\","]
 #[doc = "              \"$ref\": \"#/definitions/urlString\""]
@@ -2961,14 +2962,6 @@ impl ::std::default::Default for Repository {
 #[doc = "          \"description\": \"URL to the issue tracker for the repository.\","]
 #[doc = "          \"$ref\": \"#/definitions/urlString\""]
 #[doc = "        },"]
-#[doc = "        \"lastupdate_digest\": {"]
-#[doc = "          \"description\": \"Digest hash of the metadata at the time of the last update.\","]
-#[doc = "          \"type\": \"string\""]
-#[doc = "        },"]
-#[doc = "        \"lastupdate_time\": {"]
-#[doc = "          \"description\": \"Timestamp of the last metadata update.\","]
-#[doc = "          \"type\": \"string\""]
-#[doc = "        },"]
 #[doc = "        \"license_url\": {"]
 #[doc = "          \"description\": \"URL to the license file or license information.\","]
 #[doc = "          \"$ref\": \"#/definitions/urlString\""]
@@ -3023,12 +3016,6 @@ pub struct RepositoryMetadata {
     #[doc = "URL to the issue tracker for the repository."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub issues_url: ::std::option::Option<UrlString>,
-    #[doc = "Digest hash of the metadata at the time of the last update."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub lastupdate_digest: ::std::option::Option<::std::string::String>,
-    #[doc = "Timestamp of the last metadata update."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub lastupdate_time: ::std::option::Option<::std::string::String>,
     #[doc = "URL to the license file or license information."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub license_url: ::std::option::Option<UrlString>,
@@ -3075,8 +3062,6 @@ impl ::std::default::Default for RepositoryMetadata {
             fork_of: Default::default(),
             homepage_url: Default::default(),
             issues_url: Default::default(),
-            lastupdate_digest: Default::default(),
-            lastupdate_time: Default::default(),
             license_url: Default::default(),
             project_status: Default::default(),
             source_ref: Default::default(),
@@ -4195,15 +4180,24 @@ impl ::std::convert::TryFrom<::std::string::String> for TypeKind {
         value.parse()
     }
 }
-#[doc = "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version."]
+#[doc = "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key \"metadata\" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``)."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
 #[doc = "  \"title\": \"Type Ref\","]
-#[doc = "  \"description\": \"Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.\","]
+#[doc = "  \"description\": \"Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key \\\"metadata\\\" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).\","]
 #[doc = "  \"type\": \"object\","]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"metadata\": {"]
+#[doc = "      \"description\": \"Metadata about the URL these types are given for.\","]
+#[doc = "      \"type\": ["]
+#[doc = "        \"object\","]
+#[doc = "        \"null\""]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  },"]
 #[doc = "  \"additionalProperties\": {"]
 #[doc = "    \"oneOf\": ["]
 #[doc = "      {"]
@@ -4282,35 +4276,14 @@ impl ::std::convert::TryFrom<::std::string::String> for TypeKind {
 #[doc = r" ```"]
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(transparent)]
-pub struct TypeRef(
-    pub ::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>>,
-);
-impl ::std::ops::Deref for TypeRef {
-    type Target = ::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>>;
-    fn deref(
-        &self,
-    ) -> &::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>> {
-        &self.0
-    }
-}
-impl ::std::convert::From<TypeRef>
-    for ::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>>
-{
-    fn from(value: TypeRef) -> Self {
-        value.0
-    }
-}
-impl
-    ::std::convert::From<
-        ::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>>,
-    > for TypeRef
-{
-    fn from(
-        value: ::std::collections::HashMap<TypeRefKey, ::std::option::Option<TypeRefValue>>,
-    ) -> Self {
-        Self(value)
-    }
+pub struct TypeRef {
+    #[doc = "Metadata about the URL these types are given for."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub metadata:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(flatten)]
+    pub extra:
+        ::std::collections::HashMap<TypeRefExtraKey, ::std::option::Option<TypeRefExtraValue>>,
 }
 #[doc = "Type name (e.g., software.Nginx, capabilities.GitOps). Not a URL (no scheme prefix) or a URI template (doesn't start with an expression)."]
 #[doc = r""]
@@ -4326,19 +4299,19 @@ impl
 #[doc = r" </details>"]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
-pub struct TypeRefKey(::std::string::String);
-impl ::std::ops::Deref for TypeRefKey {
+pub struct TypeRefExtraKey(::std::string::String);
+impl ::std::ops::Deref for TypeRefExtraKey {
     type Target = ::std::string::String;
     fn deref(&self) -> &::std::string::String {
         &self.0
     }
 }
-impl ::std::convert::From<TypeRefKey> for ::std::string::String {
-    fn from(value: TypeRefKey) -> Self {
+impl ::std::convert::From<TypeRefExtraKey> for ::std::string::String {
+    fn from(value: TypeRefExtraKey) -> Self {
         value.0
     }
 }
-impl ::std::str::FromStr for TypeRefKey {
+impl ::std::str::FromStr for TypeRefExtraKey {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
@@ -4353,13 +4326,13 @@ impl ::std::str::FromStr for TypeRefKey {
         Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for TypeRefKey {
+impl ::std::convert::TryFrom<&str> for TypeRefExtraKey {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<&::std::string::String> for TypeRefKey {
+impl ::std::convert::TryFrom<&::std::string::String> for TypeRefExtraKey {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &::std::string::String,
@@ -4367,7 +4340,7 @@ impl ::std::convert::TryFrom<&::std::string::String> for TypeRefKey {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for TypeRefKey {
+impl ::std::convert::TryFrom<::std::string::String> for TypeRefExtraKey {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -4375,7 +4348,7 @@ impl ::std::convert::TryFrom<::std::string::String> for TypeRefKey {
         value.parse()
     }
 }
-impl<'de> ::serde::Deserialize<'de> for TypeRefKey {
+impl<'de> ::serde::Deserialize<'de> for TypeRefExtraKey {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -4457,7 +4430,7 @@ impl<'de> ::serde::Deserialize<'de> for TypeRefKey {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct TypeRefValue {
+pub struct TypeRefExtraValue {
     #[doc = "Map of URLs of interesting artifacts that this record embeds or incorporates."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub contains: ::std::option::Option<TypedUrLs>,
@@ -4484,12 +4457,12 @@ pub struct TypeRefValue {
     pub references: ::std::option::Option<TypedUrLs>,
     #[doc = "Status of the instance or capability."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub status: ::std::option::Option<TypeRefValueStatus>,
+    pub status: ::std::option::Option<TypeRefExtraValueStatus>,
     #[doc = "Version constraint for the type."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub version: ::std::option::Option<TypeRefValueVersion>,
+    pub version: ::std::option::Option<TypeRefExtraValueVersion>,
 }
-impl ::std::default::Default for TypeRefValue {
+impl ::std::default::Default for TypeRefExtraValue {
     fn default() -> Self {
         Self {
             contains: Default::default(),
@@ -4535,7 +4508,7 @@ impl ::std::default::Default for TypeRefValue {
     PartialEq,
     PartialOrd,
 )]
-pub enum TypeRefValueStatus {
+pub enum TypeRefExtraValueStatus {
     #[serde(rename = "unknown")]
     Unknown,
     #[serde(rename = "absent")]
@@ -4547,7 +4520,7 @@ pub enum TypeRefValueStatus {
     #[serde(rename = "validated")]
     Validated,
 }
-impl ::std::fmt::Display for TypeRefValueStatus {
+impl ::std::fmt::Display for TypeRefExtraValueStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Unknown => f.write_str("unknown"),
@@ -4558,7 +4531,7 @@ impl ::std::fmt::Display for TypeRefValueStatus {
         }
     }
 }
-impl ::std::str::FromStr for TypeRefValueStatus {
+impl ::std::str::FromStr for TypeRefExtraValueStatus {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
@@ -4571,13 +4544,13 @@ impl ::std::str::FromStr for TypeRefValueStatus {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for TypeRefValueStatus {
+impl ::std::convert::TryFrom<&str> for TypeRefExtraValueStatus {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<&::std::string::String> for TypeRefValueStatus {
+impl ::std::convert::TryFrom<&::std::string::String> for TypeRefExtraValueStatus {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &::std::string::String,
@@ -4585,7 +4558,7 @@ impl ::std::convert::TryFrom<&::std::string::String> for TypeRefValueStatus {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for TypeRefValueStatus {
+impl ::std::convert::TryFrom<::std::string::String> for TypeRefExtraValueStatus {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -4613,11 +4586,11 @@ impl ::std::convert::TryFrom<::std::string::String> for TypeRefValueStatus {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 #[serde(untagged)]
-pub enum TypeRefValueVersion {
+pub enum TypeRefExtraValueVersion {
     String(::std::string::String),
     Number(f64),
 }
-impl ::std::fmt::Display for TypeRefValueVersion {
+impl ::std::fmt::Display for TypeRefExtraValueVersion {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match self {
             Self::String(x) => x.fmt(f),
@@ -4625,7 +4598,7 @@ impl ::std::fmt::Display for TypeRefValueVersion {
         }
     }
 }
-impl ::std::convert::From<f64> for TypeRefValueVersion {
+impl ::std::convert::From<f64> for TypeRefExtraValueVersion {
     fn from(value: f64) -> Self {
         Self::Number(value)
     }

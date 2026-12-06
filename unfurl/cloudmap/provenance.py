@@ -21,6 +21,7 @@ reading or writing the document keeps the document's own vocabulary
 from contextlib import contextmanager
 import copy
 import dataclasses
+import datetime
 import functools
 import inspect
 import json
@@ -615,6 +616,49 @@ def _set_applied(record: "CloudMapRecord", applied: Dict[str, List[str]]) -> Non
             return
         metadata.discovery = Discovery()
     metadata.discovery.applied = applied
+
+
+def _now() -> str:
+    """The current time in UTC, as RFC 3339."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _set_last_changed(record: "CloudMapRecord", sources: Sequence[str]) -> None:
+    """Set ``metadata.discovery.last_changed`` to now, and the ``last_changed``
+    of each of ``sources`` the record has."""
+    metadata = getattr(record, "metadata", None)
+    if not isinstance(metadata, CommonMetadata):
+        return
+    if metadata.discovery is None:
+        metadata.discovery = Discovery()
+    now = _now()
+    metadata.discovery.last_changed = now
+    for url in sources:
+        if ("", url) not in metadata.discovery.sources:
+            continue
+        refs = metadata.discovery.sources[("", url)]
+        if refs is None:
+            refs = metadata.discovery.sources[("", url)] = TypeRefs()
+        refs.metadata["last_changed"] = now
+
+
+def _restore_last_changed(record: "CloudMapRecord", original: Dict[str, Any]) -> None:
+    """Give ``record`` the ``last_changed`` stamps of the serialized
+    ``original``, the record and each of its sources."""
+    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
+    if discovery is None:
+        return
+    found = (original.get("metadata") or {}).get("discovery") or {}
+    discovery.last_changed = found.get("last_changed", "")
+    stamped = found.get("sources") or {}
+    for (label, url), refs in discovery.sources.items():
+        if label or refs is None:
+            continue
+        before = ((stamped.get(url) or {}).get("metadata") or {}).get("last_changed")
+        if before:
+            refs.metadata["last_changed"] = before
+        else:
+            refs.metadata.pop("last_changed", None)
 
 
 def _own_discovery(
@@ -1266,6 +1310,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # can't tell what a write changes -- this can.
         self._snapshots: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._bookkeeping_writes = False
+        self._host_sync = False
+        # Each record as it was before the host sync or outermost analysis in
+        # progress first wrote it, None for one it created: a record written
+        # more than once can change and change back.
+        self._originals: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
         # where in `_sources` each analysis in progress starts
         self._analysis_starts: List[int] = []
         # the analyzers running, innermost last; None where an analysis starts
@@ -1292,6 +1341,19 @@ class ProvenanceTrackingContext(AnalyzerContext):
             yield
         finally:
             self._bookkeeping_writes = previous
+
+    @contextmanager
+    def _syncing_host(self) -> Generator[None, None, None]:
+        """Records added within were read from a repository host, so a write
+        that changes one sets its ``metadata.discovery.last_changed``, as an
+        analysis write does."""
+        previous, self._host_sync = self._host_sync, True
+        if not previous and not self._sources:
+            self._originals = {}
+        try:
+            yield
+        finally:
+            self._host_sync = previous
 
     @contextmanager
     def _tracking_provenance(
@@ -1322,6 +1384,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self.__claim_types.forget()
             self._before = {}
             self._writers = {}
+            if not self._host_sync:
+                self._originals = {}
         if new_analysis:
             self._analysis_starts.append(len(self._sources))
             self._analyzers.append(None)
@@ -1580,6 +1644,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._writers.setdefault(identity, set()).add(
             writer.identity if writer else UNFURL_REPOSITORY
         )
+        sources: List[str] = []
         if self._sources:
             # the url being analyzed, which can be the record's own
             source = self._sources[-1]
@@ -1626,10 +1691,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
             changed = previous is None or field_pointers(previous) != field_pointers(
                 record.asdict()
             )
+            sources = _expanded(innermost, record.key)
             _set_claims(
                 record,
                 stored,
-                _expanded(innermost, record.key),
+                sources,
                 self._claimant,
                 changed,
                 self.__claim_types,
@@ -1640,6 +1706,14 @@ class ProvenanceTrackingContext(AnalyzerContext):
             stripped = strip_applied(previous, data)
             if stripped is not data:
                 _set_applied(record, _applied(stripped))
+        if self._sources or self._host_sync:
+            original = self._originals.setdefault(identity, previous)
+            content = field_pointers(record.asdict())
+            if original is None or field_pointers(original) != content:
+                if previous is None or field_pointers(previous) != content:
+                    _set_last_changed(record, sources)
+            else:
+                _restore_last_changed(record, original)
         if not dependent or (
             self._sources and _source_matches_key(self._sources[0], record.key)
         ):

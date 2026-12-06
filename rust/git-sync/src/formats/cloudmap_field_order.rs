@@ -210,8 +210,6 @@ pub const METADATA_FIELDS: &[(&str, &[&str], &str)] = &[
             "license_url",
             "issues_url",
             "ci_variables",
-            "lastupdate_time",
-            "lastupdate_digest",
             "project_status",
         ],
         "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$",

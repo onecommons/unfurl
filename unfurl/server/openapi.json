@@ -2903,8 +2903,13 @@
             "type": "object"
           },
           "dependent": {
-            "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.",
+            "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.",
             "type": "boolean"
+          },
+          "last_changed": {
+            "description": "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.",
+            "format": "date-time",
+            "type": "string"
           },
           "last_checked": {
             "description": "Date and time of the last metadata check, conforming to RFC 3339.",
@@ -3199,14 +3204,6 @@
                   "issues_url": {
                     "$ref": "#/components/schemas/cloudmap_urlString",
                     "description": "URL to the issue tracker for the repository."
-                  },
-                  "lastupdate_digest": {
-                    "description": "Digest hash of the metadata at the time of the last update.",
-                    "type": "string"
-                  },
-                  "lastupdate_time": {
-                    "description": "Timestamp of the last metadata update.",
-                    "type": "string"
                   },
                   "license_url": {
                     "$ref": "#/components/schemas/cloudmap_urlString",
@@ -3631,7 +3628,16 @@
             }
           ]
         },
-        "description": "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.",
+        "description": "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key \"metadata\" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).",
+        "properties": {
+          "metadata": {
+            "description": "Metadata about the URL these types are given for.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
         "propertyNames": {
           "description": "Type name (e.g., software.Nginx, capabilities.GitOps). Not a URL (no scheme prefix) or a URI template (doesn't start with an expression).",
           "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*:)(?!\\{)[^\\s]+$"
@@ -3740,7 +3746,7 @@
   },
   "info": {
     "title": "Unfurl Server API",
-    "version": "1.3.0a2"
+    "version": "1.3.0b3"
   },
   "openapi": "3.1.0",
   "paths": {

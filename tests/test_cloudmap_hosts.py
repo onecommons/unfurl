@@ -1066,6 +1066,53 @@ def test_resync_records_no_move(memory_store: MemoryStore):
     assert repo and (repo.status, repo.moved_to) == (None, None)
 
 
+def test_a_host_sync_stamps_only_what_it_changes(
+    memory_store: MemoryStore, monkeypatch
+):
+    from unfurl.cloudmap import provenance
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+
+    url = "git://example.com/team/repo.git"
+    reports: List[Repository] = []
+
+    class Reporting(RepositoryHost):
+        def from_host(self, directory: Directory) -> int:
+            for report in reports:
+                previous = directory.context.get_repository(report.url)
+                directory.context.add_record(
+                    self.reported_record(*_reported(report), previous)
+                )
+            return len(reports)
+
+    db = memory_store({})
+    cloud_map = CloudMap(None, "", db=db)
+    host = Reporting("test", "", "", getLogger("unfurl"))
+
+    def last_changed() -> str:
+        record = db.get_repository(url)
+        assert record and record.metadata.discovery
+        return record.metadata.discovery.last_changed
+
+    monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
+    reports[:] = [_host_repo(url, metadata=RepositoryMetadata(description="a"))]
+    cloud_map.from_host(host)
+    assert last_changed() == "2026-01-01T00:00:00Z"
+
+    monkeypatch.setattr(provenance, "_now", lambda: "2026-02-01T00:00:00Z")
+    cloud_map.from_host(host)
+    assert last_changed() == "2026-01-01T00:00:00Z"
+
+    reports[:] = [_host_repo(url, metadata=RepositoryMetadata(description="b"))]
+    cloud_map.from_host(host)
+    assert last_changed() == "2026-02-01T00:00:00Z"
+
+    # set without asking the host
+    monkeypatch.setattr(provenance, "_now", lambda: "2026-03-01T00:00:00Z")
+    assert cloud_map.update_repository(url, status="deleted")
+    assert last_changed() == "2026-02-01T00:00:00Z"
+
+
 def test_graph_walk_follows_moved_to(memory_store: MemoryStore):
     from unfurl.reporting import CollectVisitor, walk_cloudmap_graph_from
 

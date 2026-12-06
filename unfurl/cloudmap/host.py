@@ -227,7 +227,6 @@ class RepositoryHost:
         """``previous`` updated with what the host reports, or a new record of it."""
         # constructed even to update ``previous``: that normalizes its urls
         record = Repository(**fields, metadata=RepositoryMetadata(**metadata))
-        record.metadata.set_lastupdate()
         if previous is None:
             return record
         for name in fields:
@@ -307,6 +306,8 @@ class RepositoryHost:
                 or (old.status == "moved" and old.moved_to == repo_info.url)
             ):
                 continue
+            # so the write compares with the record before the move
+            directory.context.get_repository(old.url)
             old.status = "moved"
             old.moved_to = repo_info.url
             directory.context.add_record(old)

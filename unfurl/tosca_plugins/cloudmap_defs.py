@@ -894,6 +894,9 @@ class Discovery:
 
     last_checked: str = ""
     """Date and time of the last metadata check"""
+    last_changed: str = ""
+    """Date and time analysis or a repository host sync last changed the
+    record, conforming to RFC 3339"""
     sources: TypedUrls = field(default_factory=dict)
     """URLs that were used for metadata discovery, with optional type references"""
     applied: Dict[str, List[str]] = field(default_factory=dict)
@@ -1350,8 +1353,6 @@ class RepositoryMetadata(CommonMetadata):
     license_url: str = ""
     issues_url: str = ""
     ci_variables: Optional[dict] = None
-    lastupdate_time: Optional[str] = None
-    lastupdate_digest: Optional[str] = None
     project_status: Optional[ProjectStatus] = None
 
     def __post_init__(self):
@@ -1368,13 +1369,6 @@ class RepositoryMetadata(CommonMetadata):
     def asdict(self):
         # exclude empty values
         return {**{k: v for k, v in asdict(self).items() if v}, **self.extensions}
-
-    # def get_digest(self) -> str:
-    #     keys = sorted([k in asdict(self) if not k.startswith("lastupdate")]
-    #     prefix = "".join([k[0] for k in keys])
-
-    def set_lastupdate(self) -> None:
-        pass
 
 
 @extensible_dataclass

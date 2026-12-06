@@ -13,6 +13,11 @@
           "description": "Date and time of the last metadata check, conforming to RFC 3339.",
           "format": "date-time"
         },
+        "last_changed": {
+          "type": "string",
+          "description": "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.",
+          "format": "date-time"
+        },
         "sources": {
           "$ref": "#/definitions/typedURLs",
           "description": "Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, with optional type references."
@@ -33,7 +38,7 @@
         },
         "dependent": {
           "type": "boolean",
-          "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it."
+          "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it."
         }
       }
     },
@@ -145,8 +150,17 @@
     "typeRef": {
       "type": "object",
       "title": "Type Ref",
-      "description": "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.",
+      "description": "Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key \"metadata\" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).",
       "$$target": "#/definitions/typeRef",
+      "properties": {
+        "metadata": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Metadata about the URL these types are given for."
+        }
+      },
       "propertyNames": {
         "description": "Type name (e.g., software.Nginx, capabilities.GitOps). Not a URL (no scheme prefix) or a URI template (doesn't start with an expression).",
         "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*:)(?!\\{)[^\\s]+$"
@@ -788,14 +802,6 @@
                 "ci_variables": {
                   "type": "object",
                   "description": "CI/CD variables declared by the repository's host, keyed by variable name."
-                },
-                "lastupdate_time": {
-                  "type": "string",
-                  "description": "Timestamp of the last metadata update."
-                },
-                "lastupdate_digest": {
-                  "type": "string",
-                  "description": "Digest hash of the metadata at the time of the last update."
                 },
                 "project_status": {
                   "type": "string",

@@ -2184,7 +2184,8 @@ class CloudMap:
         return repo_info
 
     def from_host(self, host: RepositoryHost) -> bool:
-        count = host.from_host(self.directory)
+        with self.directory.context._syncing_host():
+            count = host.from_host(self.directory)
         self.directory.compare_forks()
         if not count and host.repo_filter:
             self.logger.info(

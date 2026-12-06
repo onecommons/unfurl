@@ -521,6 +521,83 @@ class TestAnalyzeCheckout:
         # nor the branch's the default branch's
         assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
 
+    def test_an_analysis_stamps_only_what_it_changes(self, tmp_path, monkeypatch):
+        from unfurl.cloudmap import provenance
+        from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer
+
+        class Describes(RepositoryAnalyzer):
+            files = ("a.txt",)
+
+            def analyze(self, context, repo_info, root_path):
+                text = (Path(root_path) / self.path).read_text()
+                context.add_record(
+                    Artifact(
+                        url="pkg:generic/ra",
+                        metadata=ArtifactMetadata(description=text),
+                    )
+                )
+                return None
+
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+
+        def stamps(url: str) -> Tuple[str, Dict[str, str]]:
+            record = db.get_artifact(url)
+            assert record and record.metadata.discovery
+            discovery = record.metadata.discovery
+            return discovery.last_changed, {
+                source: refs.metadata.get("last_changed", "") if refs else ""
+                for (_, source), refs in discovery.sources.items()
+            }
+
+        def both(time: str) -> Tuple[str, Dict[str, str]]:
+            return time, {self.URL: time, f"{self.URL}#:a.txt": time}
+
+        monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
+        self._analyze(db, repo, "main", [], (Describes,))
+        assert stamps("pkg:generic/ra") == both("2026-01-01T00:00:00Z")
+
+        monkeypatch.setattr(provenance, "_now", lambda: "2026-02-01T00:00:00Z")
+        self._analyze(db, repo, "main", [], (Describes,))
+        assert stamps("pkg:generic/ra") == both("2026-01-01T00:00:00Z")
+
+        (tmp_path / "ab" / "a.txt").write_text("changed")
+        repo.index.add(["a.txt"])
+        repo.index.commit("change")
+        self._analyze(db, repo, "main", [], (Describes,))
+        assert stamps("pkg:generic/ra") == both("2026-02-01T00:00:00Z")
+
+    def test_a_change_an_analysis_undoes_isn_t_stamped(self, tmp_path, monkeypatch):
+        from unfurl.cloudmap import provenance
+        from unfurl.tosca_plugins.cloudmap_defs import RepositoryAnalyzer
+
+        class Flaps(RepositoryAnalyzer):
+            files = ("a.txt",)
+
+            def analyze(self, context, repo_info, root_path):
+                for text in ("interim", "a.txt"):
+                    context.add_record(
+                        Artifact(
+                            url="pkg:generic/ra",
+                            metadata=ArtifactMetadata(description=text),
+                        )
+                    )
+                return None
+
+        db = self._db()
+        repo = self._checkout_ab(tmp_path)
+        monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
+        self._analyze(db, repo, "main", [], (Flaps,))
+        first = db.get_artifact("pkg:generic/ra")
+        assert first and first.metadata.discovery
+        assert first.metadata.discovery.last_changed == "2026-01-01T00:00:00Z"
+        stamped = first.asdict()
+
+        monkeypatch.setattr(provenance, "_now", lambda: "2026-02-01T00:00:00Z")
+        self._analyze(db, repo, "main", [], (Flaps,))
+        again = db.get_artifact("pkg:generic/ra")
+        assert again and again.asdict() == stamped
+
     def test_a_mirror_s_artifacts_are_keyed_by_what_it_mirrors(self, tmp_path):
         upstream = "git://github.com/group/project.git"
         db = self.memory_store({})

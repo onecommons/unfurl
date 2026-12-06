@@ -353,9 +353,9 @@ pub struct CloudmapArtifact {
     pub status: Option<CloudmapLifecycleStatus>,
     /// List of available tags for this artifact (e.g., container image tags).
     pub tags: Option<Vec<String>>,
-    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
+    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
     #[serde(rename = "type")]
-    pub r#type: Option<std::collections::HashMap<String, Option<serde_json::Value>>>,
+    pub r#type: Option<Box<CloudmapTypeRef>>,
     /// Artifacts that are variants of this artifact (for example, releases or snapshots). Each artifact inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base ID as this package. If versions share the same digest, the artifact identifier refers to the same physical artifact, such as a tagged container image.
     pub versions: Option<std::collections::HashMap<String, Box<CloudmapArtifact>>>,
     /// Additional properties not defined in the schema.
@@ -381,9 +381,9 @@ pub struct CloudmapComponent {
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
     pub references: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
     pub status: Option<CloudmapLifecycleStatus>,
-    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
+    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
     #[serde(rename = "type")]
-    pub r#type: Option<std::collections::HashMap<String, Option<serde_json::Value>>>,
+    pub r#type: Option<Box<CloudmapTypeRef>>,
     /// Components that are variants of this component (for example, different versions or configurations). Each component inherits the metadata of this one unless overridden in its declaration.
     pub versions: Option<std::collections::HashMap<String, Box<CloudmapComponent>>>,
     /// Additional properties not defined in the schema.
@@ -396,8 +396,10 @@ pub struct CloudmapComponent {
 pub struct CloudmapDiscovery {
     /// For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.
     pub applied: Option<std::collections::HashMap<String, Vec<String>>>,
-    /// Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it. A write through Unfurl that isn't from analysis clears it.
+    /// Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.
     pub dependent: Option<bool>,
+    /// Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.
+    pub last_changed: Option<chrono::DateTime<chrono::Utc>>,
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
     /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
@@ -434,9 +436,9 @@ pub struct CloudmapInstantiation {
     /// If source URL references a repository, the source control revision of that repository.
     pub source_revision: Option<String>,
     pub status: Option<CloudmapLifecycleStatus>,
-    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
+    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
     #[serde(rename = "type")]
-    pub r#type: Option<std::collections::HashMap<String, Option<serde_json::Value>>>,
+    pub r#type: Option<Box<CloudmapTypeRef>>,
     /// Instantiations that are variants of this instantiation (for example, different deployments or environments). Each instantiation inherits the metadata of this one unless overridden in its declaration.
     pub versions: Option<std::collections::HashMap<String, Box<CloudmapInstantiation>>>,
     /// Additional properties not defined in the schema.
@@ -714,9 +716,9 @@ pub struct CloudmapService {
     /// Scheduled Release for an artifact or service.
     pub release_schedule: Option<Vec<serde_json::Value>>,
     pub status: Option<CloudmapLifecycleStatus>,
-    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
+    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
     #[serde(rename = "type")]
-    pub r#type: Option<std::collections::HashMap<String, Option<serde_json::Value>>>,
+    pub r#type: Option<Box<CloudmapTypeRef>>,
     /// Services that are variants of this service (for example, different versions or environments). Each service inherits the metadata of this one unless overridden in its declaration. Identifiers should share the base URL as this service.
     pub versions: Option<std::collections::HashMap<String, Box<CloudmapService>>>,
     /// Additional properties not defined in the schema.
@@ -904,9 +906,12 @@ impl core::str::FromStr for CloudmapTypeKind {
         }
     }
 }
-/// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version.
+/// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
+#[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapTypeRef {
+    /// Metadata about the URL these types are given for.
+    pub metadata: Option<serde_json::Value>,
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, Option<serde_json::Value>>,

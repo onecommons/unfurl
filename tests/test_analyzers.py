@@ -2315,7 +2315,7 @@ class RecordBuilder(URLAnalyzer):
         cls.build_unprefixed()
 
 @skip_github_integration
-def test_analyze_url(tmp_path):
+def test_analyze_url(tmp_path, frozen_now):
     """Test CloudMap.analyze_url() correctly identifies and creates Repository, Artifact, and Service records."""
 
     # without a host, Unfurl calls GitHub unauthenticated: 60 calls an hour
@@ -2404,6 +2404,7 @@ kind: Project
                     ]
                 },
                 dependent=True,
+                last_changed=_NOW,
             )
         ),
     )
@@ -2468,6 +2469,7 @@ kind: Project
     expected_instantiation.metadata.discovery = Discovery(
         sources={pkg_url: _built_in("OCIArtifactAnalyzer")},
         applied={pkg_url: sorted(field_pointers(expected_instantiation.asdict()))},
+        last_changed=_NOW,
     )
     assert db.instantiations[instantiation_url] == expected_instantiation
 
@@ -2501,17 +2503,30 @@ def _built_in(name: str, module: str = "unfurl/cloudmap/analyzers.py") -> Dict[s
     return {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {url: None}}}
 
 
+_NOW = "2026-01-01T00:00:00Z"
+
+
+@pytest.fixture
+def frozen_now(monkeypatch):
+    """Analysis stamps records with :data:`_NOW`."""
+    from unfurl.cloudmap import provenance
+
+    monkeypatch.setattr(provenance, "_now", lambda: _NOW)
+
+
 def _analyzed(record):
-    """``record`` as analyzing its own url leaves it: owning its fields."""
+    """``record`` as analyzing its own url leaves it: owning its fields, and
+    stamped by :func:`frozen_now`."""
     from unfurl.cloudmap.provenance import field_pointers
 
     discovery = record.metadata.discovery or Discovery()
     discovery.applied = {record.key: sorted(field_pointers(record.asdict()))}
+    discovery.last_changed = _NOW
     record.metadata.discovery = discovery
     return record
 
 
-def test_analyze_url_generic_purl(tmp_path):
+def test_analyze_url_generic_purl(tmp_path, frozen_now):
     """Test CloudMap.analyze_url() with generic (non-OCI/Docker) PURLs."""
 
     cloudmap_file = tmp_path / "cloudmap.yaml"
