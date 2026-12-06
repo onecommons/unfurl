@@ -589,7 +589,7 @@ async fn pending_edit<DB: Store>(
         tracing::info!(
             file = file.rel_path,
             path = at.path,
-            key = at.key,
+            record = at.key,
             "the file's value replaces a pending edit"
         );
         segments::remove_draft_row(tx, scan.d, at).await?;
@@ -602,7 +602,7 @@ async fn pending_edit<DB: Store>(
     match kind {
         Some(kind) => {
             tracing::warn!(
-                file = file.rel_path, path = at.path, key = at.key, kind = ?kind,
+                file = file.rel_path, path = at.path, record = at.key, kind = ?kind,
                 "file diverges from a pending edit; keeping both sides"
             );
             // With the record gone from the file, the conflict

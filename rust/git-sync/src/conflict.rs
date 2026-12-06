@@ -299,7 +299,7 @@ pub(crate) fn apply_pending_records(
                     // decision was made about a value that is gone.
                     let kind = conflict_kind(rec.deleted, theirs.is_none(), has_base);
                     tracing::warn!(
-                        file = %file_path, path = %rec.path, key = %rec.key, kind = ?kind,
+                        file = %file_path, path = %rec.path, record = %rec.key, kind = ?kind,
                         "file moved again since the conflict was resolved; re-opening it"
                     );
                     out.ops.push(ConflictOp {
@@ -329,7 +329,7 @@ pub(crate) fn apply_pending_records(
                         theirs.as_ref(),
                     ) {
                         tracing::warn!(
-                            file = %file_path, path = %rec.path, key = %rec.key, kind = ?kind,
+                            file = %file_path, path = %rec.path, record = %rec.key, kind = ?kind,
                             "file diverges from a pending edit; keeping both sides"
                         );
                         out.ops.push(ConflictOp {

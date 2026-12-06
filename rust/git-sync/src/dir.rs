@@ -126,7 +126,7 @@ fn log_validation(rel_path: &str, format: &str, validation: &crate::Validation) 
                         file = rel_path,
                         format,
                         path = format!("/{section}").as_str(),
-                        key = key.as_str(),
+                        record = key.as_str(),
                         error = error.to_string().as_str(),
                         "record refused; the row already indexed is left as it is"
                     );
@@ -135,7 +135,7 @@ fn log_validation(rel_path: &str, format: &str, validation: &crate::Validation) 
         }
     }
     for ((section, key), error) in validation.warnings.iter().take(MAX_LOGGED_FINDINGS) {
-        // `key` omitted rather than empty when the warning is the whole
+        // `record` omitted rather than empty when the warning is the whole
         // section's: a field that is always present but sometimes blank is
         // one a filter cannot use.
         match key {
@@ -150,7 +150,7 @@ fn log_validation(rel_path: &str, format: &str, validation: &crate::Validation) 
                 file = rel_path,
                 format,
                 path = format!("/{section}").as_str(),
-                key = key.as_str(),
+                record = key.as_str(),
                 error = error.to_string().as_str(),
                 "schema warning; indexed anyway"
             ),

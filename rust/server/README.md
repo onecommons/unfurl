@@ -308,8 +308,8 @@ startup scan of a cloudmap repo emits:
 | WARN | `file could not be parsed` | Not valid YAML/JSON; the file is skipped and its existing records kept — broken, not emptied | `file`, `syntax`, `error` |
 | WARN | `document is unreadable as this format; skipping the file` | Schema violation the whole document turns on, e.g. an unknown `apiVersion`; skipped the same way, nothing deleted | `file`, `format`, `error` |
 | WARN | `section refused; the records it holds are left as they are` | A section is not a mapping, so nothing under it is enumerable; its rows are neither replaced nor pruned | `file`, `format`, `path`, `error` |
-| WARN | `record refused; the row already indexed is left as it is` | One record does not fit its schema; the row already there survives rather than being overwritten | `file`, `format`, `path`, `key`, `error` |
-| INFO | `schema warning; indexed anyway` | A complaint that does not stop the record being indexed | `file`, `format`, `path`, `key`, `error` |
+| WARN | `record refused; the row already indexed is left as it is` | One record does not fit its schema; the row already there survives rather than being overwritten | `file`, `format`, `path`, `record`, `error` |
+| INFO | `schema warning; indexed anyway` | A complaint that does not stop the record being indexed | `file`, `format`, `path`, `record`, `error` |
 | WARN | `document does not conform to its schema` | One summary per file, with counts rather than contents — the line to grep first | `file`, `format`, `fatal`, `refused_sections`, `refused_records`, `warnings` |
 | WARN | `file needs json5 syntax; a rewrite will emit strict json and drop comments` | Read fine; the first write to it normalises the file | `file` |
 | INFO | `file is gone from the working tree` | A tracked file was removed | `file` |
@@ -327,7 +327,7 @@ Divergence between a file and an in-flight edit logs separately —
 `file diverges from a pending edit; keeping both sides` and
 `record deleted from file under a pending edit; keeping both sides`, with
 their `Git-Sync-Resolves-Version` counterparts at INFO — carrying the same
-`file`, `path` and `key` fields, so a refusal and a conflict on one record
+`file`, `path` and `record` fields, so a refusal and a conflict on one record
 line up.
 
 Scan events come from the `unfurl_git_sync::sync` and
