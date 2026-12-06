@@ -58,6 +58,8 @@ impl Before {
             | Op::MergeUpstream(n, ..)
             | Op::Resave(n, _)
             | Op::Revert(n, ..)
+            | Op::Save(n)
+            | Op::DiskRevert(n, _)
             | Op::Export(n) => Some(n),
             Op::FailedExport(n) => Some(n / 3),
             _ => None,
@@ -255,6 +257,14 @@ impl SqlWorld {
             Op::DiskEdit(_, _, _, wins) => {
                 mirror.sync(world);
                 self.scan(w, matches!(wins, FileWins::Always));
+            }
+            Op::DiskRevert(..) => {
+                mirror.sync(world);
+                self.scan(w, false);
+            }
+            Op::Save(_) => {
+                let saved = self.rt.block_on(self.repos[&w].save_changes()).unwrap();
+                assert!(saved.failed.is_empty(), "{saved:?}");
             }
             Op::Fork(..) => {
                 // the new worktree's checkout, opened as the family's

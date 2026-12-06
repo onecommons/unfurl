@@ -265,16 +265,16 @@ async fn a_scoped_handle_saves_and_commits_only_its_files() {
         .expect("git");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), SCOPED);
 
-    // a standing conflict in the other file
+    // a standing conflict in the other file: an unsaved create the file
+    // adds by hand too
     upsert(&other, OTHER, "git://example.com/contested.git").await;
-    other.save_changes().await.expect("save other");
     let path = tmp.path().join(OTHER);
     let text = std::fs::read_to_string(&path).expect("read");
     std::fs::write(
         &path,
         text.replacen(
-            "contested.git:\n    path: q",
-            "contested.git:\n    path: by-hand",
+            "repositories:\n",
+            "repositories:\n  git://example.com/contested.git:\n    path: by-hand\n",
             1,
         ),
     )

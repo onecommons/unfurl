@@ -2226,12 +2226,21 @@ impl SyncedDir {
     /// in. A save is not how the database learns what a hand edit
     /// said.
     ///
+    /// A file the save writes then has the last word over the edits it
+    /// wrote until a commit takes them: a scan that finds the file holding
+    /// another value, or none, drops such an edit for it.
+    ///
     /// # Errors
     ///
     /// Only for failures that prevent the attempt entirely, such as the
     /// database being unreachable. A per-file failure is data, not an
     /// error.
     pub async fn save_changes(&self) -> Result<SyncOutcome> {
+        self.save_dirty(WriteFor::Save).await
+    }
+
+    /// [`Self::save_changes`], for a save or for the commit that follows.
+    pub(crate) async fn save_dirty(&self, write_for: WriteFor) -> Result<SyncOutcome> {
         let dirty: Vec<String> = db::record::list_dirty_files(self.db(), self.worktree_id())
             .await?
             .into_iter()
@@ -2239,7 +2248,7 @@ impl SyncedDir {
             .collect();
         let mut outcome = SyncOutcome::default();
         for fp in dirty {
-            match self.write_file(&fp).await {
+            match self.write_file_for(&fp, write_for).await {
                 Ok(res) => {
                     outcome.files_deleted += usize::from(res.deleted && res.written.is_some());
                     outcome.written.extend(res.written);
@@ -2296,7 +2305,16 @@ impl SyncedDir {
     /// [`crate::Error::Yaml`] / [`crate::Error::Json`] on parse / emit
     /// failure; [`crate::Error::Io`] for filesystem failures.
     pub async fn write_file(&self, file_path: &str) -> Result<WriteFileOutcome> {
-        self.write_file_racing(file_path, async || Ok(())).await
+        self.write_file_for(file_path, WriteFor::Save).await
+    }
+
+    async fn write_file_for(
+        &self,
+        file_path: &str,
+        write_for: WriteFor,
+    ) -> Result<WriteFileOutcome> {
+        self.write_file_racing(file_path, write_for, async || Ok(()))
+            .await
     }
 
     /// [`Self::write_file`], running `before_persist` between each render
@@ -2304,6 +2322,7 @@ impl SyncedDir {
     async fn write_file_racing(
         &self,
         file_path: &str,
+        write_for: WriteFor,
         mut before_persist: impl AsyncFnMut() -> Result<()>,
     ) -> Result<WriteFileOutcome> {
         for _ in 0..WRITE_ATTEMPTS {
@@ -2313,7 +2332,12 @@ impl SyncedDir {
             };
             before_persist().await?;
             let persisted = match render {
-                Render::Write(rendered) => self.persist_render(file_path, rendered).await?,
+                Render::Write(mut rendered) => {
+                    if write_for == WriteFor::Commit {
+                        rendered.written = None;
+                    }
+                    self.persist_render(file_path, rendered).await?
+                }
                 Render::Remove(removal) => self.persist_removal(file_path, removal).await?,
                 Render::Record(bookkeeping) => {
                     self.persist_bookkeeping(file_path, bookkeeping).await?
@@ -2415,6 +2439,10 @@ impl SyncedDir {
             None => new_root(format),
         };
         let mut settle = self.settled_by_write(file_path, &pending)?;
+        let versions: Vec<(String, String, i64)> = pending
+            .iter()
+            .map(|r| (r.path.clone(), r.key.clone(), r.version))
+            .collect();
         let Applying {
             touched,
             conflicts,
@@ -2453,6 +2481,7 @@ impl SyncedDir {
         };
         let bytes = render(source.as_deref(), &mut root)?;
         let bytes = self.unless_head_has(file_path, syntax, bytes, render)?;
+        let written = written_version(&versions, &on_disk);
         Ok(Render::Write(Rendered {
             abs_path,
             bytes,
@@ -2464,6 +2493,7 @@ impl SyncedDir {
             ops,
             settle,
             conflicts,
+            written,
         }))
     }
 
@@ -2605,6 +2635,7 @@ impl SyncedDir {
             ops,
             settle,
             conflicts,
+            written,
         } = rendered;
         let tmp = stage_write(&abs_path, &bytes)?;
         // a stale file keeps naming the old bytes, for the next scan to
@@ -2622,6 +2653,7 @@ impl SyncedDir {
             commit_id,
             ops: &ops,
             settle: &settle,
+            written,
         };
         let persist = || {
             tmp.persist(&abs_path)
@@ -2670,6 +2702,7 @@ impl SyncedDir {
             commit_id: None,
             ops: &[],
             settle: &settle,
+            written: None,
         };
         let won =
             on_pool!(self.db(), pool => commit_render_in_pool(self, pool, &write, unlink).await)?;
@@ -2704,6 +2737,7 @@ impl SyncedDir {
             commit_id,
             ops: &ops,
             settle: &settle,
+            written: None,
         };
         let nothing = || Ok(());
         let won =
@@ -2961,6 +2995,26 @@ fn render_bytes(
     }
 }
 
+/// The highest version of the edits `versions`, each `(path, key,
+/// version)`, that the document holds (`on_disk`), below every one it
+/// doesn't: a version every edit at or below which is on disk.
+fn written_version(
+    versions: &[(String, String, i64)],
+    on_disk: &[(String, String)],
+) -> Option<i64> {
+    let held = |p: &String, k: &String| on_disk.iter().any(|(q, j)| q == p && j == k);
+    let unwritten = versions
+        .iter()
+        .filter(|(p, k, _)| !held(p, k))
+        .map(|(_, _, v)| *v)
+        .min();
+    versions
+        .iter()
+        .filter(|(p, k, v)| held(p, k) && unwritten.is_none_or(|u| *v < u))
+        .map(|(_, _, v)| *v)
+        .max()
+}
+
 /// How many times [`SyncedRepo::write_file`] renders a file that another
 /// writer keeps writing first, before giving up.
 pub(crate) const WRITE_ATTEMPTS: usize = 3;
@@ -3025,6 +3079,8 @@ struct Rendered {
     ops: Vec<ConflictOp>,
     settle: Vec<Settle>,
     conflicts: Vec<crate::model::RecordConflict>,
+    /// The highest version of an edit the document holds.
+    written: Option<i64>,
 }
 
 /// What [`commit_render_in_pool`] records.
@@ -3042,6 +3098,18 @@ struct RenderWrite<'a> {
     ops: &'a [ConflictOp],
     /// The edits the write puts on disk, settled with it.
     settle: &'a [Settle],
+    /// The highest version of an edit the write puts on disk, which the
+    /// file's written version is raised to; `None` to leave it.
+    written: Option<i64>,
+}
+
+/// Why a file is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteFor {
+    /// A save, which leaves the edits it writes for a later commit.
+    Save,
+    /// The commit that follows, which takes the edits it writes.
+    Commit,
 }
 
 /// An edit a write puts on disk, at the version the render read.
@@ -3101,6 +3169,9 @@ async fn commit_render_in_pool<DB: crate::db::store::Store>(
             .await?;
     }
     settle_in_tx(&mut tx, w, write.file_path, write.settle).await?;
+    if let Some(version) = write.written {
+        DB::raise_written_version(&mut tx, w, write.file_path, version).await?;
+    }
     persist()?;
     tx.commit().await?;
     Ok(true)
@@ -3521,7 +3592,7 @@ mod race_tests {
             upsert(sync, "a").await;
             let mut renders = 0;
             let outcome = sync
-                .write_file_racing(FILE, async || {
+                .write_file_racing(FILE, WriteFor::Save, async || {
                     renders += 1;
                     Ok(())
                 })
@@ -3982,6 +4053,49 @@ mod race_tests {
         .await;
     }
 
+    /// A commit whose save wrote the file but whose commit `HEAD` moving
+    /// stopped leaves the file no last word over the edit: a revert of the
+    /// file leaves it pending, as before any save.
+    #[tokio::test]
+    async fn a_commit_head_moved_under_leaves_its_edits_unsaved() {
+        each_backend(async |sync, dir| {
+            let before = on_disk(dir);
+            upsert(sync, "a").await;
+            let mut moved = false;
+            let committed = sync
+                .commit_repository_racing("commit", CommitOptions::default(), async || {
+                    if !moved {
+                        moved = true;
+                        std::fs::write(dir.join("other.txt"), "outside\n").expect("write");
+                        git::commit_paths(&sync.repo()?, &["other.txt".into()], "outside")?;
+                    }
+                    Ok(())
+                })
+                .await;
+            assert!(
+                matches!(committed, Err(Error::HeadMoved { .. })),
+                "{committed:?}"
+            );
+            assert!(on_disk(dir).contains("name: a"), "the save wrote it");
+            assert_eq!(written_version(sync).await.expect("read"), None);
+            std::fs::write(dir.join(FILE), &before).expect("revert");
+            sync.update_from_working_dir(ScanOptions::default())
+                .await
+                .expect("scan");
+            let pending = sync.list_changes(None, false).await.expect("changes");
+            assert!(pending.iter().any(|r| r.key == "a"), "{pending:?}");
+        })
+        .await;
+    }
+
+    async fn written_version(sync: &SyncedRepo) -> Result<Option<i64>> {
+        let w = sync.worktree_id();
+        on_pool!(sync.db(), pool => {
+            let mut tx = pool.begin().await?;
+            Store::written_version(&mut tx, w, FILE).await
+        })
+    }
+
     /// Make a render lose without touching the file, as a writer of
     /// something else it depends on -- a resolution, a deletion -- does.
     async fn change_what_renders_read(sync: &SyncedRepo) -> Result<()> {
@@ -4001,7 +4115,7 @@ mod race_tests {
             upsert(sync, "a").await;
             let mut renders = 0;
             let outcome = sync
-                .write_file_racing(FILE, async || {
+                .write_file_racing(FILE, WriteFor::Save, async || {
                     renders += 1;
                     match renders {
                         1 => change_what_renders_read(sync).await,
@@ -4026,7 +4140,7 @@ mod race_tests {
             upsert(sync, "a").await;
             let mut renders = 0;
             let err = sync
-                .write_file_racing(FILE, async || {
+                .write_file_racing(FILE, WriteFor::Save, async || {
                     renders += 1;
                     change_what_renders_read(sync).await
                 })
@@ -4409,7 +4523,7 @@ mod gitless_tests {
         .await
         .expect("open");
         edit(&sync, "first").await;
-        sync.write_file_racing(FILE, async || {
+        sync.write_file_racing(FILE, WriteFor::Save, async || {
             edit(&sync, "second").await;
             Ok(())
         })

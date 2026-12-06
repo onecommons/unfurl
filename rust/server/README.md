@@ -313,6 +313,8 @@ startup scan of a cloudmap repo emits:
 | WARN | `document does not conform to its schema` | One summary per file, with counts rather than contents — the line to grep first | `file`, `format`, `fatal`, `refused_sections`, `refused_records`, `warnings` |
 | WARN | `file needs json5 syntax; a rewrite will emit strict json and drop comments` | Read fine; the first write to it normalises the file | `file` |
 | INFO | `file is gone from the working tree` | A tracked file was removed | `file` |
+| WARN | `the file's value replaces a saved, uncommitted edit` | An edit `save_changes` wrote into the file, not yet committed, is dropped for what the file holds now: `change` is `removed` (the file no longer has the record), `changed` (it holds another value) or `restored` (it has the record back that the edit deleted). At most ten per file | `file`, `path`, `record`, `change` |
+| WARN | `the file's values replace saved, uncommitted edits` | One summary per file, when more than ten were replaced | `file`, `removed`, `changed`, `restored` |
 | INFO | `cloudmap startup scan complete` | The aggregate, emitted once | `files_seen`, `records_upserted`, `records_deleted`, `unparsed`, `invalid_files`, `skipped_files`, `refused` |
 | ERROR | `cloudmap does not conform to its schema; refusing to start` | `--scan-abort-level` was set above what the scan found | `abort_level`, `skipped_files`, `refused` |
 
@@ -328,7 +330,9 @@ Divergence between a file and an in-flight edit logs separately —
 `record deleted from file under a pending edit; keeping both sides`, with
 their `Git-Sync-Resolves-Version` counterparts at INFO — carrying the same
 `file`, `path` and `record` fields, so a refusal and a conflict on one record
-line up.
+line up. The server never saves without committing, so it doesn't log the
+two "saved, uncommitted" events. A client that saves first, like the CLI,
+does.
 
 Scan events come from the `unfurl_git_sync::sync` and
 `unfurl_git_sync::scan` targets, so `RUST_LOG=unfurl_git_sync=warn` keeps

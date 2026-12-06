@@ -158,6 +158,30 @@ fn replayed_id(ver: Ver, key: Key, w: Wt) -> Ver {
     3 * PRIVATE_VERSIONS + (ver * KEYS as Ver + key as Ver) * 256 + w as Ver
 }
 
+/// Whether a scan drops an edit at `ver` for the file's value `theirs`: a
+/// save that wrote the file up to `written` wrote it, and the file no
+/// longer holds it. Shared by both sides, like [`diverges`].
+fn saved_replaced(written: Option<Ver>, ver: Ver, deleted: bool, theirs: Option<Ver>) -> bool {
+    let ours = (!deleted).then_some(ver);
+    written.is_some_and(|v| ver <= v) && theirs != ours
+}
+
+/// The written version a save records for a file whose edits are
+/// `versions`, each `(key, version)`, of which it put `held` on disk: the
+/// highest it put there below every one it didn't.
+fn written_version(versions: &[(Key, Ver)], held: &BTreeSet<Key>) -> Option<Ver> {
+    let unwritten = versions
+        .iter()
+        .filter(|(k, _)| !held.contains(k))
+        .map(|&(_, v)| v)
+        .min();
+    versions
+        .iter()
+        .filter(|&&(k, v)| held.contains(&k) && unwritten.is_none_or(|u| v < u))
+        .map(|&(_, v)| v)
+        .max()
+}
+
 /// The same record name in the other file.
 fn other_file(key: Key) -> Key {
     (key + KEYS_PER_FILE) % KEYS

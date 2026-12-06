@@ -70,7 +70,8 @@ class GitSyncCloudMapDB(CloudMapDB):
     keeps, so its methods work unchanged; :py:meth:`save` writes back the
     records that changed since. A record changed in the file after a change
     saved here and not yet committed loads as the file has it, with a
-    warning.
+    warning from git-sync's scan. A conflict the scan reports loads as the
+    file has it too, with a warning here.
     """
 
     def __init__(

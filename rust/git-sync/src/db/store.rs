@@ -443,6 +443,29 @@ pub(crate) trait Store: sqlx::Database + Sized {
         source_oid: Option<&str>,
     ) -> impl Future<Output = Result<bool>> + Send;
 
+    /// The highest version of an edit a save wrote into a file row's file
+    /// since a commit last took its rows; `None` when there's none.
+    fn written_version(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        worktree_id: i64,
+        path: &str,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+
+    /// Raise a file row's written version to `version`.
+    fn raise_written_version(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        worktree_id: i64,
+        path: &str,
+        version: i64,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Clear a file row's written version.
+    fn clear_written_version(
+        tx: &mut sqlx::Transaction<'_, Self>,
+        worktree_id: i64,
+        path: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
     /// Create the worktree `(origin, branch)`: its own family, with an
     /// empty head, which is its whole chain, and an empty draft.
     fn create_worktree(
@@ -1428,6 +1451,61 @@ macro_rules! store_impl {
                     .execute(&mut **tx)
                     .await?;
                 Ok(done.rows_affected() == 1)
+            }
+
+            async fn written_version(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                worktree_id: i64,
+                path: &str,
+            ) -> Result<Option<i64>> {
+                let sql = sql!(
+                    tx,
+                    "SELECT written_version FROM file WHERE worktree_id = ?1 AND path = ?2",
+                );
+                Ok(sqlx::query_scalar::<_, Option<i64>>(&sql)
+                    .bind(worktree_id)
+                    .bind(path)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                    .flatten())
+            }
+
+            async fn raise_written_version(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                worktree_id: i64,
+                path: &str,
+                version: i64,
+            ) -> Result<()> {
+                let sql = sql!(
+                    tx,
+                    "UPDATE file SET written_version = ?3 WHERE worktree_id = ?1 AND path = ?2 \
+                     AND (written_version IS NULL OR written_version < ?3)",
+                );
+                sqlx::query(&sql)
+                    .bind(worktree_id)
+                    .bind(path)
+                    .bind(version)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(())
+            }
+
+            async fn clear_written_version(
+                tx: &mut sqlx::Transaction<'_, Self>,
+                worktree_id: i64,
+                path: &str,
+            ) -> Result<()> {
+                let sql = sql!(
+                    tx,
+                    "UPDATE file SET written_version = NULL \
+                     WHERE worktree_id = ?1 AND path = ?2 AND written_version IS NOT NULL",
+                );
+                sqlx::query(&sql)
+                    .bind(worktree_id)
+                    .bind(path)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(())
             }
 
             async fn create_worktree(

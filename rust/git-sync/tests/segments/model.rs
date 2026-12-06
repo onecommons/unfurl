@@ -55,6 +55,9 @@ struct OWt {
     /// acts on it.
     exported: bool,
     alive: bool,
+    /// Each file's written version: the highest version of an edit a
+    /// save put on disk since a commit last took the file.
+    written: BTreeMap<Key, Ver>,
 }
 
 impl OWt {
@@ -69,6 +72,7 @@ impl OWt {
             user,
             exported: false,
             alive: true,
+            written: BTreeMap::new(),
         }
     }
 
@@ -347,12 +351,16 @@ impl OWt {
                     .conflicts
                     .get(&k)
                     .is_some_and(|c| c.resolved && c.theirs == theirs);
-                let file_wins = match wins {
-                    FileWins::Never => false,
-                    FileWins::Always => true,
-                    FileWins::Diverged => !stands && diverges(d.ver, d.deleted, e, theirs),
-                    FileWins::Only(key) => key == k,
-                };
+                // a save that found a conflict here didn't write the edit
+                let saved = !self.conflicts.contains_key(&k)
+                    && saved_replaced(self.written.get(&file).copied(), d.ver, d.deleted, theirs);
+                let file_wins = saved
+                    || match wins {
+                        FileWins::Never => false,
+                        FileWins::Always => true,
+                        FileWins::Diverged => !stands && diverges(d.ver, d.deleted, e, theirs),
+                        FileWins::Only(key) => key == k,
+                    };
                 if !file_wins {
                     self.settle(k, theirs);
                     continue;
@@ -414,6 +422,70 @@ impl OWt {
                 );
             }
         }
+    }
+
+    /// A save: render each file's edits into the working tree, as a commit
+    /// does, and raise the written version of each file it changes.
+    fn save(&mut self) {
+        for f in 0..KEYS / KEYS_PER_FILE {
+            let mut versions = Vec::new();
+            let mut held = BTreeSet::new();
+            let mut touched = false;
+            for k in keys_of(f) {
+                let Some(d) = self.draft.get(&k).filter(|d| d.origin.is_edit()) else {
+                    continue;
+                };
+                versions.push((k, d.ver));
+                let theirs = self.disk.get(&k).copied();
+                let apply = match self.conflicts.get(&k).copied() {
+                    None => true,
+                    Some(c) if c.resolved && c.theirs == theirs => {
+                        self.conflicts.remove(&k);
+                        true
+                    }
+                    // the file moved under the resolution
+                    Some(c) if c.resolved => {
+                        self.conflicts.insert(
+                            k,
+                            OConflict {
+                                theirs,
+                                resolved: false,
+                            },
+                        );
+                        false
+                    }
+                    Some(_) => false,
+                };
+                if !apply {
+                    continue;
+                }
+                held.insert(k);
+                let ours = (!d.deleted).then_some(d.ver);
+                if theirs != ours {
+                    touched = true;
+                    match ours {
+                        Some(v) => self.disk.insert(k, v),
+                        None => self.disk.remove(&k),
+                    };
+                }
+            }
+            if let Some(v) = written_version(&versions, &held).filter(|_| touched) {
+                let w = self.written.entry(f).or_insert(v);
+                *w = (*w).max(v);
+            }
+        }
+    }
+
+    /// The files a commit takes: those with a draft row, or whose working
+    /// tree isn't what's committed.
+    fn dirty_files(&self) -> BTreeSet<Key> {
+        (0..KEYS / KEYS_PER_FILE)
+            .filter(|&f| {
+                keys_of(f).any(|k| {
+                    self.draft.contains_key(&k) || self.disk.get(&k) != self.committed.get(&k)
+                })
+            })
+            .collect()
     }
 
     /// Render the draft into the working tree and commit it: the tree, or

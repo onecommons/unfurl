@@ -92,6 +92,11 @@ proptest! {
     fn same_content_agrees_with_the_model(ops in prop::collection::vec(same_content_op(), 1..40)) {
         run(&ops);
     }
+
+    #[test]
+    fn saves_agree_with_the_model(ops in prop::collection::vec(save_op(), 1..40)) {
+        run(&ops);
+    }
 }
 
 include!("segments/histories.rs");

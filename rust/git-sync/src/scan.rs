@@ -437,6 +437,95 @@ struct FileScan<'a> {
     /// The committed chain's live rows in every file. A scan writes only
     /// to the draft, so this holds for the whole file.
     live: Vec<RecordRow>,
+    /// The highest version of an edit a save wrote into the file since a
+    /// commit last took its rows.
+    written: Option<i64>,
+}
+
+/// How the file replaced an edit a save wrote into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedChange {
+    /// The file no longer has the record.
+    Removed,
+    /// It holds another value.
+    Changed,
+    /// It has the record back that the edit deleted.
+    Restored,
+}
+
+impl SavedChange {
+    fn name(self) -> &'static str {
+        match self {
+            SavedChange::Removed => "removed",
+            SavedChange::Changed => "changed",
+            SavedChange::Restored => "restored",
+        }
+    }
+
+    /// How the file's value `theirs` replaces edit `p`, where a save that
+    /// wrote the file up to version `written` wrote it; `None` where the
+    /// file still holds it or no save wrote it.
+    fn of(written: Option<i64>, p: &RecordRow, theirs: Option<&serde_json::Value>) -> Option<Self> {
+        if written.is_none_or(|v| p.version > v) {
+            return None;
+        }
+        match theirs {
+            None if !p.deleted => Some(SavedChange::Removed),
+            Some(_) if p.deleted => Some(SavedChange::Restored),
+            Some(t) if *t != p.json => Some(SavedChange::Changed),
+            _ => None,
+        }
+    }
+}
+
+/// How many edits a scan reports one by one for each file whose values
+/// replace those a save wrote, before it sums up the rest.
+const SAVED_CHANGES_LOGGED: usize = 10;
+
+/// The edits a save wrote that one file's values replaced.
+#[derive(Default)]
+struct SavedChanges {
+    removed: usize,
+    changed: usize,
+    restored: usize,
+}
+
+impl SavedChanges {
+    /// Count `change`, at `path` and `record` of `file`, logging it while
+    /// the file has had no more than [`SAVED_CHANGES_LOGGED`].
+    fn add(&mut self, file: &str, path: &str, record: &str, change: SavedChange) {
+        if self.total() < SAVED_CHANGES_LOGGED {
+            tracing::warn!(
+                file,
+                path,
+                record,
+                change = change.name(),
+                "the file's value replaces a saved, uncommitted edit"
+            );
+        }
+        match change {
+            SavedChange::Removed => self.removed += 1,
+            SavedChange::Changed => self.changed += 1,
+            SavedChange::Restored => self.restored += 1,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.removed + self.changed + self.restored
+    }
+
+    /// Sum up `file`'s count, if more than were logged one by one.
+    fn summarize(&self, file: &str) {
+        if self.total() > SAVED_CHANGES_LOGGED {
+            tracing::warn!(
+                file,
+                removed = self.removed,
+                changed = self.changed,
+                restored = self.restored,
+                "the file's values replace saved, uncommitted edits"
+            );
+        }
+    }
 }
 
 /// The draft side of a scan (§4.3): take one file's working tree into
@@ -468,6 +557,11 @@ async fn reconcile_file<DB: Store>(
             .into_iter()
             .filter(|r| !r.deleted)
             .collect(),
+        // a file the scan didn't read says nothing about what a save wrote
+        written: match disk.gone {
+            true => None,
+            false => DB::written_version(tx, w, file.rel_path).await?,
+        },
     };
     let draft = DB::rows_in(tx, scan.d, Some(file.rel_path), false).await?;
     let conflicts = DB::rows_in(tx, scan.d, Some(file.rel_path), true).await?;
@@ -479,6 +573,7 @@ async fn reconcile_file<DB: Store>(
         .chain(draft.iter().map(|r| (r.path.clone(), r.key.clone())))
         .chain(conflicts.iter().map(|r| (r.path.clone(), r.key.clone())))
         .collect();
+    let mut saved = SavedChanges::default();
     for (path, key) in places {
         if records.rejected(&path, &key) {
             continue;
@@ -489,8 +584,11 @@ async fn reconcile_file<DB: Store>(
             key: &key,
         };
         let theirs = records.values.get(&(path.clone(), key.clone()));
-        reconcile_key(tx, &scan, at, theirs, stats).await?;
+        if let Some(change) = reconcile_key(tx, &scan, at, theirs, stats).await? {
+            saved.add(file.rel_path, &path, &key, change);
+        }
     }
+    saved.summarize(file.rel_path);
     DB::upsert_file(
         tx,
         w,
@@ -510,28 +608,72 @@ async fn reconcile_file<DB: Store>(
 }
 
 /// Take the file's value at `at`, `theirs`, into the draft: `None` where
-/// the file has no record there.
+/// the file has no record there. Returns how it replaced an edit a save
+/// wrote, if it did.
 async fn reconcile_key<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     scan: &FileScan<'_>,
     at: At<'_>,
     theirs: Option<&serde_json::Value>,
     stats: &mut SyncOutcome,
-) -> Result<()> {
+) -> Result<Option<SavedChange>> {
     let d = scan.d;
     let existing = segments::conflict_row(tx, d, at).await?;
     // the edit the file's value replaces: its record continues
     let mut withdrawn = None;
+    let mut saved = None;
     let mut x = DB::row_at(tx, d, at).await?;
     if let Some(p) = x.as_ref().filter(|x| x.is_edit()) {
         match pending_edit(tx, scan, at, p, theirs, existing.as_ref(), stats).await? {
-            None => return Ok(()),
-            Some(key_id) => {
-                withdrawn = Some(key_id);
+            None => return Ok(None),
+            Some(w) => {
+                withdrawn = Some(w.key_id);
+                saved = w.saved;
                 x = None;
             }
         }
     }
+    take_file_value(
+        tx,
+        scan,
+        at,
+        theirs,
+        Taking {
+            x,
+            withdrawn,
+            existing,
+        },
+        stats,
+    )
+    .await?;
+    Ok(saved)
+}
+
+/// What [`take_file_value`] takes the file's value in over.
+struct Taking {
+    /// The draft's row at the key, unless an edit there was withdrawn.
+    x: Option<RecordRow>,
+    /// The `key_id` of the edit withdrawn.
+    withdrawn: Option<i64>,
+    /// The conflict row at the key.
+    existing: Option<RecordRow>,
+}
+
+/// [`reconcile_key`] once no pending edit stands at `at`.
+async fn take_file_value<DB: Store>(
+    tx: &mut sqlx::Transaction<'_, DB>,
+    scan: &FileScan<'_>,
+    at: At<'_>,
+    theirs: Option<&serde_json::Value>,
+    taking: Taking,
+    stats: &mut SyncOutcome,
+) -> Result<()> {
+    let d = scan.d;
+    let Taking {
+        mut x,
+        withdrawn,
+        existing,
+    } = taking;
     drop_conflict_row(tx, scan.sync, at, existing.as_ref()).await?;
     let committed = scan.chain.iter().find(|r| r.at() == at && !r.deleted);
     // a value taken in from the file is the record git has at its
@@ -560,10 +702,17 @@ async fn reconcile_key<DB: Store>(
     take_in(tx, scan, at, theirs, key_id, stats).await
 }
 
+/// A pending edit the file's value replaced.
+struct Withdrawn {
+    key_id: i64,
+    /// How, where a save wrote the edit.
+    saved: Option<SavedChange>,
+}
+
 /// Decide pending edit `p` against the file's value `theirs`: it stands,
-/// keeping any divergence as a conflict row, unless the file has the last
-/// word ([`FileWins`]) and it's withdrawn. Returns a withdrawn edit's
-/// `key_id`.
+/// keeping any divergence as a conflict row, unless it's withdrawn: the
+/// file has the last word ([`FileWins`]), or a save wrote the edit and the
+/// file no longer holds it, where no conflict row is at its key.
 async fn pending_edit<DB: Store>(
     tx: &mut sqlx::Transaction<'_, DB>,
     scan: &FileScan<'_>,
@@ -572,7 +721,7 @@ async fn pending_edit<DB: Store>(
     theirs: Option<&serde_json::Value>,
     existing: Option<&RecordRow>,
     stats: &mut SyncOutcome,
-) -> Result<Option<i64>> {
+) -> Result<Option<Withdrawn>> {
     let file = scan.file;
     // A resolution the file hasn't moved under stands: the client
     // already chose, and the next write applies it.
@@ -580,20 +729,27 @@ async fn pending_edit<DB: Store>(
         c.conflict == Some(ConflictState::Resolved) && (!c.deleted).then_some(&c.json) == theirs
     });
     let kind = diverges(p, theirs);
+    // a save that found a conflict at the key didn't write the edit
+    let saved = SavedChange::of(scan.written, p, theirs).filter(|_| existing.is_none());
     let file_wins = match scan.wins {
         FileWins::Never => false,
         FileWins::Always => true,
         FileWins::Diverged(n) => p.version <= n && !stands && kind.is_some(),
     };
-    if file_wins {
-        tracing::info!(
-            file = file.rel_path,
-            path = at.path,
-            record = at.key,
-            "the file's value replaces a pending edit"
-        );
+    if file_wins || saved.is_some() {
+        if saved.is_none() {
+            tracing::info!(
+                file = file.rel_path,
+                path = at.path,
+                record = at.key,
+                "the file's value replaces a pending edit"
+            );
+        }
         segments::remove_draft_row(tx, scan.d, at).await?;
-        return Ok(Some(p.key_id));
+        return Ok(Some(Withdrawn {
+            key_id: p.key_id,
+            saved,
+        }));
     }
     stats.records_preserved += 1;
     if stands {
@@ -1011,6 +1167,9 @@ pub(crate) async fn commit_in_pool<DB: Store>(
     // it (§4.14)
     DB::lock_family(&mut tx, sync.family_id()).await?;
     segments::fold(&mut tx, w, files, commit, watermark).await?;
+    for f in files {
+        DB::clear_written_version(&mut tx, w, f).await?;
+    }
     advance_head(
         &mut tx,
         sync,

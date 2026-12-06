@@ -437,7 +437,10 @@ impl SyncedRepo {
         // Rows written from here on aren't in what the save renders, so
         // the fold leaves them for the next commit.
         let watermark = db::worktree::next_version(self.db(), self.worktree_id()).await?;
-        let saved = self.save_changes().await?;
+        // the fold takes what this writes, so no scan should give the file
+        // the last word over it, as one would after a save that a failed
+        // commit leaves standing
+        let saved = self.save_dirty(crate::dir::WriteFor::Commit).await?;
         if !saved.failed.is_empty() {
             // Committing now would capture a partial application: some
             // files hold their pending records, others do not. Surface

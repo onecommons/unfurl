@@ -64,6 +64,10 @@ enum Op {
     /// `.2` commits before HEAD, then scanned: a revert. Not of a key HEAD
     /// lacks.
     Revert(u8, Key, u8),
+    /// A save of a worktree's edits into its working tree, no commit.
+    Save(u8),
+    /// A hand revert of the file `.1` is in to what HEAD has, then scanned.
+    DiskRevert(u8, Key),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -199,6 +203,22 @@ fn same_content_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// Saves without a commit, and hand edits and reverts after them, kept out
+/// of [`op`] so the seeds saved under it replay the same histories.
+fn save_op() -> impl Strategy<Value = Op> {
+    let key = 0..KEYS;
+    prop_oneof![
+        2 => op(),
+        5 => (any::<u8>(), key.clone(), prop::bool::weighted(0.2)).prop_map(|(w, k, d)| Op::Write(w, k, d)),
+        2 => any::<u8>().prop_map(Op::Commit),
+        4 => any::<u8>().prop_map(Op::Save),
+        3 => (any::<u8>(), key.clone(), prop::bool::weighted(0.2)).prop_map(|(w, k, d)| Op::DiskEdit(w, k, d, FileWins::Never)),
+        3 => (any::<u8>(), key.clone()).prop_map(|(w, k)| Op::DiskRevert(w, k)),
+        1 => (any::<u8>(), prop::collection::vec((key, prop::bool::weighted(0.2)), 1..3)).prop_map(|(w, c)| Op::External(w, c)),
+        2 => (any::<u8>(), any::<bool>(), any::<u8>(), any::<bool>()).prop_map(|(w, u, i, o)| Op::Resolve(w, u, i, o)),
+    ]
+}
+
 /// Exports, some failing partway and finished by a later one.
 fn failed_export_op() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -217,6 +237,7 @@ fn sql_supports(op: &Op) -> bool {
         Op::Export(_) | Op::FailedExport(_) | Op::Merge(..) | Op::Integrate(..) => true,
         Op::MergeUpstream(..) => true,
         Op::Resave(..) | Op::Revert(..) => true,
+        Op::Save(_) | Op::DiskRevert(..) => true,
         _ => false,
     }
 }
@@ -1535,9 +1556,13 @@ impl World {
                         (k, ids)
                     })
                     .collect();
+                let dirty = self.model.wts[w].dirty_files();
                 let got = self.imp.commit(w, &disk, &mut self.git);
                 let want = self.model.wts[w].commit();
                 assert_eq!(got, want, "worktree {w}'s commit");
+                // the fold clears the written version of what it takes
+                self.model.wts[w].written.retain(|f, _| !dirty.contains(f));
+                self.imp.wts[w].written.retain(|f, _| !dirty.contains(f));
                 if want.is_some() {
                     self.committed(w);
                 }
@@ -1580,6 +1605,33 @@ impl World {
                 };
                 let v = if edited { self.ver() } else { v };
                 self.external(w, BTreeMap::from([(k, None), (to, Some(v))]));
+            }
+            Op::Save(n) => {
+                let w = self.pick(n, false).unwrap();
+                let disk = self.model.wts[w].disk.clone();
+                let got = self.imp.save(w, &disk);
+                let m = &mut self.model.wts[w];
+                m.save();
+                assert_eq!(got, m.disk, "worktree {w}'s save");
+                assert_eq!(self.imp.wts[w].written, m.written, "worktree {w}'s written versions");
+            }
+            Op::DiskRevert(n, k) => {
+                let w = self.pick(n, false).unwrap();
+                let f = file_of(k);
+                let m = &mut self.model.wts[w];
+                let before = m.disk.clone();
+                for j in keys_of(f) {
+                    match m.committed.get(&j) {
+                        Some(&v) => m.disk.insert(j, v),
+                        None => m.disk.remove(&j),
+                    };
+                }
+                // a scan skips a file whose content is what it last took in
+                if before != m.disk {
+                    m.reconcile(f, &mut self.next_ver, FileWins::Never);
+                    let disk = m.disk.clone();
+                    self.imp.reconcile(w, f, &disk, FileWins::Never);
+                }
             }
             Op::DiskEdit(n, k, deleted, wins) => {
                 let w = self.pick(n, false).unwrap();

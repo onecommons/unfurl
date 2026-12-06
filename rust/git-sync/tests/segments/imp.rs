@@ -65,6 +65,8 @@ struct SWt {
     chain: Vec<(SegId, bool)>,
     history: Vec<CommitId>,
     alive: bool,
+    /// Each file's written version (the `file` row's `written_version`).
+    written: BTreeMap<Key, Ver>,
 }
 
 #[derive(Default)]
@@ -892,7 +894,10 @@ impl Segments {
             let mut withdrawn = None;
             if let Some(p) = x.filter(|x| self.rows[x].edit.is_some()) {
                 let r = &self.rows[&p];
-                let file_wins = match wins {
+                let written = self.wts[w].written.get(&file).copied();
+                let saved = self.conflict_row(d, key).is_none()
+                    && saved_replaced(written, r.ver, r.deleted, theirs);
+                let file_wins = saved || match wins {
                     FileWins::Never => false,
                     FileWins::Always => true,
                     FileWins::Diverged => {
@@ -1309,6 +1314,52 @@ impl Segments {
         }
     }
 
+    /// A save of `w`: its edits rendered into its working tree `disk`,
+    /// returned, as [`Self::commit`] renders them, and the written version
+    /// of each file it changes raised.
+    fn save(&mut self, w: Wt, disk: &BTreeMap<Key, Ver>) -> BTreeMap<Key, Ver> {
+        let d = self.wts[w].draft;
+        let mut out = disk.clone();
+        for f in 0..KEYS / KEYS_PER_FILE {
+            let mut versions = Vec::new();
+            let mut held = BTreeSet::new();
+            for key in keys_of(f) {
+                let Some(x) = self.row_in(d, key).filter(|x| self.rows[x].edit.is_some()) else {
+                    continue;
+                };
+                let (ver, deleted) = (self.rows[&x].ver, self.rows[&x].deleted);
+                versions.push((key, ver));
+                let theirs = disk.get(&key).copied();
+                let apply = match self.conflict_row(d, key) {
+                    None => true,
+                    Some(c) if self.rows[&c].conflict == Some(true) => {
+                        if self.resolution_stands(w, key, theirs) {
+                            self.delete_row(c);
+                            true
+                        } else {
+                            self.set_conflict(w, key, theirs);
+                            false
+                        }
+                    }
+                    Some(_) => false,
+                };
+                if apply {
+                    held.insert(key);
+                    match deleted {
+                        true => out.remove(&key),
+                        false => out.insert(key, ver),
+                    };
+                }
+            }
+            let touched = keys_of(f).any(|k| out.get(&k) != disk.get(&k));
+            if let Some(v) = written_version(&versions, &held).filter(|_| touched) {
+                let written = self.wts[w].written.entry(f).or_insert(v);
+                *written = (*written).max(v);
+            }
+        }
+        out
+    }
+
     /// §4.4: render `w`'s view into its working tree `disk`, commit the
     /// result, and fold. Returns the tree, or `None` when there's nothing
     /// to commit.
@@ -1573,6 +1624,7 @@ impl Segments {
             chain,
             history,
             alive: true,
+            written: BTreeMap::new(),
         });
         w
     }

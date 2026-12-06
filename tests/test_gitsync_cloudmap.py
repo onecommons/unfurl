@@ -1244,6 +1244,18 @@ def _ours(caplog: pytest.LogCaptureFixture) -> List[str]:
     return [r.getMessage() for r in caplog.records if r.name == "unfurl" and r.levelname == "WARNING"]
 
 
+REPLACED = "the file's value replaces a saved, uncommitted edit"
+
+
+def _replaced(caplog: pytest.LogCaptureFixture) -> List[str]:
+    """git-sync's warnings that the file replaced an edit a save wrote."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("unfurl_git_sync") and REPLACED in r.getMessage()
+    ]
+
+
 def _tracked_store(tmp_path: Path, text: str = TWO_REPOSITORIES) -> Tuple[GitSyncCloudMapDB, Path]:
     _tracked(tmp_path, FILE, text)
     path = tmp_path / "repo" / FILE
@@ -1264,7 +1276,8 @@ def _lines_of(path: Path, key: str) -> List[str]:
 
 def test_a_hand_edit_of_a_saved_record_wins(tmp_path: Path, caplog) -> None:
     """A record Unfurl saved and hasn't committed, then edited in the file,
-    loads as the file has it, with a warning, and saves don't fail on it."""
+    loads as the file has it, with git-sync's warning, and saves don't fail
+    on it."""
     db, path = _tracked_store(tmp_path)
     db.add_record(Repository(url=A, path="saved"))
     assert db.save()
@@ -1272,9 +1285,10 @@ def test_a_hand_edit_of_a_saved_record_wins(tmp_path: Path, caplog) -> None:
 
     db.reload()
     assert db.get_repository(A).path == "by-hand"
-    [warning] = _ours(caplog)
-    assert str(path) in warning and "repositories" in warning and A in warning, warning
-    assert "file's version replaces" in warning, warning
+    [warning] = _replaced(caplog)
+    assert FILE in warning and "repositories" in warning and A in warning, warning
+    assert "changed" in warning, warning
+    assert _ours(caplog) == []
     by_hand = _lines_of(path, A)
 
     # an edit, not an addition, which would rewrite the section's keys
@@ -1297,8 +1311,9 @@ def test_a_hand_deleted_record_unfurl_saved_stays_deleted(tmp_path: Path, caplog
 
     db.reload()
     assert db.get_repository(A) is None
-    [warning] = _ours(caplog)
-    assert A in warning, warning
+    [warning] = _replaced(caplog)
+    assert A in warning and "removed" in warning, warning
+    assert _ours(caplog) == []
     db.add_record(Repository(url="git://e.com/b.git", path="b"))
     assert db.save()
     assert A not in path.read_text()
@@ -1316,8 +1331,9 @@ def test_a_record_unfurl_deleted_and_hand_restored_is_kept(tmp_path: Path, caplo
 
     db.reload()
     assert db.get_repository(A).path == "by-hand"
-    [warning] = _ours(caplog)
-    assert A in warning, warning
+    [warning] = _replaced(caplog)
+    assert A in warning and "restored" in warning, warning
+    assert _ours(caplog) == []
     db.add_record(Repository(url="git://e.com/b.git", path="b"))
     assert db.save()
     assert "path: by-hand" in path.read_text()
@@ -1334,8 +1350,9 @@ def test_hand_edited_metadata_wins(tmp_path: Path, caplog) -> None:
 
     db.reload()
     assert db.metadata["title"] == "by-hand"
-    [warning] = _ours(caplog)
-    assert "metadata" in warning, warning
+    [warning] = _replaced(caplog)
+    assert "metadata" in warning and "changed" in warning, warning
+    assert _ours(caplog) == []
     db.add_record(Repository(url="git://e.com/b.git", path="b"))
     assert db.save()
     assert "title: by-hand" in path.read_text()
@@ -1353,8 +1370,26 @@ def test_a_hand_edit_of_another_record_isnt_a_conflict(tmp_path: Path, caplog) -
     db.reload()
     assert db.get_repository(A).path == "saved"
     assert db.get_repository("git://e.com/other.git").path == "by-hand"
+    assert _ours(caplog) == [] and _replaced(caplog) == []
+    assert db.save() is False
+
+
+def test_a_revert_after_a_save_drops_what_it_saved(tmp_path: Path, caplog) -> None:
+    """A file put back to its committed bytes after a save loads as
+    committed, as CloudMapDB would load it."""
+    db, path = _tracked_store(tmp_path)
+    db.add_record(Repository(url=A, path="saved"))
+    db.add_record(Repository(url="git://e.com/new.git", path="new"))
+    assert db.save()
+    path.write_text(TWO_REPOSITORIES)
+
+    db.reload()
+    assert db.get_repository(A).path == "committed"
+    assert db.get_repository("git://e.com/new.git") is None
+    assert sorted("removed" in w for w in _replaced(caplog)) == [False, True]
     assert _ours(caplog) == []
     assert db.save() is False
+    assert path.read_text() == TWO_REPOSITORIES
 
 
 def test_a_hand_edit_of_a_saved_untracked_record_isnt_a_conflict(tmp_path: Path, caplog) -> None:

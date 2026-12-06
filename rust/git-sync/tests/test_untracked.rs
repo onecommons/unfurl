@@ -315,15 +315,17 @@ async fn a_save_settles_an_ignored_file() {
     assert_eq!(path_in(&sync, "new.yaml").await, Some(json!("by-hand")));
 }
 
-/// A staged file's saved edit stays pending until a commit: a hand edit of
-/// the same record conflicts with it.
+/// A staged file's saved edit stays pending until a commit, and a hand
+/// edit of the same record replaces it without a conflict.
 #[tokio::test]
 async fn a_save_leaves_a_staged_files_edit_pending() {
     let (tmp, db) = repo();
     git_in(tmp.path(), &["add", NEW]);
     let sync = open_untracked(tmp.path(), &db).await;
     let conflicts = save_then_hand_edit(&sync, tmp.path(), NEW).await;
-    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+    assert_eq!(path_in(&sync, NEW).await, Some(json!("by-hand")));
+    assert!(sync.list_conflicts(None).await.expect("list").is_empty());
 }
 
 /// After a settled save, a commit still carries the file and its records

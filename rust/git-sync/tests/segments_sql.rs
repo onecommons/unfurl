@@ -66,6 +66,7 @@ fn run(ops: &[Op]) {
                 Op::External(..)
                     | Op::Move(..)
                     | Op::DiskEdit(..)
+                    | Op::DiskRevert(..)
                     | Op::Rebuild(..)
                     | Op::Rebase(..)
                     | Op::Merge(..)
@@ -104,6 +105,11 @@ fn sql_merge_upstream_op() -> impl Strategy<Value = Op> {
 /// runs around them.
 fn sql_same_content_op() -> impl Strategy<Value = Op> {
     same_content_op().prop_filter("the SQL side runs it", sql_supports)
+}
+
+/// Saves without a commit, and only what the SQL side runs around them.
+fn sql_save_op() -> impl Strategy<Value = Op> {
+    save_op().prop_filter("the SQL side runs it", sql_supports)
 }
 
 /// Exports, some failing partway, and only what the SQL side runs.
@@ -172,6 +178,12 @@ proptest! {
     fn same_content_agrees_with_the_implementation(ops in prop::collection::vec(sql_same_content_op(), 1..40)) {
         run(&ops);
     }
+
+    #[test]
+    #[ignore]
+    fn saves_agree_with_the_implementation(ops in prop::collection::vec(sql_save_op(), 1..40)) {
+        run(&ops);
+    }
 }
 
 // The random tests above are ignored, so these replay the seeds they saved
@@ -217,6 +229,11 @@ proptest! {
 
     #[test]
     fn failed_exports_regressions(ops in prop::collection::vec(sql_failed_export_op(), 1..40)) {
+        run(&ops);
+    }
+
+    #[test]
+    fn saves_regressions(ops in prop::collection::vec(sql_save_op(), 1..40)) {
         run(&ops);
     }
 }
