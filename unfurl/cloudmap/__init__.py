@@ -535,9 +535,12 @@ class Directory(_LocalGitRepos):
         if self.repo_locator:
             download_path = self._locate(repo_info.url, True)
         else:
-            # XXX handle conflict when same path, different host
             assert self.repos_root
             download_path = str(Path(self.repos_root) / repo_info.path)
+            if os.path.exists(download_path) and os.listdir(download_path):
+                # the same path on another host
+                host = urlparse(repo_info.url).netloc
+                download_path = str(Path(self.repos_root) / host / repo_info.path)
         clone_url = url or repo_info.git_url()
         self.logger.verbose(f"cloning {sanitize_url(clone_url)} to {download_path}")
         repo = git.Repo.clone_from(

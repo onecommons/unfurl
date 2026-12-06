@@ -179,6 +179,13 @@ class _LocalGitRepos:
             self._repos[working_dir.rstrip("/")] = repo
         return None
 
+    def _add_remote(self, remote: git.Remote) -> None:
+        """Index ``remote``, just added to a repository already found."""
+        if remote.url:
+            remotes = self.remotes.setdefault(get_repository_url(remote.url), [])
+            if remote not in remotes:
+                remotes.append(remote)
+
     def _set_repos(self, root: str) -> None:
         # note: there can be a many to many relationship between upstream and local repos
         if root:
@@ -365,6 +372,9 @@ class RepositoryHost:
         repo = local.find_repo(push_url, self.name)
         if not repo:
             repo = local.find_repo(dest.url, self.name)
+        if not repo and dest.mirror_of:
+            # a mirror has the same history: it gets a remote in that clone
+            repo = local.find_repo(dest.mirror_of, self.name)
         missing = not repo
         if repo and not local.may_update(repo):
             # a checkout this analysis didn't make: analyzed as it is
@@ -379,6 +389,7 @@ class RepositoryHost:
             dest_remote = repo.repo.remote(remote_name)
         except ValueError:
             dest_remote = git.Remote.create(repo.repo, remote_name, push_url)
+            local._add_remote(dest_remote)
         else:
             if normalize_git_url(dest_remote.url, hard=3) != normalize_git_url(
                 dest.git_url(), hard=3
@@ -397,7 +408,9 @@ class RepositoryHost:
                         f"{canonical_remote.url} doesn't match {dest.git_url()} for remote {canonical_remote_name} in {repo.working_dir}"
                     )
             except ValueError:
-                git.Remote.create(repo.repo, canonical_remote_name, dest.git_url())
+                local._add_remote(
+                    git.Remote.create(repo.repo, canonical_remote_name, dest.git_url())
+                )
         if not missing:  # if it wasn't just cloned
             with repo.repo.git.custom_environment(**local.git_env(push_url)):
                 dest_remote.fetch()

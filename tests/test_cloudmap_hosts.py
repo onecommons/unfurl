@@ -1510,3 +1510,46 @@ class TestUpdateRepository(_GitlabHostFixture):
         db = self.memory_store({})
         assert self._update(db, self.SENT, status="deleted") is None
         assert db.get_repository(self.CANONICAL) is None
+
+
+def test_a_mirror_shares_the_clone_of_what_it_mirrors(
+    tmp_path: Path, memory_store: MemoryStore
+):
+    """A host sync of a mirror adds its remote to the clone of the repository
+    it mirrors; a different repository at the same path is cloned under its
+    host instead."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+    from tests.test_ensemble_repository_versions import _git
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    (upstream / "README").write_text("x")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-q", "-m", "first")
+    root = tmp_path / "repos"
+    clone = root / "g" / "p"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "remote", "set-url", "origin", "https://unfurl.example/g/p.git")
+
+    cloud_map = CloudMap(None, "", localrepo_root=str(root), db=memory_store({}))
+    directory = cloud_map.directory
+    host = RepositoryHost("gitlab", "", "", getLogger("unfurl"))
+    mirror = Repository(
+        url="git://gitlab.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        mirror_of="git://unfurl.example/g/p.git",
+    )
+    repo, cloned = host.fetch_repo(str(upstream), mirror, directory)
+    assert repo and not cloned
+    assert Path(repo.working_dir).resolve() == clone.resolve()
+    assert repo.repo.remote("gitlab").url == str(upstream)
+    # analyzing a file of the mirror then finds that clone by the mirror's url
+    found = directory.find_repo(str(upstream), "")
+    assert found and Path(found.working_dir).resolve() == clone.resolve()
+
+    other = Repository(url="git://gitlab.example/g/p.git", path="g/p", protocols=["https"])
+    repo = directory.clone_repo(other, str(upstream))
+    assert Path(repo.working_dir).resolve() == (root / "gitlab.example" / "g" / "p").resolve()
