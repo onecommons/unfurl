@@ -1066,6 +1066,23 @@ def test_resync_records_no_move(memory_store: MemoryStore):
     assert repo and (repo.status, repo.moved_to) == (None, None)
 
 
+@pytest.mark.parametrize(
+    "config, branch",
+    [
+        ({}, ""),
+        ({"canonical_url": "https://unfurl.cloud"}, "hosts/h"),
+        ({"canonical_url": "https://unfurl.cloud", "host_branch": ""}, ""),
+        ({"host_branch": "mine"}, "mine"),
+    ],
+)
+def test_only_a_host_with_a_canonical_url_has_its_own_branch(config, branch):
+    from unfurl.cloudmap.host import LocalRepositoryHost
+
+    host = CloudMap.make_host(dict(type="local", url="", **config), "h")
+    assert isinstance(host, LocalRepositoryHost)
+    assert host.host_branch == branch
+
+
 def test_a_host_sync_stamps_only_what_it_changes(
     memory_store: MemoryStore, monkeypatch
 ):

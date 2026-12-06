@@ -122,12 +122,9 @@ else:
             repo_filter: str = "",
             logger=logger,
         ) -> None:
-            super().__init__(
-                name, namespace, repo_filter, logger, config.get("host_branch")
-            )
+            super().__init__(name, namespace, repo_filter, logger, config)
             self.visibility = config.get("visibility", "any")
             self.save_internal = config.get("save_internal", False)
-            self.canonical_url = config.get("canonical_url", "")
 
             # Parse URL to extract hostname and base_url for GitHub Enterprise support
             url = config.get("url", "https://github.com")

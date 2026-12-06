@@ -33,6 +33,7 @@ from tosca.loader import get_safe_mode
 from ..logs import getLogger, UnfurlLogger
 from ..repo import GitRepo, is_git_worktree, normalize_git_url, sanitize_url
 from ..tosca_plugins.cloudmap_defs import (
+    HostConfig,
     Instantiation,
     Repository,
     RepositoryMetadata,
@@ -241,13 +242,18 @@ class RepositoryHost:
         namespace: str,
         repo_filter: str,
         logger: UnfurlLogger,
-        host_branch: Optional[str] = None,
+        config: Optional[HostConfig] = None,
     ) -> None:
         self.name = name
         self.path = namespace
         self.repo_filter = get_repository_url(repo_filter) if repo_filter else ""
         self.logger = logger
-        self.host_branch = f"hosts/{name}" if host_branch is None else host_branch
+        self.canonical_url = (config.get("canonical_url") if config else "") or ""
+        host_branch = config.get("host_branch") if config else None
+        if host_branch is None:
+            # only a host standing in for another syncs through a branch of its own
+            host_branch = f"hosts/{name}" if self.canonical_url else ""
+        self.host_branch = host_branch
 
     def from_host(self, directory: Directory) -> int:
         """
@@ -587,9 +593,9 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
         namespace: str = "",
         repo_filter: str = "",
         logger=logger,
-        host_branch: Optional[str] = None,
+        config: Optional[HostConfig] = None,
     ) -> None:
-        super().__init__(name, namespace, repo_filter, logger, host_branch)
+        super().__init__(name, namespace, repo_filter, logger, config)
         _LocalGitRepos.__init__(self, local_repo_root, logger)
 
     def has_repository(self, repo_info: Repository) -> bool:

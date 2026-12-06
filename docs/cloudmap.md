@@ -53,7 +53,7 @@ For example: `unfurl cloudmap export my_gitlab --namespace my_group`
 
 The {cli}`unfurl cloudmap sync<unfurl-cloudmap-sync>` command synchronizes the cloud map with the given the repository host.  It imports the latest changes from the host, merges those changes into the main branch of the cloud map, and then exports the cloud map back to the host. The specific steps taken are as follows:
 
-1. Update a branch named "hosts/{host_name}/{namespace}" with the latest from the repository host.
+1. Update the host branch with the latest from the repository host. A host with `canonical_url` set uses a branch named "hosts/{host_name}". Other hosts use "main" itself, unless you set the host's `host_branch`.
 
 2. Merge the host branch into "main".  If a conflict is detected, the command abort with a merge error in the cloud map repository.
 

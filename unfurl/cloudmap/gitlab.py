@@ -124,12 +124,9 @@ class GitlabManager(RepositoryHost):
         self.token = token or config.get("password")
         # namespace can be provided in the URL path or as a parameter
         namespace = namespace or parts.path.strip("/")
-        super().__init__(
-            name, namespace, repo_filter, logger, config.get("host_branch")
-        )
+        super().__init__(name, namespace, repo_filter, logger, config)
         self.visibility = config.get("visibility", "any")
         self.save_internal = bool(config.get("save_internal"))
-        self.canonical_url = config.get("canonical_url") or ""
         if self.canonical_url:
             self.hostname = urlparse(self.canonical_url).netloc
         else:

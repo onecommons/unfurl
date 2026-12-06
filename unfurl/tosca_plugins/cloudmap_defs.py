@@ -2350,7 +2350,8 @@ class HostConfig(TypedDict, total=False):
     visibility: str  # "public", "private", "any"
     save_internal: bool  # save repository host internals
     canonical_url: str
-    # omitted or null means default "hosts/{host.name}", set to "" to disable switching branches
+    # omitted or null means "hosts/{host.name}" if canonical_url is set, else no
+    # branch of its own; set to "" to disable switching branches
     host_branch: Optional[str]
 
 

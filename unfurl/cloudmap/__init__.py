@@ -1671,6 +1671,7 @@ class CloudMap:
                 namespace,
                 repo_filter,
                 logger,
+                host_config,
             )
         elif host_config["type"] == "github":
             if not name:
