@@ -80,12 +80,6 @@ class TestGarbageCollection:
                 "instantiations": {self.INST: {"source": self.FILE, **dependent()}},
                 "types": {
                     self.BARE: {"name": self.BARE, "kind": "component", **dependent()},
-                    # reached only through the file that produced it
-                    "Dep.Type": {
-                        "name": "Dep.Type",
-                        "kind": "component",
-                        **dependent(sources={self.FILE: None}),
-                    },
                     self.NAMED: {"name": self.NAMED, "kind": "component", **dependent()},
                 },
             }
@@ -99,8 +93,7 @@ class TestGarbageCollection:
     CYCLE = {"https://a.example.com", "https://b.example.com"}
 
     def test_what_a_root_leads_to_stays(self) -> None:
-        # the repository through a reference, its file through `contains`, and
-        # the type through the file that produced it
+        # the repository through a reference, and its file through `contains`
         assert self._garbage(self._db()) == self.CYCLE
 
     def test_a_dependency_nothing_refers_to_goes(self) -> None:
@@ -111,7 +104,7 @@ class TestGarbageCollection:
         assert root
         root.references = {}
         db.add_record(root)
-        garbage = {self.DEP, self.FILE, self.INST, "Dep.Type"} | self.CYCLE
+        garbage = {self.DEP, self.FILE, self.INST} | self.CYCLE
         assert self._garbage(db) == garbage
         assert {record.key for record in collect(db)} == garbage
         assert self._garbage(db) == set()
@@ -179,7 +172,7 @@ class TestGarbageCollection:
 def test_what_a_record_leads_to() -> None:
     """Each dependent here is reached from the root one way only, but
     ``control``, which nothing refers to, and ``producer``, which only the
-    root's provenance names."""
+    root's provenance named, in a form that's no longer read."""
     from unfurl.cloudmap.gc import find_garbage
 
     def dependent(**record: object) -> Dict[str, object]:
@@ -224,8 +217,6 @@ def test_what_a_record_leads_to() -> None:
                 "git://e.com/file-repo.git#:f.yaml": {"metadata": {"title": "f"}},
                 "pkg:generic/forked": dependent(),
                 "pkg:generic/extension": dependent(),
-                # analyzing what the root refers to produced it
-                "pkg:generic/renamed": dependent(sources={"stub:renamed": None}),
                 "pkg:generic/control": dependent(),
                 "pkg:generic/producer": dependent(),
             },
@@ -240,13 +231,6 @@ def test_what_a_record_leads_to() -> None:
                     "Pointer.Type",
                     "Stored.Bare",
                     "Ns.Type@e.com/lib",
-                )
-            }
-            | {
-                "Produced.Type": dependent(
-                    name="Produced.Type",
-                    kind="component",
-                    sources={"git://e.com/producer.git": None},
                 )
             },
         },

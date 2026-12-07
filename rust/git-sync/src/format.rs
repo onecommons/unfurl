@@ -106,6 +106,37 @@ impl Validation {
     }
 }
 
+/// Where a key the file doesn't have yet goes among an object's keys, as
+/// [`DataFormat::key_order`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOrder {
+    /// After the keys already there, in the order the new ones arrived.
+    Arrival,
+    /// By the order the format declares these keys in; a key it doesn't
+    /// declare goes after them.
+    Listed(&'static [&'static str]),
+    /// Among keys kept sorted.
+    Sorted,
+}
+
+impl KeyOrder {
+    /// Where in `object` the new `key` goes.
+    pub fn position(self, object: &serde_json::Map<String, serde_json::Value>, key: &str) -> usize {
+        let rank = |name: &str| match self {
+            KeyOrder::Listed(order) => order.iter().position(|n| *n == name),
+            _ => None,
+        };
+        let after = match self {
+            KeyOrder::Arrival => None,
+            KeyOrder::Sorted => object.keys().position(|k| k.as_str() > key),
+            KeyOrder::Listed(_) => {
+                rank(key).and_then(|at| object.keys().position(|k| rank(k).is_some_and(|r| r > at)))
+            }
+        };
+        after.unwrap_or(object.len())
+    }
+}
+
 /// Per-section ordering policy for serialized output.
 ///
 /// Returned by [`DataFormat::get_order`] and consulted by
@@ -215,6 +246,11 @@ pub trait DataFormat: Send + Sync {
         serde_json::Value::Object(serde_json::Map::new())
     }
 
+    /// Drops from a document what an older form of the format wrote and
+    /// this one no longer reads, before it's validated and its records are
+    /// read. The file itself is left as it is. The default drops nothing.
+    fn prepare_read(&self, _json: &mut serde_json::Value) {}
+
     /// Checks `json` against the format's schema.
     ///
     /// Complaints are graded by what the scan should do about them --
@@ -313,6 +349,15 @@ pub trait DataFormat: Send + Sync {
     /// a section the file doesn't have yet.
     fn field_order(&self, _path: &str) -> &[&str] {
         &[]
+    }
+
+    /// Where a key the file lacks goes in the object at `path`, the keys
+    /// to it from the top of a record of `section`, when a write adds it to
+    /// a record already on disk: there the record's own order is kept, and
+    /// this places what's new as the format's writer would. The default
+    /// appends it.
+    fn key_order(&self, _section: &str, _path: &[String]) -> KeyOrder {
+        KeyOrder::Arrival
     }
 }
 

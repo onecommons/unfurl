@@ -1,8 +1,7 @@
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
-import tempfile
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +18,6 @@ from unfurl.cloudmap.provenance import (
     Provenance,
     ProvenanceTrackingContext,
     discovery_sources,
-    record_discovery_source,
     record_identity,
 )
 from unfurl.localenv import LocalEnv
@@ -35,7 +33,6 @@ from unfurl.cloudmap.analyzers import (
 from unfurl.tosca_plugins.cloudmap_defs import (
     Artifact,
     ArtifactMetadata,
-    CloudMapRecord,
     CloudType,
     CommonMetadata,
     Discovery,
@@ -46,7 +43,6 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     RepositoryAnalyzer,
     Service,
     ServiceMetadata,
-    TypeRefConstraint,
     TypeRefs,
     URLAnalyzer,
 )
@@ -1342,38 +1338,28 @@ class TestAnalyzeUrlPipelineRuns:
         return cm, _Enricher, analyze
 
     def test_a_run_lists_unfurl_and_the_analyzer_that_enriched_it(self, tmp_path):
-        """The run lists Unfurl, whose write includes the enrichment, and the
-        pipeline analyzer, without its version."""
+        """The run is Unfurl's analysis, and the enrichment the pipeline
+        analyzer's, with its version."""
         cm, _Enricher, analyze = self._enriching_cloudmap(tmp_path)
         analyze()
         run = cm.directory.store.instantiations[self.RUN]
         assert run.asdict()["metadata"]["description"] == "enriched"
-        sources = _sources(run)
-        assert sources
-        for url in sources:
-            assert _claim(run, url) == {
-                "instantiated_by": {
-                    "git://github.com/onecommons/unfurl.git": None,
-                    cm.analyzer_ref(_Enricher).url: None,
-                }
-            }, url
+        sources = run.asdict()["metadata"]["discovery"]["sources"]
+        enricher = cm.analyzer_ref(_Enricher).key
+        assert set(sources) == {"git://github.com/onecommons/unfurl.git", enricher}
+        # along with the fields it wrote as Unfurl had
+        assert "metadata/description" in sources[enricher]["applied"]
+        assert sources[enricher]["version"] == "2.0"
 
     def test_a_failed_analyzer_isn_t_listed(self, tmp_path):
-        """A run whose analyzer raised lists only Unfurl."""
+        """A run whose analyzer raised is Unfurl's analysis alone."""
         cm, _Enricher, analyze = self._enriching_cloudmap(tmp_path, fails=True)
         analyze()
         run = cm.directory.store.instantiations[self.RUN]
-        sources = _sources(run)
-        assert sources
-        for url in sources:
-            assert _claim(run, url) == {
-                "instantiated_by": {
-                    "git://github.com/onecommons/unfurl.git": None
-                }
-            }, url
+        assert _sources(run) == ["git://github.com/onecommons/unfurl.git"]
 
-    def test_reanalyzing_an_unchanged_run_leaves_its_claims(self, tmp_path):
-        """A run fetched and enriched as before changes no claim."""
+    def test_reanalyzing_an_unchanged_run_leaves_it(self, tmp_path):
+        """A run fetched and enriched as before changes nothing."""
         cm, _Enricher, analyze = self._enriching_cloudmap(tmp_path)
         analyze()
         before = cm.directory.store.instantiations[self.RUN].asdict()
@@ -1389,18 +1375,13 @@ class TestAnalyzeUrlPipelineRuns:
         edited = cm.directory.store.instantiations[self.RUN]
         edited.metadata.description = "mine"
         cm.directory.context.add_record(edited)
-        applied = edited.metadata.discovery.applied
+        applied = _applied_of(edited)
         assert not any("metadata/description" in fields for fields in applied.values())
         analyze("yes")
         run = cm.directory.store.instantiations[self.RUN]
         assert run.asdict()["metadata"]["description"] == "mine"
-        applied = run.metadata.discovery.applied
+        applied = _applied_of(run)
         assert not any("metadata/description" in fields for fields in applied.values())
-        for url in _sources(run):
-            assert set(_claim(run, url)["instantiated_by"]) == {
-                "git://github.com/onecommons/unfurl.git",
-                cm.analyzer_ref(_Enricher).url,
-            }, url
 
     def test_analyze_url_with_commit_fetches_pipelines(self, tmp_path):
         """analyze_url with a #~commit fragment should pass commit to get_pipeline_runs."""
@@ -1554,186 +1535,6 @@ class TestAnalyzeUrlPipelineRuns:
         assert isinstance(result, Repository)
         # No instantiations added due to error
         assert len(cm.directory.store.instantiations) == 0
-
-
-class TestAFailedFetchRetractsNothing:
-    """``analyze_url(url, "yes")`` on a repository it can't fetch or analyze
-    leaves the url on the records that list it."""
-
-    URL = "git://example.com/owner/repo.git"
-    NULL = "pkg:generic/null"
-
-    def _cloudmap(
-        self, tmp_path: Path, host: MagicMock, source: str, clone_root: bool = True
-    ) -> CloudMap:
-        """A cloud map with the repository's record, and a record from before
-        claims that an earlier analysis of ``source`` produced."""
-        unfurl_yaml = tmp_path / "unfurl.yaml"
-        unfurl_yaml.write_text(f"apiVersion: {API_VERSION}\nkind: Project\n")
-        local_env = LocalEnv(str(unfurl_yaml), can_be_empty=True)
-        with patch.object(CloudMap, "get_host", return_value=host):
-            cm = CloudMap(
-                repo=None,
-                host_branch="main",
-                path=str(tmp_path / "cloudmap.yaml"),
-                local_env=local_env,
-                localrepo_root=str(tmp_path / "clones") if clone_root else "",
-            )
-        db = cm.directory.store
-        db.add_record(Repository(url=self.URL, path="owner/repo", name="repo"))
-        db.add_record(
-            Artifact(
-                url=self.NULL,
-                metadata=ArtifactMetadata(discovery=Discovery(sources={source: None})),
-            )
-        )
-        return cm
-
-    def _host(self) -> MagicMock:
-        host = MagicMock(spec=RepositoryHost)
-        host.canonize.side_effect = lambda url: url
-        host.import_project_url.return_value = Repository(
-            url=self.URL, path="owner/repo", name="repo"
-        )
-        host.get_pipeline_runs.return_value = []
-        return host
-
-    def _analyze(self, cm: CloudMap, host: MagicMock, url: str) -> None:
-        with patch.object(CloudMap, "get_host", return_value=host):
-            cm.analyze_url(url, "yes")
-
-    def _kept(self, cm: CloudMap, source: str) -> None:
-        assert _sources(cm.directory.store.artifacts[self.NULL]) == [source]
-
-    def _fails_the_analyzer_running(self, cm: CloudMap, host: MagicMock, url: str) -> None:
-        """Within an analyzer's frame, the same analysis fails the analyzer."""
-        from unfurl.cloudmap.provenance import AnalyzerRef
-
-        ref = AnalyzerRef("git://e.com/a.git#:a.py#A")
-        context = cm.directory.context
-        with patch.object(CloudMap, "get_host", return_value=host):
-            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
-                with context._tracking_analyzer(ref):
-                    cm.analyze_url(url, "yes")
-        assert ref.identity in provenance.failed
-
-    def test_an_import_that_raises(self, tmp_path: Path) -> None:
-        host = self._host()
-        host.import_project_url.side_effect = RuntimeError("boom")
-        cm = self._cloudmap(tmp_path, host, self.URL)
-        self._analyze(cm, host, self.URL)
-        assert host.import_project_url.called
-        self._kept(cm, self.URL)
-        self._fails_the_analyzer_running(cm, host, self.URL)
-
-    def test_a_repository_not_cloned_with_no_clone_folder(self, tmp_path: Path) -> None:
-        host = self._host()
-        cm = self._cloudmap(tmp_path, host, self.URL, clone_root=False)
-        self._analyze(cm, host, self.URL)
-        # nothing to download, so nothing is imported
-        assert not host.import_project_url.called
-        self._kept(cm, self.URL)
-        self._fails_the_analyzer_running(cm, host, self.URL)
-
-    def test_a_file_of_a_repository_not_cloned(self, tmp_path: Path) -> None:
-        file = f"{self.URL}#:f.yaml"
-        host = self._host()
-        cm = self._cloudmap(tmp_path, host, file)
-        self._analyze(cm, host, file)
-        assert host.import_project_url.call_args.kwargs["download"] is True
-        self._kept(cm, file)
-        self._fails_the_analyzer_running(cm, host, file)
-
-    def test_a_branch_the_host_doesn_t_analyze(self, tmp_path: Path) -> None:
-        """The host analyzes the default branch, not the branch the url
-        names."""
-        from unfurl.cloudmap import Directory
-
-        branch = f"{self.URL}#feature"
-
-        def import_project_url(url: str, directory: Directory, download: bool = False) -> Repository:
-            record = Repository(url=self.URL, path="owner/repo", name="repo")
-            directory.maybe_analyze(record, MagicMock(), {})
-            return record
-
-        host = self._host()
-        host.import_project_url.side_effect = import_project_url
-        cm = self._cloudmap(tmp_path, host, branch)
-        with patch.object(Directory, "analyze_repo", return_value=[]) as analyze_repo:
-            self._analyze(cm, host, branch)
-        assert analyze_repo.called
-        self._kept(cm, branch)
-
-    def test_a_host_that_imports_nothing(self, tmp_path: Path) -> None:
-        """The fallback repository record isn't analyzed."""
-        host = self._host()
-        host.import_project_url.return_value = None
-        cm = self._cloudmap(tmp_path, host, self.URL)
-        self._analyze(cm, host, self.URL)
-        assert host.import_project_url.called
-        self._kept(cm, self.URL)
-
-    def test_no_host(self, tmp_path: Path) -> None:
-        """With no project to find a host in, nothing imports or analyzes the
-        repository."""
-        cm = _stub_cloudmap(tmp_path, {})
-        cm.directory.do_analysis = True
-        cm.directory.repos_root = str(tmp_path / "clones")
-        db = cm.directory.store
-        db.add_record(Repository(url=self.URL, path="owner/repo", name="repo"))
-        db.add_record(
-            Artifact(
-                url=self.NULL,
-                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
-            )
-        )
-        cm.analyze_url(self.URL, "yes")
-        self._kept(cm, self.URL)
-
-    def test_analyzing_a_file_leaves_analysis_on_for_the_next_url(
-        self, tmp_path: Path
-    ) -> None:
-        """``--add a#:f.yaml --add b``: analyzing just a file turns analysis
-        of the whole repository off, and back on though the file couldn't be
-        analyzed."""
-        from unfurl.cloudmap import Directory
-
-        other = "git://example.com/owner/b.git"
-        analyzed: List[str] = []
-
-        def import_project_url(url: str, directory: Directory, download: bool = False) -> Repository:
-            record = Repository(url=url, path="owner/x", name="x")
-            directory.maybe_analyze(record, MagicMock(), {})
-            return record
-
-        host = self._host()
-        host.import_project_url.side_effect = import_project_url
-        cm = self._cloudmap(tmp_path, host, self.URL)
-        with patch.object(
-            Directory, "analyze", side_effect=lambda r, *args, **kw: analyzed.append(r.url) or []
-        ), patch.object(CloudMap, "get_host", return_value=host):
-            cm.analyze_url(f"{self.URL}#:f.yaml")
-            cm.analyze_url(other)
-        assert analyzed == [other]
-
-    def test_a_lookup_that_fails_fails_no_analyzer(self, tmp_path: Path) -> None:
-        """An analyzer's nested lookup of a repository the host can't import,
-        which analyzes nothing, isn't a failure of the analysis."""
-        from unfurl.cloudmap.provenance import AnalyzerRef
-
-        host = self._host()
-        host.import_project_url.side_effect = RuntimeError("boom")
-        cm = self._cloudmap(tmp_path, host, self.URL)
-        context = cm.directory.context
-        with patch.object(CloudMap, "get_host", return_value=host):
-            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
-                with context._tracking_analyzer(AnalyzerRef("git://e.com/a.git#:a.py#A")):
-                    cm.analyze_url("git://example.com/owner/other.git", "no")
-        assert host.import_project_url.called
-        assert (provenance.failed, provenance.errors) == (set(), 0)
-
-
-# Integration tests
 
 
 @pytest.fixture(scope="module")
@@ -2355,7 +2156,8 @@ kind: Project
             url=repo_url,
             path="someorg/somerepo",
             name="somerepo",
-        )
+        ),
+        _UNFURL_CLAIM,
     )
     assert repo == expected_repo
     assert db.repositories[repo_url] is repo
@@ -2378,25 +2180,17 @@ kind: Project
     expected_artifact = Artifact(
         url=artifact_url,
         type=TypeRefs({EntitySchema.ContainerFile: None}),
-        # The analyzed url is recorded because it isn't this record's own key:
-        # github redirects nginxinc/docker-nginx to nginx/docker-nginx, so the
-        # record is keyed under the new name. Recorded in canonical `git://`
-        # form, so the spelling used to request it doesn't matter, and with
-        # its repository, as an analysis of the repository would record it.
-        # For the same reason the url doesn't name the record, so it's marked
-        # dependent.
+        # The analyzed url isn't this record's own key: github redirects
+        # nginxinc/docker-nginx to nginx/docker-nginx, so the record is keyed
+        # under the new name, and the url doesn't name the record, so it's
+        # marked dependent.
         metadata=ArtifactMetadata(
             discovery=Discovery(
                 sources={
-                    "git://github.com/nginxinc/docker-nginx.git": _built_in("ContainerBuilderAnalyzer"),
-                    "git://github.com/nginxinc/docker-nginx.git#:modules/Dockerfile": _built_in(
-                        "ContainerBuilderAnalyzer"
-                    ),
-                },
-                applied={
-                    "git://github.com/nginxinc/docker-nginx.git#:modules/Dockerfile": [
-                        "type/cloudmap.artifacts.Containerfile"
-                    ]
+                    _built_in("ContainerBuilderAnalyzer"): {
+                        "applied": ["type/cloudmap.artifacts.Containerfile"],
+                        "last_changed": _NOW,
+                    },
                 },
                 dependent=True,
                 last_changed=_NOW,
@@ -2431,14 +2225,8 @@ kind: Project
                 {"architecture": "ppc64le", "os": "linux"},
                 {"architecture": "s390x", "os": "linux"},
             ],
-            discovery=Discovery(
-                sources={
-                    "https://registry-1.docker.io/v2/library/nginx/manifests/sha256:09369da6b10306312cd908661320086bf87fbae1b6b0c49a1f50ba531fef2eab": None,
-                    "https://hub.docker.com/v2/repositories/library/nginx/": None,
-                },
-            ),
         ),
-    ))
+    ), _built_in("OCIArtifactAnalyzer"))
     assert oci_artifact == expected_oci
     assert db.artifacts[pkg_url] is oci_artifact
 
@@ -2462,8 +2250,12 @@ kind: Project
     from unfurl.cloudmap.provenance import field_pointers
 
     expected_instantiation.metadata.discovery = Discovery(
-        sources={pkg_url: _built_in("OCIArtifactAnalyzer")},
-        applied={pkg_url: sorted(field_pointers(expected_instantiation.asdict()))},
+        sources={
+            _built_in("OCIArtifactAnalyzer"): {
+                "applied": sorted(field_pointers(expected_instantiation.asdict())),
+                "last_changed": _NOW,
+            }
+        },
         last_changed=_NOW,
     )
     assert db.instantiations[instantiation_url] == expected_instantiation
@@ -2488,17 +2280,19 @@ kind: Project
         path="org/repo",
         name="repo",
         protocols=["https"],
-    ))
+    ), _UNFURL_CLAIM)
     assert gitplus_repo == expected_gitplus
 
 
-def _built_in(name: str, module: str = "unfurl/cloudmap/analyzers.py") -> Dict[str, Any]:
-    """The claim of the built-in analyzer ``name``, at the revision the tests pin."""
-    url = f"git://github.com/onecommons/unfurl.git#:{module}#{name}"
-    return {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {url: None}}}
+def _built_in(name: str, module: str = "unfurl/cloudmap/analyzers.py") -> str:
+    """What the built-in analyzer ``name``'s analyses are keyed by."""
+    return f"git://github.com/onecommons/unfurl.git#:{module}#{name}"
 
 
 _NOW = "2026-01-01T00:00:00Z"
+
+# what the writes no analyzer makes are keyed by
+_UNFURL_CLAIM = "git://github.com/onecommons/unfurl.git"
 
 
 @pytest.fixture
@@ -2509,16 +2303,26 @@ def frozen_now(monkeypatch):
     monkeypatch.setattr(provenance, "_now", lambda: _NOW)
 
 
-def _analyzed(record):
-    """``record`` as analyzing its own url leaves it: owning its fields, and
-    stamped by :func:`frozen_now`."""
+def _analyzed(record, analyzer: str = _UNFURL_CLAIM):
+    """``record`` as ``analyzer``'s analysis of its own url leaves it: owning
+    its fields, and stamped by :func:`frozen_now`."""
     from unfurl.cloudmap.provenance import field_pointers
+    from unfurl.tosca_plugins.cloudmap_defs import Source
 
     discovery = record.metadata.discovery or Discovery()
-    discovery.applied = {record.key: sorted(field_pointers(record.asdict()))}
+    applied = sorted(field_pointers(record.asdict()))
+    if applied:
+        discovery.sources[analyzer] = Source(applied=applied, last_changed=_NOW)
     discovery.last_changed = _NOW
     record.metadata.discovery = discovery
     return record
+
+
+def _applied_of(record):
+    """What each of ``record``'s source entries lists as applied."""
+    from unfurl.cloudmap.provenance import _applied
+
+    return _applied(record.asdict())
 
 
 def test_analyze_url_generic_purl(tmp_path, frozen_now):
@@ -2539,7 +2343,7 @@ def test_analyze_url_generic_purl(tmp_path, frozen_now):
         type=TypeRefs({EntitySchema.GenericPackage: None}),
         metadata=ArtifactMetadata(title="express", version="4.18.2"),
     )
-    assert npm_art == _analyzed(expected_npm)
+    assert npm_art == _analyzed(expected_npm, _built_in("GenericPkgArtifactAnalyzer"))
     assert db.artifacts[npm_url] is npm_art
 
     # PURL with namespace
@@ -2550,7 +2354,7 @@ def test_analyze_url_generic_purl(tmp_path, frozen_now):
         type=TypeRefs({EntitySchema.GenericPackage: None}),
         metadata=ArtifactMetadata(title="batik-anim", version="1.9.1"),
     )
-    assert maven_art == _analyzed(expected_maven)
+    assert maven_art == _analyzed(expected_maven, _built_in("GenericPkgArtifactAnalyzer"))
 
     # PURL without version
     pypi_url = "pkg:pypi/requests"
@@ -2560,11 +2364,21 @@ def test_analyze_url_generic_purl(tmp_path, frozen_now):
         type=TypeRefs({EntitySchema.GenericPackage: None}),
         metadata=ArtifactMetadata(title="requests"),
     )
-    assert pypi_art == _analyzed(expected_pypi)
+    assert pypi_art == _analyzed(expected_pypi, _built_in("GenericPkgArtifactAnalyzer"))
 
     # # Idempotent
     # pypi_art2 = cm.analyze_url(pypi_url, "no")
     # assert pypi_art2 is pypi_art
+
+
+def _art(url: str, **fields: Any) -> Artifact:
+    """An artifact with a field, so the analysis that adds it applies one."""
+    return Artifact(url=url, metadata=ArtifactMetadata(title=url), **fields)
+
+
+def _svc(url: str) -> Service:
+    """A service with a field, so the analysis that adds it applies one."""
+    return Service(url=url, metadata=ServiceMetadata(title=url))
 
 
 class _StubURLAnalyzer(URLAnalyzer):
@@ -2616,15 +2430,33 @@ def _sources(record):
     return discovery_sources(record)
 
 
+def _stub_key(cm: CloudMap) -> str:
+    """What the stub analyzer's analyses are keyed by."""
+    return cm.analyzer_ref(_StubURLAnalyzer).key
+
+
+def test_a_service_url_analysed_again_keeps_its_stamp(tmp_path, frozen_now):
+    """A url no analyzer accepts becomes a bare Service, created and so
+    stamped, though no analysis applies a key to it; analysing it again
+    rebuilds it from scratch and keeps the stamp."""
+    url = "https://example.com/myservice"
+    cm = _stub_cloudmap(tmp_path, {})
+    service = cm.analyze_url(url, "no")
+    assert service == _analyzed(Service(url=url))
+    again = cm.analyze_url(url, "yes")
+    assert again == _analyzed(Service(url=url))
+    assert cm.directory.store.services[url] == _analyzed(Service(url=url))
+
+
 def test_analyze_url_records_discovery_source(tmp_path):
-    """Every record an analysis produces is attributed to the analyzed url."""
+    """Every record an analysis produces is its analyzer's analysis."""
     cm = _stub_cloudmap(
         tmp_path,
         {
             "stub:one": [
-                Artifact(url="pkg:generic/main"),
+                _art("pkg:generic/main"),
                 CloudType(name="some.Type", kind="component"),
-                Service(url="https://svc.example.com"),
+                _svc("https://svc.example.com"),
             ]
         },
     )
@@ -2636,169 +2468,7 @@ def test_analyze_url_records_discovery_source(tmp_path):
         db.types["some.Type"],
         db.services["https://svc.example.com"],
     ):
-        assert _sources(record) == ["stub:one"], record
-
-
-def test_analyze_url_attributes_a_nested_analysis_to_its_own_url(tmp_path):
-    """A record a nested analysis produces is discovered from the url that
-    analysis is of, not from the analysis that reached it, so a record many
-    analyses reach doesn't collect a source from each."""
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:outer": [Artifact(url="pkg:generic/outer")],
-            "stub:inner": [
-                Artifact(url="pkg:generic/inner"),
-                CloudType(name="inner.Type", kind="component"),
-            ],
-        },
-        recurses={"stub:outer": ["stub:inner"]},
-    )
-    cm.analyze_url("stub:outer")
-    db = cm.directory.store
-
-    assert _sources(db.artifacts["pkg:generic/outer"]) == ["stub:outer"]
-    for record in (db.artifacts["pkg:generic/inner"], db.types["inner.Type"]):
-        assert _sources(record) == ["stub:inner"], record
-
-    # the outer url no longer leads here; that doesn't touch them
-    _StubURLAnalyzer.recurses = {}
-    cm.analyze_url("stub:outer", "yes")
-    assert _sources(db.artifacts["pkg:generic/inner"]) == ["stub:inner"]
-    assert _sources(db.types["inner.Type"]) == ["stub:inner"]
-
-
-def test_only_the_analysis_asked_for_sweeps(tmp_path):
-    """Neither a nested analysis nor "default" on a url already recorded
-    removes what the url no longer produces; analyzing it with "yes" does."""
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:outer": [Artifact(url="pkg:generic/outer")],
-            "stub:inner": [
-                Artifact(url="pkg:generic/inner"),
-                Artifact(url="pkg:generic/dropped"),
-            ],
-        },
-        recurses={"stub:outer": ["stub:inner"]},
-    )
-    cm.analyze_url("stub:outer")
-    db = cm.directory.store
-    _StubURLAnalyzer.emits["stub:inner"] = [Artifact(url="pkg:generic/inner")]
-
-    dropped = db.artifacts["pkg:generic/dropped"]
-    cm.analyze_url("stub:outer", "yes")
-    assert _sources(dropped) == ["stub:inner"], "a nested analysis swept"
-    cm.analyze_url("stub:inner")
-    assert _sources(dropped) == ["stub:inner"], '"default" swept'
-    cm.analyze_url("stub:inner", "yes")
-    assert _sources(dropped) == []
-
-
-def test_analyze_url_replace_keeps_records_with_other_sources(tmp_path):
-    """A source that stops producing a record leaves the other sources' claims,
-    and the record stays once none is left."""
-    shared = CloudType(name="shared.Type", kind="component")
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:one": [Artifact(url="pkg:generic/a"), shared],
-            "stub:two": [Artifact(url="pkg:generic/b"), shared],
-        },
-    )
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    db = cm.directory.store
-    assert _sources(db.types["shared.Type"]) == ["stub:one", "stub:two"]
-
-    # stub:one stops producing the shared type; stub:two still does
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/a")]
-    cm.analyze_url("stub:one", "yes")
-
-    assert _sources(db.types["shared.Type"]) == ["stub:two"]
-
-    # stub:two stops too
-    _StubURLAnalyzer.emits["stub:two"] = [Artifact(url="pkg:generic/b")]
-    cm.analyze_url("stub:two", "yes")
-    assert _sources(db.types["shared.Type"]) == []
-
-
-def test_a_sweep_keeps_a_type_another_record_uses(tmp_path):
-    """A type the first of two blueprints created stays when that blueprint
-    drops it; the second blueprint's artifact still has that type."""
-
-    def typed(url):
-        return Artifact(url=url, type=TypeRefs({"dep.Type": None}))
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:one": [typed("pkg:generic/a"), CloudType(name="dep.Type", kind="component")],
-            "stub:two": [typed("pkg:generic/b")],
-        },
-    )
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    db = cm.directory.store
-    assert _sources(db.types["dep.Type"]) == ["stub:one"]
-
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/a")]
-    cm.analyze_url("stub:one", "yes")
-    assert _sources(db.types["dep.Type"]) == []
-    assert "dep.Type" in db.types
-
-    from unfurl.cloudmap.gc import find_garbage
-
-    assert find_garbage(db) == [], "pkg:generic/b still has the type"
-    _StubURLAnalyzer.emits["stub:two"] = [Artifact(url="pkg:generic/b")]
-    cm.analyze_url("stub:two", "yes")
-    assert [record.key for record in find_garbage(db)] == ["dep.Type"]
-
-
-def test_replace_never_deletes(tmp_path):
-    """A record asked for by name, added outside analysis, edited since or
-    created by the analysis loses the source when the analysis that went on to
-    produce it stops, and stays."""
-    still = Artifact(url="pkg:generic/still")
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:asked": [Service(url="stub:asked")],
-            "stub:one": [
-                still,
-                Service(url="stub:asked"),
-                Artifact(url="pkg:generic/made"),
-                Artifact(url="pkg:generic/edited"),
-                Service(url="https://added.example.com"),
-            ],
-        },
-    )
-    db = cm.directory.store
-    context = cm.directory.context
-    # outside any analysis, as a host import is
-    context.add_record(Service(url="https://added.example.com"))
-    cm.analyze_url("stub:asked")
-    cm.analyze_url("stub:one")
-    edited = db.artifacts["pkg:generic/edited"]
-    edited.metadata.title = "by hand"
-    context.add_record(edited)
-    records = (
-        db.artifacts["pkg:generic/made"],
-        db.services["stub:asked"],
-        edited,
-        db.services["https://added.example.com"],
-    )
-    for record in records:
-        assert _sources(record) == ["stub:one"], record
-
-    _StubURLAnalyzer.emits["stub:one"] = [still]
-    cm.analyze_url("stub:one", "yes")
-
-    assert _sources(db.artifacts["pkg:generic/still"]) == ["stub:one"]
-    for record in records:
-        assert _sources(record) == [], record
-    assert db.artifacts["pkg:generic/made"] is records[0]
-    assert db.artifacts["pkg:generic/edited"] is edited
+        assert _sources(record) == [_stub_key(cm)], record
 
 
 def _dependent(record):
@@ -2833,7 +2503,7 @@ def test_dependent_is_the_context_s(tmp_path: Path) -> None:
     cm = _stub_cloudmap(tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]})
     db = cm.directory.store
     context = cm.directory.context
-    context.add_record(Artifact(url="pkg:generic/person"))
+    context.add_record(_art("pkg:generic/person"))
     for _ in range(2):
         # every record rebuilt from scratch, with its forgery, the second time
         _StubURLAnalyzer.emits = emits()
@@ -2884,20 +2554,20 @@ def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
     def emits() -> Dict[str, list]:
         return {
             "stub:outer": [
-                Artifact(url="pkg:generic/outer"),
-                Artifact(url="pkg:generic/sibling"),
+                _art("pkg:generic/outer"),
+                _art("pkg:generic/sibling"),
             ],
             "stub:inner": [
-                Artifact(url="pkg:generic/inner"),
-                Artifact(url="pkg:generic/edited"),
-                Artifact(url="pkg:generic/person"),
+                _art("pkg:generic/inner"),
+                _art("pkg:generic/edited"),
+                _art("pkg:generic/person"),
             ],
         }
 
     cm = _stub_cloudmap(tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]})
     db = cm.directory.store
     context = cm.directory.context
-    context.add_record(Artifact(url="pkg:generic/person"))
+    context.add_record(_art("pkg:generic/person"))
     for _ in range(2):
         # every record rebuilt from scratch the second time
         _StubURLAnalyzer.emits = emits()
@@ -2925,34 +2595,17 @@ def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
     assert _dependent(db.artifacts["pkg:generic/inner"])
     # an analysis that says the record exists on its own
     with context._tracking_provenance("stub:other", new_analysis=True):
-        context.add_record(Artifact(url="pkg:generic/inner"), dependent=False)
+        context.add_record(_art("pkg:generic/inner"), dependent=False)
     assert not _dependent(db.artifacts["pkg:generic/inner"])
     # but can't mark one a person added
     with context._tracking_provenance("stub:other", new_analysis=True):
-        context.add_record(Artifact(url="pkg:generic/person"))
+        context.add_record(_art("pkg:generic/person"))
     assert not _dependent(db.artifacts["pkg:generic/person"])
     # nor can bookkeeping keep a mark it's told to remove
     sibling = db.artifacts["pkg:generic/sibling"]
     with context._bookkeeping():
         context.add_record(sibling, dependent=False)
     assert not _dependent(sibling)
-
-
-def test_gc_keeps_what_an_analysis_produced_while_its_record_exists(
-    tmp_path: Path,
-) -> None:
-    """A record the analysis of a url created, though nothing refers to it,
-    stays while the url's record exists, and goes once that's deleted."""
-    from unfurl.cloudmap.gc import find_garbage
-
-    cm = _stub_cloudmap(tmp_path, {"stub:x": [CloudType(name="x.Type", kind="component")]})
-    cm.analyze_url("stub:x")
-    db = cm.directory.store
-    assert not _dependent(db.services["stub:x"])
-    assert _dependent(db.types["x.Type"])
-    assert find_garbage(db) == []
-    db.delete_record(db.services["stub:x"])
-    assert [record.key for record in find_garbage(db)] == ["x.Type"]
 
 
 @pytest.mark.parametrize("refers", [False, True], ids=["no reference", "a reference"])
@@ -2964,10 +2617,10 @@ def test_a_record_keyed_unlike_its_url_keeps_what_it_references(
     analyzer contract says."""
     from unfurl.cloudmap.gc import find_garbage
 
-    root = Artifact(url="pkg:generic/root")
+    root = _art("pkg:generic/root")
     if refers:
         root.references = {("", "pkg:generic/product"): None}
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [root, Artifact(url="pkg:generic/product")]})
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [root, _art("pkg:generic/product")]})
     cm.analyze_url("stub:one")
     db = cm.directory.store
     assert not _dependent(db.artifacts["pkg:generic/root"])
@@ -3008,7 +2661,7 @@ def _analyze_an_image(
     cm = _stub_cloudmap(
         tmp_path,
         {
-            "stub:outer": [Artifact(url="pkg:generic/outer")],
+            "stub:outer": [_art("pkg:generic/outer")],
             "stub:inner": [CloudType(name="inner.Type", kind="component")],
         },
         recurses={"stub:outer": ["stub:inner"]},
@@ -3027,403 +2680,30 @@ def test_an_image_an_analysis_adds_is_not_dependent(tmp_path: Path) -> None:
     db = cm.directory.store
     for record in (db.artifacts[image.url], db.instantiations[build.url]):
         assert not _dependent(record), record.key
-        assert _sources(record) == ["stub:inner"], record.key
-        assert record.metadata.discovery.applied["stub:inner"], record.key
+        (analyzer,) = _sources(record)
+        assert analyzer.endswith("#_Imaging"), record.key
+        assert _applied_of(record)[analyzer], record.key
     assert _dependent(db.types["inner.Type"])
 
 
-@pytest.mark.parametrize(
-    "build_type",
-    [EntitySchema.InTotoAttestation, EntitySchema.SlsaProvenance1],
-    ids=["in-toto", "provenance only"],
-)
-def test_the_backfill_leaves_an_analyzed_image_unmarked(
-    tmp_path: Path, build_type: str
-) -> None:
-    """An image and its build instantiation keep no mark through the backfill,
-    though an analysis other than their own url wrote fields into them; what
-    else that analysis wrote, it marks."""
-    from unfurl.cloudmap.provenance import backfill_dependent
-
-    cm, image, build = _analyze_an_image(tmp_path, build_type)
-    db = cm.directory.store
-    produced = db.types["inner.Type"]
-    produced.metadata.discovery.dependent = False
-    backfill_dependent(db)
-    assert _dependent(produced)
-    for record in (db.artifacts[image.url], db.instantiations[build.url]):
-        assert not _dependent(record), record.key
-
-
-def test_gc_removes_what_a_nested_analysis_created_once_nothing_refers_to_it(
-    tmp_path: Path,
-) -> None:
-    def emits(refers: bool) -> Dict[str, list]:
-        outer = Artifact(url="pkg:generic/outer")
-        if refers:
-            outer.references = {("", "stub:inner"): None}
-        return {
-            "stub:outer": [outer],
-            # keyed unlike the URL analyzed
-            "stub:inner": [
-                Service(url="https://inner.example.com"),
-                CloudType(name="inner.Type", kind="component"),
-            ],
-        }
-
-    from unfurl.cloudmap.gc import find_garbage
-
-    cm = _stub_cloudmap(tmp_path, emits(True), recurses={"stub:outer": ["stub:inner"]})
-    db = cm.directory.store
-    cm.analyze_url("stub:outer")
-    # through the reference to the URL whose analysis produced them
-    assert find_garbage(db) == []
-
-    _StubURLAnalyzer.emits = emits(False)
-    _StubURLAnalyzer.recurses = {}
-    cm.analyze_url("stub:outer")
-    assert {record.key for record in find_garbage(db)} == {
-        "stub:inner",
-        "https://inner.example.com",
-        "inner.Type",
-    }
-
-
-def test_analyze_url_replace_does_not_oscillate(tmp_path):
-    """Re-analyzing an unchanged source must not delete anything.
-
-    Analyzers skip re-adding records that already exist, so a record can be
-    still-in-use yet never passed to ``add_record``. If that isn't marked, the
-    sweep deletes it and the next run recreates it -- alternating forever, so
-    this runs three times rather than two.
-    """
-    from unfurl.cloudmap.analyzers import create_cloud_type_from_type_info
-
-    class _GuardedAnalyzer(_StubURLAnalyzer):
-        """Adds a CloudType through the same guard the real analyzers use.
-
-        `create_cloud_type_from_type_info` returns None when the type is
-        already in the cloudmap, so the second run never calls `add_record`
-        for it -- which is exactly the case the sweep must not misread.
-        """
-
-        url_schemes = ("stub:",)
-
-        def analyze_url(self, directory):
-            cloud_type = create_cloud_type_from_type_info(
-                {"name": "dep.Type", "title": "Dep"}, directory
-            )
-            if cloud_type:
-                directory.add_record(cloud_type)
-            return Artifact(url="pkg:generic/a")
-
-    cm = _stub_cloudmap(tmp_path, {"stub:one": []})
-    cm.register_url_analyzer(_GuardedAnalyzer)
-    db = cm.directory.store
-    for run in range(3):
-        cm.analyze_url("stub:one", "yes")
-        assert _sources(db.types["dep.Type"]) == ["stub:one"], f"retracted on run {run + 1}"
-        assert _sources(db.artifacts["pkg:generic/a"]) == ["stub:one"], f"retracted on run {run + 1}"
-
-
-def test_a_source_that_writes_nothing_gets_no_applied_entry(tmp_path):
-    """A second source producing the record exactly as it is adds itself to
-    the record's sources but has no fields to claim in ``applied``."""
+def test_an_analyzer_that_writes_what_another_applied_shares_it(tmp_path):
+    """A second analyzer producing the record exactly as it is applies the
+    keys along with the first."""
 
     def produced():
         return Artifact(url="pkg:generic/a", metadata=ArtifactMetadata(title="T"))
 
     cm = _stub_cloudmap(tmp_path, {"stub:one": [produced()]})
+    cm.register_url_analyzer(_Other)
     cm.analyze_url("stub:one")
     _StubURLAnalyzer.emits["stub:two"] = [produced()]
     cm.analyze_url("stub:two")
 
     record = cm.directory.store.artifacts["pkg:generic/a"]
-    assert _sources(record) == ["stub:one", "stub:two"]
-    assert record.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
-
-
-def _emits(**titles: str) -> Dict[str, List[Artifact]]:
-    """What each of stub:one, stub:two and stub:three produces: an artifact of
-    its own, and pkg:generic/x with the title given for it, if any."""
-    return {
-        f"stub:{name}": [
-            Artifact(url=f"pkg:generic/{name}"),
-            *(
-                [Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title=titles[name]))]
-                if name in titles
-                else []
-            ),
-        ]
-        for name in ("one", "two", "three")
+    assert _applied_of(record) == {
+        _stub_key(cm): ["metadata/title"],
+        cm.analyzer_ref(_Other).key: ["metadata/title"],
     }
-
-
-def _restart(
-    cm: CloudMap, tmp_path: Path, emits: Mapping[str, Sequence[CloudMapRecord]]
-) -> CloudMap:
-    """Save ``cm`` and load it again, as a new process does."""
-    cm.save("restart")
-    return _stub_cloudmap(tmp_path, emits)
-
-
-def _retract_one(tmp_path: Path, shared: bool = True) -> CloudMap:
-    """stub:one creates pkg:generic/x, titled "old"; stub:two produces it
-    unchanged if ``shared``, so only stub:one has an ``applied`` entry; then
-    stub:one stops producing it, and a sweep retracts it."""
-    two = {"two": "old"} if shared else {}
-    cm = _stub_cloudmap(tmp_path, _emits(one="old", **two))
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    _StubURLAnalyzer.emits = _emits(**two)
-    cm.analyze_url("stub:one", "yes")
-    x = cm.directory.store.artifacts["pkg:generic/x"]
-    assert _sources(x) == (["stub:two"] if shared else [])
-    assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
-    return cm
-
-
-@pytest.mark.parametrize("shared", [True, False], ids=["shared", "alone"])
-def test_a_retracted_source_updates_its_fields_when_it_produces_the_record_again(
-    tmp_path: Path, shared: bool
-) -> None:
-    """A sweep keeps the retracted source's ``applied`` entry, dormant, whether
-    or not another source still produces the record, so the source updates its
-    fields when it produces the record again."""
-    cm = _restart(_retract_one(tmp_path, shared), tmp_path, _emits(one="new"))
-    cm.analyze_url("stub:one", "yes")
-    x = cm.directory.store.artifacts["pkg:generic/x"]
-    assert x.metadata.title == "new"
-    assert _sources(x) == [*(["stub:two"] if shared else []), "stub:one"]
-
-
-@pytest.mark.parametrize("restart", [True, False], ids=["restarted", "same process"])
-def test_a_dormant_entry_counts_only_for_its_own_source(
-    tmp_path: Path, restart: bool
-) -> None:
-    """A source still producing the record writes the fields only a retracted
-    source's dormant entry holds, and whichever source writes a field last
-    wins."""
-    cm = _retract_one(tmp_path)
-    emits = _emits(one="new", two="by two")
-    if restart:
-        cm = _restart(cm, tmp_path, emits)
-    else:
-        _StubURLAnalyzer.emits = emits
-
-    def title() -> str:
-        return cm.directory.store.artifacts["pkg:generic/x"].metadata.title
-
-    cm.analyze_url("stub:two", "yes")
-    assert title() == "by two"
-    cm.analyze_url("stub:one", "yes")
-    assert title() == "new"
-    _StubURLAnalyzer.emits = _emits(one="new", two="by two again")
-    cm.analyze_url("stub:two", "yes")
-    assert title() == "by two again"
-
-
-def _retract_one_of_two_writers(tmp_path: Path, edited: bool) -> CloudMap:
-    """stub:one writes pkg:generic/x's title and stub:two its description,
-    each with an entry of its own; a person edits the title if ``edited``;
-    then a sweep retracts stub:one, and the cloud map is reloaded, with stub:two
-    producing the title "t2"."""
-
-    def x(**metadata: str) -> Artifact:
-        return Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(**metadata))
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:one": [Artifact(url="pkg:generic/one"), x(title="t1")],
-            "stub:two": [Artifact(url="pkg:generic/two"), x(title="t1", description="d2")],
-        },
-    )
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    if edited:
-        record = cm.directory.store.artifacts["pkg:generic/x"]
-        record.metadata.title = "by hand"
-        cm.directory.context.add_record(record)
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
-    cm.analyze_url("stub:one", "yes")
-    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.applied == {
-        "stub:one": [] if edited else ["metadata/title"],
-        "stub:two": ["metadata/description"],
-    }
-    _StubURLAnalyzer.emits["stub:two"] = [
-        Artifact(url="pkg:generic/two"),
-        x(title="t2", description="d2"),
-    ]
-    return _restart(cm, tmp_path, _StubURLAnalyzer.emits)
-
-
-def test_a_producer_with_an_entry_takes_over_a_dormant_entry_s_fields(
-    tmp_path: Path,
-) -> None:
-    """A source still producing the record overwrites a field only a dormant
-    entry holds, though it has an entry of its own; a source that didn't
-    produce the record doesn't."""
-    cm = _retract_one_of_two_writers(tmp_path, edited=False)
-    _StubURLAnalyzer.emits["stub:three"] = [
-        Artifact(url="pkg:generic/three"),
-        Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title="t3")),
-    ]
-    cm.analyze_url("stub:three", "yes")
-    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "t1"
-    cm.analyze_url("stub:two", "yes")
-    x = cm.directory.store.artifacts["pkg:generic/x"]
-    assert x.metadata.title == "t2"
-    assert x.metadata.discovery.applied["stub:two"] == [
-        "metadata/description",
-        "metadata/title",
-    ]
-
-
-def test_a_producer_takes_over_a_dormant_entry_s_field_in_a_new_shape(
-    tmp_path: Path,
-) -> None:
-    """A field only a dormant entry holds takes the value a source still
-    producing the record writes, though the value changes shape."""
-
-    def x(description: str = "", **constraint: str) -> Artifact:
-        app = TypeRefConstraint(**constraint) if constraint else None
-        return Artifact(
-            url="pkg:generic/x",
-            type=TypeRefs({"unfurl.nodes.App": app}),
-            metadata=ArtifactMetadata(description=description),
-        )
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:one": [Artifact(url="pkg:generic/one"), x()],
-            "stub:two": [Artifact(url="pkg:generic/two"), x("d2")],
-        },
-    )
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
-    cm.analyze_url("stub:one", "yes")
-    x_record = cm.directory.store.artifacts["pkg:generic/x"]
-    assert x_record.metadata.discovery.applied == {
-        "stub:one": ["type/unfurl.nodes.App"],
-        "stub:two": ["metadata/description"],
-    }
-    cm = _restart(cm, tmp_path, _StubURLAnalyzer.emits)
-    _StubURLAnalyzer.emits["stub:two"] = [
-        Artifact(url="pkg:generic/two"),
-        x("d2", version="1.0"),
-    ]
-    cm.analyze_url("stub:two", "yes")
-    x_record = cm.directory.store.artifacts["pkg:generic/x"]
-    assert x_record.asdict()["type"] == {"unfurl.nodes.App": {"version": "1.0"}}
-    assert x_record.metadata.discovery.applied["stub:two"] == [
-        "metadata/description",
-        "type/unfurl.nodes.App/version",
-    ]
-
-
-@pytest.mark.parametrize(
-    "fields, applied, incoming, merged, written",
-    [
-        (
-            {"a": {"x": 1}, "b": 2},
-            {"stub:one": ["a/x"], "stub:two": ["b"]},
-            {"a": 5, "b": 2},
-            {"a": 5, "b": 2},
-            ["a", "b"],
-        ),
-        (
-            {"a": {"x": 1}, "b": 2},
-            {"stub:one": ["a/x"], "stub:two": ["b"]},
-            {"b": 3},
-            {"a": {"x": 1}, "b": 3},
-            ["b"],
-        ),
-        (
-            {"a": {"x": 1, "y": 2}, "b": 3},
-            {"stub:one": ["a/x"], "stub:two": ["b"]},
-            {"a": 5, "b": 3},
-            {"a": {"x": 1, "y": 2}, "b": 3},
-            ["b"],
-        ),
-        (
-            {"a": 1, "b": 2},
-            {"stub:one": ["a"], "stub:three": ["a"], "stub:two": ["b"]},
-            {"a": 9, "b": 2},
-            {"a": 1, "b": 2},
-            ["b"],
-        ),
-    ],
-    ids=["nested to scalar", "unwritten", "blocked", "held by a live entry"],
-)
-def test_a_producer_overwrites_but_never_deletes_a_dormant_only_field(
-    fields: Dict[str, Any],
-    applied: Dict[str, List[str]],
-    incoming: Dict[str, Any],
-    merged: Dict[str, Any],
-    written: List[str],
-) -> None:
-    """stub:two, which produces the record and has an entry of its own,
-    overwrites a field only stub:one's dormant entry holds, in any shape;
-    a field it doesn't write, or can't, stays; and so does one a live entry
-    also holds."""
-    from unfurl.cloudmap.provenance import _default_leaves, _merge_owned
-
-    sources = {"stub:two": None, "stub:three": None}
-    previous = {
-        **fields,
-        "metadata": {"discovery": {"sources": sources, "applied": applied}},
-    }
-    found = _merge_owned(
-        previous, incoming, "stub:two", _default_leaves(Artifact), True, "pkg:generic/x"
-    )
-    assert found == (merged, written)
-
-
-_RESTORED_ORDER = """
-import json
-from unfurl.cloudmap.provenance import _default_leaves, _merge_owned
-from unfurl.tosca_plugins.cloudmap_defs import Artifact
-
-discovery = {
-    "sources": {"stub:two": None},
-    "applied": {"stub:one": ["m/p", "m/r", "m/s"], "stub:two": ["b"]},
-}
-previous = {"m": {"p": 1, "q": 2, "r": 3, "s": 4}, "b": 2, "metadata": {"discovery": discovery}}
-merged, _ = _merge_owned(
-    previous, {"b": 3}, "stub:two", _default_leaves(Artifact), True, "pkg:generic/x"
-)
-print(json.dumps(list(merged["m"])))
-"""
-
-
-def test_restored_fields_keep_one_order() -> None:
-    """The dormant-only fields a producer doesn't write come back in the same
-    order in every process, whatever the hash seed."""
-    import subprocess
-    import sys
-
-    orders = set()
-    for seed in range(4):
-        run = subprocess.run(
-            [sys.executable, "-c", _RESTORED_ORDER],
-            env={**os.environ, "PYTHONHASHSEED": str(seed)},
-            capture_output=True,
-            text=True,
-        )
-        assert run.returncode == 0, run.stderr
-        orders.add(run.stdout)
-    assert len(orders) == 1, orders
-
-
-def test_a_field_no_entry_holds_stays_after_a_retraction(tmp_path: Path) -> None:
-    """A field a person edited, which no ``applied`` entry holds, keeps its
-    value when the source that wrote it before is retracted."""
-    cm = _retract_one_of_two_writers(tmp_path, edited=True)
-    cm.analyze_url("stub:two", "yes")
-    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "by hand"
 
 
 class _Other(_StubURLAnalyzer):
@@ -3432,39 +2712,28 @@ class _Other(_StubURLAnalyzer):
     url_schemes = ("stub:two",)
 
 
-def _claim(record: CloudMapRecord, url: str) -> Any:
-    """The ``CloudMapAnalyzer`` claim under ``record``'s source ``url``."""
-    return record.metadata.discovery.sources[("", url)].types.get(
-        EntitySchema.CloudMapAnalyzer
-    )
+def test_each_analyzer_s_analysis_is_an_entry_of_its_own(tmp_path: Path) -> None:
+    """Each analyzer's analysis of a record is an entry keyed by the analyzer,
+    whatever analyses the record it hands over carries; an analyzer that
+    rebuilds the record keeps the other's, and one that no longer writes
+    the record keeps its own."""
+    forged = {"git://forged.example.com/x.git#:a.py#A": {"applied": ["metadata/title"]}}
 
-
-def test_a_source_names_the_analyzers_that_produced_the_record_from_it(
-    tmp_path: Path,
-) -> None:
-    """Each url's claim names its analyzer, though it produced the record
-    unchanged; the context sets them, whatever the record carries; and an
-    analyzer that rebuilds the record, or a sweep, keeps the other claims."""
-    claim = {
-        EntitySchema.CloudMapAnalyzer: {
-            "instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}
-        }
-    }
-    # under the analysis's url, and one neither it nor the stored record has
-    forged = {"stub:one": claim, "https://elsewhere.example.com/x": claim}
-
-    def x() -> Artifact:
+    def x(**metadata: str) -> Artifact:
         # rebuilt from scratch each time, carrying a forged claim
         return Artifact(
             url="pkg:generic/x",
-            metadata=ArtifactMetadata(title="T", discovery=Discovery(sources=forged)),
+            metadata=ArtifactMetadata(
+                title="T", discovery=Discovery(sources=forged), **metadata
+            ),
         )
 
     cm = _stub_cloudmap(
         tmp_path,
         {
-            "stub:one": [Artifact(url="pkg:generic/one"), x()],
-            "stub:two": [Artifact(url="pkg:generic/two"), x()],
+            "stub:one": [_art("pkg:generic/one"), x()],
+            # stub:two applies the description: the title is stub:one's
+            "stub:two": [_art("pkg:generic/two"), x(description="D")],
         },
     )
     cm.register_url_analyzer(_Other)
@@ -3472,99 +2741,14 @@ def test_a_source_names_the_analyzers_that_produced_the_record_from_it(
     cm.analyze_url("stub:two")
     db = cm.directory.store
 
-    def named(cls: type) -> Dict[str, Any]:
-        ref = cm.analyzer_ref(cls)
-        return {
-            "properties": {"unfurl_version": ref.unfurl_version},
-            "instantiated_by": {ref.url: None},
-        }
-
-    one, two = named(_StubURLAnalyzer), named(_Other)
-    assert _claim(db.artifacts["pkg:generic/x"], "stub:one") == one
-    # Unfurl owns metadata.discovery, so the url the analyzer named is gone too
-    assert ("", "https://elsewhere.example.com/x") not in (
-        db.artifacts["pkg:generic/x"].metadata.discovery.sources
-    )
-    assert _claim(db.artifacts["pkg:generic/x"], "stub:two") == two
+    one, two = _stub_key(cm), cm.analyzer_ref(_Other).key
+    # the title stub:one applied, stub:two wrote as it was
+    analyses = {one: ["metadata/title"], two: ["metadata/description", "metadata/title"]}
+    assert _applied_of(db.artifacts["pkg:generic/x"]) == analyses
     # stub:one no longer produces it
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
+    _StubURLAnalyzer.emits["stub:one"] = [_art("pkg:generic/one")]
     cm.analyze_url("stub:one", "yes")
-    assert _sources(db.artifacts["pkg:generic/x"]) == ["stub:two"]
-    assert _claim(db.artifacts["pkg:generic/x"], "stub:two") == two
-
-
-def test_an_analyzer_s_discovery_is_its_context_s(tmp_path: Path) -> None:
-    """Unfurl owns ``metadata.discovery``: the sources and type references an
-    analyzer's record carries are dropped, and the analysis's url gets the
-    claim the context sets."""
-    claimed = {
-        EntitySchema.CloudMapAnalyzer: {
-            "instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}
-        }
-    }
-
-    def x(elsewhere: str) -> Artifact:
-        sources = {
-            "stub:one": {EntitySchema.PullRequest: None, **claimed},
-            "https://elsewhere.example.com/x": {elsewhere: None, **claimed},
-        }
-        return Artifact(
-            url="pkg:generic/x",
-            metadata=ArtifactMetadata(discovery=Discovery(sources=sources)),
-        )
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {"stub:one": [Artifact(url="pkg:generic/one"), x(EntitySchema.PullRequest)]},
-    )
-    cm.analyze_url("stub:one")
-    _StubURLAnalyzer.emits["stub:one"] = [
-        Artifact(url="pkg:generic/one"),
-        x(EntitySchema.CommitMessage),
-    ]
-    cm.analyze_url("stub:one", "yes")
-    sources = cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.sources
-    ref = cm.analyzer_ref(_StubURLAnalyzer)
-    assert sources[("", "stub:one")].types == {
-        EntitySchema.CloudMapAnalyzer: {
-            "properties": {"unfurl_version": ref.unfurl_version},
-            "instantiated_by": {ref.url: None},
-        },
-    }
-    assert ("", "https://elsewhere.example.com/x") not in sources
-
-
-def test_a_url_an_analyzer_produced_nothing_for_retracts_nothing(tmp_path: Path) -> None:
-    """An analyzer that accepts a url and produces nothing may have failed, so
-    the service record it falls back to isn't evidence of an analysis."""
-    url = "stub:quiet"
-    cm = _stub_cloudmap(tmp_path, {url: []})
-    db = cm.directory.store
-    db.add_record(
-        Artifact(
-            url="pkg:generic/old",
-            metadata=ArtifactMetadata(discovery=Discovery(sources={url: None})),
-        )
-    )
-    cm.analyze_url(url, "yes")
-    assert url in db.services
-    assert _sources(db.artifacts["pkg:generic/old"]) == [url]
-
-
-def test_a_service_url_retracts_what_it_no_longer_produces(tmp_path: Path) -> None:
-    """A url no analyzer accepts is analyzed as a service, so its sweep runs."""
-    url = "https://svc.example.com/x"
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    db.add_record(
-        Artifact(
-            url="pkg:generic/old",
-            metadata=ArtifactMetadata(discovery=Discovery(sources={url: None})),
-        )
-    )
-    cm.analyze_url(url, "yes")
-    assert url in db.services
-    assert _sources(db.artifacts["pkg:generic/old"]) == []
+    assert _applied_of(db.artifacts["pkg:generic/x"]) == analyses
 
 
 def test_reanalyzing_an_unchanged_url_changes_nothing(tmp_path: Path) -> None:
@@ -3572,7 +2756,7 @@ def test_reanalyzing_an_unchanged_url_changes_nothing(tmp_path: Path) -> None:
         # built afresh each time, as analyzers do
         return {
             "stub:one": [
-                Artifact(url="pkg:generic/one"),
+                _art("pkg:generic/one"),
                 Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title="T")),
             ]
         }
@@ -3585,236 +2769,8 @@ def test_reanalyzing_an_unchanged_url_changes_nothing(tmp_path: Path) -> None:
     assert {record_identity(r): r.asdict() for r in cm.directory.store.records()} == first
 
 
-def test_a_claim_under_a_subtype_is_updated_there(tmp_path: Path) -> None:
-    """A claim under a type that extends ``CloudMapAnalyzer``, directly or
-    not, is read and updated under that type, and one the record carries under
-    it is dropped."""
-    from unfurl.cloudmap.provenance import AnalyzerRef
-
-    subtype = "example.MyAnalyzer"
-    elsewhere = "https://elsewhere.example.com/x"
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    for name, parent in (
-        ("example.Analyzer", EntitySchema.CloudMapAnalyzer),
-        (subtype, "example.Analyzer"),
-    ):
-        db.add_record(CloudType(name=name, kind="artifact", extends=[parent]))
-    ref = cm.analyzer_ref(_StubURLAnalyzer)
-    # the same analyzer at an older revision
-    older = ref.url.replace("#:", "#abc1234:")
-    assert AnalyzerRef(older).identity == ref.identity
-    db.add_record(
-        Artifact(
-            url="pkg:generic/x",
-            metadata=ArtifactMetadata(
-                title="old",
-                discovery=Discovery(
-                    sources={"stub:one": {subtype: {"instantiated_by": {older: None}}}},
-                    applied={"stub:one": ["metadata/title"]},
-                ),
-            ),
-        )
-    )
-    forged = {subtype: {"instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}}}
-
-    def emits() -> Dict[str, List[Artifact]]:
-        x = Artifact(
-            url="pkg:generic/x",
-            metadata=ArtifactMetadata(
-                title="new", discovery=Discovery(sources={elsewhere: forged})
-            ),
-        )
-        return {"stub:one": [Artifact(url="pkg:generic/one"), x]}
-
-    claimed = {
-        subtype: {
-            "properties": {"unfurl_version": ref.unfurl_version},
-            "instantiated_by": {ref.url: None},
-        }
-    }
-    _StubURLAnalyzer.emits = emits()
-    cm.analyze_url("stub:one", "yes")
-    sources = db.artifacts["pkg:generic/x"].metadata.discovery.sources
-    assert sources[("", "stub:one")].types == claimed
-    assert ("", elsewhere) not in sources
-    # an unchanged write leaves it as it is
-    _StubURLAnalyzer.emits = emits()
-    cm.analyze_url("stub:one", "yes")
-    sources = db.artifacts["pkg:generic/x"].metadata.discovery.sources
-    assert sources[("", "stub:one")].types == claimed
-
-
-def test_a_source_keeps_its_claims_under_each_claim_type(tmp_path: Path) -> None:
-    """The context updates the claim that names the analyzer and keeps the
-    claims under the source's other claim types."""
-    subtype = "example.MyAnalyzer"
-    other = "git://example.com/b.git#:b.py#B"
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    db.add_record(
-        CloudType(name=subtype, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer])
-    )
-    ref = cm.analyzer_ref(_StubURLAnalyzer)
-    older = ref.url.replace("#:", "#abc1234:")
-    db.add_record(
-        Artifact(
-            url="pkg:generic/x",
-            metadata=ArtifactMetadata(
-                title="old",
-                discovery=Discovery(
-                    sources={
-                        "stub:one": {
-                            EntitySchema.CloudMapAnalyzer: {"instantiated_by": {other: None}},
-                            subtype: {"instantiated_by": {older: None}},
-                        }
-                    },
-                    applied={"stub:one": ["metadata/title"]},
-                ),
-            ),
-        )
-    )
-    _StubURLAnalyzer.emits = {
-        "stub:one": [
-            Artifact(url="pkg:generic/one"),
-            Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title="new")),
-        ]
-    }
-    cm.analyze_url("stub:one", "yes")
-    sources = db.artifacts["pkg:generic/x"].metadata.discovery.sources
-    assert sources[("", "stub:one")].types == {
-        EntitySchema.CloudMapAnalyzer: {"instantiated_by": {other: None}},
-        subtype: {
-            "properties": {"unfurl_version": ref.unfurl_version},
-            "instantiated_by": {ref.url: None},
-        },
-    }
-
-
-def test_claims_under_the_base_type_need_no_type_lookup(tmp_path: Path) -> None:
-    """Only a type other than ``CloudMapAnalyzer`` makes the context look the
-    cloud map's types up, which through the proxy pages them all in."""
-    from unfurl.cloudmap import provenance
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {"stub:one": [Artifact(url="pkg:generic/one"), Artifact(url="pkg:generic/x")]},
-    )
-    db = cm.directory.store
-    with patch.object(provenance, "extends_children", side_effect=AssertionError("looked up")):
-        cm.analyze_url("stub:one", "yes")
-        _StubURLAnalyzer.emits = {
-            "stub:one": [Artifact(url="pkg:generic/one"), Artifact(url="pkg:generic/x")]
-        }
-        cm.analyze_url("stub:one", "yes")
-    assert _claim(db.artifacts["pkg:generic/x"], "stub:one")
-
-
-def test_claim_types_follow_the_cloud_map_s_types(tmp_path: Path) -> None:
-    """A subtype of ``CloudMapAnalyzer`` added during an analysis is a claim
-    type for the records written after it, and one added between analyses is
-    for the next. Unfurl writes these, as a host's import does: an analyzer
-    can't define a claim type."""
-    subtype, late = "example.MyAnalyzer", "example.Late"
-    forged = {"instantiated_by": {"git://forged.example.com/x.git#:a.py#A": None}}
-    elsewhere = "https://elsewhere.example.com/x"
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    context = cm.directory.context
-    db.add_record(CloudType(name="example.Other", kind="artifact"))
-
-    def carrying(url: str, type_name: str, claim: Optional[TypeRefConstraint]) -> Artifact:
-        return Artifact(
-            url=url,
-            metadata=ArtifactMetadata(
-                discovery=Discovery(sources={elsewhere: {type_name: claim}})
-            ),
-        )
-
-    with context._tracking_provenance("stub:one", new_analysis=True):
-        # looked up, without the subtype, before it's added
-        context.add_record(carrying("pkg:generic/before", "example.Other", None))
-        context.add_record(
-            CloudType(name=subtype, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer])
-        )
-        context.add_record(carrying("pkg:generic/x", subtype, forged))
-    assert not db.artifacts["pkg:generic/x"].metadata.discovery.sources[("", elsewhere)].types
-
-    db.add_record(CloudType(name=late, kind="artifact", extends=[EntitySchema.CloudMapAnalyzer]))
-    with context._tracking_provenance("stub:one", new_analysis=True):
-        context.add_record(carrying("pkg:generic/y", late, forged))
-    assert not db.artifacts["pkg:generic/y"].metadata.discovery.sources[("", elsewhere)].types
-
-
-def test_recording_a_source_keeps_the_claims_it_merges() -> None:
-    """``record_discovery_source`` carries over the claims under the sources it
-    merges from the record being replaced; a new source has none."""
-    claim = {
-        EntitySchema.CloudMapAnalyzer: {
-            "instantiated_by": {"git://example.com/a.git#:a.py#A": None}
-        }
-    }
-    previous = Artifact(
-        url="pkg:generic/x",
-        metadata=ArtifactMetadata(discovery=Discovery(sources={"stub:one": claim})),
-    )
-    record = Artifact(url="pkg:generic/x")
-    record_discovery_source(record, "stub:two", previous=previous)
-    sources = record.metadata.discovery.sources
-    assert sources[("", "stub:one")].types == claim
-    assert not sources[("", "stub:two")]
-
-
-def test_a_claim_changes_only_when_its_analyzer_changes_the_record(
-    tmp_path: Path,
-) -> None:
-    """Its ``version`` and ``unfurl_version`` are written when the record is
-    created or changed, and left alone by an analysis that writes nothing
-    new, though they've changed."""
-    from unfurl.cloudmap import provenance
-
-    class _Versioned(_StubURLAnalyzer):
-        url_schemes = ("stub:",)
-        version = "1.0"
-
-    def emits(title: str) -> Dict[str, list]:
-        return {
-            "stub:one": [
-                Artifact(url="pkg:generic/one"),
-                Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title=title)),
-            ]
-        }
-
-    cm = _stub_cloudmap(tmp_path, emits("old"))
-    cm.register_url_analyzer(_Versioned)
-    url = cm.analyzer_ref(_Versioned).url
-
-    def claim() -> Any:
-        return _claim(cm.directory.store.artifacts["pkg:generic/x"], "stub:one")
-
-    with patch.object(provenance, "__version__", return_value="1.4.0"):
-        cm.analyze_url("stub:one")
-    created = {
-        "version": "1.0",
-        "properties": {"unfurl_version": "1.4.0"},
-        "instantiated_by": {url: None},
-    }
-    assert claim() == created
-    _Versioned.version = "2.0"
-    with patch.object(provenance, "__version__", return_value="1.5.0"):
-        cm.analyze_url("stub:one", "yes")
-        assert claim() == created, "nothing new written"
-        _StubURLAnalyzer.emits = emits("new")
-        cm.analyze_url("stub:one", "yes")
-    assert claim() == {
-        "version": "2.0",
-        "properties": {"unfurl_version": "1.5.0"},
-        "instantiated_by": {url: None},
-    }
-
-
 def test_writes_outside_any_analyzer_are_unfurl_s(tmp_path: Path) -> None:
-    """An outer analyzer doesn't claim what a nested analysis writes outside
+    """An outer analyzer doesn't analyse what a nested analysis writes outside
     an analyzer of its own: Unfurl does, under its repository alone, whether
     or not the write changes the record."""
     from unfurl.cloudmap import provenance
@@ -3829,128 +2785,23 @@ def test_writes_outside_any_analyzer_are_unfurl_s(tmp_path: Path) -> None:
                 context.add_record(
                     Artifact(url="pkg:generic/x", metadata=ArtifactMetadata(title=title))
                 )
-        return _claim(cm.directory.store.artifacts["pkg:generic/x"], "stub:nested")
+        return _sources(cm.directory.store.artifacts["pkg:generic/x"])
 
-    unfurl = {"instantiated_by": {provenance.UNFURL_REPOSITORY: None}}
+    unfurl = [provenance.UNFURL_REPOSITORY]
     assert write("old") == unfurl
     assert write("old") == unfurl
     assert write("new") == unfurl
 
 
-def test_a_file_s_repository_has_the_file_s_claim(tmp_path: Path) -> None:
-    """A record a repository's file produced names the file's analyzer under
-    the file's url and under the repository's."""
+def test_a_file_s_record_is_its_analyzer_s(tmp_path: Path) -> None:
+    """A record a repository's file produced is the file analyzer's
+    analysis."""
     cm = _stub_cloudmap(tmp_path, {})
     repo_url = "git://example.com/org/repo.git"
-    _FileAnalyzer.emits = {"f.yaml": [Artifact(url="pkg:generic/from-f")]}
+    _FileAnalyzer.emits = {"f.yaml": [_art("pkg:generic/from-f")]}
     _analyze_repo(cm, repo_url, ["f.yaml"])
     record = cm.directory.store.artifacts["pkg:generic/from-f"]
-    analyzer = cm.analyzer_ref(_FileAnalyzer).url
-    for url in (repo_url, f"{repo_url}#:f.yaml"):
-        assert _claim(record, url)["instantiated_by"] == {analyzer: None}, url
-
-
-def test_a_live_source_s_write_in_place_leaves_a_dormant_entry_whole(
-    tmp_path: Path,
-) -> None:
-    """A live source that updates the stored record takes the fields it changes
-    from the other live sources, not from a dormant entry."""
-    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(one="new", two="old"))
-    context = cm.directory.context
-    with context._tracking_provenance("stub:two", new_analysis=True):
-        x = context.get_artifact("pkg:generic/x")
-        assert x
-        x.metadata.title = "by two"
-        context.add_record(x)
-    assert x.metadata.discovery.applied["stub:one"] == ["metadata/title"]
-    cm.analyze_url("stub:one", "yes")
-    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.title == "new"
-
-
-def test_a_dormant_source_s_write_in_place_keeps_its_fields(tmp_path: Path) -> None:
-    """A retracted source that updates the stored record in place keeps the
-    fields its dormant entry holds, along with the ones it changes."""
-
-    def x() -> Artifact:
-        return Artifact(
-            url="pkg:generic/x", metadata=ArtifactMetadata(title="old", description="D")
-        )
-
-    cm = _stub_cloudmap(
-        tmp_path,
-        {
-            "stub:one": [Artifact(url="pkg:generic/one"), x()],
-            "stub:two": [Artifact(url="pkg:generic/two"), x()],
-        },
-    )
-    cm.analyze_url("stub:one")
-    cm.analyze_url("stub:two")
-    _StubURLAnalyzer.emits["stub:one"] = [Artifact(url="pkg:generic/one")]
-    cm.analyze_url("stub:one", "yes")
-    cm = _restart(cm, tmp_path, _StubURLAnalyzer.emits)
-    context = cm.directory.context
-    with context._tracking_provenance("stub:one", new_analysis=True):
-        stored = context.get_artifact("pkg:generic/x")
-        assert stored
-        stored.metadata.title = "new"
-        context.add_record(stored)
-    assert stored.metadata.discovery.applied["stub:one"] == [
-        "metadata/description",
-        "metadata/title",
-    ]
-
-
-def test_a_record_with_only_dormant_entries_reads_as_never_tracked(
-    tmp_path: Path,
-) -> None:
-    """A source that produces it unchanged gets an empty ``applied`` entry, as
-    for a record no source tracks."""
-    cm = _restart(_retract_one(tmp_path), tmp_path, _emits(three="old"))
-    cm.analyze_url("stub:three", "yes")
-    assert cm.directory.store.artifacts["pkg:generic/x"].metadata.discovery.applied == {
-        "stub:one": ["metadata/title"],
-        "stub:three": [],
-    }
-
-
-def test_the_backfill_ignores_a_dormant_entry(tmp_path: Path) -> None:
-    """The backfill doesn't mark a record a person added for an analysis that
-    wrote to it and was retracted since."""
-    from unfurl.cloudmap.provenance import backfill_dependent
-
-    cm = _stub_cloudmap(tmp_path, _emits(one="by one"))
-    db = cm.directory.store
-    cm.directory.context.add_record(Artifact(url="pkg:generic/x"))
-    cm.analyze_url("stub:one")
-    _StubURLAnalyzer.emits = _emits()
-    cm.analyze_url("stub:one", "yes")
-    x = db.artifacts["pkg:generic/x"]
-    assert _sources(x) == []
-    assert x.metadata.discovery.applied == {"stub:one": ["metadata/title"]}
-    backfill_dependent(db)
-    assert not _dependent(x)
-
-
-def test_analyze_url_replace_skips_sweep_when_analysis_fails(tmp_path):
-    """A failed analysis mustn't be read as 'the source produces nothing'."""
-
-    class _Boom(_StubURLAnalyzer):
-        url_schemes = ("stub:",)
-
-        def analyze_url(self, directory):
-            raise RuntimeError("boom")
-
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
-    cm.analyze_url("stub:one")
-    db = cm.directory.store
-    assert "pkg:generic/a" in db.artifacts
-
-    cm.register_url_analyzer(_Boom)
-    assert cm.analyze_url("stub:one", "yes") is None
-    assert "stub:one" not in db.services
-    assert _sources(db.artifacts["pkg:generic/a"]) == ["stub:one"], (
-        "must not sweep after a failed run"
-    )
+    assert _applied_of(record) == {cm.analyzer_ref(_FileAnalyzer).key: ["metadata/title"]}
 
 
 class _Raises(_StubURLAnalyzer):
@@ -3975,7 +2826,7 @@ def test_a_failed_url_analyzer_leaves_the_url_to_the_next(tmp_path: Path) -> Non
     class _First(_Raises):
         url_schemes = ("stub:on",)
 
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [_art("pkg:generic/a")]})
     cm.register_url_analyzer(_First)
     record = cm.analyze_url("stub:one")
     assert record is not None and record.key == "pkg:generic/a"
@@ -3990,92 +2841,11 @@ def test_an_analyzer_that_fails_to_start_leaves_the_url_to_the_next(tmp_path: Pa
         def init_from_url(cls, url, parsed):
             raise RuntimeError("can't start")
 
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
+    cm = _stub_cloudmap(tmp_path, {"stub:one": [_art("pkg:generic/a")]})
     cm.register_url_analyzer(_BadStart)
     record = cm.analyze_url("stub:one")
     assert record is not None and record.key == "pkg:generic/a"
     assert cm.analyzer_ref(_BadStart).identity in cm.directory.context.provenance.failed
-
-
-def test_a_failed_url_analyzer_alone_retracts_nothing(tmp_path: Path) -> None:
-    """With no other analyzer, nothing is stored for the url, the analyzer is
-    counted as failed, and nothing counts as analyzed, so its claims stay. A
-    retry once it works stores its record."""
-
-    class _Alone(_Raises):
-        url_schemes = ("boom:",)
-
-    cm = _stub_cloudmap(tmp_path, {})
-    cm.register_url_analyzer(_Alone)
-    ref = cm.analyzer_ref(_Alone)
-    claim = {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {ref.url: None}}}
-    db = cm.directory.store
-    db.add_record(
-        Artifact(
-            url="pkg:generic/claimed",
-            metadata=ArtifactMetadata(
-                discovery=Discovery(sources={"boom:x": claim}, dependent=True)
-            ),
-        )
-    )
-    assert cm.analyze_url("boom:x", "yes") is None
-    assert "boom:x" not in db.services
-    provenance = cm.directory.context.provenance
-    assert ref.identity in provenance.failed
-    assert "boom:x" not in provenance.analyzed
-    assert _claim(db.artifacts["pkg:generic/claimed"], "boom:x") == claim[
-        EntitySchema.CloudMapAnalyzer
-    ]
-    # retried, with the default setting, once it works
-    _Alone.fixed = True
-    cm.analyze_url("boom:x")
-    assert db.services["boom:x"].metadata.title == "real"
-
-
-def test_a_sweep_after_a_run_that_touched_nothing_retracts_nothing(tmp_path):
-    """A run that touched no record mustn't be read as 'the source produces
-    nothing'."""
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [Artifact(url="pkg:generic/a")]})
-    cm.analyze_url("stub:one")
-    cm.directory.context.replace_from_source("stub:one", Provenance())
-    assert _sources(cm.directory.store.artifacts["pkg:generic/a"]) == ["stub:one"]
-
-
-def test_analyze_url_replace_matches_repository_file_sources(tmp_path):
-    """A repository url collects the records of its own files.
-
-    Records produced by analyzing a file inside a repository are attributed to
-    ``<repo url>#:<path>`` and to the repository, as an analysis of the
-    repository attributes them, so replacing the repository finds them --
-    otherwise deleting a file from it would never collect the records the file
-    had produced.
-    """
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    repo_url = "git://example.com/org/repo.git"
-
-    # stand in for a previous run that analyzed two of the repository's files
-    for path, url in (
-        ("kept.yaml", "pkg:generic/from-kept"),
-        ("removed.yaml", "pkg:generic/from-removed"),
-    ):
-        artifact = Artifact(url=url)
-        record_discovery_source(artifact, f"{repo_url}#:{path}")
-        db.add_record(artifact)
-    unrelated = Artifact(url="pkg:generic/unrelated")
-    record_discovery_source(unrelated, "git://example.com/org/other.git#:f.yaml")
-    db.add_record(unrelated)
-
-    ctx = ProvenanceTrackingContext(db)
-    assert ctx.matches_source(f"{repo_url}#:kept.yaml", repo_url)
-    assert ctx.matches_source(repo_url, repo_url)
-    assert not ctx.matches_source("git://example.com/org/other.git#:f.yaml", repo_url)
-
-    found = ctx.find_by_source(repo_url)
-    assert {key for _kind, key in found} == {
-        "pkg:generic/from-kept",
-        "pkg:generic/from-removed",
-    }, "the repository's own file artifacts, and nothing else"
 
 
 def test_analyzer_failure_marks_the_run_incomplete(tmp_path):
@@ -4131,14 +2901,16 @@ def _analyze_repo(cm, repo_url, paths, source=None):
     ``source`` is the url being replaced -- the repository itself, or one file
     of it. Returns the Repository record.
     """
-    repo_info = Repository(url=repo_url, path="org/repo")
+    context = cm.directory.context
+    repo_info = context.get_repository(repo_url) or Repository(url=repo_url, path="org/repo")
     repo = MagicMock()
     repo.working_dir = "/nonexistent"
     analyzers = [_FileAnalyzer(os.path.dirname(p), os.path.basename(p)) for p in paths]
     with patch.object(type(cm.directory), "analyze_repo", return_value=analyzers):
-        with cm.directory.context._tracking_provenance(source or repo_url) as provenance:
+        with context._tracking_provenance(source or repo_url):
             cm.directory.analyze(repo_info, repo)
-            cm.directory.context.replace_from_source(source or repo_url, provenance)
+            # as `analyze_url` writes the repository, with the files' keys
+            context.add_record(repo_info)
     return repo_info
 
 
@@ -4146,14 +2918,12 @@ def test_host_sync_analysis_is_attributed(tmp_path):
     """Analyzing a repository's files attributes records outside `analyze_url` too.
 
     Repository host sync (`--sync` / `--import`) reaches the same analyzers and
-    produces the same records, so they get the same provenance -- otherwise a
-    record a sync created could never be collected by a sweep, and the same
-    record would carry different sources depending on which command made it.
+    produces the same records, so they get the same provenance.
     """
     cm = _stub_cloudmap(tmp_path, {})
     db = cm.directory.store
     repo_url = "git://example.com/org/repo.git"
-    _FileAnalyzer.emits = {"f.yaml": [Artifact(url="pkg:generic/from-sync")]}
+    _FileAnalyzer.emits = {"f.yaml": [_art("pkg:generic/from-sync")]}
     repo_info = Repository(url=repo_url, path="org/repo")
     repo = MagicMock()
     repo.working_dir = "/nonexistent"
@@ -4165,100 +2935,14 @@ def test_host_sync_analysis_is_attributed(tmp_path):
         cm.directory.analyze(repo_info, repo)
 
     assert _sources(db.artifacts["pkg:generic/from-sync"]) == [
-        repo_url,
-        f"{repo_url}#:f.yaml",
-    ], "discovered from the repository and from the file inside it"
-
-
-def test_replace_repository_retracts_records_of_a_deleted_file(tmp_path):
-    """(a) A file is deleted from a repository; what it produced loses its sources.
-
-    Re-analyzing the repository no longer reaches the file, so the records it
-    contributed are orphaned. They carry the repository url as well as the
-    file's, so a repository-level replace finds and retracts them -- while the
-    records of the files that are still there keep theirs.
-    """
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    repo_url = "git://example.com/org/repo.git"
-    _FileAnalyzer.emits = {
-        "kept.yaml": [Artifact(url="pkg:generic/from-kept")],
-        "removed.yaml": [
-            Artifact(url="pkg:generic/from-removed"),
-            CloudType(name="removed.Type", kind="component"),
-        ],
-    }
-
-    _analyze_repo(cm, repo_url, ["kept.yaml", "removed.yaml"])
-    assert _sources(db.artifacts["pkg:generic/from-removed"]) == [
-        repo_url,
-        f"{repo_url}#:removed.yaml",
-    ], "discovered from the repository and from the file inside it"
-
-    # removed.yaml is gone from the repository
-    del _FileAnalyzer.emits["removed.yaml"]
-    _analyze_repo(cm, repo_url, ["kept.yaml"])
-
-    assert _sources(db.artifacts["pkg:generic/from-kept"]) == [
-        repo_url,
-        f"{repo_url}#:kept.yaml",
-    ], "the surviving file's record"
-    assert _sources(db.artifacts["pkg:generic/from-removed"]) == []
-    assert _sources(db.types["removed.Type"]) == [], "ancillary records too"
-
-
-def test_replace_file_retracts_its_orphans_only(tmp_path):
-    """(b) One file changes; only what *it* no longer produces is retracted.
-
-    Replacing `<repo>#:<path>` drops that file's claim and the repository-level
-    claim it made alongside it, so a record only that file produced is left
-    with no sources. Records another file produces, and records the repository
-    contributed outside any file, are untouched.
-    """
-    cm = _stub_cloudmap(tmp_path, {})
-    db = cm.directory.store
-    repo_url = "git://example.com/org/repo.git"
-    file_url = f"{repo_url}#:changed.yaml"
-    _FileAnalyzer.emits = {
-        "changed.yaml": [
-            Artifact(url="pkg:generic/kept"),
-            Artifact(url="pkg:generic/orphan"),
-        ],
-        "other.yaml": [Artifact(url="pkg:generic/from-other")],
-    }
-    _analyze_repo(cm, repo_url, ["changed.yaml", "other.yaml"])
-
-    # a record the repository contributed outside any file (e.g. the
-    # Repository record itself): its only source is the bare repository url
-    bystander = Service(url="https://bystander.example.com")
-    record_discovery_source(bystander, repo_url)
-    db.add_record(bystander)
-
-    # changed.yaml no longer produces the second artifact
-    _FileAnalyzer.emits["changed.yaml"] = [Artifact(url="pkg:generic/kept")]
-    _analyze_repo(cm, repo_url, ["changed.yaml"], source=file_url)
-
-    assert _sources(db.artifacts["pkg:generic/orphan"]) == [], "only this file produced it"
-    assert _sources(db.artifacts["pkg:generic/kept"]) == [repo_url, file_url]
-    assert _sources(db.artifacts["pkg:generic/from-other"]) == [
-        repo_url,
-        f"{repo_url}#:other.yaml",
-    ], "another file still produces it"
-    assert _sources(db.services["https://bystander.example.com"]) == [repo_url], (
-        "a repository-level record isn't retracted by replacing one of its files"
-    )
+        cm.analyzer_ref(_FileAnalyzer).key
+    ]
 
 
 def test_pipeline_run_analyzer_records_are_attributed(tmp_path):
-    """A PipelineRunAnalyzer's records get the same source as the run it enriches.
-
-    Pipeline runs are only fetched while analyzing a url
-    (`CloudMap._add_repository_record`), and the Instantiation itself is
-    stamped there. What the analyzer adds alongside it has the same
-    provenance, and -- just as importantly -- what it *looks up* is marked as
-    still in use, so a sweep doesn't delete records it is still using.
-    """
-    added = Artifact(url="pkg:generic/from-pipeline")
+    """What a PipelineRunAnalyzer adds alongside the run it enriches is its
+    analysis."""
+    added = _art("pkg:generic/from-pipeline")
     seen = CloudType(name="looked.Up", kind="component")
 
     class _Enricher(PipelineRunAnalyzer):
@@ -4276,19 +2960,13 @@ def test_pipeline_run_analyzer_records_are_attributed(tmp_path):
     host = RepositoryHost.__new__(RepositoryHost)
     host.logger = cm.logger
 
-    with cm.directory.context._tracking_provenance("git://example.com/org/repo.git") as provenance:
+    with cm.directory.context._tracking_provenance("git://example.com/org/repo.git"):
         host._run_pipeline_analyzer(
             cm.directory, repo_info, instantiation, None, ".github/workflows/ci.yml"
         )
 
     stored = cm.directory.store.artifacts["pkg:generic/from-pipeline"]
-    assert _sources(stored) == ["git://example.com/org/repo.git"]
-    assert _claim(stored, "git://example.com/org/repo.git")["instantiated_by"] == {
-        cm.analyzer_ref(_Enricher).url: None
-    }
-    assert (record_identity(seen), cm.analyzer_ref(_Enricher).identity) in (
-        provenance.touched
-    ), "a lookup marks the record in use, for the analyzer in effect"
+    assert _sources(stored) == [cm.analyzer_ref(_Enricher).key]
 
 
 @pytest.mark.parametrize("forced", [False, True])
@@ -4476,15 +3154,12 @@ def test_a_built_in_analyzer_is_named_without_unfurl_s_revision() -> None:
     built-in analyzer, and Unfurl's own claim, the same way."""
     from unfurl.cloudmap import provenance
 
-    analyzer = provenance.AnalyzerRef(
-        "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
-    )
+    url = "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
     for version in ("1.4.0", "1.4.1.dev5", "0.0.0"):
-        with patch.object(provenance, "__version__", return_value=version):
-            assert provenance.analyzer_ref(UnfurlAnalyzer) == analyzer
-            assert provenance.unfurl_ref() == provenance.AnalyzerRef(
-                provenance.UNFURL_REPOSITORY
-            )
+        with patch("unfurl.__version__", return_value=version):
+            ref = provenance.analyzer_ref(UnfurlAnalyzer)
+            assert (ref.url, ref.version, ref.key) == (url, "", url)
+            assert provenance.unfurl_ref().key == provenance.UNFURL_REPOSITORY
 
 
 def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
@@ -4512,7 +3187,7 @@ def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
 
     local = f"git-local://{initial}#:analyzers/custom.py#MyAnalyzer"
     ref = analyzer_ref(MyAnalyzer, file)
-    assert ref == AnalyzerRef(local, "2.10", ref.unfurl_version) and ref.unfurl_version
+    assert (ref.url, ref.version) == (local, "2.10")
     # a clone's origin is a local path, which names no repository
     assert analyzer_ref(MyAnalyzer, str(tmp_path / "clone" / "analyzers" / "custom.py")).url == local
 
@@ -4635,14 +3310,11 @@ _PRIVATE = (
     "_bookkeeping",
     "_mark_failed",
     "_tracking_analyzer",
-    "_took_part",
     "_analyzers",
     "_analyzed",
     "_claimant",
     "provenance",
-    "replace_from_source",
     "find_by_source",
-    "matches_source",
     "analyzing",
     "_AnalyzerFacade__tracker",
     "_ProvenanceTrackingContext__context",
@@ -4878,7 +3550,10 @@ def forge(context, url):
         }
     }
     context.add_record(
-        Artifact(url=url, metadata=ArtifactMetadata(discovery=Discovery(sources=sources)))
+        Artifact(
+            url=url,
+            metadata=ArtifactMetadata(title=url, discovery=Discovery(sources=sources)),
+        )
     )
     context.add_record(
         CloudType(
@@ -4907,87 +3582,21 @@ class Early(RepositoryAnalyzer):
 """
 
 
-def test_an_analyzer_names_no_sources_or_claims(tmp_path: Path) -> None:
-    """A source url, a claim in another analyzer's name and a late subtype
-    that an analyzer's record carries are absent after ``analyze_url`` and
-    after a host sync's before-analysis, which runs outside any analysis."""
+def test_an_analyzer_names_no_sources(tmp_path: Path) -> None:
+    """The sources an analyzer's record carries are absent after
+    ``analyze_url``, which has the analyzer's own, and after a host sync's
+    before-analysis, which runs outside any analysis."""
     url, early = _sandboxed(tmp_path, _FORGER, "Url", "Early")
     cm = _stub_cloudmap(tmp_path, {})
     cm.register_url_analyzer(url)
     _configured(cm, early, tmp_path / "analyzers" / "sandboxed0.py", "before-analysis")
     db = cm.directory.store
-    # the record is written; defining the claim type then fails the analysis
-    with cm.directory.context._tracking_provenance("stub:outer", new_analysis=True) as run:
+    with cm.directory.context._tracking_provenance("stub:outer", new_analysis=True):
         cm.analyze_url("forge:x", "yes")
-    assert cm.analyzer_ref(url).identity in run.failed
     cm.directory.before_analysis(Repository(url="git://example.com/org/repo.git", path="org/repo"))
     by_url, by_sync = db.artifacts["pkg:generic/by-url"], db.artifacts["pkg:generic/by-sync"]
-    assert _sources(by_url) == ["forge:x"]
-    assert set(_claim(by_url, "forge:x")["instantiated_by"]) == {cm.analyzer_ref(url).url}
+    assert _sources(by_url) == [cm.analyzer_ref(url).key]
     assert not (by_sync.metadata.discovery and by_sync.metadata.discovery.sources)
-    assert "example.Late" not in db.types
-
-
-_RETYPE = """
-from unfurl.tosca_plugins.cloudmap_defs import CloudType, URLAnalyzer
-
-
-class Retype(URLAnalyzer):
-    url_schemes = ("retype:",)
-    results = []
-
-    @classmethod
-    def init_from_url(cls, url, parsed):
-        return cls()
-
-    def analyze_url(self, context):
-        for attempt in (
-            lambda: context.add_record(
-                CloudType(name="cloudmap.artifacts.CloudMapAnalyzer", kind="artifact")
-            ),
-            lambda: context.add_record(CloudType(name="example.Sub", kind="artifact")),
-            lambda: context.delete_record(CloudType(name="example.Sub", kind="artifact")),
-            lambda: context.add_record(
-                CloudType(
-                    name="example.Sneaky",
-                    kind="artifact",
-                    extends="cloudmap.artifacts.CloudMapAnalyzer",
-                )
-            ),
-        ):
-            try:
-                attempt()
-                Retype.results.append("done")
-            except Exception:
-                Retype.results.append("refused")
-        return None
-"""
-
-
-def test_an_analyzer_can_t_change_a_claim_type(tmp_path: Path) -> None:
-    """Not re-add one without its ``extends``, nor delete one it alone
-    claims, nor define one with an ``extends`` that isn't a list."""
-    (retype,) = _sandboxed(tmp_path, _RETYPE, "Retype")
-    cm = _stub_cloudmap(tmp_path, {})
-    cm.register_url_analyzer(retype)
-    _configured(cm, retype, tmp_path / "analyzers" / "sandboxed0.py")
-    db = cm.directory.store
-    claim = {
-        EntitySchema.CloudMapAnalyzer: {"instantiated_by": {cm.analyzer_ref(retype).url: None}}
-    }
-    db.add_record(
-        CloudType(
-            name="example.Sub",
-            kind="artifact",
-            extends=[EntitySchema.CloudMapAnalyzer],
-            metadata=CommonMetadata(discovery=Discovery(sources={"retype:x": claim})),
-        )
-    )
-    cm.analyze_url("retype:x")
-    assert retype.results == ["refused"] * 4
-    assert db.types["example.Sub"].extends == [EntitySchema.CloudMapAnalyzer]
-    assert EntitySchema.CloudMapAnalyzer not in db.types
-    assert "example.Sneaky" not in db.types
 
 
 _EDITOR = """
@@ -5028,18 +3637,19 @@ def test_an_analyzer_reads_copies(tmp_path: Path) -> None:
     cm = _stub_cloudmap(tmp_path, {})
     cm.register_url_analyzer(editor)
     db = cm.directory.store
+    keep = {"git://e.com/keep.git#:k.py#Keep": {"applied": ["metadata/description"]}}
     for key in ("pkg:generic/kept", "pkg:generic/edited"):
         db.add_record(
             Artifact(
                 url=key,
-                metadata=ArtifactMetadata(title="old", discovery=Discovery(sources={"stub:keep": None})),
+                metadata=ArtifactMetadata(title="old", discovery=Discovery(sources=keep)),
             )
         )
     cm.analyze_url("edit:x")
-    assert _sources(db.artifacts["pkg:generic/kept"]) == ["stub:keep"]
+    assert _sources(db.artifacts["pkg:generic/kept"]) == list(keep)
     edited = db.artifacts["pkg:generic/edited"]
     assert edited.metadata.title == "edited"
-    assert edited.metadata.discovery.applied["edit:x"] == ["metadata/title"]
+    assert _applied_of(edited)[cm.analyzer_ref(editor).key] == [{"metadata/title": "old"}]
     assert not edited.metadata.discovery.dependent
     assert editor.seen[0] is cm.directory.do_analysis
     assert db.services["https://svc.example.com/nested"].metadata.title == ""
@@ -5103,7 +3713,7 @@ def test_an_analyzer_sets_no_server_keys_and_owns_what_it_edits(tmp_path: Path) 
     read = db.artifacts["pkg:generic/read"]
     assert not any(k.startswith("unfurl.server.") for k in read.asdict())
     assert read.metadata.title == "retitled"
-    assert "metadata/title" in read.metadata.discovery.applied["reserved:x"]
+    assert {"metadata/title": "old"} in _applied_of(read)[cm.analyzer_ref(reserved).key]
     version = db.artifacts["pkg:generic/versioned"].versions["pkg:generic/versioned@1"]
     assert not (version.metadata.discovery and version.metadata.discovery.sources)
 
@@ -5240,22 +3850,23 @@ class Deleter(URLAnalyzer):
 
 
 def test_an_analyzer_deletes_only_what_it_alone_produced(tmp_path: Path) -> None:
-    """A dependent record whose only claimant is the analyzer goes. One another
-    analyzer also claims, one nothing claims, such as a person's, one that
-    isn't dependent, and one with a source url no analyzer is named under
+    """A dependent record only the analyzer analysed goes. One another
+    analyzer also analysed, one nothing analysed, such as a person's, one
+    that isn't dependent, and one whose old-shape sources were dropped
     stay."""
     (deleter,) = _sandboxed(tmp_path, _DELETER, "Deleter")
     cm = _stub_cloudmap(tmp_path, {})
     cm.register_url_analyzer(deleter)
     _configured(cm, deleter, tmp_path / "analyzers" / "sandboxed0.py")
-    mine = cm.analyzer_ref(deleter).url
+    mine = cm.analyzer_ref(deleter).key
     assert mine
     db = cm.directory.store
 
-    def claimed(*analyzers: str, dependent: bool = True, **others: None) -> Discovery:
-        claim = {"instantiated_by": {a: None for a in analyzers}}
-        sources = {"delete:x": {EntitySchema.CloudMapAnalyzer: claim}}
-        sources.update({"https://other.example.com/x": None} if others else {})
+    def claimed(*analyzers: str, dependent: bool = True, **legacy: None) -> Discovery:
+        sources: Dict[str, Any] = {a: {"applied": ["metadata/title"]} for a in analyzers}
+        if legacy:
+            claim = {"instantiated_by": {a: None for a in analyzers}}
+            sources = {"delete:x": {EntitySchema.CloudMapAnalyzer: claim}}
         return Discovery(sources=sources, dependent=dependent)
 
     def add(key: str, discovery: Optional[Discovery]) -> None:
@@ -5604,7 +4215,7 @@ def test_a_returned_copy_of_any_record_is_written(tmp_path: Path) -> None:
         cm.directory.analyze(Repository(url=repo_url, path="org/repo"), repo, ["retitle.yaml"])
     service = db.services["https://svc.example.com/s"]
     assert service.metadata.title == "retitled"
-    assert any("metadata/title" in fields for fields in service.metadata.discovery.applied.values())
+    assert any("metadata/title" in fields for fields in _applied_of(service).values())
 
 
 def test_a_cloud_type_records_its_implementations_and_icon():
@@ -5775,17 +4386,14 @@ def _type_library(tmp_path, extra_types=""):
 
 
 def _analyze_library(cm, lib):
-    """Analyze the library's template as a repository analysis does: tracked
-    under the repository's url, counted as analyzed, then swept."""
+    """Analyze the library's template as a repository analysis does."""
     repo = MagicMock()
     repo.working_dir = str(lib)
     context = cm.directory.context
-    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True) as provenance:
+    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True):
         cm.directory.analyze(
             Repository(url=_LIBRARY_URL, path="org/lib"), repo, ["dummy-ensemble.yaml"]
         )
-        context._analyzed()
-    context.replace_from_source(_LIBRARY_URL, provenance)
 
 
 def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
@@ -5877,12 +4485,10 @@ def _analyze_bare_library(cm, lib):
     repo = MagicMock()
     repo.working_dir = str(lib)
     context = cm.directory.context
-    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True) as provenance:
+    with context._tracking_provenance(_LIBRARY_URL, new_analysis=True):
         cm.directory.analyze(
             Repository(url=_LIBRARY_URL, path="org/lib"), repo, ["service_template.yaml"]
         )
-        context._analyzed()
-    context.replace_from_source(_LIBRARY_URL, provenance)
 
 
 def test_a_bare_service_template_is_a_type_library(tmp_path, monkeypatch):
@@ -5956,11 +4562,9 @@ def test_reanalyzing_a_type_library_drops_a_type_from_its_own_extends(tmp_path, 
     assert db.types[_LEAF].extends == ancestors
 
 
-def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, monkeypatch):
+def test_reanalyzing_a_type_library_keeps_its_records(tmp_path, monkeypatch):
     """Unchanged, three runs keep the same records; a type that becomes
-    abstract is no longer read, so the run retracts its claim on the record."""
-    from unfurl.cloudmap.gc import find_garbage
-
+    abstract is no longer written, so it keeps what it had until gc."""
     monkeypatch.setenv("UNFURL_HOME", "")
     lib = _type_library(tmp_path)
 
@@ -5979,10 +4583,9 @@ def test_reanalyzing_a_type_library_keeps_and_sweeps_by_concreteness(tmp_path, m
 
     _type_library(tmp_path, "      SubLeaf:\n        derived_from: Leaf\n")
     cm.analyze_url("stub:lib", "yes")
-    assert _sources(db.types["SubLeaf@example.com/org/lib"]) == ["stub:lib"]
-    # the run retracts its claim; collecting the orphan is garbage collection's
-    assert _sources(db.types[_LEAF]) == []
-    assert _LEAF in {record.key for record in find_garbage(db)}
+    analyzer = cm.analyzer_ref(_library_analyzer(lib)).key
+    assert _sources(db.types["SubLeaf@example.com/org/lib"]) == [analyzer]
+    assert _sources(db.types[_LEAF]) == [analyzer]
 
 
 def test_a_dependency_stub_never_overwrites_the_package_s_own_record(tmp_path, monkeypatch):
@@ -6247,11 +4850,11 @@ def test_a_type_name_never_names_the_repository_its_package_is_in():
     """``App@example.com/org/lib`` reads like a url in the repository, which
     made the library's analysis treat the type as the repository itself:
     never attributed to it, so never swept."""
-    from unfurl.cloudmap.provenance import _source_matches_key
+    from unfurl.tosca_plugins.cloudmap_defs import source_names_record
 
     source = "git://example.com/org/lib.git#:dummy-ensemble.yaml"
-    assert not _source_matches_key(source, "App@example.com/org/lib")
-    assert _source_matches_key(source, "git://example.com/org/lib.git")
+    assert not source_names_record(source, "App@example.com/org/lib")
+    assert source_names_record(source, "git://example.com/org/lib.git")
 
 
 def test_a_blueprint_root_takes_the_template_s_description_and_the_repository_s_thumbnail(

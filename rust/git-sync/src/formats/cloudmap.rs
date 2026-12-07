@@ -27,7 +27,9 @@ use std::sync::LazyLock;
 
 use url::Url;
 
-use crate::format::{DataFormat, Edge, EdgeKind, SectionKind, Validation, ValidationError};
+use crate::format::{
+    DataFormat, Edge, EdgeKind, KeyOrder, SectionKind, Validation, ValidationError,
+};
 use crate::formats::cloudmap_types as ct;
 use crate::{Order, Record};
 
@@ -505,7 +507,9 @@ fn check_property_names(section: &str, json: &serde_json::Value) -> Option<Valid
                 );
             }
             if name == "metadata" {
-                if let Some(err) = check_metadata_names(section, &at, value) {
+                if let Some(err) = check_metadata_names(section, &at, value)
+                    .or_else(|| check_source_names(&at, value))
+                {
                     return Some(err);
                 }
             }
@@ -543,6 +547,32 @@ fn check_metadata_names(
         )
         .into(),
     )
+}
+
+/// The compiled pattern of [`SOURCE_FIELDS`](crate::formats::cloudmap_field_order::SOURCE_FIELDS).
+static SOURCE_PATTERN: LazyLock<regress::Regex> = LazyLock::new(|| {
+    let pattern = crate::formats::cloudmap_field_order::SOURCE_FIELDS.1;
+    regress::Regex::new(pattern).unwrap_or_else(|e| panic!("source pattern {pattern:?}: {e}"))
+});
+
+/// Names the first key of an entry of `metadata.discovery.sources` that the
+/// schema neither declares nor allows by its extension pattern.
+fn check_source_names(at: &str, metadata: &serde_json::Value) -> Option<ValidationError> {
+    let fields = crate::formats::cloudmap_field_order::SOURCE_FIELDS.0;
+    let sources = metadata.pointer("/discovery/sources")?.as_object()?;
+    sources.iter().find_map(|(url, entry)| {
+        let name = entry
+            .as_object()?
+            .keys()
+            .find(|name| !fields.contains(&name.as_str()) && SOURCE_PATTERN.find(name).is_none())?;
+        Some(
+            format!(
+                "{at}metadata.discovery.sources.{url:?}.{name:?}: undeclared property \
+                 needs an authority prefix, e.g. \"org.example.{name}\""
+            )
+            .into(),
+        )
+    })
 }
 
 /// Checks a section key against the pattern its schema declares for it.
@@ -583,9 +613,10 @@ impl DataFormat for CloudMapFormat {
         name == LITERATE_NAME
     }
 
-    /// A write that changes a field listed in the record's
-    /// `metadata.discovery.applied` takes it over from the analysis that
-    /// wrote it, so it's removed from there, and the mark only analysis sets
+    /// A write that changes a field listed in the `metadata.applied` of one
+    /// of the record's `metadata.discovery.sources` takes it over from the
+    /// analysis that wrote it, so it's removed from there, and the mark only
+    /// analysis sets
     /// (`dependent`) is dropped -- unless the writer maintains it itself,
     /// as it says with `unfurl.server.keep_applied`.
     fn prepare_write(
@@ -611,6 +642,13 @@ impl DataFormat for CloudMapFormat {
 
     fn validate_record(&self, path: &str, json: &serde_json::Value) -> Option<ValidationError> {
         validate_record(path.trim_start_matches('/'), json)
+    }
+
+    /// Drops the analyzer claims among the `metadata.discovery.sources` and
+    /// the top-level `metadata.discovery.applied` of a cloud map written
+    /// before sources were keyed by analyzer.
+    fn prepare_read(&self, json: &mut serde_json::Value) {
+        drop_old_discovery(json);
     }
 
     fn validate_document(&self, json: &serde_json::Value) -> Validation {
@@ -749,16 +787,44 @@ impl DataFormat for CloudMapFormat {
     }
 
     fn field_order(&self, path: &str) -> &[&str] {
-        // Generated from cloudmap-schema.json; see `build.rs`. The
-        // schema declares its properties in the order Python's
-        // `CloudMapDB.save()` emits them, so a record created here and
-        // one written by `unfurl cloudmap` look the same on disk.
-        crate::formats::cloudmap_field_order::FIELD_ORDER
-            .iter()
-            .find(|(section, _)| *section == path)
-            .map_or(&[][..], |(_, fields)| fields)
+        record_fields(path)
+    }
+
+    /// Where `CloudMapDB.save()` puts a key: a record's fields, its
+    /// `metadata`'s and its `metadata.discovery`'s in their declared order,
+    /// and the type names of its `type` sorted.
+    fn key_order(&self, section: &str, path: &[String]) -> KeyOrder {
+        match path {
+            [] => KeyOrder::Listed(record_fields(section)),
+            [metadata] if metadata == "metadata" => METADATA_NAMES
+                .iter()
+                .find(|(s, _, _)| *s == section)
+                .map_or(KeyOrder::Arrival, |(_, fields, _)| KeyOrder::Listed(fields)),
+            [metadata, discovery] if metadata == "metadata" && discovery == "discovery" => {
+                KeyOrder::Listed(&DISCOVERY_FIELDS)
+            }
+            [type_refs] if type_refs == "type" => KeyOrder::Sorted,
+            _ => KeyOrder::Arrival,
+        }
     }
 }
+
+/// The fields of a record of `section` in their declared order, or with
+/// `""` the document's sections. Generated from cloudmap-schema.json; see
+/// `build.rs`. The schema declares its properties in the order Python's
+/// `CloudMapDB.save()` emits them, so a record created here and one written
+/// by `unfurl cloudmap` look the same on disk.
+fn record_fields(section: &str) -> &'static [&'static str] {
+    crate::formats::cloudmap_field_order::FIELD_ORDER
+        .iter()
+        .find(|(name, _)| *name == section)
+        .map_or(&[][..], |(_, fields)| fields)
+}
+
+/// The fields of `metadata.discovery` in the order `CloudMapDB.save()`
+/// emits them. Must match the fields of `Discovery` in
+/// `unfurl/tosca_plugins/cloudmap_defs.py`.
+const DISCOVERY_FIELDS: [&str; 4] = ["last_checked", "last_changed", "sources", "dependent"];
 
 /// The key of the version at `version_key` of the record at `key`: a port
 /// of `_version_key` in `unfurl/cloudmap/db.py`. A type's key is its name,
@@ -1169,8 +1235,10 @@ fn field_pointers(record: &serde_json::Value) -> BTreeMap<String, &serde_json::V
     fields
 }
 
-/// Removes the fields `record` changes from `previous` from its
-/// `metadata.discovery.applied`.
+/// Removes the fields `record` changes from `previous` from the
+/// `metadata.applied` of each of its `metadata.discovery.sources` entries.
+///
+/// Must match `strip_applied` in `unfurl/cloudmap/provenance.py`.
 fn strip_applied(previous: &serde_json::Value, record: &mut serde_json::Value) {
     let changed: BTreeSet<String> = {
         let before = field_pointers(previous);
@@ -1182,24 +1250,92 @@ fn strip_applied(previous: &serde_json::Value, record: &mut serde_json::Value) {
             .cloned()
             .collect()
     };
-    let Some(discovery) = record
+    if let Some(sources) = record
+        .pointer_mut("/metadata/discovery/sources")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        strip_entries(sources, &changed);
+    }
+}
+
+/// Removes `changed` from the `applied` of each analysis in `sources`. An
+/// analysis left with no keys keeps its entry, so the record doesn't read as
+/// one analysis has never tracked.
+fn strip_entries(
+    sources: &mut serde_json::Map<String, serde_json::Value>,
+    changed: &BTreeSet<String>,
+) {
+    for entry in sources.values_mut() {
+        if let Some(applied) = entry
+            .get_mut("applied")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            applied.retain(|item| applied_pointer(item).is_none_or(|p| !changed.contains(p)));
+        }
+    }
+}
+
+/// The pointer an `applied` item names: the item itself, or the one key of
+/// a map to the value it had.
+///
+/// Must match `applied_pointer` in `unfurl/tosca_plugins/cloudmap_defs.py`.
+fn applied_pointer(item: &serde_json::Value) -> Option<&str> {
+    match item {
+        serde_json::Value::String(pointer) => Some(pointer),
+        serde_json::Value::Object(old) => old.keys().next().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// The type an analyzer's claim was under in the typed-URL `sources` of a
+/// cloud map written before they were keyed by analyzer.
+const OLD_CLAIM_TYPE: &str = "cloudmap.artifacts.CloudMapAnalyzer";
+
+/// Whether the `sources` entry `entry` is an old analyzer claim. Must match
+/// `is_old_claim` in `unfurl/tosca_plugins/cloudmap_defs.py`.
+fn is_old_claim(entry: &serde_json::Value) -> bool {
+    entry
+        .as_object()
+        .is_some_and(|entry| entry.contains_key(OLD_CLAIM_TYPE))
+}
+
+/// Drops from each record of the cloud map `document`, and its versions,
+/// the `metadata.discovery` an older form of the format wrote: a top-level
+/// `applied` and the analyzer claims among the `sources`.
+fn drop_old_discovery(document: &mut serde_json::Value) {
+    let Some(document) = document.as_object_mut() else {
+        return;
+    };
+    for (section, records) in document.iter_mut() {
+        let section = section.as_str();
+        if !PATH_PREFIXES.contains(&section) || SINGLETON_SECTIONS.contains(&section) {
+            continue;
+        }
+        if let Some(records) = records.as_object_mut() {
+            records.values_mut().for_each(drop_old_record_discovery);
+        }
+    }
+}
+
+/// [`drop_old_discovery`] for one record and its versions.
+fn drop_old_record_discovery(record: &mut serde_json::Value) {
+    if let Some(discovery) = record
         .pointer_mut("/metadata/discovery")
         .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    let Some(applied) = discovery
-        .get_mut("applied")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    // a source left with no fields keeps its entry: a record without
-    // `applied` is one analysis has never tracked
-    for fields in applied.values_mut() {
-        if let Some(fields) = fields.as_array_mut() {
-            fields.retain(|p| p.as_str().is_none_or(|p| !changed.contains(p)));
+    {
+        discovery.remove("applied");
+        if let Some(sources) = discovery
+            .get_mut("sources")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            sources.retain(|_, entry| !is_old_claim(entry));
         }
+    }
+    if let Some(versions) = record
+        .get_mut("versions")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        versions.values_mut().for_each(drop_old_record_discovery);
     }
 }
 
@@ -1695,9 +1831,22 @@ mod tests {
             "status": "active",
             "metadata": {
                 "description": "old",
-                "discovery": {"applied": {"git://x/r.git": ["metadata/description", "status"]}},
+                "discovery": {"sources": {
+                    "git://x/a.git#:a.py#A": {
+                        "applied": ["metadata/description", {"status": "planned"}],
+                        "last_changed": "2026-01-01T00:00:00Z",
+                    },
+                    "git://x/b.git#:b.py#B": {"applied": [{"status": null}]},
+                }},
             },
         });
+        let applied = |record: &serde_json::Value| {
+            let sources = &record["metadata"]["discovery"]["sources"];
+            (
+                sources["git://x/a.git#:a.py#A"]["applied"].clone(),
+                sources["git://x/b.git#:b.py#B"]["applied"].clone(),
+            )
+        };
         let changed = |description: &str| {
             let mut next = previous.clone();
             next["metadata"]["description"] = json!(description);
@@ -1707,8 +1856,8 @@ mod tests {
         let mut next = changed("edited");
         CloudMapFormat.prepare_write("/repositories", Some(&previous), &mut next);
         assert_eq!(
-            next["metadata"]["discovery"]["applied"],
-            json!({"git://x/r.git": ["status"]})
+            applied(&next),
+            (json!([{"status": "planned"}]), json!([{"status": null}]))
         );
 
         // a writer that maintains `applied` itself says so
@@ -1721,13 +1870,14 @@ mod tests {
             previous["metadata"]["discovery"]
         );
 
-        // taking over every field leaves the source with none
+        // taking over every field leaves each analysis with none
         let mut all = changed("edited");
         all["status"] = json!("archived");
         CloudMapFormat.prepare_write("/repositories", Some(&previous), &mut all);
+        assert_eq!(applied(&all), (json!([]), json!([])));
         assert_eq!(
-            all["metadata"]["discovery"]["applied"],
-            json!({"git://x/r.git": []})
+            all["metadata"]["discovery"]["sources"]["git://x/a.git#:a.py#A"]["last_changed"],
+            json!("2026-01-01T00:00:00Z")
         );
 
         // nothing to take over from a new record
@@ -1737,6 +1887,71 @@ mod tests {
             created["metadata"]["discovery"],
             previous["metadata"]["discovery"]
         );
+    }
+
+    #[test]
+    fn writes_strip_only_the_applied_of_each_entry() {
+        let plain = json!({
+            "https://github.com/o/r/pull/12": {
+                "description": "renamed the title",
+                "org.example.ticket": "T-1",
+            },
+            "https://api.example.com/x": null,
+        });
+        let previous = json!({
+            "path": "p",
+            "metadata": {
+                "title": "old",
+                "discovery": {"sources": {
+                    "git://x/a.git#:a.py#A": {"applied": ["metadata/title"]},
+                }},
+            },
+        });
+        let mut next = previous.clone();
+        next["metadata"]["title"] = json!("new");
+        let sources = next["metadata"]["discovery"]["sources"]
+            .as_object_mut()
+            .expect("sources");
+        sources.extend(plain.as_object().expect("plain").clone());
+        // a hand-written entry with an `applied` of its own
+        sources.insert(
+            "https://github.com/o/r/pull/13".into(),
+            json!({"applied": ["metadata/title"], "description": "set the title"}),
+        );
+        CloudMapFormat.prepare_write("/repositories", Some(&previous), &mut next);
+        let mut expected = plain.as_object().expect("plain").clone();
+        expected.insert("git://x/a.git#:a.py#A".into(), json!({"applied": []}));
+        expected.insert(
+            "https://github.com/o/r/pull/13".into(),
+            json!({"applied": [], "description": "set the title"}),
+        );
+        assert_eq!(
+            next["metadata"]["discovery"]["sources"],
+            serde_json::Value::Object(expected)
+        );
+    }
+
+    #[test]
+    fn source_properties_are_declared_or_prefixed() {
+        let record = |entry: serde_json::Value| {
+            json!({
+                "name": "r",
+                "metadata": {"discovery": {"sources": {"https://e.com/pull/1": entry}}},
+            })
+        };
+        for entry in [
+            json!(null),
+            json!({"description": "d", "version": 2, "org.example.ticket": "T-1"}),
+            json!({"applied": [], "version": "1"}),
+        ] {
+            assert!(
+                validate_record("repositories", &record(entry.clone())).is_none(),
+                "{entry}"
+            );
+        }
+        let err = validate_record("repositories", &record(json!({"ticket": "T-1"})))
+            .expect("an unprefixed property is rejected");
+        assert!(err.to_string().contains("ticket"), "{err}");
     }
 
     #[test]

@@ -374,7 +374,7 @@ pub(crate) fn apply_insert(
         // from, as `reorder_like` does for a `Map` section's entries.
         let previous = root_obj.get(section_name);
         let json = match previous {
-            Some(previous) => reorder_like(previous, json),
+            Some(previous) => reorder_like(previous, json, &key_order(format, section_name)),
             None => match format {
                 Some(fmt) => order_fields(json, fmt.field_order(section_name)),
                 None => json,
@@ -394,7 +394,7 @@ pub(crate) fn apply_insert(
         .expect("the section was just ensured");
     let section = section.as_object_mut().expect("section is object");
     let json = match section.get(&key) {
-        Some(previous) => reorder_like(previous, json),
+        Some(previous) => reorder_like(previous, json, &key_order(format, section_name)),
         // Nothing on disk to copy an order from, so fall back to the
         // format's canonical one.
         None => match format {
@@ -447,6 +447,15 @@ fn order_fields(json: serde_json::Value, order: &[&str]) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
+/// Where `format` places a key the file lacks in the object at a path of a
+/// record of `section`.
+fn key_order<'a>(
+    format: Option<&'a dyn crate::DataFormat>,
+    section: &'a str,
+) -> impl Fn(&[String]) -> crate::KeyOrder + 'a {
+    move |path| format.map_or(crate::KeyOrder::Arrival, |f| f.key_order(section, path))
+}
+
 /// Re-key `next` to follow `previous`'s key order, recursively.
 ///
 /// The database is an index of the file, not its author. A record read
@@ -459,25 +468,47 @@ fn order_fields(json: serde_json::Value, order: &[&str]) -> serde_json::Value {
 /// Mirroring the on-disk block keeps the diff down to the actual edit,
 /// and does it at every depth: nested objects, maps keyed by data
 /// rather than by schema, and objects nested inside arrays all keep the
-/// order the file already had. Keys `previous` doesn't have are
-/// appended in the order they arrived, so nothing is dropped and
-/// additions still show up in the diff.
+/// order the file already had. A key `previous` doesn't have goes where
+/// `order` places it in the object at its path (by default after the
+/// others, in the order they arrived), so nothing is dropped and additions
+/// still show up in the diff.
 ///
 /// A record with no counterpart on disk has nothing to mirror and is
 /// written in the order it arrived; see [`crate::DataFormat`] for the
 /// canonical field order applied to those.
-fn reorder_like(previous: &serde_json::Value, next: serde_json::Value) -> serde_json::Value {
+fn reorder_like(
+    previous: &serde_json::Value,
+    next: serde_json::Value,
+    order: &dyn Fn(&[String]) -> crate::KeyOrder,
+) -> serde_json::Value {
+    reorder_at(previous, next, order, &mut Vec::new())
+}
+
+/// [`reorder_like`] for the object at `path`.
+fn reorder_at(
+    previous: &serde_json::Value,
+    next: serde_json::Value,
+    order: &dyn Fn(&[String]) -> crate::KeyOrder,
+    path: &mut Vec<String>,
+) -> serde_json::Value {
     use serde_json::Value;
     match (previous, next) {
         (Value::Object(previous), Value::Object(mut next)) => {
             let mut out = serde_json::Map::with_capacity(next.len());
             for (key, previous_value) in previous {
                 if let Some(value) = next.shift_remove(key) {
-                    out.insert(key.clone(), reorder_like(previous_value, value));
+                    path.push(key.clone());
+                    let value = reorder_at(previous_value, value, order, path);
+                    path.pop();
+                    out.insert(key.clone(), value);
                 }
             }
-            // Whatever is left is new to the file; keep it in arrival order.
-            out.extend(next);
+            // Whatever is left is new to the file.
+            let placing = order(path);
+            for (key, value) in next {
+                let at = placing.position(&out, &key);
+                out.shift_insert(at, key, value);
+            }
             Value::Object(out)
         }
         // Arrays keep their element order (both backends preserve it),
@@ -487,7 +518,7 @@ fn reorder_like(previous: &serde_json::Value, next: serde_json::Value) -> serde_
             next.into_iter()
                 .enumerate()
                 .map(|(i, value)| match previous.get(i) {
-                    Some(previous_value) => reorder_like(previous_value, value),
+                    Some(previous_value) => reorder_at(previous_value, value, order, path),
                     None => value,
                 })
                 .collect(),
@@ -671,7 +702,12 @@ pub(crate) fn stage_write(abs: &Path, bytes: &[u8]) -> Result<tempfile::NamedTem
 #[cfg(test)]
 mod tests {
     use super::reorder_like;
+    use crate::KeyOrder;
     use serde_json::json;
+
+    fn arrival(_: &[String]) -> KeyOrder {
+        KeyOrder::Arrival
+    }
 
     /// Top-level keys of a JSON object, in order.
     fn keys(value: &serde_json::Value) -> Vec<&str> {
@@ -687,7 +723,7 @@ mod tests {
     fn reorder_like_mirrors_the_previous_key_order() {
         let previous = json!({"path": "p", "name": "n", "metadata": {"description": "d"}});
         let next = json!({"metadata": {"description": "d2"}, "name": "n2", "path": "p2"});
-        let out = reorder_like(&previous, next);
+        let out = reorder_like(&previous, next, &arrival);
         assert_eq!(keys(&out), ["path", "name", "metadata"]);
         assert_eq!(out["name"], "n2", "values come from `next`");
     }
@@ -696,11 +732,40 @@ mod tests {
     fn reorder_like_appends_keys_the_file_lacks() {
         let previous = json!({"path": "p", "name": "n"});
         let next = json!({"tags": {}, "name": "n", "branches": {}, "path": "p"});
-        let out = reorder_like(&previous, next);
+        let out = reorder_like(&previous, next, &arrival);
         assert_eq!(
             keys(&out),
             ["path", "name", "tags", "branches"],
             "known keys first, new ones in arrival order"
+        );
+    }
+
+    #[test]
+    fn reorder_like_places_new_keys_where_the_format_orders_them() {
+        let order = |path: &[String]| match path {
+            [] => KeyOrder::Listed(&["type", "metadata", "versions"]),
+            [type_refs] if type_refs == "type" => KeyOrder::Sorted,
+            [metadata] if metadata == "metadata" => {
+                KeyOrder::Listed(&["title", "version", "homepage_url", "discovery"])
+            }
+            _ => KeyOrder::Arrival,
+        };
+        let previous = json!({
+            "metadata": {"title": "t", "discovery": {}},
+            "type": {"y.T": null},
+        });
+        let next = json!({
+            "versions": {},
+            "type": {"x.T": null, "y.T": null, "z.T": null},
+            "metadata": {"discovery": {}, "homepage_url": "h", "title": "t", "x-ext": 1, "version": "1"},
+        });
+        let out = reorder_like(&previous, next, &order);
+        // the file's own order stays, even where the format's differs
+        assert_eq!(keys(&out), ["metadata", "type", "versions"]);
+        assert_eq!(keys(&out["type"]), ["x.T", "y.T", "z.T"]);
+        assert_eq!(
+            keys(&out["metadata"]),
+            ["title", "version", "homepage_url", "discovery", "x-ext"]
         );
     }
 
@@ -716,7 +781,7 @@ mod tests {
             "contains": {"unfurl.yaml": null, ".gitlab-ci.yml": null},
             "metadata": {"issues_url": "i", "description": "d", "homepage_url": "h2"},
         });
-        let out = reorder_like(&previous, next);
+        let out = reorder_like(&previous, next, &arrival);
         assert_eq!(keys(&out), ["metadata", "contains"]);
         assert_eq!(
             keys(&out["metadata"]),
@@ -729,7 +794,7 @@ mod tests {
     fn reorder_like_pairs_array_elements_positionally() {
         let previous = json!({"release_schedule": [{"version": "1", "date": "d"}]});
         let next = json!({"release_schedule": [{"date": "d2", "version": "2"}, {"b": 1, "a": 2}]});
-        let out = reorder_like(&previous, next);
+        let out = reorder_like(&previous, next, &arrival);
         let items = out["release_schedule"].as_array().expect("array");
         assert_eq!(keys(&items[0]), ["version", "date"], "paired with previous");
         assert_eq!(keys(&items[1]), ["b", "a"], "no counterpart, left alone");
@@ -739,7 +804,7 @@ mod tests {
     fn reorder_like_leaves_mismatched_shapes_alone() {
         let previous = json!({"a": {"x": 1}});
         let next = json!({"a": [1, 2]});
-        assert_eq!(reorder_like(&previous, next.clone()), next);
-        assert_eq!(reorder_like(&json!("scalar"), next.clone()), next);
+        assert_eq!(reorder_like(&previous, next.clone(), &arrival), next);
+        assert_eq!(reorder_like(&json!("scalar"), next.clone(), &arrival), next);
     }
 }

@@ -349,3 +349,66 @@ async fn an_invalid_singleton_is_faulted_as_its_section(sync: &SyncedRepo, tmp: 
 }
 
 crud_test!(an_invalid_singleton_is_faulted_as_its_section);
+
+/// A cloud map written before `sources` was keyed by analyzer is read
+/// without its analyzer claims and its top-level `applied`, keeping its
+/// plain URLs, though the file is left as it is.
+async fn an_old_shape_record_is_read_without_its_provenance(sync: &SyncedRepo, tmp: &TempDir) {
+    const KEY: &str = "pkg:generic/old";
+    let text = "apiVersion: unfurl/v1.0.0
+kind: CloudMap
+artifacts:
+  pkg:generic/old:
+    metadata:
+      title: old
+      discovery:
+        sources:
+          https://api.example.com/x:
+          git://e.com/a.git#:a.py#A:
+            applied:
+            - metadata/title
+          git://e.com/b.git:
+            cloudmap.artifacts.CloudMapAnalyzer:
+              instantiated_by:
+                git://e.com/a.git#:a.py#A:
+            metadata:
+              last_changed: '2026-01-01T00:00:00Z'
+        applied:
+          pkg:generic/old:
+          - metadata/title
+    versions:
+      \"@1\":
+        metadata:
+          discovery:
+            sources:
+              https://api.example.com/x:
+            applied:
+              pkg:generic/old@1:
+              - metadata/title
+";
+    std::fs::write(tmp.path().join("old.yaml"), text).expect("write");
+    git(tmp.path(), &["add", "old.yaml"]);
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("scan");
+    let record = sync
+        .get_record("old.yaml", "/artifacts", KEY)
+        .await
+        .expect("get")
+        .expect("record");
+    assert_eq!(
+        record.json["metadata"]["discovery"],
+        serde_json::json!({"sources": {
+            "https://api.example.com/x": null,
+            "git://e.com/a.git#:a.py#A": {"applied": ["metadata/title"]},
+        }})
+    );
+    assert_eq!(
+        record.json["versions"]["@1"]["metadata"]["discovery"],
+        serde_json::json!({"sources": {"https://api.example.com/x": null}})
+    );
+    let on_disk = std::fs::read_to_string(tmp.path().join("old.yaml")).expect("read");
+    assert_eq!(on_disk, text, "the file is left as it is");
+}
+
+crud_test!(an_old_shape_record_is_read_without_its_provenance);

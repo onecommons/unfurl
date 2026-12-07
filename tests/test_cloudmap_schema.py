@@ -123,6 +123,33 @@ def test_metadata_takes_only_its_own_kinds_keys(
             _load_records(route, records, tmp_path)
 
 
+_SOURCES = [
+    # a discovery.sources entry, and whether the schema accepts it
+    (None, True),
+    ({"description": "renamed it", "org.example.ticket": "T-1", "version": 2}, True),
+    ({"applied": [], "version": "1.0"}, True),
+    ({"ticket": "T-1"}, False),
+]
+
+
+@pytest.mark.parametrize("route", ["post", "file"])
+@pytest.mark.parametrize("entry, accepted", _SOURCES)
+def test_sources_take_plain_entries(
+    entry: object, accepted: bool, route: str, tmp_path: Path
+) -> None:
+    from pydantic import ValidationError
+    from unfurl.util import UnfurlSchemaError
+
+    key, record = _MINIMAL_RECORDS["artifacts"]
+    metadata = {"discovery": {"sources": {"https://github.com/o/r/pull/12": entry}}}
+    records = {"artifacts": {key: dict(record, metadata=metadata)}}
+    if accepted:
+        _load_records(route, records, tmp_path)
+    else:
+        with pytest.raises((ValidationError, UnfurlSchemaError), match="ticket"):
+            _load_records(route, records, tmp_path)
+
+
 @pytest.mark.parametrize("route", ["post", "file"])
 def test_a_type_needs_a_kind(route: str, tmp_path: Path) -> None:
     from pydantic import ValidationError
@@ -442,8 +469,7 @@ def test_every_url_python_checks_the_schema_checks() -> None:
     }
     keys = {
         "Repository.upstream_refs": ("repository", "properties", "upstream_refs"),
-        "Discovery.applied": ("discovery", "properties", "applied"),
-        "Discovery.sources": ("typedURLs",),
+        "Discovery.sources": ("discovery", "properties", "sources"),
     }
     # a record's key, which the schema doesn't see, or no record's field
     unchecked = {"Service.url", "Component.url", "Namespace.url", "Namespace.thumbnail_url"}

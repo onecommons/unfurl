@@ -4,23 +4,28 @@ import logging
 import base64
 import os
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Tuple
 import pytest
 import git
 from unfurl.tosca_plugins.cloudmap_defs import (
     Artifact,
     ArtifactMetadata,
     Discovery,
-    EntitySchema,
     Repository,
     RepositoryMetadata,
+    applied_pointer,
 )
 from unfurl.logs import getLogger
 from unittest.mock import Mock, patch
-from unfurl.cloudmap.provenance import ProvenanceTrackingContext
+from unfurl.cloudmap.analyzers import ContainerBuilderAnalyzer, GitLabPipelineAnalyzer
+from unfurl.cloudmap.provenance import (
+    UNFURL_REPOSITORY,
+    ProvenanceTrackingContext,
+    _applied,
+    analyzer_ref,
+)
 from unfurl.cloudmap import (
     CloudMap,
-    Directory,
     CloudMapDB,
 )
 
@@ -51,9 +56,9 @@ def test_what_counts_as_analyzed() -> None:
     assert provenance.analyzed == {"pkg:generic/x"}
 
 
-def test_nested_analyses_fail_and_take_part_alone():
-    """A nested analysis's analyzers don't take part in the outer one, but an
-    analyzer running when one of them raises fails with it."""
+def test_nested_analyses_fail_together():
+    """An analyzer running when a nested analysis's analyzer raises fails
+    with it."""
     from unfurl.cloudmap.provenance import AnalyzerRef
 
     context = ProvenanceTrackingContext(
@@ -67,7 +72,6 @@ def test_nested_analyses_fail_and_take_part_alone():
                 with context._tracking_analyzer(nested):
                     pass
                 context._mark_failed(nested)
-    assert provenance.analyzers == {outer.identity}
     assert provenance.failed == {outer.identity, nested.identity}
     assert provenance.errors == 0
 
@@ -81,9 +85,6 @@ def test_nested_analyses_fail_and_take_part_alone():
     with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
         context._mark_failed()
     assert (provenance.failed, provenance.errors) == (set(), 1)
-    # outside any analysis, nothing takes part
-    context._took_part(outer)
-    assert provenance.analyzers == set()
 
 
 def test_analyze_endpoint_url_guard():
@@ -156,7 +157,8 @@ def test_analyze_endpoint_clone_root():
 
 class _Writes:
     """A repository analyzer that adds the artifacts ``produces`` names for its
-    file, looks up those ``reads`` names, then raises if ``fails``."""
+    file, titled with the file, looks up those ``reads`` names, then raises if
+    ``fails``."""
 
     produces: Dict[str, List[str]] = {}
     reads: List[str] = []
@@ -172,7 +174,9 @@ def _writing_analyzer(name: str, file: str) -> type:
 
     def analyze(self, context, repo_info, root_path):
         for url in type(self).produces.get(self.path, ()):
-            context.add_record(Artifact(url=url))
+            context.add_record(
+                Artifact(url=url, metadata=ArtifactMetadata(title=self.path))
+            )
         for url in type(self).reads:
             context.get_artifact(url)
         if type(self).fails:
@@ -223,17 +227,18 @@ class TestAnalyzeCheckout:
         repo.index.commit("initial")
         return repo
 
-    def _claims(self, db, url: str) -> Dict[str, Set[str]]:
-        """The analyzers named under each of the artifact ``url``'s sources."""
+    def _title(self, db, url: str) -> str:
         record = db.get_artifact(url)
         assert record
-        discovery = record.metadata.discovery
+        return record.metadata.title
+
+    def _applied(self, db, url: str) -> Dict[str, List[str]]:
+        """What each analysis of the artifact ``url`` applied, by analyzer."""
+        record = db.get_artifact(url)
+        assert record
         return {
-            source: set(
-                (refs.types.get(EntitySchema.CloudMapAnalyzer) or {}).get("instantiated_by")
-                or {}
-            )
-            for (_, source), refs in (discovery.sources.items() if discovery else ())
+            analyzer: [applied_pointer(i) for i in items]
+            for analyzer, items in _applied(record.asdict()).items()
         }
 
     def _dump(self, db) -> Dict[Tuple[str, str], dict]:
@@ -251,175 +256,24 @@ class TestAnalyzeCheckout:
         self._analyze(db, repo, "main", ["Dockerfile"])
         assert self._dump(db) == first
 
-    def test_a_failed_analyzer_keeps_its_claims(self, tmp_path):
-        """The claims of an analyzer that raised stay; those of the others
-        that took part and no longer produce a record go."""
+    def test_each_analyzer_s_writes_are_its_analysis(self, tmp_path):
+        """A record a repository's file analyzer writes is that analyzer's
+        analysis; one it no longer writes, or that a failed analyzer didn't
+        write, keeps what it applied."""
         db = self._db()
         repo = self._checkout_ab(tmp_path)
         _A.set({"a.txt": ["pkg:generic/ra"]})
         _B.set({"b.txt": ["pkg:generic/rb"]})
         self._analyze(db, repo, "main", [], (_A, _B))
-        claimed = self._claims(db, "pkg:generic/rb")
-        assert claimed == {
-            self.URL: {CloudMap(None, "", db=db).analyzer_ref(_B).url},
-            f"{self.URL}#:b.txt": {CloudMap(None, "", db=db).analyzer_ref(_B).url},
-        }
-        assert self._claims(db, "pkg:generic/ra")
+        cloud_map = CloudMap(None, "", db=db)
+        b = cloud_map.analyzer_ref(_B).key
+        assert self._applied(db, "pkg:generic/rb") == {b: ["metadata/title"]}
+        assert set(self._applied(db, "pkg:generic/ra")) == {cloud_map.analyzer_ref(_A).key}
         _A.set({})
         _B.set({}, fails=True)
         self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/ra") == {}
-        assert self._claims(db, "pkg:generic/rb") == claimed
-
-    def test_an_analyzer_that_finds_no_files_retracts_its_claims(self, tmp_path):
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        _A.set({})
-        _B.set({"b.txt": ["pkg:generic/rb"]})
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/rb")
-        repo.index.remove(["b.txt"], working_tree=True)
-        repo.index.commit("drop b")
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/rb") == {}
-
-    def test_a_project_without_the_analyzer_keeps_its_claims(self, tmp_path):
-        """A record only a custom analyzer produced keeps its claim when a
-        project that lacks the analyzer analyzes the repository."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        _A.set({"a.txt": ["pkg:generic/ra"]})
-        self._analyze(db, repo, "main", [], (_A,))
-        claimed = self._claims(db, "pkg:generic/ra")
-        assert claimed
-        self._analyze(db, repo, "main", [])
-        assert self._claims(db, "pkg:generic/ra") == claimed
-
-    def test_a_deleted_generic_file_loses_its_claim(self, tmp_path):
-        """A file no analyzer matches is claimed by the fallback analyzer, which
-        takes part in analyzing the whole repository."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        generic = f"{self.URL}#:a.txt"
-        # already an artifact, so a push re-analyzes just this file
-        db.add_record(Artifact(url=generic))
-        self._analyze(db, repo, "main", ["a.txt"])
-        assert self._claims(db, generic) == {
-            self.URL: {
-                "git://github.com/onecommons/unfurl.git#:"
-                "unfurl/tosca_plugins/cloudmap_defs.py#RepositoryAnalyzer"
-            }
-        }
-        repo.index.remove(["a.txt"], working_tree=True)
-        repo.index.commit("drop a")
-        self._analyze(db, repo, "main", [])
-        assert self._claims(db, generic) == {}
-
-    def test_a_record_another_analyzer_reads_keeps_its_url(self, tmp_path):
-        """When the analyzer that claims a record no longer produces it but
-        another still looks it up, the claim goes and the url stays, until a
-        run that doesn't look it up."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        _A.set({"a.txt": ["pkg:generic/t"]})
-        _B.set({}, reads=["pkg:generic/t"])
-        self._analyze(db, repo, "main", [], (_A, _B))
-        a = CloudMap(None, "", db=db).analyzer_ref(_A).url
-        file = f"{self.URL}#:a.txt"
-        assert self._claims(db, "pkg:generic/t") == {self.URL: {a}, file: {a}}
-        _A.set({})
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/t") == {self.URL: set(), file: set()}
-        _B.set({})
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/t") == {}
-
-    def test_choosing_what_to_reanalyze_is_no_use_of_the_artifact(self, tmp_path):
-        """Looking a pushed file's artifact up, to tell whether to re-analyze
-        just the files, doesn't keep a url its analyzer no longer claims."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        file = f"{self.URL}#:a.txt"
-        _A.set({"a.txt": [file]})
-        self._analyze(db, repo, "main", [], (_A,))
-        assert self._claims(db, file) == {
-            self.URL: {CloudMap(None, "", db=db).analyzer_ref(_A).url}
-        }
-        _A.set({})
-        # b.txt isn't an artifact, so the whole repository is analyzed
-        self._analyze(db, repo, "main", ["a.txt", "b.txt"], (_A,))
-        assert self._claims(db, file) == {}
-
-    def test_a_run_that_skips_analysis_retracts_nothing(self, tmp_path: Path) -> None:
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        db.add_record(
-            Artifact(
-                url="pkg:generic/old",
-                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
-            )
-        )
-        self._analyze(db, repo, "main", [], skip_analysis=True)
-        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
-
-    def test_a_failure_outside_every_analyzer_skips_the_sweep(self, tmp_path):
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        db.add_record(
-            Artifact(
-                url="pkg:generic/old",
-                metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
-            )
-        )
-        with patch.object(Directory, "analyze_repo", side_effect=RuntimeError("boom")):
-            self._analyze(db, repo, "main", [])
-        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
-
-    def test_a_push_retracts_unfurl_s_claims(self, tmp_path):
-        """Unfurl takes part in a push analysis of paths."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        file = f"{self.URL}#:a.txt"
-        unfurl = "git://github.com/onecommons/unfurl.git"
-        db.add_record(Artifact(url=file))
-        db.add_record(
-            Artifact(
-                url="pkg:generic/u",
-                metadata=ArtifactMetadata(
-                    discovery=Discovery(
-                        sources={
-                            file: {
-                                EntitySchema.CloudMapAnalyzer: {"instantiated_by": {unfurl: None}}
-                            }
-                        }
-                    )
-                ),
-            )
-        )
-        _A.set({})
-        self._analyze(db, repo, "main", ["a.txt"], (_A,))
-        assert self._claims(db, "pkg:generic/u") == {}
-
-    def test_a_url_no_analyzer_is_named_under_goes_as_before(self, tmp_path):
-        """Not while an analyzer failed, nor from a record the analysis
-        touched."""
-        db = self._db()
-        repo = self._checkout_ab(tmp_path)
-        for url in ("pkg:generic/old", "pkg:generic/read"):
-            db.add_record(
-                Artifact(
-                    url=url,
-                    metadata=ArtifactMetadata(discovery=Discovery(sources={self.URL: None})),
-                )
-            )
-        _A.set({}, reads=["pkg:generic/read"])
-        _B.set({}, fails=True)
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/old") == {self.URL: set()}
-        _B.set({})
-        self._analyze(db, repo, "main", [], (_A, _B))
-        assert self._claims(db, "pkg:generic/old") == {}
-        assert self._claims(db, "pkg:generic/read") == {self.URL: set()}
+        assert self._title(db, "pkg:generic/ra") == "a.txt"
+        assert self._applied(db, "pkg:generic/rb") == {b: ["metadata/title"]}
 
     def _db(self):
         db = self.memory_store({})
@@ -452,23 +306,22 @@ class TestAnalyzeCheckout:
         self._analyze(db, repo, "main", ["Dockerfile", "notes.txt"])
         assert db.get_artifact(f"{self.URL}#:.gitlab-ci.yml")
 
-    def test_what_an_analysis_produced_carries_its_url(self, tmp_path):
-        # a sweep finds what it replaces by matching the URL exactly
+    def test_what_an_analysis_produced_is_its_analyzer_s(self, tmp_path):
         db = self._db()
         repo = self._checkout(tmp_path)
         self._analyze(db, repo, "main", [])
-        files = {f"{self.URL}#:Dockerfile", f"{self.URL}#:.gitlab-ci.yml"}
-        assert {key for _, key in db.find_by_source(self.URL)} == files
-        # re-analyzing one file still attributes its records to the repository
-        self._analyze(db, repo, "main", ["Dockerfile"])
-        assert {key for _, key in db.find_by_source(self.URL)} == files
-        # off the default branch, the branch is in the URL
-        repo.git.checkout("-q", "-b", "feature")
-        self._analyze(db, repo, "feature", [])
-        assert {key for _, key in db.find_by_source(f"{self.URL}#feature")} == {
-            f"{self.URL}#feature:Dockerfile",
-            f"{self.URL}#feature:.gitlab-ci.yml",
-        }
+        builder = analyzer_ref(ContainerBuilderAnalyzer).key
+        pipeline = analyzer_ref(GitLabPipelineAnalyzer).key
+        assert set(self._applied(db, f"{self.URL}#:Dockerfile")) == {builder}
+        assert set(self._applied(db, f"{self.URL}#:.gitlab-ci.yml")) == {pipeline}
+        # Unfurl writes the repository's `contains`
+        record = db.get_repository(self.URL)
+        assert record
+        assert {
+            applied_pointer(i).split("/")[1]
+            for i in _applied(record.asdict())[UNFURL_REPOSITORY]
+            if applied_pointer(i).startswith("contains/")
+        } == {"Dockerfile", ".gitlab-ci.yml"}
 
     def test_the_analyzed_repository_is_unmarked(self, tmp_path):
         # created by another analysis, which marked it
@@ -484,42 +337,6 @@ class TestAnalyzeCheckout:
         record = self._analyze(db, self._checkout(tmp_path), "main", [])
         assert record and record.metadata.discovery
         assert not record.metadata.discovery.dependent
-
-    def test_replace_retracts_deleted_files(self, tmp_path):
-        db = self._db()
-        repo = self._checkout(tmp_path)
-        self._analyze(db, repo, "main", [])
-        ci = f"{self.URL}#:.gitlab-ci.yml"
-        assert ci in {key for _, key in db.find_by_source(self.URL)}
-        repo.index.remove([".gitlab-ci.yml"], working_tree=True)
-        (tmp_path / "project" / "notes.txt").write_text("x")
-        repo.index.add(["notes.txt"])
-        repo.index.commit("delete ci")
-        self._analyze(db, repo, "main", ["notes.txt"])
-        assert {key for _, key in db.find_by_source(self.URL)} == {
-            f"{self.URL}#:Dockerfile"
-        }
-        assert db.get_artifact(ci), "a sweep doesn't delete"
-
-    def test_replace_keeps_to_its_branch(self, tmp_path):
-        db = self._db()
-        repo = self._checkout(tmp_path)
-        self._analyze(db, repo, "main", [])
-        on_main = {f"{self.URL}#:Dockerfile", f"{self.URL}#:.gitlab-ci.yml"}
-        branch = f"{self.URL}#feature"
-        repo.git.checkout("-b", "feature")
-        self._analyze(db, repo, "feature", [])
-        assert db.get_artifact(f"{branch}:.gitlab-ci.yml")
-        repo.index.remove([".gitlab-ci.yml"], working_tree=True)
-        repo.index.commit("delete ci on the branch")
-        self._analyze(db, repo, "feature", [])
-        assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
-        # the default branch's artifacts aren't the branch's to retract
-        assert {key for _, key in db.find_by_source(self.URL)} == on_main
-        repo.git.checkout("main")
-        self._analyze(db, repo, "main", [])
-        # nor the branch's the default branch's
-        assert {key for _, key in db.find_by_source(branch)} == {f"{branch}:Dockerfile"}
 
     def test_an_analysis_stamps_only_what_it_changes(self, tmp_path, monkeypatch):
         from unfurl.cloudmap import provenance
@@ -546,12 +363,12 @@ class TestAnalyzeCheckout:
             assert record and record.metadata.discovery
             discovery = record.metadata.discovery
             return discovery.last_changed, {
-                source: refs.metadata.get("last_changed", "") if refs else ""
-                for (_, source), refs in discovery.sources.items()
+                analyzer: entry.last_changed
+                for analyzer, entry in discovery.sources.items()
             }
 
         def both(time: str) -> Tuple[str, Dict[str, str]]:
-            return time, {self.URL: time, f"{self.URL}#:a.txt": time}
+            return time, {analyzer_ref(Describes).key: time}
 
         monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
         self._analyze(db, repo, "main", [], (Describes,))
@@ -615,9 +432,9 @@ class TestAnalyzeCheckout:
         assert record and record.contains_artifact_url("Dockerfile") == (
             f"{upstream}#:Dockerfile"
         )
-        # still found as what analyzing the mirror produced
-        assert f"{upstream}#:Dockerfile" in {
-            key for _, key in db.find_by_source(self.URL)
+        # its analyzer's analysis
+        assert set(self._applied(db, f"{upstream}#:Dockerfile")) == {
+            analyzer_ref(ContainerBuilderAnalyzer).key
         }
 
     def test_a_mirror_leaves_what_it_mirrors_to_its_own_analysis(self, tmp_path):

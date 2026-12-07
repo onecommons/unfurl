@@ -15,30 +15,85 @@
         },
         "last_changed": {
           "type": "string",
-          "description": "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.",
+          "description": "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.",
           "format": "date-time"
         },
         "sources": {
-          "$ref": "#/definitions/typedURLs",
-          "description": "Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, with optional type references."
-        },
-        "applied": {
           "type": "object",
-          "description": "For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.",
-          "additionalProperties": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
+          "description": "Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, or of analyzer components, whose entries record what their analysis applied.",
           "propertyNames": {
             "description": "URL",
-            "pattern": "^[^\\s]*$"
+            "pattern": "^[^\\s]+$"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/source"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "dependent": {
           "type": "boolean",
           "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it."
+        }
+      }
+    },
+    "source": {
+      "description": "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.",
+      "title": "Source",
+      "$$target": "#/definitions/source",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$": {}
+      },
+      "properties": {
+        "applied": {
+          "type": "array",
+          "description": "The keys the analysis applied, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A bare key is one the record didn't have; a key the analysis replaced or deleted is a one-key map to the value it had, which may be null. Empty only after writes outside analysis took over every key.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1
+              }
+            ]
+          }
+        },
+        "last_changed": {
+          "type": "string",
+          "description": "Date and time the analysis last changed the record, conforming to RFC 3339.",
+          "format": "date-time"
+        },
+        "description": {
+          "type": "string",
+          "description": "Explains the source, e.g. what a linked PR changed."
+        },
+        "version": {
+          "description": "The analyzer's version, if it has one.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "scopes": {
+          "type": "object",
+          "description": "Type names of the scopes the analyzer analyses in: an analysis by another analyzer that shares one replaces this one.",
+          "additionalProperties": {
+            "type": "null"
+          }
         }
       }
     },

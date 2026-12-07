@@ -1522,20 +1522,18 @@ def test_server_cloudmap(server_env):
                 assert "unfurl.server.merge" not in on_disk
 
             # 8b. a write takes over the fields it changes from the analysis
-            #     that wrote them (metadata.discovery.applied), unless it
-            #     says it maintains `applied` itself
+            #     that wrote them (its analysis's `applied`), unless
+            #     it says it maintains `applied` itself
             owned_key = "git://example.com/owned.git"
+            analyzer = "git://e.com/a.git#:a.py#A"
+            applied = ["metadata/description", {"path": "orig"}]
 
             def owned(description, path="owned", **markers):
                 record = {
                     "path": path,
                     "metadata": {
                         "description": description,
-                        "discovery": {
-                            "applied": {
-                                owned_key: ["metadata/description", "path"]
-                            }
-                        },
+                        "discovery": {"sources": {analyzer: {"applied": applied}}},
                     },
                     **markers,
                 }
@@ -1549,16 +1547,12 @@ def test_server_cloudmap(server_env):
                 )
                 assert res.status_code == 200, res.text
                 record = res.json()["result"]["repositories"][owned_key]
-                return record["metadata"]["discovery"].get("applied")
+                return record["metadata"]["discovery"]["sources"][analyzer]["applied"]
 
             keep = {"unfurl.server.keep_applied": True}
-            assert owned("a", **keep) == {
-                owned_key: ["metadata/description", "path"]
-            }
-            assert owned("b") == {owned_key: ["path"]}
-            assert owned("b", path="moved", **keep) == {
-                owned_key: ["metadata/description", "path"]
-            }
+            assert owned("a", **keep) == applied
+            assert owned("b") == [{"path": "orig"}]
+            assert owned("b", path="moved", **keep) == applied
 
             # 8c. ...and drops `dependent`, which only analysis sets
             def marked(**markers):
@@ -1591,7 +1585,9 @@ def test_server_cloudmap(server_env):
                     "repositories": {
                         owned_key: {
                             "path": "owned",
-                            "metadata": {"discovery": {"sources": {image: None}}},
+                            "metadata": {
+                                "discovery": {"sources": {image: {"applied": []}}}
+                            },
                         }
                     },
                 },

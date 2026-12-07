@@ -3,11 +3,13 @@
 import logging
 import os
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 import pytest
+import yaml
 from unfurl.tosca_plugins.cloudmap_defs import (
     Artifact,
     ArtifactMetadata,
+    CloudMapRecord,
     CloudType,
     CommonMetadata,
     Component,
@@ -20,12 +22,16 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     TypeRefConstraint,
     Service,
     UpstreamRef,
+    applied_pointer,
 )
 from unfurl.util import API_VERSION
-from unfurl.cloudmap.gitsync_db import GitSyncCloudMapDB
-from unfurl.logs import getLogger
 from tests.utils import second_write_applied
-from unfurl.cloudmap.provenance import ProvenanceTrackingContext
+from unfurl.cloudmap.provenance import (
+    AnalyzerRef,
+    ProvenanceTrackingContext,
+    _applied,
+    discovery_sources,
+)
 from unfurl.cloudmap import (
     CloudMap,
     CloudMapDB,
@@ -67,76 +73,6 @@ def test_old_list_form_sources_say_how_to_convert(caplog):
     db = CloudMapDB("", contents=doc, validate=False)
     assert db.get_record("artifacts", "pkg:generic/x") is None
     assert "make each URL a key" in caplog.text
-
-
-def test_record_discovery_source():
-    """Stamping is idempotent, additive, and merges the record it replaces."""
-    from unfurl.cloudmap.provenance import (
-        discovery_sources,
-        record_discovery_source,
-    )
-
-    artifact = Artifact(url="pkg:oci/x")
-    assert discovery_sources(artifact) == [], "no discovery metadata yet"
-
-    record_discovery_source(artifact, "https://example.com/a")
-    record_discovery_source(artifact, "https://example.com/a")
-    assert discovery_sources(artifact) == ["https://example.com/a"], "idempotent"
-
-    record_discovery_source(artifact, "https://example.com/b")
-    assert discovery_sources(artifact) == [
-        "https://example.com/a",
-        "https://example.com/b",
-    ], "a record can be discovered from several places"
-
-    # An analyzer that rebuilds a record from scratch (create_oci_artifact
-    # assigns a fresh Discovery) must not drop what other analyzers recorded.
-    rebuilt = Artifact(
-        url="pkg:oci/x",
-        metadata=ArtifactMetadata(
-            discovery=Discovery(sources={"https://registry.example.com/v2/x": None})
-        ),
-    )
-    record_discovery_source(rebuilt, "https://example.com/a", previous=artifact)
-    assert discovery_sources(rebuilt) == [
-        "https://registry.example.com/v2/x",
-        "https://example.com/a",
-        "https://example.com/b",
-    ]
-
-    # Skipping the source must not skip the merge: an artifact rebuilt from
-    # scratch (create_oci_artifact assigns a fresh Discovery) still has to
-    # keep what other analyzers recorded, or a sweep could never find it
-    # again.
-    readded = Artifact(
-        url="pkg:oci/x",
-        metadata=ArtifactMetadata(
-            discovery=Discovery(sources={"https://registry.example.com/v2/x": None})
-        ),
-    )
-    record_discovery_source(readded, "pkg:oci/x", previous=artifact)
-    assert discovery_sources(readded) == [
-        "https://registry.example.com/v2/x",
-        "https://example.com/a",
-        "https://example.com/b",
-    ], "the record's own url is skipped, the inherited sources are not"
-
-    # A url the record already names isn't worth recording: neither the
-    # record itself nor a file inside it (the repository didn't come *from*
-    # its own file -- it contains it).
-    repository = Repository(url="git://example.com/r.git", path="r")
-    record_discovery_source(repository, "git://example.com/r.git#:f.yaml")
-    record_discovery_source(repository, "git://example.com/r.git")
-    assert discovery_sources(repository) == []
-    assert "metadata" not in repository.asdict()
-
-    # metadata is always coerced to the record's own subclass, so stamping
-    # works the same on every record type.
-    record_discovery_source(repository, "https://example.com/api/r")
-    assert isinstance(repository.metadata, RepositoryMetadata)
-    assert repository.asdict()["metadata"] == {
-        "discovery": {"sources": {"https://example.com/api/r": None}}
-    }
 
 
 def test_dataclass_field_order_matches_schema():
@@ -191,80 +127,6 @@ def test_the_url_s_own_record_written_again_keeps_its_applied(
     assert before and before == after
 
 
-def test_claims_under_source_urls_round_trip(memory_store: MemoryStore) -> None:
-    """The analyzers behind each source url -- a built-in, a published custom
-    one with a version, one in a repository without a remote -- load and save
-    beside a source with no claim, which reads as the same urls."""
-    from unfurl.cloudmap.provenance import discovery_sources
-
-    def claim(analyzer: str, **constraint: object) -> Dict[str, object]:
-        return {
-            EntitySchema.CloudMapAnalyzer: {**constraint, "instantiated_by": {analyzer: None}}
-        }
-
-    # sorted, as CloudMapDB writes them
-    sources = {
-        "git://example.com/acme/legacy.git": None,
-        "git://example.com/acme/x.git": claim(
-            "git://github.com/onecommons/unfurl.git#v1.4.0:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
-        ),
-        "git://example.com/acme/y.git": claim(
-            "git://github.com/user/myrepo.git#:path/to/analyzer.py#ClassName",
-            version="2.10",
-            properties={"unfurl_version": "1.4.0"},
-        ),
-        "git://example.com/acme/z.git": claim(
-            "git-local://0cfeee6571c4276ce1a63dc37aa8cbf8b8085d60#:analyzers/custom.py#MyAnalyzer",
-            version="2.0",
-        ),
-    }
-    db = memory_store(
-        {
-            **CloudMapDB.make_empty_cloudmap(),
-            "artifacts": {"pkg:generic/x": {"metadata": {"discovery": {"sources": sources}}}},
-        },
-        validate=True,
-    )
-    x = db.get_artifact("pkg:generic/x")
-    assert x and x.metadata.discovery
-    assert discovery_sources(x) == list(sources)
-    assert x.metadata.discovery.asdict()["sources"] == sources
-
-
-def test_a_record_is_found_under_a_claimed_and_an_unclaimed_source(
-    memory_store: MemoryStore,
-) -> None:
-    """``find_by_source`` and ``--gc``'s producer edges see a source url whether
-    it names an analyzer or not."""
-    from unfurl.cloudmap.gc import find_garbage
-
-    legacy, claimed = "git://example.com/acme/legacy.git", "git://example.com/acme/x.git"
-    analyzer = "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
-    sources = {
-        legacy: None,
-        claimed: {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {analyzer: None}}},
-    }
-    db = memory_store(
-        {
-            **CloudMapDB.make_empty_cloudmap(),
-            "artifacts": {
-                "pkg:generic/product": {
-                    "metadata": {"discovery": {"sources": sources, "dependent": True}}
-                }
-            },
-        },
-        validate=True,
-    )
-    for url in (legacy, claimed):
-        assert {key for _, key in db.find_by_source(url)} == {"pkg:generic/product"}, url
-    assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
-    for url in (legacy, claimed):
-        root = Repository(url=url, path="acme/x")
-        db.add_record(root)
-        assert find_garbage(db) == [], url
-        db.delete_record(root)
-
-
 def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     """A record with an empty ``discovery:`` loads, and ``--gc`` takes it as
     unmarked: a marked type it uses stays."""
@@ -289,219 +151,6 @@ def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     x = db.get_artifact("pkg:generic/x")
     assert x and x.metadata.discovery is None
     assert find_garbage(db) == []
-
-
-def test_a_sweep_retracts_claims_under_each_claim_type(memory_store: MemoryStore):
-    """A sweep retracts a claim under a subtype of ``CloudMapAnalyzer`` as it
-    does one under the type itself, and keeps a url left with no claim while
-    Unfurl, which holds none, still writes the record."""
-    from unfurl.cloudmap.provenance import AnalyzerRef
-
-    url = "git://e.com/repo.git"
-    took_part = AnalyzerRef("git://e.com/a.git#v1:a.py#A")
-    absent = "git://e.com/b.git#v1:b.py#B"
-    subtype = "example.MyAnalyzer"
-
-    def claimed(type_name: str, *analyzers: str) -> Dict[str, object]:
-        return {type_name: {"instantiated_by": {a: None for a in analyzers}}}
-
-    def sources(key: str) -> Dict[str, object]:
-        record = db.get_artifact(key)
-        assert record and record.metadata.discovery
-        return {
-            source: refs.types
-            for (_, source), refs in record.metadata.discovery.sources.items()
-        }
-
-    def artifact(claims: Dict[str, object]) -> Dict[str, object]:
-        return {"metadata": {"title": "t", "discovery": {"sources": {url: claims}}}}
-
-    two = {**claimed(EntitySchema.CloudMapAnalyzer, took_part.url), **claimed(subtype, absent)}
-
-    db = memory_store(
-        {
-            **CloudMapDB.make_empty_cloudmap(),
-            "types": {
-                subtype: {
-                    "name": subtype,
-                    "kind": "artifact",
-                    "extends": [EntitySchema.CloudMapAnalyzer],
-                }
-            },
-            "artifacts": {
-                "pkg:generic/lone": artifact(
-                    claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
-                ),
-                "pkg:generic/null": artifact({}),
-                "pkg:generic/other": artifact({}),
-                "pkg:generic/sub": artifact(claimed(subtype, took_part.url, absent)),
-                "pkg:generic/two": artifact(two),
-                "pkg:generic/written": artifact(
-                    claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
-                ),
-            },
-        }
-    )
-    db.logger = getLogger("unfurl")
-    context = ProvenanceTrackingContext(db)
-    with context._tracking_provenance(url, new_analysis=True) as provenance:
-        context._analyzed()
-        context._took_part(took_part)
-        # Unfurl writes it back unchanged
-        written = context.get_artifact("pkg:generic/written")
-        assert written
-        context.add_record(written)
-        context.get_artifact("pkg:generic/null")
-        with context._tracking_analyzer(took_part):
-            context.get_artifact("pkg:generic/lone")
-    context.replace_from_source(url, provenance)
-    assert sources("pkg:generic/lone") == {
-        url: claimed(EntitySchema.CloudMapAnalyzer, took_part.url)
-    }
-    assert sources("pkg:generic/written") == {url: {}}
-    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
-    assert sources("pkg:generic/two") == {url: claimed(subtype, absent)}
-
-    # a run that doesn't touch them, while another analyzer fails
-    with context._tracking_provenance(url, new_analysis=True) as provenance:
-        context._analyzed()
-        context._took_part(took_part)
-        context._mark_failed(AnalyzerRef("git://e.com/c.git#v1:c.py#C"))
-        context.get_artifact("pkg:generic/other")
-    context.replace_from_source(url, provenance)
-    # a url whose last claim goes is retracted; one with none waits for a
-    # run in which nothing failed
-    assert sources("pkg:generic/lone") == {}
-    assert sources("pkg:generic/written") == {url: {}}
-    assert sources("pkg:generic/null") == {url: {}}
-    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
-
-    # and then one in which nothing did
-    with context._tracking_provenance(url, new_analysis=True) as provenance:
-        context._analyzed()
-        context.get_artifact("pkg:generic/other")
-    context.replace_from_source(url, provenance)
-    assert sources("pkg:generic/written") == {}
-    assert sources("pkg:generic/null") == {}
-    assert sources("pkg:generic/sub") == {url: claimed(subtype, absent)}
-
-
-def test_backfill_dependent(memory_store: MemoryStore):
-    """A record from before every record analysis created was marked gets
-    ``dependent`` if a source other than its own URL wrote fields to it, and
-    loses the sources of analyses in other repositories that only reached it."""
-    from unfurl.cloudmap.provenance import (
-        UNFURL_REPOSITORY,
-        Provenance,
-        ProvenanceTrackingContext,
-        backfill_dependent,
-        discovery_sources,
-    )
-
-    std = "git://e.com/std.git"
-    revision = "git://e.com/std#v1.0:."
-    live, gone = "git://e.com/live.git", "git://e.com/gone.git"
-    blueprint = "git://e.com/blueprint.git"
-    template = blueprint + "#:t.yaml"
-    registry = "https://registry.example.com/v2/img"
-
-    # a claim the backfill keeps
-    claim = {
-        EntitySchema.CloudMapAnalyzer: {
-            "instantiated_by": {"git://e.com/tools.git#:analyzers/t.py#T": None}
-        }
-    }
-
-    def discovery(sources, applied=None, claims=None):
-        found: Dict[str, object] = {"sources": {s: (claims or {}).get(s) for s in sources}}
-        if applied is not None:
-            found["applied"] = applied
-        return {"discovery": found}
-
-    db = memory_store(
-        {
-            **CloudMapDB.make_empty_cloudmap(),
-            "repositories": {
-                std: {
-                    "path": "std",
-                    "metadata": discovery([blueprint, template], {revision: [], std: ["path"]}),
-                }
-            },
-            "artifacts": {
-                std + "#:f.yaml": {
-                    "metadata": discovery([blueprint, revision], {std + "#:f.yaml": ["type"]})
-                },
-                # a sweep left gone's file entry dormant; `gone` is a reach
-                # source another analysis left, as in legacy data
-                "pkg:generic/dormant": {
-                    "metadata": discovery(
-                        [live, live + "#:l.yaml", gone],
-                        {gone + "#:g.yaml": ["type"], live + "#:l.yaml": ["type"]},
-                    )
-                },
-                "pkg:generic/readded": {
-                    "metadata": {"title": "readded", **discovery([blueprint], {blueprint: []})}
-                },
-                "pkg:generic/untracked": {
-                    "metadata": {"title": "untracked", **discovery([blueprint])}
-                },
-                "pkg:oci/img": {
-                    "metadata": discovery([registry, blueprint], {"pkg:oci/img": ["type"]})
-                },
-            },
-            "types": {
-                "Blueprint": {
-                    "name": "Blueprint",
-                    "kind": "component",
-                    "metadata": discovery(
-                        [blueprint, template], {template: ["kind"]}, {template: claim}
-                    ),
-                }
-            },
-        }
-    )
-    assert backfill_dependent(db) == 5
-    assert backfill_dependent(db) == 0
-    if isinstance(db, GitSyncCloudMapDB):
-        db.save()
-        db.reload()
-
-    def found(record):
-        assert record
-        discovery = record.metadata.discovery
-        return bool(discovery and discovery.dependent), discovery_sources(record)
-
-    # named by its own entries only: asked for by name, or reached
-    assert found(db.get_repository(std)) == (False, [])
-    assert found(db.get_artifact(std + "#:f.yaml")) == (True, [revision])
-    # its own url's entry: asked for by name, as live analysis leaves it
-    assert found(db.get_artifact("pkg:oci/img")) == (False, [registry])
-    assert found(db.get_artifact("pkg:generic/untracked")) == (False, [blueprint])
-    assert found(db.get_artifact("pkg:generic/readded")) == (False, [blueprint])
-    # the repositories kept don't come from a dormant entry
-    assert found(db.get_artifact("pkg:generic/dormant")) == (
-        True,
-        [live, live + "#:l.yaml"],
-    )
-    assert found(db.get_type("Blueprint")) == (True, [blueprint, template])
-    blueprint_type = db.get_type("Blueprint")
-    assert blueprint_type and blueprint_type.metadata.discovery
-    assert blueprint_type.metadata.discovery.sources[("", template)].types == claim
-
-    # the blueprint no longer produces anything here
-    db.logger = getLogger("unfurl")
-    provenance = Provenance()
-    provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), UNFURL_REPOSITORY))
-    provenance.analyzed.update({blueprint, template})
-    ProvenanceTrackingContext(db).replace_from_source(blueprint, provenance)
-    assert found(db.get_repository(std)) == (False, [])
-    assert found(db.get_artifact("pkg:generic/untracked")) == (False, [])
-    assert found(db.get_artifact("pkg:generic/readded")) == (False, [])
-    # its claim is T's, which took no part
-    assert found(db.get_type("Blueprint")) == (True, [template])
-    provenance.analyzers.add("git://e.com/tools.git#:analyzers/t.py#T")
-    ProvenanceTrackingContext(db).replace_from_source(template, provenance)
-    assert found(db.get_type("Blueprint")) == (True, []), "created by the blueprint"
 
 
 def test_cloudmap_schema_with_artifacts_and_services(tmp_path, open_store: OpenStore):
@@ -569,8 +218,16 @@ artifacts:
       discovery:
         last_checked: "2023-09-24T15:30:00Z"
         sources:
-          https://ghcr.io/v2/nginx/manifests/latest:
-          https://github.com/nginx/nginx/releases:
+          git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/oci.py#OCIArtifactAnalyzer:
+            applied:
+            - metadata/title
+            - metadata/homepage_url: https://old.example
+            last_changed: "2023-09-24T15:30:00Z"
+          git://example.com/analyzers.git#:a.py#A:
+            applied: []
+            version: "1"
+            scopes:
+              cloudmap.analyzers.ContainerImage:
     versions:
       "@sha256:f5da8de13ae2dcce293508c4ccac9b373e66dd49":
         digest: sha256:f5da8de13ae2dcce293508c4ccac9b373e66dd49
@@ -606,7 +263,9 @@ services:
       discovery:
         last_checked: "2023-09-24T15:30:00Z"
         sources:
-          https://unfurl.cloud/api/v1/metadata:
+          git://example.com/analyzers.git#:a.py#A:
+            applied:
+            - metadata/title
     policies:
       terms_of_service: https://unfurl.cloud/terms
       privacy_policy: https://unfurl.cloud/privacy
@@ -909,95 +568,105 @@ def test_release_schedule():
     assert recreated.release_schedule[0].url == "https://new-example.com/api"
 
 
+A = AnalyzerRef("git://e.com/a.git#:a.py#A")
+B = AnalyzerRef("git://e.com/b.git#:b.py#B")
+
+# entries with no `applied`, which analysis leaves alone
+PLAIN_SOURCES: Dict[str, object] = {
+    "https://github.com/o/r/pull/12": {
+        "last_changed": "2025-01-01T00:00:00Z",
+        "description": "renamed the title",
+        "version": 2,
+        "org.example.ticket": "T-1",
+    },
+    "https://api.example.com/x": None,
+}
+
+
+def _analyze(context, ref: AnalyzerRef, record: CloudMapRecord, source: str = "stub:s"):
+    """Write ``record`` as ``ref``'s analysis of ``source``."""
+    with context._tracking_provenance(source, new_analysis=True):
+        with context._tracking_analyzer(ref):
+            context.add_record(record)
+
+
+def _pointers(record: CloudMapRecord, ref: AnalyzerRef) -> List[str]:
+    """The keys ``ref``'s analysis of ``record`` applied."""
+    return [applied_pointer(i) for i in _applied(record.asdict()).get(ref.key, [])]
+
+
 class TestAppliedOwnership:
-    """Analysis only overwrites the fields it wrote last time
-    (``metadata.discovery.applied``); any other write takes over the fields it
-    changes."""
+    """An analyzer only overwrites the fields its analysis wrote last time
+    (its ``sources`` entry's ``applied``); any other write takes over the
+    fields it changes."""
 
     @pytest.fixture(autouse=True)
     def _memory_store(self, memory_store: MemoryStore) -> None:
         self.memory_store = memory_store
 
-    REPO = "git://example.com/repo.git"
     KEY = "git://example.com/repo.git#:a.yaml"
 
-    def _context(self):
-        from unfurl.cloudmap.provenance import ProvenanceTrackingContext
+    def _context(self, db=None):
+        return ProvenanceTrackingContext(db if db is not None else self.memory_store({}))
 
-        return ProvenanceTrackingContext(self.memory_store({}))
-
-    def _analyze(self, context, source, **metadata):
-        with context._tracking_provenance(source):
-            context.add_record(
-                Artifact(url=self.KEY, metadata=ArtifactMetadata(**metadata))
-            )
+    def _analyze(self, context, ref=A, source=KEY, **metadata):
+        _analyze(context, ref, Artifact(url=self.KEY, metadata=ArtifactMetadata(**metadata)), source)
         return context.get_artifact(self.KEY)
 
-    def _applied(self, record, source):
-        return record.metadata.discovery.applied.get(source, [])
+    def _untracked(self, **metadata):
+        db = self.memory_store({})
+        db.add_record(Artifact(url=self.KEY, metadata=ArtifactMetadata(**metadata)))
+        return self._context(db)
 
     def test_a_manual_change_survives_reanalysis(self):
         context = self._context()
-        record = self._analyze(context, self.REPO, title="T", description="analyzed")
-        assert self._applied(record, self.REPO) == [
-            "metadata/description",
-            "metadata/title",
-        ]
+        record = self._analyze(context, title="T", description="analyzed")
+        assert _pointers(record, A) == ["metadata/description", "metadata/title"]
         record.metadata.description = "edited"
         context.add_record(record)
-        assert self._applied(record, self.REPO) == ["metadata/title"]
+        assert _pointers(record, A) == ["metadata/title"]
 
-        record = self._analyze(context, self.REPO, title="T2", description="reanalyzed")
+        record = self._analyze(context, title="T2", description="reanalyzed")
         assert record.metadata.description == "edited"
         assert record.metadata.title == "T2"
-        assert self._applied(record, self.REPO) == ["metadata/title"]
+        assert _pointers(record, A) == ["metadata/title"]
 
     def test_taking_over_every_field_isnt_forgotten(self):
         # a record left with no fields analysis owns isn't one analysis has
-        # never tracked, which it would own entirely
+        # never tracked, which the analysis of its own url owns entirely
         context = self._context()
-        record = self._analyze(context, self.REPO, title="analyzed")
+        record = self._analyze(context, title="analyzed")
         record.metadata.title = "edited"
         context.add_record(record)
-        assert record.metadata.discovery.applied == {self.REPO: []}
-        record = self._analyze(context, self.REPO, title="reanalyzed")
-        assert record.metadata.title == "edited"
+        assert _applied(record.asdict()) == {A.key: []}
+        for _ in range(2):
+            record = self._analyze(context, title="reanalyzed")
+            assert record.metadata.title == "edited"
+        assert _applied(record.asdict()) == {A.key: []}
 
-    def test_an_untracked_record_stays_tracked_after_an_empty_write(self):
-        # writing nothing still starts tracking, or the writer, now a source,
-        # would own every field of an untracked record next time
-        db = self.memory_store({})
-        db.add_record(
-            Artifact(
-                url=self.KEY,
-                metadata=ArtifactMetadata(
-                    title="T", discovery=Discovery(sources={self.REPO: None})
-                ),
-            )
-        )
-        from unfurl.cloudmap.provenance import ProvenanceTrackingContext
-
-        context = ProvenanceTrackingContext(db)
+    def test_an_entry_that_applies_nothing_isnt_recorded(self):
+        # nor does the analyzer own every field of the untracked record next
+        # time: the url analysed doesn't name it
+        context = self._untracked(title="T")
         other = "https://api.example.com/a"
-        record = self._analyze(context, other, title="T")
-        assert record.metadata.discovery.applied == {other: []}
-        record = self._analyze(context, other, title="T2")
-        assert record.metadata.title == "T"
-        assert record.metadata.discovery.applied == {other: []}
+        for title in ("T", "T2"):
+            record = self._analyze(context, source=other, title=title)
+            assert record.metadata.title == "T"
+            assert _applied(record.asdict()) == {}
 
     def test_an_extension_survives_reanalysis(self):
         context = self._context()
-        record = self._analyze(context, self.REPO, title="analyzed")
+        record = self._analyze(context, title="analyzed")
         record.extensions["org.example.notes"] = {"by": "hand"}
         context.add_record(record)
-        record = self._analyze(context, self.REPO, title="reanalyzed")
+        record = self._analyze(context, title="reanalyzed")
         assert record.metadata.title == "reanalyzed"
         assert record.extensions == {"org.example.notes": {"by": "hand"}}
 
     def test_a_manual_change_to_a_nested_key_is_kept(self):
         context = self._context()
         record = self._analyze_type(context, version="1.0", status="present")
-        assert self._applied(record, self.REPO) == [
+        assert _pointers(record, A) == [
             "type/unfurl.nodes.App/status",
             "type/unfurl.nodes.App/version",
         ]
@@ -1005,34 +674,27 @@ class TestAppliedOwnership:
             {"unfurl.nodes.App": TypeRefConstraint(version="1.0", status="failed")}
         )
         context.add_record(record)
-        assert self._applied(record, self.REPO) == ["type/unfurl.nodes.App/version"]
+        assert _pointers(record, A) == ["type/unfurl.nodes.App/version"]
         record = self._analyze_type(context, version="2.0", status="present")
         constraint = record.type.types["unfurl.nodes.App"]
         assert (constraint["version"], constraint["status"]) == ("2.0", "failed")
 
     def _analyze_type(self, context, **constraint):
-        with context._tracking_provenance(self.REPO):
-            context.add_record(
-                Artifact(
-                    url=self.KEY,
-                    type=TypeRefs({"unfurl.nodes.App": TypeRefConstraint(**constraint)}),
-                )
-            )
+        record = Artifact(
+            url=self.KEY,
+            type=TypeRefs({"unfurl.nodes.App": TypeRefConstraint(**constraint)}),
+        )
+        _analyze(context, A, record, self.KEY)
         return context.get_artifact(self.KEY)
 
     def test_unapplied_keys_change_only_at_their_default(self):
         from unfurl.cloudmap.provenance import _default_leaves, _merge_owned
 
-        defaults = _default_leaves(Artifact)
-        source = self.REPO
         previous = {
             "metadata": {
                 "title": "",  # the default, so analysis can set it
                 "description": "someone's",
-                "discovery": {
-                    "sources": {"https://api.example.com/a": None},
-                    "applied": {"https://api.example.com/a": []},
-                },
+                "discovery": {"sources": {B.key: {"applied": []}}},
             },
             # an entry of a map is never a default, even with no constraint
             "type": {"unfurl.nodes.App": None},
@@ -1041,123 +703,547 @@ class TestAppliedOwnership:
             "metadata": {"title": "T", "description": "analyzed"},
             "type": {"unfurl.nodes.App": {"version": "1.0"}},
         }
-        merged, written = _merge_owned(
-            previous, incoming, source, defaults, False, self.KEY
+        merged, others, applied, _ = _merge_owned(
+            previous, incoming, A, _default_leaves(Artifact), False
         )
         assert merged == {
             "metadata": {"title": "T", "description": "someone's"},
             "type": {"unfurl.nodes.App": None},
         }
-        assert written == ["metadata/title"]
+        # the title had its default
+        assert applied == [{"metadata/title": ""}]
+        assert others == {B.key: {"applied": []}}
 
     def test_untracked_records(self):
-        # a record written before `applied` was kept is its producer's...
-        from unfurl.cloudmap.provenance import ProvenanceTrackingContext
-
-        for source, sources, expected in (
-            (self.REPO, [self.REPO], "reanalyzed"),
-            # a record analyzed from its own url doesn't list it
-            (self.KEY, [], "reanalyzed"),
-            # ...but not a record another source, or a person, wrote
-            (self.REPO, ["https://api.example.com/a"], "untracked"),
-            (self.REPO, [], "untracked"),
-        ):
-            db = self.memory_store({})
-            db.add_record(
-                Artifact(
-                    url=self.KEY,
-                    metadata=ArtifactMetadata(
-                        title="untracked", discovery=Discovery(sources={url: None for url in sources})
-                    ),
-                )
-            )
-            record = self._analyze(
-                ProvenanceTrackingContext(db), source, title="reanalyzed"
-            )
-            assert record.metadata.title == expected, (source, sources)
+        # a record no analysis has tracked is the analysis's of its own url,
+        # with what it had...
+        context = self._untracked(title="untracked")
+        record = self._analyze(context, title="reanalyzed")
+        assert record.metadata.title == "reanalyzed"
+        assert _applied(record.asdict()) == {A.key: [{"metadata/title": "untracked"}]}
+        # ...but not another url's
+        context = self._untracked(title="untracked")
+        record = self._analyze(context, source="https://api.example.com/a", title="new")
+        assert record.metadata.title == "untracked"
 
     def test_a_field_no_longer_produced_is_removed(self):
         context = self._context()
-        self._analyze(context, self.REPO, title="T", description="analyzed")
-        record = self._analyze(context, self.REPO, title="T")
+        self._analyze(context, title="T", description="analyzed")
+        record = self._analyze(context, title="T")
         assert record.metadata.title == "T"
         assert not record.metadata.description
 
-    def test_sources_keep_to_their_own_fields(self):
+    def test_analyzers_keep_to_their_own_fields(self):
         context = self._context()
-        other = "https://api.example.com/a"
-        self._analyze(context, self.REPO, title="T")
-        record = self._analyze(context, other, title="other", description="D")
-        # the title was the repository's, so the other source leaves it
+        self._analyze(context, title="T")
+        record = self._analyze(context, B, title="other", description="D")
+        # the title was A's, so B leaves it
         assert (record.metadata.title, record.metadata.description) == ("T", "D")
-        assert self._applied(record, other) == ["metadata/description"]
-        record = self._analyze(context, self.REPO, title="T2")
+        assert _pointers(record, B) == ["metadata/description"]
+        record = self._analyze(context, title="T2")
         assert (record.metadata.title, record.metadata.description) == ("T2", "D")
-        assert self._applied(record, self.REPO) == ["metadata/title"]
+        assert _pointers(record, A) == ["metadata/title"]
 
     def test_changes_made_in_place_are_seen(self):
-        from unfurl.cloudmap.provenance import ProvenanceTrackingContext
-
         db = self.memory_store({})
-        other = "https://api.example.com/repo"
         db.add_record(
             Repository(
-                url=self.REPO,
+                url="git://example.com/repo.git",
                 path="repo",
                 metadata=RepositoryMetadata(
-                    discovery=Discovery(sources={other: None}, applied={other: ["path"]})
+                    discovery=Discovery(sources={B.key: {"applied": ["path"]}})
                 ),
             )
         )
-        context = ProvenanceTrackingContext(db)
-        stored = context.get_repository(self.REPO)
+        context = self._context(db)
+        stored = context.get_repository("git://example.com/repo.git")
         assert stored is not None
         # modified as read, before being added back
         stored.contains = TypeRefs.urls_fromdict({"a.yaml": None}, keys_are_urls=True)
-        with context._tracking_provenance(self.REPO):
-            context.add_record(stored)
-        assert self._applied(stored, self.REPO) == ["contains/a.yaml"]
-        assert self._applied(stored, other) == ["path"]
+        _analyze(context, A, stored)
+        assert _pointers(stored, A) == ["contains/a.yaml"]
+        assert _pointers(stored, B) == ["path"]
 
-    def test_updating_the_stored_record_isnt_restricted(self):
+    def test_updating_the_stored_record_takes_the_fields_it_changes(self):
         context = self._context()
-        other = "https://api.example.com/a"
-        self._analyze(context, other, title="other's", description="D")
-        stored = self._analyze(context, self.REPO, title="T")
-        assert stored.metadata.title == "other's"
-        # retrieved and updated rather than produced anew
-        stored.metadata.title = "T"
-        stored.metadata.description = ""
-        with context._tracking_provenance(self.REPO):
-            context.add_record(stored)
+        self._analyze(context, B, title="B's", description="D")
+        with context._tracking_provenance(self.KEY, new_analysis=True):
+            with context._tracking_analyzer(A):
+                # retrieved and updated rather than produced anew
+                stored = context.get_artifact(self.KEY)
+                assert stored
+                stored.metadata.title = "T"
+                stored.metadata.description = ""
+                context.add_record(stored)
         record = context.get_artifact(self.KEY)
         assert (record.metadata.title, record.metadata.description) == ("T", "")
-        assert self._applied(record, self.REPO) == ["metadata/title"]
-        assert self._applied(record, other) == []
+        # with what the record had before B, which added both
+        assert _applied(record.asdict()) == {
+            A.key: ["metadata/description", "metadata/title"]
+        }
 
     def test_updating_an_untracked_record_keeps_its_fields(self):
-        # the untracked record was the source's, so the fields it leaves as
+        # the untracked record was the analysis's, so the fields it leaves as
         # they were stay its own
-        db = self.memory_store({})
-        db.add_record(
-            Artifact(
-                url=self.KEY,
-                metadata=ArtifactMetadata(
-                    title="T", description="D", discovery=Discovery(sources={self.REPO: None})
-                ),
-            )
-        )
-        from unfurl.cloudmap.provenance import ProvenanceTrackingContext
-
-        context = ProvenanceTrackingContext(db)
-        stored = context.get_artifact(self.KEY)
-        stored.metadata.title = "T2"
-        with context._tracking_provenance(self.REPO):
-            context.add_record(stored)
-        assert self._applied(stored, self.REPO) == [
-            "metadata/description",
-            "metadata/title",
+        context = self._untracked(title="T", description="D")
+        with context._tracking_provenance(self.KEY, new_analysis=True):
+            with context._tracking_analyzer(A):
+                stored = context.get_artifact(self.KEY)
+                assert stored
+                stored.metadata.title = "T2"
+                context.add_record(stored)
+        assert _applied(stored.asdict())[A.key] == [
+            {"metadata/description": "D"},
+            {"metadata/title": "T"},
         ]
+
+
+class TestRetraction:
+    """An analysis undoes what the analyses it replaces applied and it
+    doesn't: a key they added is removed, one they replaced or deleted gets
+    its old value back."""
+
+    KEY = "pkg:generic/x"
+
+    @pytest.fixture(autouse=True)
+    def _memory_store(self, memory_store: MemoryStore) -> None:
+        self.memory_store = memory_store
+
+    def _context(self, record: Dict[str, object]) -> ProvenanceTrackingContext:
+        db = self.memory_store(
+            {**CloudMapDB.make_empty_cloudmap(), "artifacts": {self.KEY: record}}
+        )
+        return ProvenanceTrackingContext(db)
+
+    def _record(self, context: ProvenanceTrackingContext) -> Artifact:
+        record = context.get_artifact(self.KEY)
+        assert record
+        return record
+
+    def test_an_analysis_undoes_what_its_last_one_applied(self):
+        context = self._context(
+            {
+                # A added the description, replaced the title, deleted the
+                # homepage url and the type x.T, which had no constraint
+                "type": {"y.T": None},
+                "metadata": {
+                    "title": "new",
+                    "description": "added",
+                    "discovery": {
+                        "sources": {
+                            A.key: {
+                                "applied": [
+                                    "metadata/description",
+                                    {"metadata/homepage_url": "https://old.example"},
+                                    {"metadata/title": "orig"},
+                                    {"type/x.T": None},
+                                ]
+                            }
+                        }
+                    },
+                },
+            }
+        )
+        _analyze(context, A, Artifact(url=self.KEY, metadata=ArtifactMetadata(version="2")))
+        record = self._record(context)
+        assert record.metadata.title == "orig"
+        assert record.metadata.description == ""
+        assert record.metadata.homepage_url == "https://old.example"
+        assert record.type == TypeRefs({"x.T": None, "y.T": None})
+        assert _applied(record.asdict()) == {A.key: ["metadata/version"]}
+
+    def test_a_key_a_person_changed_since_is_left_alone(self):
+        applied = ["metadata/description", {"metadata/title": "orig"}]
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "new",
+                    "description": "added",
+                    "homepage_url": "https://a.example",
+                    "discovery": {
+                        "sources": {
+                            A.key: {"applied": [*applied, "metadata/homepage_url"]}
+                        }
+                    },
+                }
+            }
+        )
+        record = self._record(context)
+        record.metadata.title = "a person's"
+        record.metadata.homepage_url = ""  # deleted: not restored either
+        context.add_record(record)
+        assert _applied(self._record(context).asdict()) == {A.key: ["metadata/description"]}
+        _analyze(context, A, Artifact(url=self.KEY))
+        record = self._record(context)
+        assert (record.metadata.title, record.metadata.homepage_url) == ("a person's", "")
+        assert record.metadata.description == ""
+
+    def test_the_same_analyzer_s_newer_run_replaces_its_analysis(self):
+        older = AnalyzerRef(A.url, "1")
+        newer = AnalyzerRef(A.url, "2")
+        context = self._context({})
+        _analyze(context, older, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="1")))
+        assert _applied(self._record(context).asdict()) == {A.key: ["metadata/title"]}
+        _analyze(
+            context, newer, Artifact(url=self.KEY, metadata=ArtifactMetadata(description="2"))
+        )
+        record = self._record(context)
+        assert (record.metadata.title, record.metadata.description) == ("", "2")
+        sources = record.asdict()["metadata"]["discovery"]["sources"]
+        assert list(sources) == [A.key]
+        assert sources[A.key]["applied"] == ["metadata/description"]
+        assert sources[A.key]["version"] == "2"
+
+    def test_a_shared_scope_replaces_another_analyzer_s_analysis(self):
+        scoped = AnalyzerRef(A.url, "", ("s.Scope",))
+        sharing = AnalyzerRef(B.url, "", ("s.Scope",))
+        elsewhere = AnalyzerRef("git://e.com/c.git#:c.py#C", "", ("t.Scope",))
+        idle = AnalyzerRef("git://e.com/d.git#:d.py#D")
+        context = self._context({})
+        _analyze(context, scoped, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A")))
+        _analyze(
+            context,
+            elsewhere,
+            Artifact(url=self.KEY, metadata=ArtifactMetadata(description="C")),
+        )
+        _analyze(
+            context, idle, Artifact(url=self.KEY, metadata=ArtifactMetadata(vendor="D"))
+        )
+        _analyze(
+            context,
+            sharing,
+            Artifact(url=self.KEY, metadata=ArtifactMetadata(version="B")),
+        )
+        record = self._record(context)
+        # A's title is undone; C's scope differs and D didn't run
+        assert record.metadata.title == ""
+        assert (record.metadata.description, record.metadata.vendor) == ("C", "D")
+        sources = record.asdict()["metadata"]["discovery"]["sources"]
+        assert set(sources) == {sharing.key, elsewhere.key, idle.key}
+        assert sources[sharing.key] == {
+            "applied": ["metadata/version"],
+            "last_changed": sources[sharing.key]["last_changed"],
+            "scopes": {"s.Scope": None},
+        }
+
+    def _shared(self) -> ProvenanceTrackingContext:
+        """B writes the title A applied, as it is, and a description of its own."""
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "A's",
+                    "discovery": {"sources": {A.key: {"applied": [{"metadata/title": "orig"}]}}},
+                }
+            }
+        )
+        _analyze(
+            context,
+            B,
+            Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A's", description="B")),
+        )
+        assert _applied(self._record(context).asdict()) == {
+            A.key: [{"metadata/title": "orig"}],
+            B.key: ["metadata/description", {"metadata/title": "orig"}],
+        }
+        return context
+
+    def test_a_shared_key_is_undone_only_when_no_analysis_applies_it(self):
+        context = self._shared()
+        # A no longer writes it, but B still applies it
+        _analyze(context, A, Artifact(url=self.KEY))
+        record = self._record(context)
+        assert record.metadata.title == "A's"
+        assert _applied(record.asdict()) == {
+            B.key: ["metadata/description", {"metadata/title": "orig"}]
+        }
+        # nor does B: back to what the record had before either
+        _analyze(
+            context, B, Artifact(url=self.KEY, metadata=ArtifactMetadata(description="B"))
+        )
+        record = self._record(context)
+        assert record.metadata.title == "orig"
+        assert _applied(record.asdict()) == {B.key: ["metadata/description"]}
+
+    def test_an_analysis_that_changes_a_shared_key_takes_it_over(self):
+        context = self._shared()
+        _analyze(context, A, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A2")))
+        assert _applied(self._record(context).asdict()) == {
+            A.key: [{"metadata/title": "orig"}],
+            B.key: ["metadata/description"],
+        }
+        # undoing A goes back to what the record had before either
+        _analyze(context, A, Artifact(url=self.KEY))
+        assert self._record(context).metadata.title == "orig"
+
+    def test_a_person_s_change_to_a_shared_key_leaves_every_analysis(self):
+        context = self._shared()
+        record = self._record(context)
+        record.metadata.title = "a person's"
+        context.add_record(record)
+        assert _applied(self._record(context).asdict()) == {
+            A.key: [],
+            B.key: ["metadata/description"],
+        }
+
+    def test_a_take_over_carries_what_the_record_had_before(self):
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "A's",
+                    "discovery": {"sources": {A.key: {"applied": [{"metadata/title": "orig"}]}}},
+                }
+            }
+        )
+        with context._tracking_provenance("stub:s", new_analysis=True):
+            with context._tracking_analyzer(B):
+                stored = context.get_artifact(self.KEY)
+                assert stored
+                stored.metadata.title = "B's"
+                context.add_record(stored)
+        assert _applied(self._record(context).asdict()) == {
+            B.key: [{"metadata/title": "orig"}]
+        }
+        # undoing B restores what was there before any analysis
+        _analyze(context, B, Artifact(url=self.KEY))
+        assert self._record(context).metadata.title == "orig"
+
+    def _with_plain_sources(self) -> ProvenanceTrackingContext:
+        """A applied the title, beside :data:`PLAIN_SOURCES`."""
+        return self._context(
+            {
+                "metadata": {
+                    "title": "A's",
+                    "discovery": {
+                        "sources": {
+                            **PLAIN_SOURCES,
+                            A.key: {"applied": [{"metadata/title": "orig"}]},
+                        }
+                    },
+                }
+            }
+        )
+
+    def _sources(self, context: ProvenanceTrackingContext) -> Dict[str, object]:
+        return self._record(context).asdict()["metadata"]["discovery"]["sources"]
+
+    def _plain(self, context: ProvenanceTrackingContext) -> Dict[str, object]:
+        sources = self._sources(context)
+        return {k: v for k, v in sources.items() if k in PLAIN_SOURCES}
+
+    def test_a_retraction_leaves_plain_sources(self):
+        context = self._with_plain_sources()
+        _analyze(context, A, Artifact(url=self.KEY))
+        assert self._record(context).metadata.title == "orig"
+        assert self._sources(context) == PLAIN_SOURCES
+
+    def test_an_unchanged_analysis_leaves_plain_sources(self):
+        context = self._with_plain_sources()
+        _analyze(context, A, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A's")))
+        assert set(self._sources(context)) == {*PLAIN_SOURCES, A.key}
+        assert self._plain(context) == PLAIN_SOURCES
+
+    def test_a_take_over_leaves_plain_sources(self):
+        context = self._with_plain_sources()
+        with context._tracking_provenance("stub:s", new_analysis=True):
+            with context._tracking_analyzer(B):
+                stored = context.get_artifact(self.KEY)
+                assert stored
+                stored.metadata.title = "B's"
+                context.add_record(stored)
+        assert _applied(self._record(context).asdict()) == {
+            B.key: [{"metadata/title": "orig"}]
+        }
+        assert set(self._sources(context)) == {*PLAIN_SOURCES, B.key}
+        assert self._plain(context) == PLAIN_SOURCES
+
+    def test_a_person_s_write_leaves_plain_sources(self):
+        context = self._with_plain_sources()
+        record = self._record(context)
+        record.metadata.title = "a person's"
+        context.add_record(record)
+        assert self._sources(context) == {**PLAIN_SOURCES, A.key: {"applied": []}}
+
+    def test_an_analysis_merges_into_its_analyzer_s_entry(self):
+        note = {"description": "a person's note", "org.example.ticket": "T-1"}
+        context = self._context({"metadata": {"discovery": {"sources": {A.key: note}}}})
+        _analyze(context, A, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="T")))
+        entry = self._sources(context)[A.key]
+        assert entry == {**note, "applied": ["metadata/title"], "last_changed": entry["last_changed"]}
+        # retracting the title leaves what a person wrote there
+        _analyze(context, A, Artifact(url=self.KEY))
+        assert self._record(context).metadata.title == ""
+        assert self._sources(context) == {A.key: note}
+
+    def test_a_retracted_entry_with_only_analysis_fields_is_removed(self):
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "A's",
+                    "discovery": {
+                        "sources": {
+                            A.key: {
+                                "applied": ["metadata/title"],
+                                "last_changed": "2026-01-01T00:00:00Z",
+                                "version": "1",
+                                "scopes": {"s.Scope": None},
+                            },
+                            "https://api.example.com/x": None,
+                        }
+                    },
+                }
+            }
+        )
+        _analyze(context, A, Artifact(url=self.KEY))
+        assert self._sources(context) == {"https://api.example.com/x": None}
+
+    def test_a_hand_edited_applied_is_honoured(self):
+        pr = "https://github.com/o/r/pull/12"
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "a person's",
+                    "discovery": {
+                        "sources": {
+                            pr: {"applied": ["metadata/title"], "description": "set the title"}
+                        }
+                    },
+                }
+            }
+        )
+        # the title is the PR entry's, so another analysis leaves it
+        _analyze(
+            context, B, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="B's"))
+        )
+        assert self._record(context).metadata.title == "a person's"
+        assert _applied(self._record(context).asdict()) == {pr: ["metadata/title"]}
+        # a write outside analysis takes it from the entry, keeping the rest
+        record = self._record(context)
+        record.metadata.title = "edited"
+        context.add_record(record)
+        assert self._sources(context)[pr] == {"description": "set the title", "applied": []}
+
+    def test_an_entry_another_analysis_takes_everything_from_keeps_the_rest(self):
+        pr = "https://github.com/o/r/pull/12"
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "a person's",
+                    "discovery": {
+                        "sources": {
+                            pr: {"applied": ["metadata/title"], "description": "set the title"}
+                        }
+                    },
+                }
+            }
+        )
+        with context._tracking_provenance("stub:s", new_analysis=True):
+            with context._tracking_analyzer(B):
+                stored = context.get_artifact(self.KEY)
+                assert stored
+                stored.metadata.title = "B's"
+                context.add_record(stored)
+        sources = self._sources(context)
+        assert sources[pr] == {"description": "set the title"}
+        assert sources[B.key]["applied"] == ["metadata/title"]
+
+    def test_a_new_record_keeps_its_plain_sources(self):
+        context = self._context({})
+        record = Artifact(
+            url="pkg:generic/new",
+            metadata=ArtifactMetadata(
+                title="T", discovery=Discovery(sources=dict(PLAIN_SOURCES))
+            ),
+        )
+        _analyze(context, A, record)
+        stored = context.get_artifact("pkg:generic/new")
+        assert stored
+        sources = stored.asdict()["metadata"]["discovery"]["sources"]
+        assert {k: v for k, v in sources.items() if k in PLAIN_SOURCES} == PLAIN_SOURCES
+        assert sources[A.key]["applied"] == ["metadata/title"]
+
+
+def test_analyses_round_trip(memory_store: MemoryStore) -> None:
+    """Each analysis, keyed by its analyzer, loads and saves with its
+    ``applied``, bare and with the old values, ``last_changed``, ``version``
+    and ``scopes``; an entry without ``applied`` with what it has, or nothing."""
+    sources = {
+        A.key: {
+            "applied": ["metadata/title", {"metadata/description": "old"}, {"type/x.T": None}],
+            "last_changed": "2026-01-01T00:00:00Z",
+            "version": "1",
+            "scopes": {"s.Scope": None},
+        },
+        # a person took over everything B applied
+        B.key: {"applied": []},
+        **PLAIN_SOURCES,
+    }
+    discovery = {"last_changed": "2026-01-01T00:00:00Z", "sources": sources, "dependent": True}
+    db = memory_store(
+        {
+            **CloudMapDB.make_empty_cloudmap(),
+            "artifacts": {
+                "pkg:generic/x": {
+                    "metadata": {"title": "T", "discovery": discovery}
+                }
+            },
+        },
+        validate=True,
+    )
+    x = db.get_artifact("pkg:generic/x")
+    assert x and x.metadata.discovery
+    assert discovery_sources(x) == list(sources)
+    assert x.metadata.discovery.asdict()["sources"] == sources
+    assert x.asdict()["metadata"]["discovery"]["sources"] == sources
+    assert list(x.asdict()["metadata"]["discovery"]) == list(discovery)
+
+
+def test_an_old_shape_record_loads_without_its_provenance(
+    tmp_path: Path, open_store: OpenStore
+) -> None:
+    """A cloud map written before ``sources`` was keyed by analyzer loads
+    with its analyzer claims and top-level ``applied`` dropped, keeping its
+    plain URLs and any analysis beside them."""
+    claim = {
+        EntitySchema.CloudMapAnalyzer: {
+            "instantiated_by": {"git://github.com/onecommons/unfurl.git#v1:a.py#A": None}
+        },
+        "metadata": {"last_changed": "2026-01-01T00:00:00Z"},
+    }
+    doc = {
+        **CloudMapDB.make_empty_cloudmap(),
+        "artifacts": {
+            "git://h/r.git#:a.yml": {
+                "type": {"x": None},
+                "metadata": {
+                    "discovery": {
+                        "sources": {
+                            "git://h/r.git": claim,
+                            "https://api.example.com/x": None,
+                            A.key: {"applied": ["type/x"]},
+                        },
+                        "applied": {"git://h/r.git": ["type/x"]},
+                        "dependent": True,
+                    }
+                },
+            }
+        },
+    }
+    path = tmp_path / "cloudmap.yaml"
+    path.write_text(yaml.safe_dump(doc))
+    db = open_store(str(path))
+    record = db.get_record("artifacts", "git://h/r.git#:a.yml")
+    assert record is not None
+    kept = {"https://api.example.com/x": None, A.key: {"applied": ["type/x"]}}
+    assert record.asdict()["metadata"]["discovery"] == {
+        "sources": kept,
+        "dependent": True,
+    }
+    # as a record built from another store's JSON, such as the proxy's, does
+    built = Artifact(
+        url="pkg:generic/x",
+        metadata=doc["artifacts"]["git://h/r.git#:a.yml"]["metadata"],
+    )
+    assert built.asdict()["metadata"]["discovery"]["sources"] == kept
 
 
 def test_legacy_repository_keys_are_migrated(tmp_path: Path) -> None:

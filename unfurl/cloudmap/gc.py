@@ -13,10 +13,11 @@ from ..tosca_plugins.cloudmap_defs import (
     CloudType,
     CommonMetadata,
     Repository,
+    canonical_source,
 )
 from ..util import JsonValue
 from .db import CloudMapDB, CloudMapStore
-from .provenance import _canonical, discovery_sources, record_identity
+from .provenance import discovery_sources, record_identity
 
 logger = getLogger("unfurl")
 
@@ -35,13 +36,13 @@ _SECTIONS = (
 def _forms(text: str) -> Set[str]:
     """The keys ``text`` could name a record by: as written, without a trailing
     "/", as a ``#/<section>/...`` pointer or pseudo-URL names it, and a git
-    URL as :py:func:`~unfurl.cloudmap.provenance._canonical` gives it."""
+    URL as :py:func:`~unfurl.tosca_plugins.cloudmap_defs.canonical_source` gives it."""
     forms = {text, text.rstrip("/")}
     forms.update(CloudMapDB._normalize_url(text, section)[1] for section in _SECTIONS)
     for form in list(forms):
         if "://" in form:
             try:
-                repo, path = _canonical(form)
+                repo, path = canonical_source(form)
             except ValueError:
                 continue
             forms.add(f"{repo}#:{path}" if path and path != "." else repo)

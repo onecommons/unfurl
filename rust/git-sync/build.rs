@@ -163,8 +163,9 @@ fn write_if_changed(path: &Path, contents: &str, label: &str) {
 ///
 /// Also renders `EXTENSION_PATTERNS`: for each section whose definition
 /// closes its properties, the `patternProperties` pattern an undeclared
-/// property name must match; and `METADATA_FIELDS`: for each section whose
-/// records' `metadata` is closed, the keys it declares and that pattern.
+/// property name must match; `METADATA_FIELDS`: for each section whose
+/// records' `metadata` is closed, the keys it declares and that pattern; and
+/// `SOURCE_FIELDS`, the same for a `discovery.sources` entry.
 fn field_order_source(schema_text: &str) -> String {
     let root: serde_json::Value =
         serde_json::from_str(schema_text).expect("parse cloudmap-schema.json as json");
@@ -209,6 +210,9 @@ fn field_order_source(schema_text: &str) -> String {
             metadata.push_str(&metadata_entry(section, definition, defs));
         }
     }
+    let source = defs.get("source").expect("a source definition");
+    let source_fields = quoted(schema_properties(source, defs));
+    let source_pattern = extension_pattern(source, defs).expect("the source definition is closed");
 
     format!(
         "// AUTO-GENERATED from unfurl/cloudmap/cloudmap-schema.json by build.rs.\n\
@@ -228,7 +232,11 @@ fn field_order_source(schema_text: &str) -> String {
          \n\
          /// Per section whose records' `metadata` is closed, the keys it\n\
          /// declares and the pattern any other key must match.\n\
-         pub const METADATA_FIELDS: &[(&str, &[&str], &str)] = &[\n{metadata}];\n"
+         pub const METADATA_FIELDS: &[(&str, &[&str], &str)] = &[\n{metadata}];\n\
+         \n\
+         /// The keys a `metadata.discovery.sources` entry declares and the\n\
+         /// pattern any other key must match.\n\
+         pub const SOURCE_FIELDS: (&[&str], &str) = (&[{source_fields}], {source_pattern:?});\n"
     )
 }
 

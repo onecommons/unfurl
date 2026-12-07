@@ -175,14 +175,13 @@ def test_the_file_name_is_literal(tmp_path: Path) -> None:
 
 
 def test_resolve_takes_the_files_value(repo: git.Repo, tmp_path: Path) -> None:
-    """A conflict between a saved, uncommitted change and a hand edit settles
-    with the file's value."""
+    """A conflict between an unsaved change and a hand edit settles with the
+    file's value."""
     db = _open(repo, tmp_path)
     db.scan()
-    db.upsert("/repositories", KEPT, {"path": "saved"})
-    assert db.save()["conflicts"] == []
+    db.upsert("/repositories", KEPT, {"path": "unsaved"})
     path = Path(repo.working_dir) / CLOUDMAP
-    path.write_text(path.read_text().replace("path: saved", "path: by-hand"))
+    path.write_text(path.read_text().replace("path: kept", "path: by-hand"))
     assert db.scan()["conflicts"] == [(CLOUDMAP, "/repositories", KEPT)]
 
     db.resolve("/repositories", KEPT)

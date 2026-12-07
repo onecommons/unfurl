@@ -179,6 +179,16 @@ impl Template {
     }
 }
 
+/// Whether `after` puts a key `before` lacks ahead of one `before` has.
+fn adds_among(
+    before: &serde_json::Map<String, serde_json::Value>,
+    after: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let last_kept = after.keys().rposition(|k| before.contains_key(k));
+    let first_added = after.keys().position(|k| !before.contains_key(k));
+    matches!((first_added, last_kept), (Some(added), Some(kept)) if added < kept)
+}
+
 /// `body` rewritten to hold `after` instead of `before`, replacing only
 /// the sub-bodies that differ, or `None` when its shape does not allow
 /// it.
@@ -211,8 +221,9 @@ pub fn splice_value_at(
     let (before, after) = (before.as_object()?, after.as_object()?);
     // A key *removed* at this level leaves a hole `Template` cannot
     // close, so the caller re-serializes the enclosing body. A key
-    // added is fine: it goes after the ones already here.
-    if before.keys().any(|k| !after.contains_key(k)) {
+    // added is fine where `after` puts it after the ones already here;
+    // one it puts among them takes re-serializing this body too.
+    if before.keys().any(|k| !after.contains_key(k)) || adds_among(before, after) {
         return None;
     }
     let template = Template::parse(body)?;

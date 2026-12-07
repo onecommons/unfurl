@@ -1060,9 +1060,9 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         "of true, ``unfurl.server.merge`` can be an object of merge directives: "
         "``delete``, a list of field names or JSON pointers, removes those "
         "fields after merging.\n\n"
-        "A write that changes a field listed in the record's "
-        "``metadata.discovery.applied`` removes it from there, so the analysis "
-        "that wrote it leaves the new value alone. "
+        "A write that changes a field listed in the ``applied`` of one of "
+        "the record's ``metadata.discovery.sources`` removes it from there, "
+        "so the analysis that wrote it leaves the new value alone. "
         "``unfurl.server.keep_applied: true`` skips that, for a writer that "
         "maintains ``applied`` itself.\n\n"
         "When an edit POSTed to this endpoint is contradicted by a change in the "
@@ -1215,8 +1215,8 @@ def _apply_cloudmap_sections(
     """Write ``body_sections`` into the cloudmap at ``cloudmap_path`` and commit it,
     as ``POST /cloudmap`` does. See :func:`post_cloudmap` for the request semantics.
 
-    ``keep_applied`` is for records whose ``metadata.discovery.applied`` the
-    caller has already maintained, as for ``unfurl.server.keep_applied``."""
+    ``keep_applied`` is for records whose ``metadata.discovery.sources``
+    entries' ``applied`` the caller has already maintained, as for ``unfurl.server.keep_applied``."""
     # Resolve the on-disk path and the GitRepo for `_commit_and_push` first, so a
     # `cloudmap_path` that doesn't exist yet can be told apart from a load failure.
     cache_entry = CacheEntry(

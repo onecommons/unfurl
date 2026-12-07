@@ -95,8 +95,8 @@ pub use dir::SyncedDir;
 pub use error::{Error, Result};
 #[doc(inline)]
 pub use format::{
-    DataFormat, Edge, EdgeKind, FormatRegistry, Order, SectionKind, Validation, ValidationAt,
-    ValidationError,
+    DataFormat, Edge, EdgeKind, FormatRegistry, KeyOrder, Order, SectionKind, Validation,
+    ValidationAt, ValidationError,
 };
 #[doc(inline)]
 pub use formats::cloudmap::CloudMapFormat;

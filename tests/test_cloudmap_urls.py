@@ -564,18 +564,3 @@ def test_find_host_config_longest_path_match():
     single = {"only": {"url": "https://gitlab.com", "type": "gitlab"}}
     name, config = CloudMap._find_host_config(single, "gitlab.com", "anything/here")
     assert name == "only"
-
-
-def test_matches_source_by_branch():
-    from unfurl.cloudmap.provenance import ProvenanceTrackingContext
-
-    matches = ProvenanceTrackingContext.matches_source
-    repo = "git://example.com/r.git"
-    assert matches(f"{repo}#:f.yaml", repo)
-    assert matches(f"{repo}#feature:f.yaml", f"{repo}#feature")
-    # each branch collects only its own files
-    assert not matches(f"{repo}#feature:f.yaml", repo)
-    assert not matches(f"{repo}#:f.yaml", f"{repo}#feature")
-    assert not matches(f"{repo}#feature2:f.yaml", f"{repo}#feature")
-    # a file's url doesn't collect other paths
-    assert not matches(f"{repo}#feature:f.yaml.bak", f"{repo}#feature:f.yaml")

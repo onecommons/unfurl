@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import os.path
 from pathlib import Path
@@ -559,7 +560,7 @@ class RepositoryHost:
         source: str,
     ) -> None:
         """Invoke a matching :class:`PipelineRunAnalyzer` to enrich ``instantiation``,
-        then write the run, listing the analyzer under its source urls.
+        then write the run, the enrichment as the analyzer's analysis.
 
         Looks up a custom analyzer by ``repo_info.url`` and ``source``. The raw
         platform object ``obj`` is withheld (set to ``None``) when running in
@@ -575,11 +576,14 @@ class RepositoryHost:
         # Pipeline runs are only fetched while analyzing a url
         # (CloudMap._add_repository_record), so the context tracks provenance.
         ref: Optional["AnalyzerRef"] = None
+        context = directory.context
+        # Unfurl writes the run, and what the analyzer changes merges in as
+        # its analysis
+        context.add_record(instantiation)
         try:
             ref = directory.cloudmap.analyzer_ref(analyzer_cls)
             analyzer = analyzer_cls()
             directory.cloudmap.configure_analyzer(analyzer)
-            context = directory.context
             with context._tracking_analyzer(ref) as facade, context._lending(
                 repo_info
             ) as lent_repo, context._lending(instantiation) as lent_run:
@@ -592,11 +596,9 @@ class RepositoryHost:
                 "Pipeline run analyzer failed for %s", repo_info.url, exc_info=True
             )
             return
-        # Unfurl's claim covers the enrichment too; the analyzer's unchanged
-        # write only lists it
-        directory.context.add_record(instantiation)
-        with directory.context._tracking_analyzer(ref):
-            directory.context.add_record(instantiation)
+        with context._tracking_analyzer(ref):
+            # a copy, so merged rather than taken over as the record updated
+            context.add_record(copy.deepcopy(instantiation))
 
 
 class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):

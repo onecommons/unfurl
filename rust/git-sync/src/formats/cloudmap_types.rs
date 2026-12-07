@@ -1656,26 +1656,12 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "  \"description\": \"Metadata discovery information.\","]
 #[doc = "  \"type\": \"object\","]
 #[doc = "  \"properties\": {"]
-#[doc = "    \"applied\": {"]
-#[doc = "      \"description\": \"For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \\\"/\\\" (e.g. \\\"metadata/title\\\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.\","]
-#[doc = "      \"type\": \"object\","]
-#[doc = "      \"additionalProperties\": {"]
-#[doc = "        \"type\": \"array\","]
-#[doc = "        \"items\": {"]
-#[doc = "          \"type\": \"string\""]
-#[doc = "        }"]
-#[doc = "      },"]
-#[doc = "      \"propertyNames\": {"]
-#[doc = "        \"description\": \"URL\","]
-#[doc = "        \"pattern\": \"^[^\\\\s]*$\""]
-#[doc = "      }"]
-#[doc = "    },"]
 #[doc = "    \"dependent\": {"]
 #[doc = "      \"description\": \"Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.\","]
 #[doc = "      \"type\": \"boolean\""]
 #[doc = "    },"]
 #[doc = "    \"last_changed\": {"]
-#[doc = "      \"description\": \"Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.\","]
+#[doc = "      \"description\": \"Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.\","]
 #[doc = "      \"type\": \"string\","]
 #[doc = "      \"format\": \"date-time\""]
 #[doc = "    },"]
@@ -1685,8 +1671,22 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "      \"format\": \"date-time\""]
 #[doc = "    },"]
 #[doc = "    \"sources\": {"]
-#[doc = "      \"description\": \"Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, with optional type references.\","]
-#[doc = "      \"$ref\": \"#/definitions/typedURLs\""]
+#[doc = "      \"description\": \"Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, or of analyzer components, whose entries record what their analysis applied.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"additionalProperties\": {"]
+#[doc = "        \"anyOf\": ["]
+#[doc = "          {"]
+#[doc = "            \"$ref\": \"#/definitions/source\""]
+#[doc = "          },"]
+#[doc = "          {"]
+#[doc = "            \"type\": \"null\""]
+#[doc = "          }"]
+#[doc = "        ]"]
+#[doc = "      },"]
+#[doc = "      \"propertyNames\": {"]
+#[doc = "        \"description\": \"URL\","]
+#[doc = "        \"pattern\": \"^[^\\\\s]+$\""]
+#[doc = "      }"]
 #[doc = "    }"]
 #[doc = "  },"]
 #[doc = "  \"$$target\": \"#/definitions/discovery\""]
@@ -1695,30 +1695,25 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Discovery {
-    #[doc = "For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys."]
-    #[serde(
-        default,
-        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
-    )]
-    pub applied:
-        ::std::collections::HashMap<DiscoveryAppliedKey, ::std::vec::Vec<::std::string::String>>,
     #[doc = "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub dependent: ::std::option::Option<bool>,
-    #[doc = "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``."]
+    #[doc = "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub last_changed: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
     #[doc = "Date and time of the last metadata check, conforming to RFC 3339."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub last_checked: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
-    #[doc = "Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, with optional type references."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub sources: ::std::option::Option<TypedUrLs>,
+    #[doc = "Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, or of analyzer components, whose entries record what their analysis applied."]
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub sources: ::std::collections::HashMap<DiscoverySourcesKey, ::std::option::Option<Source>>,
 }
 impl ::std::default::Default for Discovery {
     fn default() -> Self {
         Self {
-            applied: Default::default(),
             dependent: Default::default(),
             last_changed: Default::default(),
             last_checked: Default::default(),
@@ -1734,42 +1729,42 @@ impl ::std::default::Default for Discovery {
 #[doc = "{"]
 #[doc = "  \"description\": \"URL\","]
 #[doc = "  \"type\": \"string\","]
-#[doc = "  \"pattern\": \"^[^\\\\s]*$\""]
+#[doc = "  \"pattern\": \"^[^\\\\s]+$\""]
 #[doc = "}"]
 #[doc = r" ```"]
 #[doc = r" </details>"]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[serde(transparent)]
-pub struct DiscoveryAppliedKey(::std::string::String);
-impl ::std::ops::Deref for DiscoveryAppliedKey {
+pub struct DiscoverySourcesKey(::std::string::String);
+impl ::std::ops::Deref for DiscoverySourcesKey {
     type Target = ::std::string::String;
     fn deref(&self) -> &::std::string::String {
         &self.0
     }
 }
-impl ::std::convert::From<DiscoveryAppliedKey> for ::std::string::String {
-    fn from(value: DiscoveryAppliedKey) -> Self {
+impl ::std::convert::From<DiscoverySourcesKey> for ::std::string::String {
+    fn from(value: DiscoverySourcesKey) -> Self {
         value.0
     }
 }
-impl ::std::str::FromStr for DiscoveryAppliedKey {
+impl ::std::str::FromStr for DiscoverySourcesKey {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[^\\s]*$").unwrap());
+            ::std::sync::LazyLock::new(|| ::regress::Regex::new("^[^\\s]+$").unwrap());
         if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[^\\s]*$\"".into());
+            return Err("doesn't match pattern \"^[^\\s]+$\"".into());
         }
         Ok(Self(value.to_string()))
     }
 }
-impl ::std::convert::TryFrom<&str> for DiscoveryAppliedKey {
+impl ::std::convert::TryFrom<&str> for DiscoverySourcesKey {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<&::std::string::String> for DiscoveryAppliedKey {
+impl ::std::convert::TryFrom<&::std::string::String> for DiscoverySourcesKey {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &::std::string::String,
@@ -1777,7 +1772,7 @@ impl ::std::convert::TryFrom<&::std::string::String> for DiscoveryAppliedKey {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for DiscoveryAppliedKey {
+impl ::std::convert::TryFrom<::std::string::String> for DiscoverySourcesKey {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -1785,7 +1780,7 @@ impl ::std::convert::TryFrom<::std::string::String> for DiscoveryAppliedKey {
         value.parse()
     }
 }
-impl<'de> ::serde::Deserialize<'de> for DiscoveryAppliedKey {
+impl<'de> ::serde::Deserialize<'de> for DiscoverySourcesKey {
     fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
     where
         D: ::serde::Deserializer<'de>,
@@ -3942,6 +3937,166 @@ impl ::std::fmt::Display for SharedMetadataVersion {
     }
 }
 impl ::std::convert::From<f64> for SharedMetadataVersion {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+#[doc = "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"title\": \"Source\","]
+#[doc = "  \"description\": \"A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.\","]
+#[doc = "  \"type\": \"object\","]
+#[doc = "  \"properties\": {"]
+#[doc = "    \"applied\": {"]
+#[doc = "      \"description\": \"The keys the analysis applied, as JSON pointers to the record's leaves without the leading \\\"/\\\" (e.g. \\\"metadata/title\\\"). A bare key is one the record didn't have; a key the analysis replaced or deleted is a one-key map to the value it had, which may be null. Empty only after writes outside analysis took over every key.\","]
+#[doc = "      \"type\": \"array\","]
+#[doc = "      \"items\": {"]
+#[doc = "        \"anyOf\": ["]
+#[doc = "          {"]
+#[doc = "            \"type\": \"string\""]
+#[doc = "          },"]
+#[doc = "          {"]
+#[doc = "            \"type\": \"object\","]
+#[doc = "            \"maxProperties\": 1,"]
+#[doc = "            \"minProperties\": 1"]
+#[doc = "          }"]
+#[doc = "        ]"]
+#[doc = "      }"]
+#[doc = "    },"]
+#[doc = "    \"description\": {"]
+#[doc = "      \"description\": \"Explains the source, e.g. what a linked PR changed.\","]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    \"last_changed\": {"]
+#[doc = "      \"description\": \"Date and time the analysis last changed the record, conforming to RFC 3339.\","]
+#[doc = "      \"type\": \"string\","]
+#[doc = "      \"format\": \"date-time\""]
+#[doc = "    },"]
+#[doc = "    \"scopes\": {"]
+#[doc = "      \"description\": \"Type names of the scopes the analyzer analyses in: an analysis by another analyzer that shares one replaces this one.\","]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"additionalProperties\": {"]
+#[doc = "        \"type\": \"null\""]
+#[doc = "      }"]
+#[doc = "    },"]
+#[doc = "    \"version\": {"]
+#[doc = "      \"description\": \"The analyzer's version, if it has one.\","]
+#[doc = "      \"anyOf\": ["]
+#[doc = "        {"]
+#[doc = "          \"type\": \"string\""]
+#[doc = "        },"]
+#[doc = "        {"]
+#[doc = "          \"type\": \"number\""]
+#[doc = "        }"]
+#[doc = "      ]"]
+#[doc = "    }"]
+#[doc = "  },"]
+#[doc = "  \"additionalProperties\": true,"]
+#[doc = "  \"$$target\": \"#/definitions/source\""]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+pub struct Source {
+    #[doc = "The keys the analysis applied, as JSON pointers to the record's leaves without the leading \"/\" (e.g. \"metadata/title\"). A bare key is one the record didn't have; a key the analysis replaced or deleted is a one-key map to the value it had, which may be null. Empty only after writes outside analysis took over every key."]
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub applied: ::std::vec::Vec<SourceAppliedItem>,
+    #[doc = "Explains the source, e.g. what a linked PR changed."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<::std::string::String>,
+    #[doc = "Date and time the analysis last changed the record, conforming to RFC 3339."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_changed: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
+    #[doc = "Type names of the scopes the analyzer analyses in: an analysis by another analyzer that shares one replaces this one."]
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub scopes: ::std::collections::HashMap<::std::string::String, ()>,
+    #[doc = "The analyzer's version, if it has one."]
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<SourceVersion>,
+}
+impl ::std::default::Default for Source {
+    fn default() -> Self {
+        Self {
+            applied: Default::default(),
+            description: Default::default(),
+            last_changed: Default::default(),
+            scopes: Default::default(),
+            version: Default::default(),
+        }
+    }
+}
+#[doc = "`SourceAppliedItem`"]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"anyOf\": ["]
+#[doc = "    {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    {"]
+#[doc = "      \"type\": \"object\","]
+#[doc = "      \"maxProperties\": 1,"]
+#[doc = "      \"minProperties\": 1"]
+#[doc = "    }"]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum SourceAppliedItem {
+    String(::std::string::String),
+    Object(::serde_json::Map<::std::string::String, ::serde_json::Value>),
+}
+impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
+    for SourceAppliedItem
+{
+    fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
+        Self::Object(value)
+    }
+}
+#[doc = "The analyzer's version, if it has one."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"The analyzer's version, if it has one.\","]
+#[doc = "  \"anyOf\": ["]
+#[doc = "    {"]
+#[doc = "      \"type\": \"string\""]
+#[doc = "    },"]
+#[doc = "    {"]
+#[doc = "      \"type\": \"number\""]
+#[doc = "    }"]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum SourceVersion {
+    String(::std::string::String),
+    Number(f64),
+}
+impl ::std::fmt::Display for SourceVersion {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::String(x) => x.fmt(f),
+            Self::Number(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::convert::From<f64> for SourceVersion {
     fn from(value: f64) -> Self {
         Self::Number(value)
     }

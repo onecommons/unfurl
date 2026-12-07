@@ -44,6 +44,7 @@ from urllib.parse import urljoin, urlparse, unquote
 from ..logs import getLogger
 from ..merge import _json_pointer_unescape, copy_dict
 from ..tosca_plugins.cloudmap_defs import (
+    is_old_claim,
     CloudMapWriter,
     Artifact,
     ArtifactDict,
@@ -65,7 +66,7 @@ from ..tosca_plugins.cloudmap_defs import (
     TYPE_URL_PREFIX,
     split_cloudmap_ref,
 )
-from ..util import API_VERSION, UnfurlError
+from ..util import API_VERSION, UnfurlError, UnfurlSchemaError
 from ..yamlloader import YamlConfig
 
 if TYPE_CHECKING:
@@ -763,12 +764,12 @@ class CloudMapStore(CloudMapWriter):
                     yield record
 
     def find_by_source(self, url: str) -> Dict[Tuple[str, str], CloudMapRecord]:
-        """Every record with ``url`` among its ``metadata.discovery.sources``,
-        by ``(record type, key)``."""
+        """Every record the analyzer ``url`` analysed (one of its
+        ``metadata.discovery.sources``), by ``(record type, key)``."""
         found: Dict[Tuple[str, str], CloudMapRecord] = {}
         for record in self.records():
             discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-            if discovery and any(source == url for _, source in discovery.sources):
+            if discovery and url in discovery.sources:
                 found[(type(record).__name__, record.key)] = record
         return found
 
@@ -803,6 +804,40 @@ class CloudMapStore(CloudMapWriter):
         local document is committed by its owner (see
         :py:meth:`unfurl.cloudmap.CloudMap.save`), so it ignores this.
         """
+
+
+def drop_old_discovery(document: object) -> None:
+    """Drop from each record of the cloud map ``document``, and its versions,
+    the ``metadata.discovery`` an older form wrote: a top-level ``applied``,
+    and the analyzer claims of the typed URLs ``sources`` were before it was
+    keyed by analyzer.
+
+    Must match ``drop_old_discovery`` in ``rust/git-sync/src/formats/cloudmap.rs``.
+    """
+    if not isinstance(document, dict):
+        return
+    for _, section in RECORD_SECTIONS:
+        records = document.get(section)
+        if isinstance(records, dict):
+            for record in records.values():
+                _drop_old_record_discovery(record)
+
+
+def _drop_old_record_discovery(record: object) -> None:
+    if not isinstance(record, dict):
+        return
+    metadata = record.get("metadata")
+    discovery = metadata.get("discovery") if isinstance(metadata, dict) else None
+    if isinstance(discovery, dict):
+        discovery.pop("applied", None)
+        sources = discovery.get("sources")
+        if isinstance(sources, dict):
+            for key in [k for k, v in sources.items() if is_old_claim(v)]:
+                del sources[key]
+    versions = record.get("versions")
+    if isinstance(versions, dict):
+        for version in versions.values():
+            _drop_old_record_discovery(version)
 
 
 class CloudMapDB(CloudMapStore):
@@ -1053,12 +1088,27 @@ class CloudMapDB(CloudMapStore):
             # the cloudmap was already loaded, ``path`` only says where from
             # (it might not even be a local file, e.g. a CloudMapCache's url)
             config_path = None
+        # validated below, once what an older form wrote is dropped
         self.config = YamlConfig(
             contents,
             config_path,
-            validate,
+            False,
             schema=os.path.join(_basepath, "cloudmap-schema.json"),
         )
+        for document in (self.config.config, self.config.expanded):
+            drop_old_discovery(document)
+        if validate and "no_jsonschema_check" not in (
+            os.getenv("UNFURL_VALIDATION_MODE") or ""
+        ):
+            errors = self.config.validate(self.config.expanded)
+            if errors:
+                where = f" at {config_path}" if config_path else ""
+                raise UnfurlSchemaError(
+                    f"Unable to load yaml config{where}: JSON Schema validation "
+                    f"failed: {errors[0]}",
+                    errors,
+                    self.config.config,
+                )
         # Cloudmap URLs can be very long; prevent ruamel.yaml from using
         # explicit key syntax ("? key\n:") by raising the simple key limit.
         self.config.yaml.emitter.MAX_SIMPLE_KEY_LENGTH = 1024

@@ -51,11 +51,9 @@ from ..tosca_plugins.cloudmap_defs import (
     ArtifactMappings,
     ArtifactMetadata,
     Artifact,
-    Discovery,
     EntitySchema,
     Instantiation,
     TypeRefs,
-    TypedUrls,
     build_oci_purl,
 )
 
@@ -113,7 +111,6 @@ def create_oci_artifact(
         Tuple of (Artifact object, Optional Instantiation for build provenance)
     """
     ref = image.parts
-    source_urls: List[str] = []
     instantiation: Optional[Instantiation] = None
 
     purl = build_oci_purl(ref)
@@ -127,12 +124,6 @@ def create_oci_artifact(
         password=image.password,
         artifact_fetch=artifact_type,
     )
-
-    if manifest_digest:  # Track the manifest URL used
-        manifest_url = (
-            f"https://{ref.host}/v2/{ref.repository}/manifests/{manifest_digest}"
-        )
-        source_urls.append(manifest_url)
 
     # Extract metadata from labels/annotations
     metadata.extract_urls_from_labels(annotations)
@@ -214,17 +205,11 @@ def create_oci_artifact(
                         instantiation.source = source_location or ""
                         instantiation.source_revision = source_revision
                     if source_location and not metadata.source_url:
-                        source_urls.append(artifact_fetch.manifest_url)
                         metadata.source_url = source_location
 
     if ref.host == "registry-1.docker.io":
-        namespace = ref.namespace or "library"
-        dockerhub_url = (
-            f"https://hub.docker.com/v2/repositories/{namespace}/{ref.name}/"
-        )
         raw_urls = dockerhub_repo_metadata(ref)
         if raw_urls:
-            source_urls.append(dockerhub_url)
             source = raw_urls.get("repo_url") or raw_urls.get("source")
             if source:
                 metadata.source_url = source
@@ -236,10 +221,8 @@ def create_oci_artifact(
                 metadata.description = raw_urls["description"]
 
     elif ref.registry == "lscr.io" and ref.namespace == "linuxserver":
-        linuxserver_url = "https://api.linuxserver.io/api/v1/images"
         image_info = linuxserver_fetch(ref)
         if image_info:
-            source_urls.append(linuxserver_url)
             for k, attr_name in {
                 "github_url": "source",
                 "project_url": "homepage_url",
@@ -268,10 +251,6 @@ def create_oci_artifact(
     )
     artifact_types = TypeRefs()
     artifact_types.add(EntitySchema.OCIImage)
-    if source_urls:
-        metadata.discovery = Discovery(
-            sources={("", url): TypeRefs() for url in source_urls}
-        )
     artifact = Artifact(
         url=purl,
         type=artifact_types,

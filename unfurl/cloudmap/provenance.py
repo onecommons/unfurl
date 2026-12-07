@@ -1,21 +1,16 @@
 # Copyright (c) 2026 Adam Souzis
 # SPDX-License-Identifier: MIT
-"""Provenance: which URL a cloud map record came from.
+"""Provenance: which analyzer applied what to a cloud map record.
 
-Analyzers produce records from a URL or from a file in a repository. Recording
-that URL on each record is what lets a later run tell what a given source
-contributed, and so notice when it stops contributing something -- see
-:py:meth:`~unfurl.cloudmap.CloudMap.analyze_url`.
+Each analysis of a record is an entry of its ``metadata.discovery.sources``,
+keyed by the analyzer that made it, listing the keys it applied and the values
+they had before. That is what lets a later analysis by the same analyzer, or
+one that shares a scope with it, undo what the earlier one applied and it
+doesn't.
 
 :py:class:`ProvenanceTrackingContext` wraps the :py:class:`AnalyzerContext`
 analyzers are given and does that bookkeeping for them, so no analyzer has to
 opt in.
-
-Provenance is stored in the schema's existing ``metadata.discovery.sources``
-field, alongside the URLs consulted for a record's metadata. Hence the split in
-naming here: the tracking machinery is named for the concept, while anything
-reading or writing the document keeps the document's own vocabulary
-(:py:func:`~unfurl.tosca_plugins.cloudmap_defs.discovery_sources` and friends).
 """
 
 from contextlib import contextmanager
@@ -28,13 +23,11 @@ import json
 import os
 from typing import (
     Any,
-    Callable,
     Dict,
     Generator,
     Iterable,
     List,
     Optional,
-    Sequence,
     TYPE_CHECKING,
     Set,
     Tuple,
@@ -48,31 +41,29 @@ from ..logs import UnfurlLogger
 from ..tosca_plugins.cloudmap_defs import (
     AnalyzerContext,
     AnalyzerLogger,
+    AppliedKey,
     Artifact,
-    ArtifactMappings,
     CloudMapRecord,
     CommonMetadata,
     CloudType,
     Component,
     Discovery,
-    EntitySchema,
-    TypeRefConstraint,
-    TypeRefs,
     Instantiation,
     RECORD_SECTIONS,
     Repository,
     RepositoryAnalyzer,
     Service,
+    Source,
+    applied_pointer,
     get_repository_url,
     section_of,
-    url_scheme,
+    source_names_record,
 )
 import git
 
-from .. import __version__
 from ..localenv import LocalEnv
-from .db import CloudMapStore, extends_children, subtype_closure
-from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit, sanitize_url
+from .db import CloudMapStore
+from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit
 from ..util import UnfurlError, is_relative_to, split_url_fragment
 
 if TYPE_CHECKING:
@@ -80,24 +71,30 @@ if TYPE_CHECKING:
 
 
 # Unfurl's repository: with a path, it names a built-in analyzer, and alone
-# it claims the writes no analyzer makes
+# it names the writes no analyzer makes
 UNFURL_REPOSITORY = "git://github.com/onecommons/unfurl.git"
 
 
 @dataclasses.dataclass(frozen=True)
 class AnalyzerRef:
-    """An analyzer as a claim names it: the git url of its class, without a
-    revision, or "" if its file is in no git repository; and, for an analyzer
-    that isn't built in, its version and Unfurl's."""
+    """An analyzer: the git url of its class, without a revision, or "" if
+    its file is in no git repository, and then its Python name; for an
+    analyzer that isn't built in, its version; and its scopes."""
 
     url: str
     version: str = ""
-    unfurl_version: str = ""
+    scopes: Tuple[str, ...] = ()
+    name: str = ""
 
     @property
     def identity(self) -> str:
         """``url`` without its revision."""
         return _identity(self.url)
+
+    @property
+    def key(self) -> str:
+        """What its analyses are keyed by in ``discovery.sources``."""
+        return self.identity or (f"python:{self.name}" if self.name else "")
 
 
 @functools.lru_cache(maxsize=None)
@@ -110,7 +107,7 @@ def _identity(url: str) -> str:
 
 
 def unfurl_ref() -> AnalyzerRef:
-    """What claims the writes no analyzer makes: Unfurl itself."""
+    """What makes the writes no analyzer makes: Unfurl itself."""
     return AnalyzerRef(UNFURL_REPOSITORY)
 
 
@@ -161,18 +158,22 @@ def _source_file(cls: type) -> str:
 
 
 def analyzer_ref(cls: type, file: str = "") -> AnalyzerRef:
-    """How a claim names the analyzer ``cls``, whose source is ``file``, by
-    default where Python loaded it from."""
+    """How a record's sources name the analyzer ``cls``, whose source is
+    ``file``, by default where Python loaded it from."""
     file = os.path.realpath(file) if file else _source_file(cls)
+    scopes = tuple(getattr(cls, "scopes", ()) or ())
+    name = f"{cls.__module__}.{cls.__qualname__}"
     # the unfurl package: this file is unfurl/cloudmap/provenance.py
     package = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     if file and is_relative_to(file, package):
         path = os.path.relpath(file, os.path.dirname(package))
-        return AnalyzerRef(f"{UNFURL_REPOSITORY}#:{path}#{cls.__name__}")
+        return AnalyzerRef(
+            f"{UNFURL_REPOSITORY}#:{path}#{cls.__name__}", "", scopes, name
+        )
     version = str(getattr(cls, "version", "") or "")
     repository, path = _located(file) if file else ("", "")
     url = f"{repository}#:{path}#{cls.__name__}" if repository else ""
-    return AnalyzerRef(url, version, __version__(True))
+    return AnalyzerRef(url, version, scopes, name)
 
 
 def record_identity(record: "CloudMapRecord") -> Tuple[str, str]:
@@ -201,65 +202,7 @@ def discovery_sources(record: "CloudMapRecord") -> List[str]:
     metadata = cast(CommonMetadata, record.metadata)  # type: ignore[attr-defined]
     if not metadata.discovery:
         return []
-    return [url for _, url in metadata.discovery.sources if url]
-
-
-def _retracted(
-    sources: Dict[Tuple[str, str], TypeRefs],
-    matches: Callable[[str], bool],
-    took_part: Set[str],
-    touched_by: Set[str],
-    complete: bool,
-    claim_types: "_ClaimTypes",
-) -> Optional[Dict[Tuple[str, str], TypeRefs]]:
-    """``sources`` without the claims, under the urls ``matches``, of the
-    analyzers in ``took_part`` that aren't in ``touched_by``. A url those
-    claims leave with none goes unless ``touched_by`` names any analyzer; a url
-    no analyzer is named under goes only if, too, the run was ``complete``.
-    None if that changes nothing.
-
-    The ``applied`` entries of the urls it removes are left dormant: only their
-    own source reads them.
-    """
-    kept: Dict[Tuple[str, str], TypeRefs] = {}
-    changed = False
-    for key, refs in sources.items():
-        if not matches(key[1]):
-            kept[key] = refs
-            continue
-        types = dict(refs.types)
-        was_named = still_named = edited = False
-        for name in claim_types.keys(refs):
-            claim: TypeRefConstraint = types[name] or {}
-            named = claim.get("instantiated_by") or {}
-            if not named:
-                continue
-            was_named = True
-            left = {
-                url: value
-                for url, value in named.items()
-                if _identity(url) not in took_part or _identity(url) in touched_by
-            }
-            still_named = still_named or bool(left)
-            if len(left) == len(named):
-                continue
-            edited = True
-            if left:
-                retained = claim.copy()
-                retained["instantiated_by"] = left
-                types[name] = retained
-            else:
-                del types[name]
-        if not touched_by and not still_named and (was_named or complete):
-            changed = True
-        elif edited:
-            # a url left with no claim stays while the record is in use
-            changed = True
-            kept[key] = TypeRefs(types)
-            kept[key].metadata = refs.metadata
-        else:
-            kept[key] = refs
-    return kept if changed else None
+    return list(metadata.discovery.sources)
 
 
 def _escape_pointer(token: str) -> str:
@@ -279,7 +222,7 @@ _WHOLE_MEMBER_FIELDS = ("upstream_refs",)
 
 def field_pointers(record: Dict[str, Any]) -> Dict[str, Any]:
     """The leaves of a serialized record, by JSON pointer without the leading
-    "/", as ``metadata.discovery.applied`` names them: every value that isn't a
+    "/", as a source entry's ``metadata.applied`` names them: every value that isn't a
     non-empty object -- so a list is one leaf, and so are the top-level
     ``branches`` and ``tags`` and each entry of ``upstream_refs`` -- except
     ``metadata.discovery``.
@@ -347,6 +290,15 @@ def _default_leaves(record_type: type) -> Dict[str, Any]:
     return leaves
 
 
+def _required_fields(record_type: type) -> Set[str]:
+    """The fields of ``record_type`` that have no default."""
+    return {
+        f.name
+        for f in dataclasses.fields(record_type)
+        if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    }
+
+
 def _related(pointer: str, pointers: Iterable[str]) -> bool:
     """Is one of ``pointers`` ``pointer`` itself, or inside or around it?"""
     return any(
@@ -355,9 +307,44 @@ def _related(pointer: str, pointers: Iterable[str]) -> bool:
     )
 
 
-def _applied(record: Dict[str, Any]) -> Dict[str, List[str]]:
+def _serialized_sources(record: Dict[str, Any]) -> Dict[str, Optional[Dict[str, Any]]]:
+    """The ``discovery.sources`` of the serialized ``record``."""
     discovery = (record.get("metadata") or {}).get("discovery") or {}
-    return discovery.get("applied") or {}
+    return dict(discovery.get("sources") or {})
+
+
+def _entries(record: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The ``discovery.sources`` entries of the serialized ``record`` that
+    aren't null, by URL."""
+    return {k: v for k, v in _serialized_sources(record).items() if v is not None}
+
+
+def _applied(record: Dict[str, Any]) -> Dict[str, List[AppliedKey]]:
+    """The ``applied`` of each entry of the serialized ``record`` that has one."""
+    return {k: list(v["applied"]) for k, v in _entries(record).items() if "applied" in v}
+
+
+# the fields of a `discovery.sources` entry that an analysis sets
+ANALYSIS_FIELDS = ("applied", "last_changed", "version", "scopes")
+
+
+def _without_analysis(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """``entry`` without :data:`ANALYSIS_FIELDS`."""
+    return {k: v for k, v in entry.items() if k not in ANALYSIS_FIELDS}
+
+
+# a key an analysis applied: whether the record had it, and the value it had
+Prior = Tuple[bool, Any]
+
+
+def _prior(item: AppliedKey) -> Prior:
+    return (False, None) if isinstance(item, str) else (True, next(iter(item.values())))
+
+
+def _item(pointer: str, prior: Prior) -> AppliedKey:
+    """The ``applied`` item for ``pointer`` with what it had, ``prior``."""
+    had, value = prior
+    return {pointer: value} if had else pointer
 
 
 def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> Set[str]:
@@ -370,166 +357,185 @@ def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> Set[str]:
 
 
 def strip_applied(previous: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
-    """``record`` without the fields it changes from ``previous`` in its
-    ``metadata.discovery.applied``, so analysis leaves them alone. The objects
-    on the path are copied rather than modified."""
-    applied = _applied(record)
-    if not applied:
+    """``record`` without the fields it changes from ``previous`` in the
+    ``applied`` of its entries, so analysis leaves them alone. An entry left
+    with none keeps its empty ``applied``, so the record doesn't read as one
+    no analysis has tracked (see :py:class:`_Ownership`). The objects on the
+    path are copied rather than modified.
+
+    Must match ``strip_applied`` in ``rust/git-sync/src/formats/cloudmap.rs``.
+    """
+    entries = {k: v for k, v in _entries(record).items() if "applied" in v}
+    if not entries:
         return record
     changed = _changed(field_pointers(previous), field_pointers(record))
-    # a source left with no fields keeps its entry: a record without
-    # `applied` is one analysis has never tracked (see `_merge_owned`)
     remaining = {
-        source: [p for p in fields if p not in changed]
-        for source, fields in applied.items()
+        url: {
+            **entry,
+            "applied": [
+                item
+                for item in entry["applied"]
+                if applied_pointer(item) not in changed
+            ],
+        }
+        for url, entry in entries.items()
     }
-    if remaining == applied:
+    if remaining == entries:
         return record
     record = dict(record)
     metadata = dict(record["metadata"])
     discovery = dict(metadata["discovery"])
-    discovery["applied"] = remaining
+    discovery["sources"] = {**discovery["sources"], **remaining}
     metadata["discovery"] = discovery
     record["metadata"] = metadata
     return record
 
 
-def _produced(previous: Dict[str, Any], source: str, key: str) -> bool:
-    """Whether ``source`` is one of ``previous``'s sources or names the record
-    (``key``)."""
-    discovery = (previous.get("metadata") or {}).get("discovery") or {}
-    return _source_matches_key(source, key) or any(
-        url == source
-        for _, url in TypeRefs.urls_fromdict(discovery.get("sources") or {})
-    )
-
-
-def _live_applied(previous: Dict[str, Any], key: str) -> Dict[str, List[str]]:
-    """The live entries of ``previous``'s ``applied``: those of a source
-    :py:func:`_produced` it. The others are dormant, whether a sweep retracted
-    their source or a person removed it from ``sources``."""
+def _replaced(
+    entries: Dict[str, Dict[str, Any]], ref: AnalyzerRef
+) -> Set[str]:
+    """The entries an analysis by ``ref`` replaces: its own, and those that
+    share one of its scopes."""
     return {
-        source: fields
-        for source, fields in _applied(previous).items()
-        if _produced(previous, source, key)
+        url
+        for url, entry in entries.items()
+        if url == ref.key or set(ref.scopes) & set(entry.get("scopes") or {})
     }
 
 
-def _dormant_only(previous: Dict[str, Any], key: str) -> Set[str]:
-    """The keys of ``previous`` that only dormant ``applied`` entries hold."""
-    live = _live_applied(previous, key)
-    held = {p for keys in live.values() for p in keys}
-    return {
-        p
-        for source, keys in _applied(previous).items()
-        if source not in live
-        for p in keys
-        if p not in held
-    }
+class _Ownership:
+    """What an analysis by ``ref`` may change in ``previous``, the record as
+    it was, whose leaves are ``old``.
 
+    Attributes:
+        entries: The entries of ``previous``'s ``discovery.sources``.
+        replaced: The entries this analysis replaces.
+        prior: The keys their ``applied`` lists, with what the record had
+            before them. A record no entry has an ``applied`` for is entirely
+            the analysis's if ``produced_before``, as it was.
+        claimed: The keys the other entries' ``applied`` lists, with what the
+            record had before them.
+        kept_empty: Whether a replaced entry's ``applied`` is empty, after
+            writes outside analysis took over every key it listed.
+    """
 
-def _seen_by(previous: Dict[str, Any], source: str, key: str) -> Dict[str, List[str]]:
-    """``previous``'s live ``applied`` entries, and ``source``'s own even if
-    it's dormant."""
-    seen = _live_applied(previous, key)
-    own = _applied(previous).get(source)
-    if own is not None:
-        seen[source] = own
-    return seen
+    def __init__(
+        self,
+        previous: Dict[str, Any],
+        old: Dict[str, Any],
+        ref: AnalyzerRef,
+        produced_before: bool,
+    ) -> None:
+        self.entries = _entries(previous)
+        self.replaced = _replaced(self.entries, ref)
+        self.prior: Dict[str, Prior] = {}
+        self.claimed: Dict[str, Prior] = {}
+        self.kept_empty = False
+        applied = _applied(previous)
+        if not applied:
+            if produced_before:
+                self.prior = {p: (True, value) for p, value in old.items()}
+            return
+        for url, items in applied.items():
+            if url in self.replaced:
+                self.kept_empty = self.kept_empty or not items
+                for item in items:
+                    self.prior.setdefault(applied_pointer(item), _prior(item))
+            else:
+                for item in items:
+                    self.claimed.setdefault(applied_pointer(item), _prior(item))
 
+    def remaining(self, taken: Set[str]) -> Dict[str, Dict[str, Any]]:
+        """The entries once this analysis replaces its replaced ones: those
+        without their analysis fields, the others without ``taken`` in their
+        ``applied``, and without the analysis fields of one that leaves
+        empty. An entry left with nothing is dropped."""
+        remaining: Dict[str, Dict[str, Any]] = {}
+        for url, entry in self.entries.items():
+            items = entry.get("applied")
+            if url in self.replaced:
+                entry = _without_analysis(entry)
+            elif items:
+                kept = [i for i in items if applied_pointer(i) not in taken]
+                entry = {**entry, "applied": kept} if kept else _without_analysis(entry)
+            if entry:
+                remaining[url] = entry
+        return remaining
 
-def _ownership(
-    previous: Dict[str, Any],
-    pointers: Dict[str, Any],
-    source: str,
-    produced_before: bool,
-    key: str,
-) -> Tuple[Set[str], Set[str]]:
-    """The keys of ``previous`` (whose leaves are ``pointers``) that ``source``
-    applied, and those any source applied, a dormant entry counting only for
-    its own source. A record with no such entry counts as applied entirely by
-    ``source`` if it ``produced_before``."""
-    applied = _seen_by(previous, source, key)
-    if applied:
-        owned = set(applied.get(source, []))
-        return owned, {p for keys in applied.values() for p in keys}
-    return (set(pointers) if produced_before else set()), set()
+    def items(self, written: Iterable[str], old: Dict[str, Any]) -> List[AppliedKey]:
+        """The ``applied`` of an analysis that wrote ``written``: what each
+        had before any analysis, or, for a key none had applied, before this
+        one."""
+        return [_item(p, self._before(p, old)) for p in sorted(written)]
 
-
-def _claims(
-    previous: Dict[str, Any], source: str, written: List[str], key: str
-) -> bool:
-    """Whether ``source`` gets an ``applied`` entry for writing ``written``:
-    an empty one only if it had one, or keeps ``previous`` from reading as
-    never tracked, which a record with only dormant entries does."""
-    applied = _seen_by(previous, source, key)
-    return bool(written) or source in applied or not applied
+    def _before(self, pointer: str, old: Dict[str, Any]) -> Prior:
+        if pointer in self.prior:
+            return self.prior[pointer]
+        if pointer in self.claimed:
+            return self.claimed[pointer]
+        return (pointer in old, old.get(pointer))
 
 
 def _take_over(
     previous: Dict[str, Any],
     record: Dict[str, Any],
-    source: str,
+    ref: AnalyzerRef,
     produced_before: bool,
-    key: str,
-) -> Dict[str, List[str]]:
-    """The ``applied`` lists after ``source`` writes ``record`` over
-    ``previous`` unmerged: it applied the keys it changed along with the ones
-    it had, and the other live sources lose the keys it changed. Dormant
-    entries stay as they are."""
+) -> Tuple[Dict[str, Dict[str, Any]], List[AppliedKey], bool]:
+    """``ref`` writes ``record`` over ``previous`` unmerged: it applied the
+    keys it changed along with the ones its replaced entries had, and takes
+    the keys it changed from the other entries, with what they had before.
+
+    Returns:
+        The entries, as :py:meth:`_Ownership.remaining` leaves them; ``ref``'s
+        ``applied``; and whether to keep it if empty.
+    """
     old, new = field_pointers(previous), field_pointers(record)
     changed = _changed(old, new)
-    owned, _ = _ownership(previous, old, source, produced_before, key)
-    live = _live_applied(previous, key)
-    applied = {
-        s: [p for p in keys if p not in changed] if s in live else keys
-        for s, keys in _applied(previous).items()
-        if s != source
-    }
-    written = sorted((owned & new.keys()) | (changed & new.keys()))
-    if _claims(previous, source, written, key):
-        applied[source] = written
-    return applied
+    ownership = _Ownership(previous, old, ref, produced_before)
+    for url, items in _applied(previous).items():
+        if url not in ownership.replaced:
+            for item in items:
+                if applied_pointer(item) in changed:
+                    ownership.prior.setdefault(applied_pointer(item), _prior(item))
+    written = (set(ownership.prior) & new.keys()) | changed
+    return (
+        ownership.remaining(changed),
+        ownership.items(written, old),
+        ownership.kept_empty,
+    )
 
 
 def _merge_owned(
     previous: Dict[str, Any],
     incoming: Dict[str, Any],
-    source: str,
+    ref: AnalyzerRef,
     defaults: Dict[str, Any],
     produced_before: bool,
-    key: str,
-) -> Tuple[Dict[str, Any], List[str]]:
-    """Merge what analyzing ``source`` produced into the record as it was.
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], List[AppliedKey], bool]:
+    """Merge what ``ref``'s analysis produced into the record as it was.
 
-    ``source`` can add keys the record doesn't have, but can only update or
-    delete keys it applied last time, or keys no live source has applied that
-    still have their default value (``defaults``); any other key keeps its
-    value. If ``source`` produced the record (``produced_before``), it can
-    also update the keys only dormant entries hold, and owns those it writes,
-    even unchanged. A record with no live ``applied`` entry -- one written
-    before it was kept, or whose sources were all retracted -- counts as
-    applied entirely by ``source`` if ``source`` produced it.
+    ``ref`` can add keys the record doesn't have, but can only update or
+    delete keys its replaced analyses applied, or keys no analysis applied
+    that still have their default value (``defaults``); any other key keeps
+    its value. Writing the value another analysis applied applies it too. A
+    key a replaced analysis applied that ``ref`` doesn't write is undone,
+    unless another analysis still applies it: removed if the record didn't
+    have it, set back to the value it had otherwise.
 
     Returns:
-        The merged record (without ``metadata.discovery``) and the keys
-        ``source`` wrote.
+        The merged record (without ``metadata.discovery``), the entries as
+        :py:meth:`_Ownership.remaining` leaves them, ``ref``'s ``applied``,
+        and whether to keep it if empty.
     """
     old, new = field_pointers(previous), field_pointers(incoming)
-    owned, claimed = _ownership(previous, old, source, produced_before, key)
-    # what only dormant entries hold: ``source`` overwrites it, in any shape,
-    # and otherwise it stays
-    taken = _dormant_only(previous, key) & old.keys() if produced_before else set()
+    ownership = _Ownership(previous, old, ref, produced_before)
 
     def changeable(pointer: str) -> bool:
-        return (
-            pointer in owned
-            or pointer in taken
-            or (
-                pointer not in claimed
-                and pointer in defaults
-                and old[pointer] == defaults[pointer]
-            )
+        return pointer in ownership.prior or (
+            pointer not in ownership.claimed
+            and pointer in defaults
+            and old[pointer] == defaults[pointer]
         )
 
     merged = {p: value for p, value in old.items() if not changeable(p)}
@@ -537,15 +543,35 @@ def _merge_owned(
     for pointer, value in new.items():
         if pointer in old:
             if not changeable(pointer):
+                if pointer in ownership.claimed and value == old[pointer]:
+                    written.append(pointer)  # shares what another applied
                 continue
         elif _related(pointer, merged):
             continue  # it would replace or go inside a key that's kept
         merged[pointer] = value
         written.append(pointer)
-    for pointer in old:
-        if pointer in taken and not _related(pointer, written):
-            merged[pointer] = old[pointer]
-    return _assemble(merged), sorted(written)
+    for pointer, (had, value) in sorted(ownership.prior.items()):
+        if pointer in written or _related(pointer, merged):
+            continue
+        if pointer in ownership.claimed:
+            # another analysis still applies it
+            if pointer in old:
+                merged[pointer] = old[pointer]
+        elif had:
+            merged[pointer] = value
+    # a shared key this analysis changes is its own now, as a person's write
+    # takes a key from every analysis
+    taken = {
+        p
+        for p in written
+        if p in ownership.prior and p in ownership.claimed and new[p] != old.get(p)
+    }
+    return (
+        _assemble(merged),
+        ownership.remaining(taken),
+        ownership.items(written, old),
+        ownership.kept_empty,
+    )
 
 
 def _dependent(record: Optional[Dict[str, Any]]) -> bool:
@@ -593,15 +619,21 @@ def strip_analysis_marks(record: Dict[str, Any]) -> Dict[str, Any]:
     return record
 
 
-def _set_applied(record: "CloudMapRecord", applied: Dict[str, List[str]]) -> None:
+def _set_sources(
+    record: "CloudMapRecord", sources: Dict[str, Optional[Dict[str, Any]]]
+) -> None:
+    """Set ``record``'s ``discovery.sources`` to the serialized ``sources``."""
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
     if metadata.discovery is None:
-        if not applied:
+        if not sources:
             return
         metadata.discovery = Discovery()
-    metadata.discovery.applied = applied
+    metadata.discovery.sources = {
+        url: None if entry is None else Source(**copy.deepcopy(entry))
+        for url, entry in sources.items()
+    }
 
 
 def _now() -> str:
@@ -609,9 +641,9 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _set_last_changed(record: "CloudMapRecord", sources: Sequence[str]) -> None:
-    """Set ``metadata.discovery.last_changed`` to now, and the ``last_changed``
-    of each of ``sources`` the record has."""
+def _set_last_changed(record: "CloudMapRecord", analyzer: str) -> None:
+    """Set ``metadata.discovery.last_changed`` to now, and the
+    ``last_changed`` of ``analyzer``'s entry, if it has an ``applied``."""
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
@@ -619,32 +651,29 @@ def _set_last_changed(record: "CloudMapRecord", sources: Sequence[str]) -> None:
         metadata.discovery = Discovery()
     now = _now()
     metadata.discovery.last_changed = now
-    for url in sources:
-        if ("", url) not in metadata.discovery.sources:
-            continue
-        refs = metadata.discovery.sources[("", url)]
-        if refs is None:
-            refs = metadata.discovery.sources[("", url)] = TypeRefs()
-        refs.metadata["last_changed"] = now
+    entry = metadata.discovery.sources.get(analyzer)
+    if entry is not None and entry.applied is not None:
+        entry.last_changed = now
 
 
 def _restore_last_changed(record: "CloudMapRecord", original: Dict[str, Any]) -> None:
     """Give ``record`` the ``last_changed`` stamps of the serialized
-    ``original``, the record and each of its sources."""
-    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-    if discovery is None:
+    ``original``, the record and each of its entries."""
+    metadata = getattr(record, "metadata", None)
+    if not isinstance(metadata, CommonMetadata):
         return
     found = (original.get("metadata") or {}).get("discovery") or {}
+    if metadata.discovery is None:
+        if not found.get("last_changed"):
+            return
+        # a record rebuilt from scratch, as `_analyze_url`'s bare Service is
+        metadata.discovery = Discovery()
+    discovery = metadata.discovery
     discovery.last_changed = found.get("last_changed", "")
-    stamped = found.get("sources") or {}
-    for (label, url), refs in discovery.sources.items():
-        if label or refs is None:
-            continue
-        before = ((stamped.get(url) or {}).get("metadata") or {}).get("last_changed")
-        if before:
-            refs.metadata["last_changed"] = before
-        else:
-            refs.metadata.pop("last_changed", None)
+    stamped = _entries(original)
+    for url, entry in discovery.sources.items():
+        if entry is not None:
+            entry.last_changed = (stamped.get(url) or {}).get("last_changed", "")
 
 
 def _own_discovery(
@@ -744,333 +773,23 @@ def _written_back(
     _transplant(record, _assemble(fields))
 
 
-def _canonical(url: str) -> Tuple[str, str]:
-    """``url``'s repository, in the form a repository record is keyed by, and
-    its path in the repository."""
-    repo_url, file_path, revision, commit = split_git_url_with_commit(url)
-    repo = get_repository_url(repo_url)
-    if repo.startswith("git://") and not repo.endswith(".git"):
-        # repository keys carry the suffix but references often omit it
-        repo += ".git"
-    return repo, file_path
-
-
-def _source_matches_key(source: str, key: str) -> bool:
-    if source == key:
-        return True
-    # a type's name isn't a url: read as one, ``App@host/org/repo`` would
-    # name the repository its package is in
-    if not url_scheme(key):
-        return False
-    # Comparing the strings isn't enough: a record is keyed by the canonical
-    # form of its URL, so analyzing ``https://host/repo.git#:f`` yields an
-    # artifact keyed ``git://host/repo.git#:f``.
-    source_parts = _canonical(source)
-    record_parts = _canonical(key)
-    if source_parts == record_parts:
-        return True
-    # the record key is the repository that the source is in
-    return (
-        source_parts[0] == record_parts[0]
-        and not record_parts[1]
-        and bool(source_parts[1])
-    )
-
-
-def _repository_of(source: str) -> List[str]:
-    """The repository ``source`` names a file in, as the URL an analysis of the
-    repository records -- ``repo`` for ``repo#:path``, ``repo#branch`` for
-    ``repo#branch:path`` -- or none."""
-    base, sep, fragment = source.partition("#")
-    revision, colon, path = fragment.partition(":")
-    if not source.startswith("git:") or not sep or not colon or not path:
-        return []
-    return [f"{base}#{revision}" if revision else base]
-
-
-def record_discovery_source(
-    record: "CloudMapRecord",
-    sources: Union[str, Sequence[str]],
-    previous: Optional["CloudMapRecord"] = None,
-) -> None:
-    """Record ``sources`` as URLs this record was discovered from.
-
-    Adds to ``record.metadata.discovery.sources``, creating the
-    :class:`Discovery` when the record has none. Existing sources are preserved:
-    a record can be discovered from several places, and
-    :py:meth:`unfurl.cloudmap.CloudMap.analyze_url` retracts only the URL that
-    stopped producing it.
-
-    Idempotent -- re-analyzing the same URL doesn't duplicate the entry.
-
-    Args:
-        record: The record to stamp. Its ``metadata`` is always present (each
-            record's ``__post_init__`` coerces it to the right subclass), but
-            ``metadata.discovery`` may be ``None``.
-        sources: The URLs of the analysis in progress, outermost first. A
-            repository's files are analyzed as part of analyzing the
-            repository, and both are recorded, so replacing either the file
-            a record came from or the repository that file is in retracts
-            it. Each must be a valid URL:
-            :py:meth:`Discovery.__post_init__` validates them.
-        previous: The record being replaced, if any. Its sources are merged in
-            so provenance survives a rebuild -- analyzers that construct a
-            record from scratch (e.g. :py:func:`unfurl.cloudmap.oci.create_oci_artifact`,
-            which assigns a fresh ``Discovery``) would otherwise drop the URLs
-            that other analyzers had contributed.
-
-    A file in a repository is recorded with its repository, as an analysis
-    of the repository records it, so replacing either URL finds the record.
-    """
-    if isinstance(sources, str):
-        sources = [sources]
-    incoming = _source_refs(previous) if previous is not None else {}
-    # only add a source if its different from the record's key
-    for url in _expanded(sources, record.key):
-        incoming.setdefault(url, TypeRefs())
-    existing = discovery_sources(record)
-    new = {url: refs for url, refs in incoming.items() if url not in existing}
-    if not new:
-        return  # nothing to record; don't add an empty `discovery` block
-    metadata = record.metadata  # type: ignore[attr-defined]
-    if metadata.discovery is None:
-        metadata.discovery = Discovery()
-    for url, refs in new.items():
-        metadata.discovery.sources[("", url)] = refs
-
-
-def _expanded(sources: Union[str, Sequence[str]], key: str) -> List[str]:
-    """``sources``, each a file's preceded by its repository's, but those that
-    name the record keyed ``key``."""
-    if isinstance(sources, str):
-        sources = [sources]
-    return [
-        s
-        for source in sources
-        for s in (*_repository_of(source), source)
-        if not _source_matches_key(s, key)
-    ]
-
-
-def _source_refs(record: Optional["CloudMapRecord"]) -> Dict[str, TypeRefs]:
-    """The type references (claims) under each of ``record``'s source urls."""
-    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-    if discovery is None:
-        return {}
-    return {url: refs for (_, url), refs in discovery.sources.items() if url}
-
-
-class _ClaimTypes:
-    """The types a claim can be under: ``CloudMapAnalyzer`` and each type in
-    ``store`` that extends it, looked up the first time another type needs
-    checking, and again after :py:meth:`forget`."""
-
-    def __init__(self, store: CloudMapStore) -> None:
-        self._store = store
-        self._names: Optional[Set[str]] = None
-
-    def __contains__(self, name: str) -> bool:
-        if name == EntitySchema.CloudMapAnalyzer:
-            return True
-        if self._names is None:
-            types = {t.name: t for t in self._store.find_types()}
-            self._names = subtype_closure(
-                extends_children(types), EntitySchema.CloudMapAnalyzer
-            )
-        return name in self._names
-
-    def forget(self) -> None:
-        """Look the types up again when next needed."""
-        self._names = None
-
-    def keys(self, refs: Optional[TypeRefs]) -> List[str]:
-        """The types ``refs`` holds claims under."""
-        return [name for name in refs.types if name in self] if refs else []
-
-
-def _claim_key(
-    types: Dict[str, Optional[TypeRefConstraint]], keys: List[str], ref: AnalyzerRef
-) -> str:
-    """The type of the claim among ``types`` to update for ``ref``: the one
-    that names it, else ``CloudMapAnalyzer``'s, else the first of ``keys``."""
-    for key in keys:
-        claim: TypeRefConstraint = types.get(key) or {}
-        named = claim.get("instantiated_by") or {}
-        if any(AnalyzerRef(url).identity == ref.identity for url in named):
-            return key
-    if keys and EntitySchema.CloudMapAnalyzer not in keys:
-        return keys[0]
-    return EntitySchema.CloudMapAnalyzer
-
-
-def _claimed(
-    before: Optional[TypeRefs],
-    ref: AnalyzerRef,
-    changed: bool,
-    claim_types: _ClaimTypes,
-) -> TypeRefs:
-    """A source url's claims, from its type references ``before``, once ``ref``
-    has produced the record from it, changing it or not: the claim
-    :py:func:`_claim_key` picks updated, the others as they are. A change
-    replaces ``ref``'s entry, under any revision, and sets ``version`` and
-    ``properties`` to ``ref``'s."""
-    keys = claim_types.keys(before)
-    key = _claim_key(before.types if before else {}, keys, ref)
-    prior: TypeRefConstraint = (before.types.get(key) if before else None) or {}
-    named = dict(prior.get("instantiated_by") or {})
-    listed = [url for url in named if AnalyzerRef(url).identity == ref.identity]
-    if before is not None and not changed:
-        # Unfurl's own rewrites, and an analyzer no url names, add nothing
-        if listed or ref.identity in ("", UNFURL_REPOSITORY):
-            return before
-    if changed:
-        for url in listed:
-            del named[url]
-    if ref.url and (changed or not listed):
-        named[ref.url] = None
-    claim: TypeRefConstraint = {}
-    if changed or before is None:
-        if ref.version:
-            claim["version"] = ref.version
-        properties = {
-            k: v
-            for k, v in (prior.get("properties") or {}).items()
-            if k != "unfurl_version"
-        }
-        if ref.unfurl_version:
-            properties["unfurl_version"] = ref.unfurl_version
-        if properties:
-            claim["properties"] = properties
-    else:
-        if "version" in prior:
-            claim["version"] = prior["version"]
-        if "properties" in prior:
-            claim["properties"] = prior["properties"]
-    if named:
-        claim["instantiated_by"] = named
-    claims = {k: before.types[k] for k in keys if k != key} if before else {}
-    claims[key] = claim or None
-    return TypeRefs(claims)
-
-
-def _set_claims(
-    record: "CloudMapRecord",
-    stored: Optional["CloudMapRecord"],
-    urls: List[str],
-    ref: AnalyzerRef,
-    changed: bool,
-    claim_types: _ClaimTypes,
-) -> None:
-    """Set the claims under ``record``'s source urls: ``ref``'s under ``urls``,
-    the stored record's under the rest, whatever claims ``record`` carries.
-    Its other type references stay."""
-    discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-    if discovery is None:
-        return
-    before = _source_refs(stored)
-    for key, refs in list(discovery.sources.items()):
-        url = key[1]
-        if url in urls:
-            claims: Optional[TypeRefs] = _claimed(
-                before.get(url), ref, changed, claim_types
-            )
-        else:
-            claims = before.get(url)
-        types = {k: v for k, v in refs.types.items() if k not in claim_types}
-        if claims is not None:
-            for claim in claim_types.keys(claims):
-                types[claim] = claims.types[claim]
-        discovery.sources[key] = TypeRefs(types)
-        discovery.sources[key].metadata = refs.metadata
-
-
-def _an_image_or_its_build(record: "CloudMapRecord") -> bool:
-    """Whether ``record`` is an OCI image artifact or its build instantiation,
-    an attestation, which ``add_image_artifact`` adds as existing on their
-    own."""
-    if isinstance(record, Artifact):
-        return EntitySchema.OCIImage in record.type.types
-    if isinstance(record, Instantiation):
-        return any(t in record.type.types for t in ArtifactMappings.values())
-    return False
-
-
-def backfill_dependent(store: CloudMapStore) -> int:
-    """Mark ``dependent`` each record analysis tracks (one with a live
-    ``applied`` entry) that has a live entry with fields from a source that
-    doesn't name the record itself, unless the record is a file in a
-    repository, or an OCI image or its build instantiation. And drop its
-    ``git:`` sources from repositories none of its live entries are in.
-    Dormant entries are ignored. Run it once, on a cloud map written before
-    this version.
-
-    Writes to ``store`` directly, not through a
-    :py:class:`ProvenanceTrackingContext`.
-
-    Returns:
-        How many records changed.
-    """
-    records = list(store.records())
-    changed = 0
-    for record in records:
-        discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-        if discovery is None or not discovery.applied:
-            continue
-        applied = _live_applied(record.asdict(), record.key)
-        if not applied:
-            continue
-        before = discovery.asdict()
-        if not discovery.dependent and not _an_image_or_its_build(record):
-            # a record's own url names it, as add_record leaves a url asked for
-            # by name unmarked, except a file's, which an analysis of its
-            # repository usually wrote
-            is_file = bool(_canonical(record.key)[1])
-            discovery.dependent = any(
-                fields and (is_file or not _source_matches_key(source, record.key))
-                for source, fields in applied.items()
-            )
-        own = {_canonical(s)[0] for s in applied if s.startswith("git:")}
-        discovery.sources = {
-            key: refs
-            for key, refs in discovery.sources.items()
-            if not key[1].startswith("git:") or _canonical(key[1])[0] in own
-        }
-        if discovery.asdict() != before:
-            store.add_record(record)
-            changed += 1
-    return changed
-
-
 class Provenance:
-    """What one analysis run produced.
+    """What one analysis run did.
 
     Attributes:
-        touched: The :py:func:`~unfurl.tosca_plugins.cloudmap_defs.record_identity`
-            of every record the run added or confirmed is still in use, with
-            the :py:attr:`AnalyzerRef.identity` of the analyzer that did.
-        analyzers: The identities of the analyzers that took part in the
-            outermost analysis.
         failed: The identities of the analyzers that raised, or were running
-            when another did: their claims can't be assumed retracted.
-        analyzed: The urls the run analyzed: a sweep retracts only what an
-            analysis of its url left out.
-        errors: How many steps outside every analyzer raised. Non-zero means
-            the run is incomplete, so nothing it didn't touch can be assumed
-            no longer produced.
+            when another did.
+        analyzed: The urls the run analyzed.
+        errors: How many steps outside every analyzer raised.
     """
 
     def __init__(self) -> None:
-        self.touched: Set[Tuple[Tuple[str, str], str]] = set()
-        self.analyzers: Set[str] = set()
         self.failed: Set[str] = set()
         self.analyzed: Set[str] = set()
         self.errors: int = 0
 
     def __repr__(self) -> str:
-        return (
-            f"Provenance(touched={len(self.touched)}, analyzers={len(self.analyzers)},"
-            f" failed={len(self.failed)}, errors={self.errors})"
-        )
+        return f"Provenance(failed={len(self.failed)}, errors={self.errors})"
 
 
 class AnalyzerLogFacade(AnalyzerLogger):
@@ -1225,7 +944,7 @@ class AnalyzerFacade(AnalyzerContext):
 
     def delete_record(self, record: CloudMapRecord) -> None:
         """Delete the stored record ``record`` names, if this analyzer
-        produced it and it isn't a claim type."""
+        alone produced it."""
         tracker = self.__live()
         stored = tracker.get_record(section_of(record), _plain_str(record.key))
         if stored is not None:
@@ -1263,33 +982,18 @@ class AnalyzerFacade(AnalyzerContext):
 
 
 class ProvenanceTrackingContext(AnalyzerContext):
-    """An :py:class:`AnalyzerContext` that attributes records to a source URL.
-
-    Wraps the context analyzers would otherwise use and adds two things:
-
-    * records added through it are stamped with the URL being analyzed;
-    * records merely *looked up* through it are marked as still in use.
-
-    The second is what makes the bookkeeping invisible to analyzers. They
-    routinely skip re-adding a record that already exists -- ``if
-    ctx.get_type(name) is None: ...`` -- and a record that is never mentioned
-    looks orphaned to :py:meth:`replace_from_source`, which drops the URL from
-    its sources until the next run adds it back. Marking on lookup means "I
-    checked, it's still needed" is recorded without the analyzer having to say
-    so.
-    """
+    """An :py:class:`AnalyzerContext` that records which analyzer applied
+    what to each record written through it during an analysis, and undoes
+    what that analyzer's earlier analysis of the record applied and this one
+    doesn't (see :py:meth:`add_record`)."""
 
     def __init__(self, context: CloudMapStore) -> None:
         # no cloudmap of its own: `analyze_url` delegates to
         # the store this wraps, which is the one that has it
         super().__init__()
         self.__context = context
-        # mangled, so a sandboxed analyzer can't reach it
-        self.__claim_types = _ClaimTypes(context)
         self._sources: List[str] = []
-        # One per tracker, shared by every nested block, so the outermost
-        # analysis's sweep sees what a nested one touched: as Unfurl's touch,
-        # or the nested analyzer's.
+        # one per tracker, shared by every nested block
         self.provenance = Provenance()
         # Each record as it was when first read through this context. Callers
         # modify the records they read before adding them back, so the store
@@ -1353,14 +1057,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
     def _tracking_provenance(
         self, source: str, new_analysis: bool = False
     ) -> Generator[Provenance, None, None]:
-        """Also attribute records added within this block to ``source``.
+        """Analyse ``source`` within this block: records added within are
+        written as analysis writes.
 
         Analysis nests -- analyzing a repository analyzes its files, and an
-        analyzer can analyze another URL -- so sources are kept on a stack and
-        :py:meth:`add_record` stamps those of the analysis in progress. A record
-        produced while analyzing a repository's file is discovered from that
-        file and from the repository, so replacing either one retracts it.
-        A record another analysis only reached isn't attributed to it.
+        analyzer can analyze another URL -- so sources are kept on a stack.
 
         Args:
             source: The URL being analyzed.
@@ -1368,14 +1069,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 one more step of the analysis in progress.
 
         Yields:
-            The :py:class:`Provenance` for the analysis in progress. A fresh
-            one is started at the outermost block: this tracker outlives any
-            single analysis, and carrying `touched` across two of them would
-            spare records the later one never confirmed.
+            The :py:class:`Provenance` for the analysis in progress, a fresh
+            one at the outermost block.
         """
         if not self._sources:
             self.provenance = Provenance()
-            self.__claim_types.forget()
             self._before = {}
             self._writers = {}
             if not self._host_sync:
@@ -1402,9 +1100,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
     def _tracking_analyzer(
         self, ref: AnalyzerRef
     ) -> Generator[AnalyzerFacade, None, None]:
-        """Claim what's written within this block for the analyzer ``ref``,
-        which takes part unless the block raises, and yield the context to
-        give it, which works until the block ends."""
+        """Record what's written within this block as the analyzer ``ref``'s,
+        and yield the context to give it, which works until the block ends."""
         facade = AnalyzerFacade(self, ref)
         if not self._sources and not self._facades:
             # a call outside any analysis, such as a host sync's
@@ -1419,7 +1116,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self._analyzers.pop()
             self._facades.pop()
             self._lent.pop()
-        self._took_part(ref)
 
     def _running(self, facade: AnalyzerFacade) -> bool:
         """Whether ``facade`` is the one the innermost analyzer call was given."""
@@ -1452,16 +1148,14 @@ class ProvenanceTrackingContext(AnalyzerContext):
         A copy it was lent is written back onto the record it copies, field by
         field, unless not ``write_back``. Anything else is rebuilt from its
         plain data, with the stored record's ``metadata.discovery``: Unfurl
-        owns that, so an analyzer can't name sources or claims.
+        owns that, so an analyzer can't name its analyses.
 
         Raises:
-            UnfurlError: if ``record`` is a claim type, or a type that extends
-                one, or has a version that would replace another record.
+            UnfurlError: if ``record`` has a version that would replace
+                another record.
         """
         section = section_of(record)
         data = _data(record)
-        if section == "types":
-            self._check_not_claim_type(data)
         entry = self._lent[-1].get(id(record)) if self._lent else None
         lent = entry if entry is not None and entry[0] is record else None
         self._check_versions(section, lent[1].key if lent else "", data)
@@ -1495,30 +1189,12 @@ class ProvenanceTrackingContext(AnalyzerContext):
                     f"an analyzer's version can't replace the record {version.key}"
                 )
 
-    def _check_not_claim_type(self, data: Dict[str, Any]) -> None:
-        """Raise if the type ``data`` describes is a claim type or extends
-        one: an analyzer can't make a type reference a claim."""
-        name, extends = data.get("name"), data.get("extends", [])
-        if not (
-            isinstance(name, str)
-            and isinstance(extends, list)
-            and all(isinstance(e, str) for e in extends)
-        ):
-            raise UnfurlError("a type's extends must be a list of type names")
-        claim = [n for n in (name, *extends) if n in self.__claim_types]
-        if claim:
-            raise UnfurlError(
-                f"an analyzer can't define a type that is or extends {claim[0]}"
-            )
-
     def _check_deletable(self, record: CloudMapRecord, ref: AnalyzerRef) -> None:
         """Raise unless the analyzer ``ref`` may delete the stored ``record``,
-        which mustn't be a claim type or have versions. If the analysis wrote
-        it, ``ref`` alone must have. A record the analysis created must be no
-        more; any other, as it was before the analysis, must be ``dependent``
-        and claimed by ``ref`` alone."""
-        if isinstance(record, CloudType) and record.name in self.__claim_types:
-            raise UnfurlError(f"an analyzer can't delete the claim type {record.name}")
+        which mustn't have versions. If the analysis wrote it, ``ref`` alone
+        must have. A record the analysis created must be no more; any other,
+        as it was before the analysis, must be ``dependent`` and analysed by
+        ``ref`` alone."""
         if getattr(record, "versions", None):
             # the store deletes each version by its own url
             raise UnfurlError(f"an analyzer can't delete {record.key}: it has versions")
@@ -1533,25 +1209,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 raise refused
             return
         before = self._before.get(identity) or record.asdict()
-        if not _dependent(before) or self._claimants(before) != {ref.identity}:
+        if not _dependent(before) or set(_applied(before)) != {ref.key}:
             raise refused
-
-    def _claimants(self, record: Dict[str, Any]) -> Set[str]:
-        """The identities of the analyzers the claims in the serialized
-        ``record`` name, with "" for a source url or claim that names none."""
-        discovery = (record.get("metadata") or {}).get("discovery") or {}
-        claimants: Set[str] = set()
-        for types in (discovery.get("sources") or {}).values():
-            refs = TypeRefs(types or {})
-            names = self.__claim_types.keys(refs)
-            if not names:
-                claimants.add("")
-            for name in names:
-                claim: TypeRefConstraint = refs.types[name] or {}
-                claimants.update(
-                    _identity(url) for url in claim.get("instantiated_by") or {""}
-                )
-        return claimants
 
     def _analyzed(self, *urls: str) -> None:
         """Note that the analysis in progress analyzed ``urls``, and its own
@@ -1564,15 +1223,9 @@ class ProvenanceTrackingContext(AnalyzerContext):
             if not urls or any(split_url_fragment(u)[1] == fragment for u in urls):
                 self.provenance.analyzed.add(source)
 
-    def _took_part(self, ref: AnalyzerRef) -> None:
-        """Count ``ref`` as taking part in the outermost analysis."""
-        # only the outermost analysis sweeps
-        if self._sources and len(self._analysis_starts) <= 1:
-            self.provenance.analyzers.add(ref.identity)
-
     @property
     def _claimant(self) -> AnalyzerRef:
-        """The analyzer whose claims the writes now make: Unfurl, outside an
+        """The analyzer whose analysis the writes now are: Unfurl, outside an
         analyzer of the analysis in progress."""
         ref = self._analyzers[-1] if self._analyzers else None
         return ref or unfurl_ref()
@@ -1582,28 +1235,16 @@ class ProvenanceTrackingContext(AnalyzerContext):
         """Whether an analysis is in progress."""
         return bool(self._sources)
 
-    def _mark_seen(self, record: Optional[CloudMapRecord]) -> None:
-        """Note that ``record`` is still in use by the analyzer in effect."""
-        if record is not None:
-            ref = self._analyzers[-1] if self._analyzers else None
-            analyzer = ref.identity if ref else UNFURL_REPOSITORY
-            self.provenance.touched.add((record_identity(record), analyzer))
-
     def _read(self, record: Optional[CloudMapRecord]) -> None:
-        """Note that ``record`` was looked up: it's still in use, and this is
-        how it was before whoever looked it up changes it."""
+        """Note that ``record`` was looked up: this is how it was before
+        whoever looked it up changes it."""
         if record is not None:
-            self._mark_seen(record)
             self._snapshots.setdefault(record_identity(record), record.asdict())
 
     def _mark_failed(self, ref: Optional[AnalyzerRef] = None) -> None:
         """Note that the analyzer ``ref``, or a step with no analyzer of its
         own, raised, failing the analyzers still running too, or, with none
         running, the whole analysis.
-
-        Analyzer errors are caught and logged rather than propagated, so
-        without this a failed analyzer would look like it produced nothing and
-        :py:meth:`replace_from_source` would retract its claims.
         """
         running = {a.identity for a in self._analyzers if a}
         if ref is None and not running:
@@ -1613,16 +1254,78 @@ class ProvenanceTrackingContext(AnalyzerContext):
             running.add(ref.identity)
         self.provenance.failed.update(running)
 
+    @staticmethod
+    def _analysed(
+        record: CloudMapRecord,
+        stored: Optional[CloudMapRecord],
+        previous: Optional[Dict[str, Any]],
+        ref: AnalyzerRef,
+        produced_before: bool,
+    ) -> Dict[str, Optional[Dict[str, Any]]]:
+        """The record's ``discovery.sources`` once ``ref``'s analysis writes
+        ``record`` over ``previous``, merging it in unless it's the ``stored``
+        record itself, updated: ``previous``'s, in its order, then those only
+        ``record`` has, with ``ref``'s analysis merged into its entry."""
+        kept = _serialized_sources(previous or {})
+        own = {
+            url: entry
+            for url, entry in _serialized_sources(record.asdict()).items()
+            if url not in kept
+        }
+        if previous is None:
+            items: List[AppliedKey] = [
+                p for p in sorted(field_pointers(record.asdict()))
+            ]
+            others: Dict[str, Dict[str, Any]] = {}
+            keep_empty = False
+        elif record is stored:
+            # the analyzer updated the record it retrieved rather than
+            # producing a new one, so its changes are deliberate
+            others, items, keep_empty = _take_over(
+                previous, record.asdict(), ref, produced_before
+            )
+        else:
+            merged, others, items, keep_empty = _merge_owned(
+                previous,
+                record.asdict(),
+                ref,
+                _default_leaves(type(record)),
+                produced_before,
+            )
+            if field_pointers(merged) != field_pointers(record.asdict()):
+                _transplant(record, merged)
+        others.update({url: e for url, e in own.items() if e is not None})
+        if items or keep_empty:
+            analysis: Dict[str, Any] = {"applied": items}
+            # its last change, until a change now
+            before = (kept.get(ref.key) or {}).get("last_changed")
+            if before:
+                analysis["last_changed"] = before
+            if ref.version:
+                analysis["version"] = ref.version
+            if ref.scopes:
+                analysis["scopes"] = {scope: None for scope in ref.scopes}
+            others[ref.key] = {**(others.get(ref.key) or {}), **analysis}
+        sources: Dict[str, Optional[Dict[str, Any]]] = {}
+        for url, entry in {**kept, **own, **others}.items():
+            if url in others:
+                sources[url] = others[url]
+            elif entry is None:
+                sources[url] = None
+        return sources
+
     # --- AnalyzerContext methods: ---
 
     def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
-        """Add ``record``, attributing it to the URLs of the analysis in progress.
+        """Add ``record``, as the analysis of the analyzer in effect if an
+        analysis is in progress.
 
         During analysis the record is merged with the one it replaces by field
-        ownership (see ``metadata.discovery.applied``): the innermost source
-        being analyzed only overwrites the fields it wrote last time, unless
-        ``record`` is the stored record itself, retrieved and updated. Any other
-        write gives up the ownership of the fields it changes.
+        ownership (see ``metadata.discovery.sources``): the analyzer only
+        changes the fields its earlier analysis, or a replaced one, applied,
+        and undoes those it doesn't write now, unless ``record`` is the stored
+        record itself, retrieved and updated. Any other write gives up the
+        ownership of the fields it changes.
 
         ``metadata.discovery.dependent`` is set here, whatever ``record``
         carries: set when analysis creates the record, kept by any other
@@ -1632,7 +1335,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         """
         identity = record_identity(record)
         stored = self.__context.get_record(section_of(record), record.key)
-        previous = self._snapshots.get(identity)
+        # a record lent before it was ever stored is new
+        previous = self._snapshots.get(identity) if stored is not None else None
         if previous is None and stored is not None:
             previous = stored.asdict()
         self._before.setdefault(identity, stored.asdict() if stored else None)
@@ -1640,78 +1344,29 @@ class ProvenanceTrackingContext(AnalyzerContext):
         self._writers.setdefault(identity, set()).add(
             writer.identity if writer else UNFURL_REPOSITORY
         )
-        sources: List[str] = []
+        ref = self._claimant
         if self._sources:
-            # the url being analyzed, which can be the record's own
-            source = self._sources[-1]
-            if previous is None:
-                applied = {source: sorted(field_pointers(record.asdict()))}
-            else:
-                incoming = record.asdict()
-                produced_before = _produced(previous, source, record.key)
-                if record is stored:
-                    # the analyzer updated the record it retrieved rather than
-                    # producing a new one, so its changes are deliberate
-                    applied = _take_over(
-                        previous, incoming, source, produced_before, record.key
-                    )
-                else:
-                    merged, written = _merge_owned(
-                        previous,
-                        incoming,
-                        source,
-                        _default_leaves(type(record)),
-                        produced_before,
-                        record.key,
-                    )
-                    if field_pointers(merged) != field_pointers(incoming):
-                        _transplant(record, merged)
-                    applied = {
-                        s: fields
-                        for s, fields in _applied(previous).items()
-                        if s != source
-                    }
-                    if _claims(previous, source, written, record.key):
-                        applied[source] = written
-            innermost = self._sources[
-                self._analysis_starts[-1] if self._analysis_starts else 0 :
-            ]
-            record_discovery_source(
+            # an untracked record the url being analyzed names is the analysis's
+            produced_before = source_names_record(self._sources[-1], record.key)
+            _set_sources(
                 record,
-                innermost,
-                # Analyzers may rebuild a record from scratch; merge the
-                # sources of the one being replaced so other analyzers'
-                # provenance isn't dropped.
-                previous=stored,
+                self._analysed(record, stored, previous, ref, produced_before),
             )
-            changed = previous is None or field_pointers(previous) != field_pointers(
-                record.asdict()
-            )
-            sources = _expanded(innermost, record.key)
-            _set_claims(
-                record,
-                stored,
-                sources,
-                self._claimant,
-                changed,
-                self.__claim_types,
-            )
-            _set_applied(record, applied)
         elif previous is not None:
             data = record.asdict()
             stripped = strip_applied(previous, data)
             if stripped is not data:
-                _set_applied(record, _applied(stripped))
+                _set_sources(record, _serialized_sources(stripped))
         if self._sources or self._host_sync:
             original = self._originals.setdefault(identity, previous)
             content = field_pointers(record.asdict())
             if original is None or field_pointers(original) != content:
                 if previous is None or field_pointers(previous) != content:
-                    _set_last_changed(record, sources)
+                    _set_last_changed(record, ref.key)
             else:
                 _restore_last_changed(record, original)
         if not dependent or (
-            self._sources and _source_matches_key(self._sources[0], record.key)
+            self._sources and source_names_record(self._sources[0], record.key)
         ):
             # exists on its own, or what a person or the host asked for by name
             marked = False
@@ -1723,11 +1378,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
             # a person or the host speaks for the record now
             marked = False
         _set_dependent(record, marked)
-        self._mark_seen(record)
         self._snapshots[identity] = record.asdict()
         self.__context.add_record(record)
-        if isinstance(record, CloudType):
-            self.__claim_types.forget()
 
     def delete_record(self, record: CloudMapRecord) -> None:
         self._snapshots.pop(record_identity(record), None)
@@ -1740,7 +1392,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
     ) -> Optional[CloudMapRecord]:
         return self.__context.analyze_url(url, analyze)
 
-    # --- Look up records (marking whatever is found as still in use) ---
+    # --- Look up records (snapshotting whatever is found) ---
 
     def get_record(self, section: str, key: str) -> Optional[CloudMapRecord]:
         return self.__context.get_record(section, key)
@@ -1817,97 +1469,3 @@ class ProvenanceTrackingContext(AnalyzerContext):
     @do_analysis.setter
     def do_analysis(self, value: bool) -> None:
         self.__context.do_analysis = value
-
-    # --- Retract a source from records it no longer produces ---
-
-    @staticmethod
-    def matches_source(source: str, url: str) -> bool:
-        """Was ``source`` contributed by analyzing ``url``?
-
-        Exact matches, plus the artifacts of a repository's own files:
-        analyzing ``git://host/repo.git`` runs the file analyzers, and those
-        records are attributed to ``git://host/repo.git#:<path>`` -- or, for a
-        branch, analyzing ``git://host/repo.git#<branch>`` attributes them to
-        ``git://host/repo.git#<branch>:<path>``. Without the prefix a
-        repository-level replace would never retract the records for files
-        that have since been deleted.
-        """
-        if source == url or source.startswith(url + "#:"):
-            return True
-        # likewise the files of a branch: ``repo#branch`` -> ``repo#branch:<path>``
-        revision = url.partition("#")[2]
-        return bool(revision) and ":" not in revision and source.startswith(url + ":")
-
-    def find_by_source(self, url: str) -> Dict[Tuple[str, str], CloudMapRecord]:
-        return self.__context.find_by_source(url)
-
-    def replace_from_source(self, url: str, provenance: Provenance) -> None:
-        """Retract what ``url`` no longer produces: from each record found
-        under it, the claim of each analyzer that took part without raising but
-        didn't touch the record, and the url once no claim is left and nothing
-        touched the record. A url no analyzer is named under goes if nothing
-        failed and nothing touched the record.
-
-        Skipped when a step outside every analyzer failed, the run didn't
-        analyze ``url``, or it touched no record.
-        """
-        if provenance.errors:
-            self.logger.warning(
-                "not replacing records discovered from %s: %s step(s) outside"
-                " any analyzer failed",
-                sanitize_url(url),
-                provenance.errors,
-            )
-            return
-        if not any(self.matches_source(url, done) for done in provenance.analyzed):
-            self.logger.warning(
-                "not replacing records discovered from %s: it wasn't analyzed",
-                sanitize_url(url),
-            )
-            return
-        if not provenance.touched:
-            self.logger.warning(
-                "not replacing records discovered from %s: it produced no records",
-                sanitize_url(url),
-            )
-            return
-        took_part = provenance.analyzers - provenance.failed
-        touched_by: Dict[Tuple[str, str], Set[str]] = {}
-        for touched, analyzer in provenance.touched:
-            touched_by.setdefault(touched, set()).add(analyzer)
-
-        def matches(source: str) -> bool:
-            # Symmetric, unlike find_by_source's exact match: a record analyzing
-            # `repo#:file.yaml` produced carries `repo` too, and that
-            # claim was made by this same analysis, so replacing the file
-            # retracts it as well. A record another file also produces keeps
-            # its own `repo#:other.yaml`, so it still survives.
-            return self.matches_source(source, url) or self.matches_source(url, source)
-
-        for identity, record in self.find_by_source(url).items():
-            discovery = getattr(getattr(record, "metadata", None), "discovery", None)
-            if discovery is None:
-                continue
-            sources = _retracted(
-                discovery.sources,
-                matches,
-                took_part,
-                touched_by.get(identity, set()),
-                not provenance.failed,
-                self.__claim_types,
-            )
-            if sources is None:
-                continue
-            discovery.sources = sources
-            # straight to the store: a store that sends only what's written
-            # to it (CloudMapProxy) would miss the change made in place, and
-            # this context's add_record would read it as a person's write
-            self.__context.add_record(record)
-            # what this context's next write compares with
-            self._snapshots[identity] = record.asdict()
-            self.logger.verbose(
-                "%s %s: retracted what %s no longer produces",
-                identity[0],
-                identity[1],
-                sanitize_url(url),
-            )

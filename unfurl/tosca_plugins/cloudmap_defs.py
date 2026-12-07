@@ -370,7 +370,10 @@ def _with_extension_equality(
 
 def metadata_asdict(metadata: "CommonMetadata") -> Dict[str, Any]:
     """``metadata``'s non-empty fields, then its extensions."""
-    return {**(filter_metadata(asdict(metadata)) or {}), **metadata.extensions}
+    fields = asdict(metadata)
+    if metadata.discovery is not None:
+        fields["discovery"] = metadata.discovery.asdict()
+    return {**{k: v for k, v in fields.items() if v}, **metadata.extensions}
 
 
 @extensible_dataclass
@@ -888,6 +891,63 @@ class Instantiation(TypedVersionedRecord):
         return result
 
 
+AppliedKey = Union[str, Dict[str, JsonValue]]
+"""A key an analysis applied, as a JSON pointer to the record's leaf without
+the leading "/": bare if the record didn't have it, or a one-key map to the
+value it had, which may be null."""
+
+
+def applied_pointer(item: AppliedKey) -> str:
+    """The pointer an ``applied`` item names."""
+    return item if isinstance(item, str) else next(iter(item))
+
+
+def is_old_claim(value: object) -> bool:
+    """Whether the ``sources`` entry ``value`` is an analyzer's claim from a
+    cloud map written before ``sources`` was keyed by analyzer.
+
+    Must match ``is_old_claim`` in ``rust/git-sync/src/formats/cloudmap.rs``.
+    """
+    return isinstance(value, Mapping) and EntitySchema.CloudMapAnalyzer in value
+
+
+@extensible_dataclass
+class Source(Extensible):
+    """An entry of ``discovery.sources``: a source of a record's metadata,
+    with what its analysis applied if an analyzer's."""
+
+    applied: Optional[List[AppliedKey]] = None
+    """The keys the analysis applied, each bare if the record didn't have it
+    or with the value it had. Empty only after a write outside analysis took
+    over every one."""
+    last_changed: str = ""
+    """Date and time the analysis last changed the record, conforming to
+    RFC 3339"""
+    description: str = ""
+    """Explains the source, e.g. what a linked PR changed."""
+    version: Union[str, int, float] = ""
+    """The analyzer's version, if it has one."""
+    scopes: Dict[str, None] = field(default_factory=dict)
+    """The scopes the analyzer analyses in: another analyzer's analysis in
+    one of them replaces this one."""
+
+    def asdict(self) -> Dict[str, Any]:
+        return {**_source_asdict(asdict(self)), **self.extensions}
+
+
+def _source_asdict(entry: Mapping[str, Any]) -> Dict[str, Any]:
+    """``entry`` without its empty values, except an ``applied`` list."""
+    return {
+        k: v for k, v in entry.items() if v or (k == "applied" and v is not None)
+    }
+
+
+def _sources_asdict(
+    sources: Mapping[str, Optional[Source]],
+) -> Dict[str, Optional[Dict[str, Any]]]:
+    return {k: v.asdict() if v is not None else None for k, v in sources.items()}
+
+
 @dataclass
 class Discovery:
     """Metadata discovery information."""
@@ -897,40 +957,74 @@ class Discovery:
     last_changed: str = ""
     """Date and time analysis or a repository host sync last changed the
     record, conforming to RFC 3339"""
-    sources: TypedUrls = field(default_factory=dict)
-    """URLs that were used for metadata discovery, with optional type references"""
-    applied: Dict[str, List[str]] = field(default_factory=dict)
-    """For each source analysis wrote this record from, the keys it last wrote,
-    as JSON pointers to the record's leaves without the leading "/". The entry
-    of a source no longer in ``sources`` is dormant: only that source reads it,
-    if it produces the record again."""
+    sources: Dict[str, Optional[Source]] = field(default_factory=dict)
+    """The sources of this record's metadata, by URL, such as a PR for a
+    manual edit, or an analyzer, whose entry records what its analysis
+    applied."""
     dependent: bool = False
     """Created by analysis; ``unfurl cloudmap gc`` removes it once no record
     without this mark leads to it. A write through Unfurl that isn't from
     analysis clears it."""
+    applied: InitVar[object] = None
+    """The ``applied`` map of a cloud map written before ``sources`` was keyed
+    by analyzer: ignored."""
 
-    def __post_init__(self):
+    def __post_init__(self, applied: object = None):
         if isinstance(self.sources, list):
             raise ValueError(
                 "discovery.sources is a list, its form before it became a map of "
                 "URLs to type references: make each URL a key with no value"
             )
         self.sources = {
-            (label, validate_url(url, "Discovery.sources") if url else url): refs
-            for (label, url), refs in TypeRefs.urls_fromdict(self.sources).items()
+            validate_url(url, "Discovery.sources"): (
+                entry
+                if entry is None or isinstance(entry, Source)
+                else Source(**entry)
+            )
+            for url, entry in (self.sources or {}).items()
+            if not is_old_claim(entry)
         }
-        if self.applied:
-            self.applied = {
-                validate_url(url, "Discovery.applied"): list(fields)
-                for url, fields in self.applied.items()
-            }
 
     def asdict(self) -> Dict[str, Any]:
+        fields = asdict(self)
+        fields["sources"] = _sources_asdict(self.sources)
         # exclude empty values
-        result = {k: v for k, v in asdict(self).items() if v}
-        if "sources" in result:
-            result["sources"] = TypeRefs.urls_asdict(result["sources"])
-        return result
+        return {k: v for k, v in fields.items() if v}
+
+
+def canonical_source(url: str) -> Tuple[str, str]:
+    """``url``'s repository, in the form a repository record is keyed by, and
+    its path in the repository."""
+    repo_url, file_path, _revision = split_git_url(url)
+    repo = get_repository_url(repo_url)
+    if repo.startswith("git://") and not repo.endswith(".git"):
+        # repository keys carry the suffix but references often omit it
+        repo += ".git"
+    return repo, file_path
+
+
+def source_names_record(source: str, key: str) -> bool:
+    """Whether the source url ``source`` names the record keyed ``key``: is
+    its url, or a file in the repository it is."""
+    if source == key:
+        return True
+    # a type's name isn't a url: read as one, ``App@host/org/repo`` would
+    # name the repository its package is in
+    if not url_scheme(key):
+        return False
+    # Comparing the strings isn't enough: a record is keyed by the canonical
+    # form of its URL, so analyzing ``https://host/repo.git#:f`` yields an
+    # artifact keyed ``git://host/repo.git#:f``.
+    source_parts = canonical_source(source)
+    record_parts = canonical_source(key)
+    if source_parts == record_parts:
+        return True
+    # the record key is the repository that the source is in
+    return (
+        source_parts[0] == record_parts[0]
+        and not record_parts[1]
+        and bool(source_parts[1])
+    )
 
 
 _M = TypeVar("_M", bound=Mapping[str, Any])
@@ -942,22 +1036,6 @@ def filter_dict(d: Optional[_M]) -> Optional[_M]:
     if d is None:
         return None
     return cast(_M, {k: v for k, v in d.items() if v})
-
-
-def filter_metadata(d: Optional[_M]) -> Optional[_M]:
-    """Exclude empty values from a metadata dict and from its nested discovery."""
-    filtered = filter_dict(d)
-    if filtered is None or not filtered.get("discovery"):
-        return filtered
-    result: Dict[str, Any] = dict(filtered)
-    discovery = filter_dict(cast(Dict[str, Any], result["discovery"]))
-    if discovery and "sources" in discovery:
-        discovery["sources"] = TypeRefs.urls_asdict(discovery["sources"])
-    if discovery:
-        result["discovery"] = discovery
-    else:
-        del result["discovery"]
-    return cast(_M, result)
 
 
 LifecycleStatus = Literal[
@@ -2148,6 +2226,11 @@ class Analyzer:
     version: str = ""
     """This analyzer's version, recorded with what it produces if it isn't
     built into Unfurl."""
+
+    scopes: Sequence[str] = ()
+    """Type names of the scopes this analyzer analyses in: its analysis of a
+    record replaces any other analyzer's that shares one of them, as well as
+    its own earlier ones. None by default."""
 
     def set_options(self, options: Mapping[str, JsonValue]) -> None:
         """Receive the ``options`` of this analyzer's ``cloudmaps.analyzers``

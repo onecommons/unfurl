@@ -233,7 +233,7 @@ def test_saved_changes_commit_and_reload(both, tmp_path: Path) -> None:
 
 def test_a_save_keeps_the_fields_analysis_claims(both, tmp_path: Path) -> None:
     """A field analysis changes stays in its `applied` claim through a save."""
-    from unfurl.cloudmap.provenance import ProvenanceTrackingContext
+    from unfurl.cloudmap.provenance import ProvenanceTrackingContext, _applied
     from unfurl.tosca_plugins.cloudmap_defs import RepositoryMetadata
 
     source = "git://example.com/analyzed.git"
@@ -252,7 +252,9 @@ def test_a_save_keeps_the_fields_analysis_claims(both, tmp_path: Path) -> None:
         claimed = db.get_repository(url)
         assert claimed and claimed.metadata.title == "second"
         assert claimed.metadata.discovery
-        assert "metadata/title" in claimed.metadata.discovery.applied[source], type(db).__name__
+        # Unfurl's analysis: no analyzer was running
+        applied = _applied(claimed.asdict())["git://github.com/onecommons/unfurl.git"]
+        assert "metadata/title" in applied, type(db).__name__
     assert "keep_applied" not in Path(both[1].file).read_text()
     assert _records(_open(tmp_path)) == _records(both[1])
 

@@ -2740,7 +2740,8 @@ async fn find_records_json_query(sync: &SyncedRepo, _tmp: &TempDir) {
     );
     // a source: postgres serves it from the index over the sources map's
     // keys, sqlite the same way as any other path
-    let source = "https://hub.docker.com/v2/repositories/bitnami/odoo/";
+    let source =
+        "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/oci.py#OCIArtifactAnalyzer";
     assert_eq!(
         exists(vec!["metadata", "discovery", "sources", source])
             .await

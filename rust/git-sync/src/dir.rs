@@ -2930,7 +2930,7 @@ pub(crate) fn parse_and_detect<'f>(
         );
     }
     let literate = parsed.literate;
-    let value = crate::document::fold_chunks(parsed.chunks);
+    let mut value = crate::document::fold_chunks(parsed.chunks);
     // A literate document names its format in front matter, because
     // its YAML is spread across fenced blocks and carries no header
     // for `detect` to inspect. `generic` is the exception: it says
@@ -2945,6 +2945,7 @@ pub(crate) fn parse_and_detect<'f>(
     };
     // After `fold_chunks`, so a literate document is validated as the
     // document it merges to rather than per fenced block.
+    format.prepare_read(&mut value);
     let validation = format.validate_document(&value);
     log_validation(rel_path, format.name(), &validation);
     let validation = std::sync::Arc::new(validation);

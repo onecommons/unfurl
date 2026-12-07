@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from unfurl.cloudmap.provenance import Provenance, ProvenanceTrackingContext
+from unfurl.cloudmap.provenance import ProvenanceTrackingContext
 from unfurl.cloudmap.proxy import (
     CloudMapProxy,
     CloudMapProxyConflict,
@@ -112,13 +112,19 @@ def test_find_by_source_asks_once_and_keeps_what_is_staged() -> None:
     source = "pkg:oci/x?repository_url=docker.io/x"
 
     def produced(title: str) -> Dict[str, Any]:
-        return {"metadata": {"title": title, "discovery": {"sources": {source: None}}}}
+        return {
+            "metadata": {
+                "title": title,
+                "discovery": {"sources": {source: {"applied": ["metadata/title"]}}},
+            }
+        }
 
     def staged(url: str) -> Artifact:
         return Artifact(
             url=url,
             metadata=ArtifactMetadata(
-                title="staged", discovery=Discovery(sources={source: None})
+                title="staged",
+                discovery=Discovery(sources={source: {"applied": ["metadata/title"]}}),
             ),
         )
 
@@ -214,61 +220,6 @@ def test_search_refuses_a_text_without_asking() -> None:
     with pytest.raises(ValueError, match="letters or digits"):
         proxy.search(types=["unfurl.artifacts.OCIImage"], text="ab")
     assert session.get.call_count == 0
-
-
-def test_a_sweep_sends_what_it_changes() -> None:
-    """A sweep through the proxy sends the sources and claims it drops, and
-    deletes nothing."""
-    gone, other = "git://e.com/gone.git", "git://e.com/other.git"
-    took_part, absent = "git://e.com/a.git#:a.py#A", "git://e.com/b.git#:b.py#B"
-
-    def record(
-        sources: List[str], dependent: bool = False, claims: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
-        discovery: Dict[str, Any] = {
-            "sources": {s: (claims or {}).get(s) for s in sources}
-        }
-        if dependent:
-            discovery["dependent"] = True
-        return {"metadata": {"discovery": discovery}}
-
-    def claim(*analyzers: str) -> Dict[str, Any]:
-        return {
-            "cloudmap.artifacts.CloudMapAnalyzer": {
-                "instantiated_by": {a: None for a in analyzers}
-            }
-        }
-
-    server = _response(
-        {
-            "artifacts": {
-                "pkg:generic/shared": record([gone, other], True),
-                "pkg:generic/added": record([gone]),
-                "pkg:generic/created": record([gone], True),
-                "pkg:generic/claimed": record([gone], claims={gone: claim(took_part, absent)}),
-            }
-        }
-    )
-    proxy, _ = _make_proxy(get_returns=[_make_response(server)])
-    proxy.logger = MagicMock()
-    provenance = Provenance()
-    provenance.touched.add((("Artifact", "pkg:generic/elsewhere"), took_part))
-    provenance.analyzers.add(took_part)
-    provenance.analyzed.add(gone)
-    ProvenanceTrackingContext(proxy).replace_from_source(gone, provenance)
-
-    staged = proxy._pending_writes["artifacts"]
-    shared = staged["pkg:generic/shared"]["metadata"]["discovery"]
-    assert shared["sources"] == {other: None}
-    assert shared["dependent"] is True, "a sweep isn't a person's write"
-    assert "sources" not in staged["pkg:generic/added"].get("metadata", {}).get("discovery", {})
-    created = staged["pkg:generic/created"]
-    assert not created.get("unfurl.server.deleted")
-    assert created["metadata"]["discovery"]["dependent"] is True
-    assert "sources" not in created["metadata"]["discovery"]
-    # the claim of the analyzer that took part goes; the other's stays
-    claimed = staged["pkg:generic/claimed"]["metadata"]["discovery"]
-    assert claimed["sources"] == {gone: claim(absent)}
 
 
 def test_get_artifact_fetches_then_caches() -> None:

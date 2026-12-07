@@ -69,7 +69,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
-    Iterable,
     Iterator,
     Mapping,
     NamedTuple,
@@ -150,7 +149,7 @@ from ..localenv import LocalEnv
 from ..logs import getLogger
 from .db import CloudMapDB
 from .db import CloudMapStore
-from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref, unfurl_ref
+from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref
 from .upstream import compare_with_upstream, save_local_clones
 from .host import LocalRepositoryHost, RepositoryHost, _LocalGitRepos
 
@@ -722,11 +721,9 @@ class Directory(_LocalGitRepos):
         """Run the analyzers matching this repository's files, or just the
         files at ``paths``.
 
-        Records are attributed to the file that produced them, and when the
-        whole repository is analyzed to the repository too, whether this runs
-        as part of analyzing a url or as part of a repository host sync -- the
-        same files produce the same records either way, so they get the same
-        provenance. A file no analyzer matches is a generic file artifact.
+        What each analyzer writes is recorded as its analysis, whether this
+        runs as part of analyzing a url or as part of a repository host sync.
+        A file no analyzer matches is a generic file artifact.
 
         ``keep_existing`` keeps an artifact already in the cloudmap (it has the
         git digest) instead of replacing it.
@@ -761,9 +758,6 @@ class Directory(_LocalGitRepos):
                         repo_info, repo, analyze_queue, keep_existing
                     )
                 self.context._repository_analyses[source] = notables
-            # so the claims of an analyzer that found no files are retracted,
-            # as are those of the fallback for files no analyzer matches
-            self._take_part([*self.analyzer.classes, RepositoryAnalyzer])
             self.context._analyzed(source)
             repo_info.add_notables(notables)
             return notables
@@ -774,16 +768,9 @@ class Directory(_LocalGitRepos):
             or [RepositoryAnalyzer(*os.path.split(path))]
         ]
         notables = self._analyze_notables(repo_info, repo, analyze_queue, keep_existing)
-        self._take_part([])
         self.context._analyzed(*(repo_info.artifact_url(path) for path in paths))
         repo_info.update_notables(notables)
         return notables
-
-    def _take_part(self, classes: Iterable[Type[RepositoryAnalyzer]]) -> None:
-        """Have Unfurl and each of ``classes`` take part in the analysis in
-        progress, though they wrote nothing."""
-        for ref in [unfurl_ref(), *(self.cloudmap.analyzer_ref(c) for c in classes)]:
-            self.context._took_part(ref)
 
     def _analyze_notables(
         self,
@@ -798,8 +785,6 @@ class Directory(_LocalGitRepos):
             ref: Optional[AnalyzerRef] = None
             try:
                 ref = self.cloudmap.analyzer_ref(type(n))
-                # so a record is discovered from the file that produced it as
-                # well as from the repository the file is in
                 self.cloudmap.configure_analyzer(n)
                 with context._tracking_analyzer(ref) as facade:
                     with context._tracking_provenance(
@@ -1410,7 +1395,7 @@ class CloudMap:
         return entry.lifecycle if entry else "analysis"
 
     def analyzer_ref(self, cls: Type[Analyzer]) -> AnalyzerRef:
-        """How a claim names the analyzer ``cls``."""
+        """How a record's sources name the analyzer ``cls``."""
         entry = self.analyzer_config.get(cls)
         return analyzer_ref(cls, entry.file if entry else "")
 
@@ -1764,14 +1749,10 @@ class CloudMap:
         - Package URLs (pkg:) → Artifact
         - Everything else → try URL analyzers, default to Service if no takers.
 
-        Records added are attributed to ``url`` in their
-        ``metadata.discovery.sources``, which name the analyzers that produced
-        them from it, so a later run can tell what this URL contributed. With
-        ``analyze="yes"``, unless another analysis is in progress, the
-        analyzers that took part and no longer produce a record then lose
-        their claims under ``url``, and the record loses ``url`` once none is
-        left -- see
-        :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.replace_from_source`.
+        Each analyzer's writes are recorded as its analysis in the records'
+        ``metadata.discovery.sources``, and undo what its earlier analysis of
+        the record applied and this one doesn't -- see
+        :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.add_record`.
 
         Args:
             url: The URL to add. Can be a git URL, pkg: PURL, or a service URL.
@@ -1787,21 +1768,15 @@ class CloudMap:
         source = self._canonical_source(url)
         tracked = self.directory.context
         top_level = not tracked.analyzing
-        # Not a nested analysis: analyzers ask for "yes" whenever analysis is
-        # on. Not "default" either: it returns early for a known url, after
-        # its lookup marked the record in use.
-        sweep = analyze == "yes" and top_level
         # each blueprint asks for the repositories it imports, which many share
         repeat = analyze == "yes" and not top_level
         if repeat and source in tracked._nested_analyses:
             return tracked._nested_analyses[source]
-        with tracked._tracking_provenance(source, new_analysis=True) as provenance:
+        with tracked._tracking_provenance(source, new_analysis=True):
             record = self._analyze_url(tracked, url, analyze, is_local_path)
             if record is not None and top_level:
                 # what was asked for, whatever its key
                 tracked.add_record(record, dependent=False)
-        if sweep:
-            tracked.replace_from_source(source, provenance)
         if repeat:
             tracked._nested_analyses[source] = record
         return record
@@ -1813,9 +1788,7 @@ class CloudMap:
         fetching or checking out anything.
 
         Re-analyzes just the files at ``paths`` if each is already an artifact
-        in the cloudmap, otherwise the whole repository, and retracts what was
-        re-analyzed from the records it no longer produces (see
-        :py:meth:`~unfurl.cloudmap.provenance.ProvenanceTrackingContext.replace_from_source`).
+        in the cloudmap, otherwise the whole repository.
         Off the repository's default branch, artifact urls, ``contains`` keys
         and provenance name ``branch``.
 
@@ -1834,24 +1807,20 @@ class CloudMap:
         repo_info.revision = "" if branch == default_branch else branch
         try:
             source = repo_info.source_url()
-            with context._tracking_provenance(source, new_analysis=True) as provenance:
-                # a lookup that doesn't count as the analysis using the artifact
-                if paths and all(
-                    context.get_record("artifacts", repo_info.artifact_url(path))
-                    for path in paths
-                ):
-                    # records they no longer produce are retracted per file
-                    replaced = [repo_info.artifact_url(path) for path in paths]
-                    analyzed: Optional[List[str]] = paths
-                else:
-                    replaced = [source]
-                    analyzed = None
+            with context._tracking_provenance(source, new_analysis=True):
+                analyzed: Optional[List[str]] = (
+                    paths
+                    if paths
+                    and all(
+                        context.get_record("artifacts", repo_info.artifact_url(path))
+                        for path in paths
+                    )
+                    else None
+                )
                 self.directory.maybe_analyze(
                     repo_info, repo, dict(repo_info.contains), analyzed
                 )
                 context.add_record(repo_info, dependent=False)
-            for url in replaced:
-                context.replace_from_source(url, provenance)
         finally:
             repo_info.revision = ""
         return repo_info
@@ -2085,7 +2054,6 @@ class CloudMap:
                         repo_url,
                     )
                     if analyze == "yes":
-                        # so the sweep doesn't retract what this run never analyzed
                         context._mark_failed()
 
             else:

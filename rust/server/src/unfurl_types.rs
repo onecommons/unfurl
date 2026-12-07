@@ -6,6 +6,13 @@ static REGEX_CLOUDMAP_INSTANTIATION_SOURCE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new("^[^\\s]*$").expect("invalid regex"));
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 #[serde(untagged)]
+pub enum AppliedKind {
+    #[default]
+    String(String),
+    Object(serde_json::Value),
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[serde(untagged)]
 pub enum ArrayKind {
     #[default]
     ExportResponseDeployment(ExportResponseDeployment),
@@ -394,16 +401,14 @@ pub struct CloudmapComponent {
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapDiscovery {
-    /// For each source that analysis wrote this record from, the keys it last wrote, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A write that changes one of these keys removes it, so the next analysis of that source leaves it alone. The entry of a source no longer in ``sources`` is dormant: only that source reads it, if it produces the record again, and a source that still produces the record can overwrite its keys.
-    pub applied: Option<std::collections::HashMap<String, Vec<String>>>,
     /// Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.
     pub dependent: Option<bool>,
-    /// Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each source in ``sources`` records when it last changed the record in its own ``metadata.last_changed``.
+    /// Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.
     pub last_changed: Option<chrono::DateTime<chrono::Utc>>,
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
-    /// Map of URLs with optional type references. Keys are URLs, values are type references with optional constraints or "metadata". Alternatively, keys can be labels and its value a nested typed URL map.
-    pub sources: Option<std::collections::HashMap<String, Option<Box<CloudmapTypeRef>>>>,
+    /// Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, or of analyzer components, whose entries record what their analysis applied.
+    pub sources: Option<std::collections::HashMap<String, Option<CloudmapSource>>>,
 }
 /// **(Deprecated)** Inline artifact
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
@@ -824,6 +829,32 @@ pub struct CloudmapSharedMetadata {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 #[serde(untagged)]
 pub enum CloudmapSharedMetadataVersion {
+    #[default]
+    String(String),
+    Number(f64),
+}
+/// A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+pub struct CloudmapSource {
+    /// The keys the analysis applied, as JSON pointers to the record's leaves without the leading "/" (e.g. "metadata/title"). A bare key is one the record didn't have; a key the analysis replaced or deleted is a one-key map to the value it had, which may be null. Empty only after writes outside analysis took over every key.
+    pub applied: Option<Vec<AppliedKind>>,
+    /// Explains the source, e.g. what a linked PR changed.
+    pub description: Option<String>,
+    /// Date and time the analysis last changed the record, conforming to RFC 3339.
+    pub last_changed: Option<chrono::DateTime<chrono::Utc>>,
+    /// Type names of the scopes the analyzer analyses in: an analysis by another analyzer that shares one replaces this one.
+    pub scopes: Option<std::collections::HashMap<String, Option<()>>>,
+    /// The analyzer's version, if it has one.
+    pub version: Option<CloudmapSourceVersion>,
+    /// Additional properties not defined in the schema.
+    #[serde(flatten)]
+    pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
+}
+/// The analyzer's version, if it has one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+#[serde(untagged)]
+pub enum CloudmapSourceVersion {
     #[default]
     String(String),
     Number(f64),
@@ -2239,7 +2270,7 @@ pub struct PostCloudmapRequest {
 ///
 /// ``unfurl.server.if_exists: true`` applies the write only if the record already exists; otherwise the record is skipped and left out of ``applied``. ``unfurl.server.merge: true`` merges the object into the existing record instead of replacing it: objects are merged recursively and any other value replaces the existing one. Instead of true, ``unfurl.server.merge`` can be an object of merge directives: ``delete``, a list of field names or JSON pointers, removes those fields after merging.
 ///
-/// A write that changes a field listed in the record's ``metadata.discovery.applied`` removes it from there, so the analysis that wrote it leaves the new value alone. ``unfurl.server.keep_applied: true`` skips that, for a writer that maintains ``applied`` itself.
+/// A write that changes a field listed in the ``applied`` of one of the record's ``metadata.discovery.sources`` removes it from there, so the analysis that wrote it leaves the new value alone. ``unfurl.server.keep_applied: true`` skips that, for a writer that maintains ``applied`` itself.
 ///
 /// When an edit POSTed to this endpoint is contradicted by a change in the file itself, neither side overwrites the other: a GET keeps returning the edit, the file keeps its own version, and the record is not written back to the file until the conflict is settled. Send ``unfurl.server.resolve: true`` on the record to resolve any conflicting changes in favour of this write. Leaving the flag off updates the record but leaves the conflict outstanding.
 ///

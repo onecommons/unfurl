@@ -7,10 +7,7 @@ import pytest
 from unfurl.__main__ import cli
 import git
 from unfurl.tosca_plugins.cloudmap_defs import (
-    Artifact,
-    ArtifactMetadata,
     Discovery,
-    EntitySchema,
     Repository,
     RepositoryMetadata,
     TypeRefs,
@@ -875,9 +872,7 @@ def test_resync_keeps_fields_the_host_doesnt_supply(manager_cls, memory_store: M
             description="old",
             title="Repo",
             documentation_url="https://example.com/docs",
-            discovery=Discovery(
-                sources={analyzed: None}, applied={analyzed: ["metadata/title"]}
-            ),
+            discovery=Discovery(sources={analyzed: {"applied": ["metadata/title"]}}),
         ),
     )
     stored.contains = TypeRefs.urls_fromdict({"ensemble.yaml": None}, keys_are_urls=True)
@@ -905,7 +900,7 @@ def test_resync_keeps_fields_the_host_doesnt_supply(manager_cls, memory_store: M
         "mirror_of": "git://example.com/original/repo.git",
         "title": "Repo",
         "documentation_url": "https://example.com/docs",
-        "sources": [("", analyzed)],
+        "sources": [analyzed],
         "contains": [("", "ensemble.yaml")],
     }
 
@@ -1302,13 +1297,23 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
 
     def test_the_repository_keeps_what_its_analysis_produced(self, tmp_path):
         from unfurl.cloudmap import Directory, LoadedAnalyzer
-        from unfurl.cloudmap.gc import find_garbage
-        from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
+        from unfurl.cloudmap.provenance import _applied, discovery_sources
+        from unfurl.tosca_plugins.cloudmap_defs import (
+            CloudType,
+            CommonMetadata,
+            RepositoryAnalyzer,
+        )
 
         # nothing names what these add: only their sources lead to it
         class _Produces(RepositoryAnalyzer):
             def analyze(self, directory, repo_info, root_path):
-                directory.add_record(CloudType(name="product.Type", kind="component"))
+                directory.add_record(
+                    CloudType(
+                        name="product.Type",
+                        kind="component",
+                        metadata=CommonMetadata(title="product"),
+                    )
+                )
                 return None
 
         # runs within the import, outside any file's analysis
@@ -1336,20 +1341,7 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
                 cloud_map.analyze_url(self.SENT, "yes")
             return {record_identity(r): r.asdict() for r in db.records()}
 
-        stale = "pkg:generic/stale"
-        db.add_record(
-            Artifact(
-                url=stale,
-                metadata=ArtifactMetadata(
-                    discovery=Discovery(sources={CloudMap._canonical_source(self.SENT): None})
-                ),
-            )
-        )
         first = analyze()
-        # the import analyzed the repository, so what it no longer produces goes
-        stale_record = db.get_artifact(stale)
-        assert stale_record and stale_record.metadata.discovery
-        assert not stale_record.metadata.discovery.sources
         # analyzing it again changes nothing
         assert analyze() == first
 
@@ -1360,44 +1352,17 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
             product = db.get_type(name)
             assert product and product.metadata.discovery, name
             assert product.metadata.discovery.dependent, name
-        assert find_garbage(db) == []
-        # what the before-analysis analyzer wrote, it claims
+        # what each analyzer wrote is its analysis
         early = db.get_type("early.Type")
-        assert early and early.metadata.discovery
-        claim = early.metadata.discovery.sources[("", self.CANONICAL)].types
-        assert claim[EntitySchema.CloudMapAnalyzer]["instantiated_by"] == {
-            cloud_map.analyzer_ref(_Early).url: None
+        assert early
+        assert discovery_sources(early) == [cloud_map.analyzer_ref(_Early).key]
+        assert _applied(db.get_type("product.Type").asdict()) == {
+            cloud_map.analyzer_ref(_Produces).key: ["kind", "metadata/title", "name"]
         }
 
 
 class TestAFailedFetchThroughAHost(_GitlabHostFixture):
-    """A repository the host can't fetch isn't analyzed, so ``--analyze yes``
-    retracts nothing."""
-
-    def test_the_sweep_is_skipped(self, tmp_path):
-        from unfurl.cloudmap.provenance import discovery_sources
-
-        source = CloudMap._canonical_source(self.SENT)
-        db = self.memory_store({})
-        db.add_record(
-            Artifact(
-                url="pkg:generic/null",
-                metadata=ArtifactMetadata(discovery=Discovery(sources={source: None})),
-            )
-        )
-        cloud_map, manager = self._cloudmap(db)
-        cloud_map.directory.repos_root = str(tmp_path / "repos")
-        with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
-            GitlabManager, "gitlab_project_fields", return_value=_reported(self._record("new"))
-        ), patch.object(
-            GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
-        ) as fetch, patch.object(
-            GitlabManager, "git_url_with_auth", return_value=self.SENT
-        ):
-            cloud_map.analyze_url(self.SENT, "yes")
-        assert fetch.called
-        record = db.get_artifact("pkg:generic/null")
-        assert record and discovery_sources(record) == [source]
+    """A repository the host can't fetch isn't analyzed."""
 
     def test_within_an_analyzer_it_fails_the_analyzer(self, tmp_path: Path) -> None:
         from unfurl.cloudmap.provenance import AnalyzerRef

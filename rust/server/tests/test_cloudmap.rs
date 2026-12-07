@@ -720,7 +720,7 @@ async fn get_filter_searches_record_contents() {
         &format!(
             "/cloudmap?exists={}",
             urlencoding::encode(
-                "/metadata/discovery/sources/https:~1~1hub.docker.com~1v2~1repositories~1bitnami~1odoo~1"
+                "/metadata/discovery/sources/git:~1~1github.com~1onecommons~1unfurl.git#:unfurl~1cloudmap~1oci.py#OCIArtifactAnalyzer"
             )
         ),
     )
