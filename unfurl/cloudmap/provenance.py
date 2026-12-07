@@ -46,6 +46,7 @@ from ..tosca_plugins.cloudmap_defs import (
     CloudMapRecord,
     CommonMetadata,
     CloudType,
+    Dependent,
     Component,
     Discovery,
     Instantiation,
@@ -55,6 +56,8 @@ from ..tosca_plugins.cloudmap_defs import (
     Service,
     Source,
     applied_pointer,
+    as_dependent,
+    canonical_source,
     get_repository_url,
     section_of,
     source_names_record,
@@ -574,13 +577,13 @@ def _merge_owned(
     )
 
 
-def _dependent(record: Optional[Dict[str, Any]]) -> bool:
+def _dependent(record: Optional[Dict[str, Any]]) -> Optional[Dependent]:
     """The ``metadata.discovery.dependent`` of the serialized ``record``."""
     discovery = ((record or {}).get("metadata") or {}).get("discovery") or {}
-    return bool(discovery.get("dependent"))
+    return as_dependent(discovery.get("dependent"))
 
 
-def _set_dependent(record: "CloudMapRecord", dependent: bool) -> None:
+def _set_dependent(record: "CloudMapRecord", dependent: Optional[Dependent]) -> None:
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
@@ -589,6 +592,33 @@ def _set_dependent(record: "CloudMapRecord", dependent: bool) -> None:
             return
         metadata.discovery = Discovery()
     metadata.discovery.dependent = dependent
+
+
+def namespace_repository(section: str, key: str) -> str:
+    """The key of the repository the key ``key`` of a record in ``section``
+    derives from, in its canonical form, or "" if it derives from none: the
+    repository of a file (``git://host/repo.git#<rev>:<path>``), or the one a
+    type or component is named in (``Name@<package>``)."""
+    if section == "repositories":
+        return ""
+    try:
+        if key.startswith("git://"):
+            _revision, sep, path = split_url_fragment(key)[1].partition(":")
+            if sep and path not in ("", "."):
+                return canonical_source(key)[0]
+        elif section in ("types", "components") and "@" in key:
+            package = key.partition("@")[2].partition(":")[0].partition("#")[0]
+            if package:
+                return canonical_source("git://" + package)[0]
+    except ValueError:
+        pass
+    return ""
+
+
+def derived_key(section: str, key: str) -> bool:
+    """Whether the record keyed ``key`` in ``section`` has a key derived from
+    a repository's (see :py:func:`namespace_repository`)."""
+    return bool(namespace_repository(section, key))
 
 
 # what only analysis sets in `metadata.discovery`: must match ANALYSIS_MARKS in
@@ -938,9 +968,22 @@ class AnalyzerFacade(AnalyzerContext):
         found = tracker.get_record(_plain_str(section), _plain_str(key))
         return tracker._lend(found) if found else None
 
-    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
+    def add_record(
+        self,
+        record: CloudMapRecord,
+        *,
+        dependent: Optional[Dependent] = None,
+        merge: bool = True,
+    ) -> None:
         tracker = self.__live()
-        tracker.add_record(tracker._accept(record), dependent=dependent is not False)
+        mark: Optional[Dependent] = None
+        if dependent is not None:
+            mark = as_dependent(_plain_str(dependent))
+            if mark is None:
+                raise UnfurlError(f"not a dependent mark: {dependent!r}")
+        tracker.add_record(
+            tracker._accept(record), dependent=mark, merge=merge is not False
+        )
 
     def delete_record(self, record: CloudMapRecord) -> None:
         """Delete the stored record ``record`` names, if this analyzer
@@ -1030,8 +1073,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     @contextmanager
     def _bookkeeping(self) -> Generator[None, None, None]:
-        """Records added within keep their ``dependent`` mark, as analysis
-        writes do."""
+        """Records added within keep their ``dependent`` mark."""
         previous, self._bookkeeping_writes = self._bookkeeping_writes, True
         try:
             yield
@@ -1261,11 +1303,13 @@ class ProvenanceTrackingContext(AnalyzerContext):
         previous: Optional[Dict[str, Any]],
         ref: AnalyzerRef,
         produced_before: bool,
+        merge: bool = True,
     ) -> Dict[str, Optional[Dict[str, Any]]]:
         """The record's ``discovery.sources`` once ``ref``'s analysis writes
         ``record`` over ``previous``, merging it in unless it's the ``stored``
-        record itself, updated: ``previous``'s, in its order, then those only
-        ``record`` has, with ``ref``'s analysis merged into its entry."""
+        record itself, updated, or not ``merge``: ``previous``'s, in its
+        order, then those only ``record`` has, with ``ref``'s analysis merged
+        into its entry."""
         kept = _serialized_sources(previous or {})
         own = {
             url: entry
@@ -1278,9 +1322,10 @@ class ProvenanceTrackingContext(AnalyzerContext):
             ]
             others: Dict[str, Dict[str, Any]] = {}
             keep_empty = False
-        elif record is stored:
+        elif record is stored or not merge:
             # the analyzer updated the record it retrieved rather than
-            # producing a new one, so its changes are deliberate
+            # producing a new one, or said not to merge, so its changes are
+            # deliberate
             others, items, keep_empty = _take_over(
                 previous, record.asdict(), ref, produced_before
             )
@@ -1316,7 +1361,13 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     # --- AnalyzerContext methods: ---
 
-    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
+    def add_record(
+        self,
+        record: CloudMapRecord,
+        *,
+        dependent: Optional[Dependent] = None,
+        merge: bool = True,
+    ) -> None:
         """Add ``record``, as the analysis of the analyzer in effect if an
         analysis is in progress.
 
@@ -1324,14 +1375,17 @@ class ProvenanceTrackingContext(AnalyzerContext):
         ownership (see ``metadata.discovery.sources``): the analyzer only
         changes the fields its earlier analysis, or a replaced one, applied,
         and undoes those it doesn't write now, unless ``record`` is the stored
-        record itself, retrieved and updated. Any other write gives up the
-        ownership of the fields it changes.
+        record itself, retrieved and updated, or ``merge`` is False: then
+        every change applies. ``merge`` does nothing outside analysis. Any
+        other write gives up the ownership of the fields it changes.
 
         ``metadata.discovery.dependent`` is set here, whatever ``record``
-        carries: set when analysis creates the record, kept by any other
-        analysis write or :py:meth:`_bookkeeping` write, and cleared by every
-        other write, by a write with ``dependent=False`` and by the analysis of
-        the record's own URL that was asked for.
+        carries (see :py:meth:`_mark`): during analysis to ``dependent`` if
+        the analysis creates the record or it has a mark already, or without
+        ``dependent`` to ``"namespace"`` if the repository its key derives
+        from is stored. Any :py:meth:`_bookkeeping` write keeps the mark;
+        every other write, and the analysis of the record's own URL that was
+        asked for, clears it.
         """
         identity = record_identity(record)
         stored = self.__context.get_record(section_of(record), record.key)
@@ -1350,7 +1404,9 @@ class ProvenanceTrackingContext(AnalyzerContext):
             produced_before = source_names_record(self._sources[-1], record.key)
             _set_sources(
                 record,
-                self._analysed(record, stored, previous, ref, produced_before),
+                self._analysed(
+                    record, stored, previous, ref, produced_before, merge
+                ),
             )
         elif previous is not None:
             data = record.asdict()
@@ -1365,21 +1421,48 @@ class ProvenanceTrackingContext(AnalyzerContext):
                     _set_last_changed(record, ref.key)
             else:
                 _restore_last_changed(record, original)
-        if not dependent or (
-            self._sources and source_names_record(self._sources[0], record.key)
-        ):
-            # exists on its own, or what a person or the host asked for by name
-            marked = False
-        elif self._sources and previous is None:
-            marked = True
-        elif self._sources or self._bookkeeping_writes:
-            marked = _dependent(previous)
-        else:
-            # a person or the host speaks for the record now
-            marked = False
-        _set_dependent(record, marked)
+        _set_dependent(record, self._mark(record, previous, dependent))
         self._snapshots[identity] = record.asdict()
         self.__context.add_record(record)
+
+    def _mark(
+        self,
+        record: CloudMapRecord,
+        previous: Optional[Dict[str, Any]],
+        dependent: Optional[Dependent],
+    ) -> Optional[Dependent]:
+        """The ``dependent`` mark :py:meth:`add_record` gives ``record``,
+        which was ``previous``."""
+        if self._sources and source_names_record(self._sources[0], record.key):
+            # what a person or the host asked for by name
+            return None
+        if self._bookkeeping_writes:
+            return _dependent(previous)
+        if not self._sources:
+            # a person or the host speaks for the record now
+            return None
+        if previous is not None and not _dependent(previous):
+            # can't mark a record a person added
+            return None
+        if dependent is not None:
+            return dependent
+        if self._namespace_stored(section_of(record), record.key):
+            return "namespace"
+        return None
+
+    def _namespace_stored(self, section: str, key: str) -> bool:
+        """Whether the repository the record keyed ``key`` in ``section``
+        derives from (:py:func:`namespace_repository`) is in the store, or
+        a mirror of it is."""
+        repository = namespace_repository(section, key)
+        if not repository:
+            return False
+        if self.__context.get_repository(repository) is not None:
+            return True
+        return any(
+            found.mirror_of and canonical_source(found.mirror_of)[0] == repository
+            for found in self.__context.find_repositories()
+        )
 
     def delete_record(self, record: CloudMapRecord) -> None:
         self._snapshots.pop(record_identity(record), None)

@@ -39,7 +39,7 @@ If repository host is remote, the import option will also pull the latest upstre
 
 Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use `unfurl cloudmap sync` described below.
 
-``unfurl cloudmap analyze URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. Each URL in a record's ``metadata.discovery.sources`` lists, under ``instantiated_by``, the analyzers that produced the record from it. If an analyzer that ran no longer produces the record, Unfurl removes that analyzer from the URL's list. Unfurl removes the URL once the list is empty and the analysis neither read nor wrote the record. Unfurl keeps the record either way. An analyzer that failed, or that the project doesn't have, stays on the list.
+``unfurl cloudmap analyze URL`` adds the records analyzing ``URL`` produces: a git repository, a ``pkg:`` package URL, a container image or a service URL. It skips a URL already in the cloud map, unless you give ``--analyze yes``: then Unfurl analyzes the URL again. Each analyzer records the keys it applied to each record it writes. When it analyzes the record again, Unfurl undoes what it no longer applies. See {ref}`cloudmap-analyses` below.
 
 ### Update a repository host with a cloud map
 
@@ -97,15 +97,34 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
 ### Remove orphaned dependencies
 
-Unfurl marks each record an analysis creates with `dependent: true` in its `metadata.discovery`. It doesn't mark the record of the URL you asked to analyze, or records that exist on their own, such as container images. Re-analyzing never removes a record. To remove the marked records nothing leads to any more:
+A dependent record has a `dependent` mark in its `metadata.discovery`. The mark says what keeps the record. Re-analyzing never removes a record. To remove the dependent records nothing keeps any more:
 
 `unfurl cloudmap gc --commit`
 
-`gc` keeps a marked record while an unmarked record leads to it, directly or through other records. One record leads to another when one of its values names that record, or names a URL whose analysis produced that record. With `--dryrun`, `gc` lists the records instead of removing them.
+A record marked `dependent: owners` stays while a chain of owners leads to it from a record without a mark. One record owns another when:
+
+- it names the other, a file artifact, in `contains`;
+- it names the other in `instantiates`;
+- it's an instantiation that names the other in `instantiated`;
+- the other names it in `instantiated_by`, or in the `source` of an instantiation or a type.
+
+A record marked `dependent: namespace` stays while the repository its key derives from stays. That repository is:
+
+- for a file artifact (`git://host/repo.git#:path`), the repository the file is in;
+- for a type or a component named in a package (`Name@host/repo`), the repository of that package, or a mirror of it.
+
+`gc` removes every other dependent record, including dependent records that only own each other. Other values, such as `references` and `metadata.discovery.sources`, don't keep a record. With `--dryrun`, `gc` lists the records instead of removing them.
+
+The analyzer that creates a record decides its mark. Without one, Unfurl marks a record `namespace` if its key derives from a repository in the cloud map. Analysis never marks a record that's already in the cloud map without a mark, such as one you added. When you write a record, Unfurl removes its mark. Unfurl's own analyzers mark these records:
+
+- `owners`: the files a repository's `contains` lists, the types an artifact defines (each type's `source` names the artifact), and an ensemble's service.
+- `namespace`: an ensemble's instantiation, keyed by the ensemble's file, and a type from another package that no analysis of that package recorded.
+
+They don't mark repositories, container images, pipeline runs, types without a package, or the record of the URL you asked to analyze. A cloud map written with `dependent: true` reads as `dependent: owners`.
 
 It works on the local clone of the cloud map's repository, which it first fast-forwards from its remote, and refuses to run if the clone has uncommitted changes, can't be fast-forwarded, or has records git-sync rejected. The commit isn't pushed: push it yourself, and a cloud map server picks it up when it next pulls. Records written to a server without `--commit` aren't in the repository yet, so a record they refer to can be removed: commit them first with `unfurl cloudmap commit`.
 
-To keep a record, delete its `dependent` mark. Any change Unfurl writes to the record outside analysis also clears the mark.
+To keep a record, delete its `dependent` mark. Any change you write to the record through Unfurl or a cloud map server also clears the mark.
 
 ### Search a cloud map
 
@@ -242,6 +261,36 @@ The `types` section is a catalog of TOSCA type definitions referenced by artifac
 ### Services and Instantiations
 
 The `services` section lists deployed service instances reachable at a URL (with endpoints, connections, and policies), and the `instantiations` section records build, deploy, or attestation events that produced specific artifacts or services. Both sections cross-reference artifacts via `instantiated_by` / `instantiated` so the graph of "what built/deployed what" can be traversed.
+
+(cloudmap-analyses)=
+
+### Analyses
+
+A record's `metadata.discovery.sources` says where its fields came from. Each {ref}`analyzer <Analyzer>` that wrote the record has an entry, keyed by the analyzer's URL. The entry's `applied` lists the keys the analysis applied, as paths into the record, such as `metadata/title`:
+
+- A bare key is one the record didn't have.
+- A key with a value is one the analysis replaced or deleted. The value is what the record had, which can be `null`.
+
+A list, or a field such as a repository's `branches`, is one key. In a key, `~1` stands for `/` and `~0` for `~`.
+
+This artifact for an ensemble file is from an analysis of its repository. Unfurl's built-in `UnfurlAnalyzer` added each of its keys:
+
+```{literalinclude} examples/cloudmap-analysis.yaml
+:language: yaml
+```
+
+An entry without `applied` is a plain source: a URL that explains the record, such as the pull request behind a manual edit. Its value can be `null`, or have a `description`. Unfurl doesn't change plain sources.
+
+When an analyzer analyzes a record again, its new analysis replaces its earlier one. Unfurl undoes what the earlier analysis applied and the new one doesn't:
+
+- It removes a bare key.
+- It gives a key with a value that value back.
+
+An analysis also replaces the analyses of any analyzer that shares one of its `scopes`. Unfurl leaves the keys of other analyzers alone. So if your project lacks an analyzer, the keys that analyzer applied stay.
+
+An analyzer adds the keys a record doesn't have. It changes only the keys that its own analyses or the analyses it replaces applied. It also changes keys nobody applied that still have their default value. A key another analysis applied, or a person set, keeps its value. An analyzer that writes the same value as another analysis lists the key too. Unfurl undoes a key only when no remaining analysis lists it.
+
+When you change a record through Unfurl or a cloud map server, Unfurl removes the keys you change from every `applied` list, so analysis leaves them alone. When you edit the cloud map file by hand, remove the keys you change from the `applied` lists yourself.
 
 ## Future directions
 

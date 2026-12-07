@@ -2889,8 +2889,11 @@
         "description": "Metadata discovery information.",
         "properties": {
           "dependent": {
-            "description": "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.",
-            "type": "boolean"
+            "description": "Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``\"owners\"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``\"namespace\"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``\"owners\"``.",
+            "enum": [
+              "owners",
+              "namespace"
+            ]
           },
           "last_changed": {
             "description": "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.",

@@ -44,6 +44,7 @@ from .db import (
 )
 from ..logs import getLogger, UnfurlLogger
 from ..tosca_plugins.cloudmap_defs import (
+    Dependent,
     section_of,
     Artifact,
     CloudMapRecord,
@@ -1128,7 +1129,13 @@ class CloudMapProxy(CloudMapStore):
         """Return the cached record under ``(section, key)``, if any."""
         return self._cache.get_record(section, key)
 
-    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
+    def add_record(
+        self,
+        record: CloudMapRecord,
+        *,
+        dependent: Optional[Dependent] = None,
+        merge: bool = True,
+    ) -> None:
         # Update the local cache and stage the dict form for the next
         # POST. The (section, key) pair needed by `_stage_write` is
         # derived from the concrete record type — same dispatch that

@@ -129,7 +129,7 @@ def test_the_url_s_own_record_written_again_keeps_its_applied(
 
 def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     """A record with an empty ``discovery:`` loads, and ``--gc`` takes it as
-    unmarked: a marked type it uses stays."""
+    unmarked: only the marked type it uses, which nothing owns, goes."""
     from unfurl.cloudmap.gc import find_garbage
 
     db = memory_store(
@@ -150,7 +150,7 @@ def test_an_empty_discovery_loads_unmarked(memory_store: MemoryStore) -> None:
     )
     x = db.get_artifact("pkg:generic/x")
     assert x and x.metadata.discovery is None
-    assert find_garbage(db) == []
+    assert [record.key for record in find_garbage(db)] == ["x.Type"]
 
 
 def test_cloudmap_schema_with_artifacts_and_services(tmp_path, open_store: OpenStore):
@@ -1236,14 +1236,14 @@ def test_an_old_shape_record_loads_without_its_provenance(
     kept = {"https://api.example.com/x": None, A.key: {"applied": ["type/x"]}}
     assert record.asdict()["metadata"]["discovery"] == {
         "sources": kept,
-        "dependent": True,
+        "dependent": "owners",
     }
     # as a record built from another store's JSON, such as the proxy's, does
     built = Artifact(
         url="pkg:generic/x",
         metadata=doc["artifacts"]["git://h/r.git#:a.yml"]["metadata"],
     )
-    assert built.asdict()["metadata"]["discovery"]["sources"] == kept
+    assert built.asdict()["metadata"]["discovery"] == {"sources": kept, "dependent": "owners"}
 
 
 def test_legacy_repository_keys_are_migrated(tmp_path: Path) -> None:

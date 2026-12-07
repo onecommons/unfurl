@@ -261,19 +261,24 @@ def test_a_save_keeps_the_fields_analysis_claims(both, tmp_path: Path) -> None:
 
 def test_what_analysis_marks_survives_a_save(both, tmp_path: Path) -> None:
     """``dependent`` survives a save and reload, which a write that isn't from
-    analysis would clear."""
+    analysis would clear: an analyzer's ``owners``, and the ``namespace`` a
+    file artifact gets by default while its repository is stored."""
     from unfurl.cloudmap.provenance import ProvenanceTrackingContext
 
     url = "pkg:generic/reached"
+    file = "git://e.com/r.git#:f.yaml"
     for db in both:
+        db.add_record(Repository(url="git://e.com/r.git", path="r"))
         context = ProvenanceTrackingContext(db)
         with context._tracking_provenance("git://e.com/outer.git", new_analysis=True):
-            context.add_record(Artifact(url=url))
+            context.add_record(Artifact(url=url), dependent="owners")
+            context.add_record(Artifact(url=file))
         assert db.save()
         db.reload()
-        reached = db.get_artifact(url)
-        assert reached and reached.metadata.discovery, type(db).__name__
-        assert reached.metadata.discovery.dependent, type(db).__name__
+        for key, mark in ((url, "owners"), (file, "namespace")):
+            reached = db.get_artifact(key)
+            assert reached and reached.metadata.discovery, (type(db).__name__, key)
+            assert reached.metadata.discovery.dependent == mark, (type(db).__name__, key)
 
 
 def test_a_key_that_isnt_a_string_saves_as_one(both, tmp_path: Path) -> None:

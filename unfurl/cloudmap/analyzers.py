@@ -301,12 +301,16 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 )
             elif self.artifact_type == EntitySchema.TOSCASchema:
                 cloud_types = self._library_cloud_types(
-                    spec, repo_info, metadata, context
+                    spec, repo_info, metadata, artifact_url, context
                 )
             else:
                 cloud_types = []
             for cloud_type in cloud_types:
-                context.add_record(cloud_type)
+                # the artifact owns what it defines; a stub for another
+                # package's type has no source and falls back to its namespace
+                context.add_record(
+                    cloud_type, dependent="owners" if cloud_type.source else None
+                )
 
             # Create Instantiation and Service for Ensemble artifacts
             if self.artifact_type == EntitySchema.Ensemble and typename:
@@ -375,11 +379,12 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         spec: ToscaSpec,
         repo_info: Repository,
         metadata: Dict[str, Any],
+        source: str,
         context: AnalyzerContext,
     ) -> List[CloudType]:
         """The types a type library's package defines, for a template that
-        only exists to export them; `cloud_types_from_tosca` decides which
-        are concrete and listed."""
+        only exists to export them, with ``source``, the library's artifact;
+        `cloud_types_from_tosca` decides which are concrete and listed."""
         topology = assert_not_none(spec.topology)
         custom_defs = assert_not_none(spec.template.topology_template).custom_defs
         types = ResourceTypesByName(repo_info.package_id, custom_defs)
@@ -395,7 +400,12 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             if isinstance(typedef, (NodeType, RelationshipType)):
                 package_defs.append(typedef)
         return cloud_types_from_tosca(
-            topology, types, package_defs, template_metadata=metadata, ctx=context
+            topology,
+            types,
+            package_defs,
+            template_metadata=metadata,
+            source=source,
+            ctx=context,
         )
 
     @classmethod
@@ -508,7 +518,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 ),
                 instantiated_by={("", instantiation.url): None},
             )
-            context.add_record(service)
+            context.add_record(service, dependent="owners")
             instantiation.instantiated = {(node_name, deployment_url): None}
 
         context.add_record(instantiation)
@@ -972,7 +982,8 @@ def cloud_types_from_tosca(
     ``categories`` titles a category id (else ``std_categories``), and its
     ``documentation_url_template`` gives a type without a ``details_url`` its
     documentation link. ``source`` is the artifact that defines the package
-    types, for names it can't be derived from (a blueprint's root type).
+    types, recorded as each one's ``source``; the stubs for ``other_types``
+    have none.
 
     Every type kept is read through ``ctx``, which keeps its record from being
     swept; a dropped abstract type isn't, so the run's claim on it is
@@ -1230,7 +1241,8 @@ class GitHubWorkflowAnalyzer(RepositoryAnalyzer):
                 Artifact(
                     url=repo_info.artifact_url(rel_path),
                     type=TypeRefs({self.artifact_type: None}),
-                )
+                ),
+                dependent="owners",
             )
             self.contains[repo_info.contains_key(rel_path)] = type_refs
         # artifacts were added above via context.add_record

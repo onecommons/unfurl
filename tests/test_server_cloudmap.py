@@ -1558,7 +1558,7 @@ def test_server_cloudmap(server_env):
             def marked(**markers):
                 record = {
                     "path": "owned",
-                    "metadata": {"discovery": {"dependent": True}},
+                    "metadata": {"discovery": {"dependent": "owners"}},
                     **markers,
                 }
                 res = requests.post(
@@ -1572,8 +1572,21 @@ def test_server_cloudmap(server_env):
                 assert res.status_code == 200, res.text
                 return res.json()["result"]["repositories"][owned_key]
 
-            assert marked(**keep)["metadata"]["discovery"] == {"dependent": True}
+            assert marked(**keep)["metadata"]["discovery"] == {"dependent": "owners"}
             assert "metadata" not in marked(), "nothing left empty"
+
+            # ...a file artifact's too, though its key derives from its
+            # repository's
+            file_key = owned_key + "#:f.yaml"
+            sent = {"metadata": {"title": "f", "discovery": {"dependent": "namespace"}}}
+            res = requests.post(
+                cloudmap_url, json={"commit": True, "artifacts": {file_key: sent}}
+            )
+            assert res.status_code == 200, res.text
+            res = requests.get(cloudmap_url, params={"kind": "artifacts", "key": file_key})
+            assert res.status_code == 200, res.text
+            file_record = res.json()["result"]["artifacts"][file_key]
+            assert file_record["metadata"] == {"title": "f"}
 
             # 8d. `exists` reads its path whole, so a key may contain "=",
             #     which a `filter` would split on

@@ -1301,7 +1301,9 @@ fn is_old_claim(entry: &serde_json::Value) -> bool {
 
 /// Drops from each record of the cloud map `document`, and its versions,
 /// the `metadata.discovery` an older form of the format wrote: a top-level
-/// `applied` and the analyzer claims among the `sources`.
+/// `applied` and the analyzer claims among the `sources`. A `dependent:
+/// true` becomes `"owners"`, and `false` is dropped. Must match
+/// `drop_old_discovery` in `unfurl/cloudmap/db.py`.
 fn drop_old_discovery(document: &mut serde_json::Value) {
     let Some(document) = document.as_object_mut() else {
         return;
@@ -1324,6 +1326,15 @@ fn drop_old_record_discovery(record: &mut serde_json::Value) {
         .and_then(serde_json::Value::as_object_mut)
     {
         discovery.remove("applied");
+        match discovery.get("dependent") {
+            Some(serde_json::Value::Bool(true)) => {
+                discovery.insert("dependent".into(), "owners".into());
+            }
+            Some(serde_json::Value::Bool(false)) => {
+                discovery.remove("dependent");
+            }
+            _ => {}
+        }
         if let Some(sources) = discovery
             .get_mut("sources")
             .and_then(serde_json::Value::as_object_mut)
@@ -1987,6 +1998,36 @@ mod tests {
         assert_eq!(
             created["metadata"]["discovery"],
             json!({"sources": {"git://x/b.git": null}})
+        );
+    }
+
+    #[test]
+    fn reading_turns_an_old_dependent_into_owners() {
+        let marked = |dependent: serde_json::Value| json!({"metadata": {"discovery": {"dependent": dependent}}});
+        let mut document = json!({
+            "kind": "CloudMap",
+            "artifacts": {
+                "pkg:generic/a": marked(json!(true)),
+                "pkg:generic/b": marked(json!(false)),
+                "pkg:generic/c": {
+                    "metadata": {"discovery": {"dependent": "namespace"}},
+                    "versions": {"v1": marked(json!(true))},
+                },
+            },
+        });
+        CloudMapFormat.prepare_read(&mut document);
+        let dependent = |key: &str| {
+            document["artifacts"][key]["metadata"]["discovery"]
+                .get("dependent")
+                .cloned()
+        };
+        assert_eq!(dependent("pkg:generic/a"), Some(json!("owners")));
+        assert_eq!(dependent("pkg:generic/b"), None);
+        assert_eq!(dependent("pkg:generic/c"), Some(json!("namespace")));
+        assert_eq!(
+            document["artifacts"]["pkg:generic/c"]["versions"]["v1"]["metadata"]["discovery"]
+                ["dependent"],
+            json!("owners")
         );
     }
 

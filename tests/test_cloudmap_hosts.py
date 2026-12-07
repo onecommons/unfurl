@@ -1304,7 +1304,6 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
             RepositoryAnalyzer,
         )
 
-        # nothing names what these add: only their sources lead to it
         class _Produces(RepositoryAnalyzer):
             def analyze(self, directory, repo_info, root_path):
                 directory.add_record(
@@ -1312,7 +1311,8 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
                         name="product.Type",
                         kind="component",
                         metadata=CommonMetadata(title="product"),
-                    )
+                    ),
+                    dependent="owners",
                 )
                 return None
 
@@ -1348,10 +1348,11 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
         repository = db.get_repository(self.CANONICAL)
         assert repository
         assert not (repository.metadata.discovery and repository.metadata.discovery.dependent)
-        for name in ("product.Type", "early.Type"):
+        # each analyzer decides
+        for name, dependent in (("product.Type", "owners"), ("early.Type", None)):
             product = db.get_type(name)
             assert product and product.metadata.discovery, name
-            assert product.metadata.discovery.dependent, name
+            assert product.metadata.discovery.dependent == dependent, name
         # what each analyzer wrote is its analysis
         early = db.get_type("early.Type")
         assert early

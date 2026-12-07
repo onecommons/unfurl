@@ -401,14 +401,44 @@ pub struct CloudmapComponent {
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapDiscovery {
-    /// Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.
-    pub dependent: Option<bool>,
+    /// Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``"owners"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``"namespace"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``"owners"``.
+    pub dependent: Option<CloudmapDiscoveryDependent>,
     /// Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.
     pub last_changed: Option<chrono::DateTime<chrono::Utc>>,
     /// Date and time of the last metadata check, conforming to RFC 3339.
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
     /// Map of URLs that were used for metadata discovery, such as API URLs or PR URLs for manual edits, or of analyzer components, whose entries record what their analysis applied.
     pub sources: Option<std::collections::HashMap<String, Option<CloudmapSource>>>,
+}
+/// Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``"owners"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``"namespace"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``"owners"``.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
+pub enum CloudmapDiscoveryDependent {
+    #[serde(rename = "owners")]
+    #[default]
+    Owners,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+impl core::fmt::Display for CloudmapDiscoveryDependent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Owners => write!(f, "owners"),
+            Self::Namespace => write!(f, "namespace"),
+        }
+    }
+}
+impl core::str::FromStr for CloudmapDiscoveryDependent {
+    type Err = String;
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+        match s {
+            "owners" => Ok(Self::Owners),
+            "namespace" => Ok(Self::Namespace),
+            _ => Err(format!(
+                "unknown variant '{}', expected one of: {}",
+                s, "owners, namespace"
+            )),
+        }
+    }
 }
 /// **(Deprecated)** Inline artifact
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]

@@ -88,32 +88,29 @@ Applied = Dict[str, List[str]]
 
 def second_write_applied(cloud_map: "CloudMap", url: str) -> Tuple[Applied, Applied]:
     """``cloud_map.analyze_url(url, "no")``, and the ``applied`` of the record
-    it returns, before and after the write that leaves that record unmarked."""
+    it returns, before and after the last write of that record: the one
+    that adds it as what was asked for."""
     import copy
     from unittest.mock import patch
     from unfurl.cloudmap.provenance import ProvenanceTrackingContext, _applied
 
-    seen: List[Applied] = []
+    seen: List[Tuple[str, Applied, Applied]] = []
     add_record = ProvenanceTrackingContext.add_record
 
     def applied(record: "CloudMapRecord") -> Applied:
         return copy.deepcopy(_applied(record.asdict()))
 
     def spy(
-        context: ProvenanceTrackingContext,
-        record: "CloudMapRecord",
-        *,
-        dependent: bool = True,
+        context: ProvenanceTrackingContext, record: "CloudMapRecord", **kw: Any
     ) -> None:
-        if not dependent:
-            seen.append(applied(record))
-        add_record(context, record, dependent=dependent)
-        if not dependent:
-            seen.append(applied(record))
+        before = applied(record)
+        add_record(context, record, **kw)
+        seen.append((record.key, before, applied(record)))
 
     with patch.object(ProvenanceTrackingContext, "add_record", spy):
-        cloud_map.analyze_url(url, "no")
-    before, after = seen
+        returned = cloud_map.analyze_url(url, "no")
+    assert returned is not None
+    _key, before, after = [write for write in seen if write[0] == returned.key][-1]
     return before, after
 
 

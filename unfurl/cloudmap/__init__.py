@@ -804,7 +804,7 @@ class Directory(_LocalGitRepos):
                         and isinstance(artifact, Artifact)
                         and context.get_artifact(artifact.url)
                     ):
-                        context.add_record(artifact)
+                        context.add_record(artifact, dependent="owners")
                         url = (
                             artifact.metadata.source_url
                             if isinstance(artifact, Artifact)
@@ -1776,7 +1776,7 @@ class CloudMap:
             record = self._analyze_url(tracked, url, analyze, is_local_path)
             if record is not None and top_level:
                 # what was asked for, whatever its key
-                tracked.add_record(record, dependent=False)
+                tracked.add_record(record)
         if repeat:
             tracked._nested_analyses[source] = record
         return record
@@ -1820,7 +1820,7 @@ class CloudMap:
                 self.directory.maybe_analyze(
                     repo_info, repo, dict(repo_info.contains), analyzed
                 )
-                context.add_record(repo_info, dependent=False)
+                context.add_record(repo_info)
         finally:
             repo_info.revision = ""
         return repo_info

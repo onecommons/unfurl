@@ -527,6 +527,17 @@
         "rels": {
           "extends": [
             "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -536,6 +547,17 @@
         "rels": {
           "extends": [
             "_ContainerAppBase@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -545,6 +567,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -554,6 +587,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -563,6 +607,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -572,6 +627,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -581,6 +647,17 @@
         "rels": {
           "extends": [
             "AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -590,6 +667,17 @@
         "rels": {
           "extends": [
             "AcmeCertSolver@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -599,6 +687,17 @@
         "rels": {
           "extends": [
             "MongoDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -608,6 +707,17 @@
         "rels": {
           "extends": [
             "MongoDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -617,6 +727,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -626,6 +747,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -635,6 +767,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -644,6 +787,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -653,6 +807,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -662,6 +827,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -671,6 +847,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.BlockStorage"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -680,6 +867,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.AttachesTo"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -689,6 +887,17 @@
         "rels": {
           "extends": [
             "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -698,6 +907,17 @@
         "rels": {
           "extends": [
             "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -707,6 +927,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -716,6 +947,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -725,6 +967,17 @@
         "rels": {
           "extends": [
             "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -734,6 +987,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -743,6 +1007,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -752,6 +1027,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -761,6 +1047,17 @@
         "rels": {
           "extends": [
             "unfurl.relationships.ConnectsTo.Azure"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -770,6 +1067,17 @@
         "rels": {
           "extends": [
             "unfurl.relationships.ConnectsTo.Azure"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -779,6 +1087,17 @@
         "rels": {
           "extends": [
             "unfurl.relationships.ConnectsTo.DigitalOcean"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -788,6 +1107,17 @@
         "rels": {
           "extends": [
             "unfurl.relationships.ConnectsTo.DigitalOcean"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -797,6 +1127,17 @@
         "rels": {
           "extends": [
             "_ContainerAppBase@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -806,6 +1147,17 @@
         "rels": {
           "extends": [
             "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -815,6 +1167,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -824,6 +1187,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -833,6 +1207,17 @@
         "rels": {
           "extends": [
             "Volume@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -842,6 +1227,17 @@
         "rels": {
           "extends": [
             "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -851,6 +1247,17 @@
         "rels": {
           "extends": [
             "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -860,6 +1267,17 @@
         "rels": {
           "extends": [
             "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -869,6 +1287,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -878,6 +1307,17 @@
         "rels": {
           "extends": [
             "BootImage@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -887,6 +1327,17 @@
         "rels": {
           "extends": [
             "FloatingIP@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -896,6 +1347,17 @@
         "rels": {
           "extends": [
             "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -905,6 +1367,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -914,6 +1387,17 @@
         "rels": {
           "extends": [
             "ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -923,6 +1407,17 @@
         "rels": {
           "extends": [
             "ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -932,6 +1427,17 @@
         "rels": {
           "extends": [
             "ContainerService@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -941,6 +1447,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -950,6 +1467,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -959,6 +1487,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -968,6 +1507,17 @@
         "rels": {
           "extends": [
             "SMTPServer@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -977,6 +1527,17 @@
         "rels": {
           "extends": [
             "SMTPServer@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -986,6 +1547,17 @@
         "rels": {
           "extends": [
             "MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -995,6 +1567,17 @@
         "rels": {
           "extends": [
             "MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1004,6 +1587,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1013,6 +1607,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1022,6 +1627,17 @@
         "rels": {
           "extends": [
             "ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1031,6 +1647,17 @@
         "rels": {
           "extends": [
             "Volume@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1040,6 +1667,17 @@
         "rels": {
           "extends": [
             "VolumeAttachment@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1049,6 +1687,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1058,6 +1707,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1067,6 +1727,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1076,6 +1747,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1085,6 +1767,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1094,6 +1787,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1103,6 +1807,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.BlockStorage"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1112,6 +1827,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.AttachesTo"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1121,6 +1847,17 @@
         "rels": {
           "extends": [
             "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1130,6 +1867,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1139,6 +1887,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1148,6 +1907,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Container.Application.Docker"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1157,6 +1927,17 @@
         "rels": {
           "extends": [
             "__LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1166,6 +1947,17 @@
         "rels": {
           "extends": [
             "__LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1175,6 +1967,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1184,6 +1987,17 @@
         "rels": {
           "extends": [
             "MySQLDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1193,6 +2007,17 @@
         "rels": {
           "extends": [
             "MongoDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1202,6 +2027,17 @@
         "rels": {
           "extends": [
             "MongoDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1211,6 +2047,17 @@
         "rels": {
           "extends": [
             "WebApp@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1220,6 +2067,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1229,6 +2087,17 @@
         "rels": {
           "extends": [
             "PostgresDB@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1238,6 +2107,17 @@
         "rels": {
           "extends": [
             "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1247,6 +2127,17 @@
         "rels": {
           "extends": [
             "K8sContainerHost@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1256,6 +2147,17 @@
         "rels": {
           "extends": [
             "ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1265,6 +2167,17 @@
         "rels": {
           "extends": [
             "K8sContainerHost@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1274,6 +2187,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1283,6 +2207,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1292,6 +2227,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1301,6 +2247,17 @@
         "rels": {
           "extends": [
             "Redis@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1310,6 +2267,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1319,6 +2287,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1328,6 +2307,17 @@
         "rels": {
           "extends": [
             "WebApp@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1337,6 +2327,17 @@
         "rels": {
           "extends": [
             "SMTPServer@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1346,6 +2347,17 @@
         "rels": {
           "extends": [
             "SMTPServer@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1355,6 +2367,17 @@
         "rels": {
           "extends": [
             "UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1364,6 +2387,17 @@
         "rels": {
           "extends": [
             "UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1373,6 +2407,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1382,6 +2427,17 @@
         "rels": {
           "extends": [
             "MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1391,6 +2447,17 @@
         "rels": {
           "extends": [
             "MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1400,6 +2467,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1409,6 +2487,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1418,6 +2507,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.DNSZone@unfurl:configurators/templates/dns"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1427,6 +2527,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.AttachesTo"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1436,6 +2547,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1445,6 +2567,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1454,6 +2587,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1463,6 +2607,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1472,6 +2627,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1481,6 +2647,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1490,6 +2667,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1499,6 +2687,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1508,6 +2707,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1517,6 +2727,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1526,6 +2747,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1535,6 +2767,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1544,6 +2787,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1553,6 +2807,17 @@
         "rels": {
           "extends": [
             "tosca.nodes.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1562,6 +2827,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1571,6 +2847,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1580,6 +2867,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.CloudAccount"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1589,6 +2887,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1598,6 +2907,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1607,6 +2927,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1616,6 +2947,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1625,6 +2967,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1634,6 +2987,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1643,6 +3007,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1652,6 +3027,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1661,6 +3047,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1670,6 +3067,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1679,6 +3087,17 @@
         "rels": {
           "extends": [
             "unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1688,6 +3107,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1697,6 +3127,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1706,6 +3147,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.ConnectsTo"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       },
@@ -1715,6 +3167,17 @@
         "rels": {
           "extends": [
             "tosca.relationships.Root"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
           ]
         }
       }

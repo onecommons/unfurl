@@ -56,7 +56,6 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
       issues_url: https://unfurl.cloud/onecommons/blueprints/odoo/-/issues
     default_branch: main
     branches:
@@ -104,7 +103,6 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
       issues_url: https://unfurl.cloud/onecommons/std/-/issues
     default_branch: main
     branches:
@@ -155,7 +153,6 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
       issues_url: https://unfurl.cloud/onecommons/unfurl-types/-/issues
     default_branch: main
     branches:
@@ -208,7 +205,7 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml:
     type:
       cloudmap.artifacts.unfurl.Ensemble:
@@ -227,7 +224,7 @@ artifacts:
             - references/git:~1~1unfurl.cloud~1onecommons~1std.git#v1.1.1:./cloudmap.artifacts.unfurl.Package/version
             - type/cloudmap.artifacts.unfurl.Ensemble
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
     type:
       cloudmap.artifacts.unfurl.Ensemble:
@@ -267,7 +264,7 @@ artifacts:
             - references/pkg:oci~1odoo?repository_url=docker.io~1bitnami~1odoo&tag=latest
             - type/cloudmap.artifacts.unfurl.Ensemble/version
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml:
     type:
       cloudmap.artifacts.GitLabPipeline:
@@ -279,7 +276,7 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template:
     type:
       cloudmap.artifacts.tosca.ServiceTemplate:
@@ -319,7 +316,7 @@ artifacts:
             - references/pkg:oci~1odoo?repository_url=docker.io~1bitnami~1odoo&tag=latest
             - type/cloudmap.artifacts.tosca.ServiceTemplate/version
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile:
     type:
       cloudmap.artifacts.Containerfile:
@@ -331,7 +328,7 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.Containerfile
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/std.git#:.gitlab-ci.yml:
     type:
       cloudmap.artifacts.GitLabPipeline:
@@ -343,7 +340,7 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml:
     type:
       cloudmap.artifacts.tosca.TypeLibrary:
@@ -357,7 +354,7 @@ artifacts:
             - digest
             - type/cloudmap.artifacts.tosca.TypeLibrary
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml:
     type:
       cloudmap.artifacts.GitLabPipeline:
@@ -369,7 +366,7 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml:
     type:
       cloudmap.artifacts.tosca.TypeLibrary:
@@ -383,7 +380,7 @@ artifacts:
             - digest
             - type/cloudmap.artifacts.tosca.TypeLibrary
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
   pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest:
     type:
       cloudmap.artifacts.oci.Image:
@@ -409,7 +406,7 @@ services:
             - instantiated_by/git:~1~1unfurl.cloud~1feb20a~1dashboard.git#:environments~1aws~1onecommons~1blueprints~1odoo~1odoo-aws-1~1ensemble.yaml
             - type/Odoo@unfurl.cloud~1onecommons~1blueprints~1odoo
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     instantiated_by:
       git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
 instantiations:
@@ -446,11 +443,12 @@ instantiations:
             - source_revision
             - type/cloudmap.artifacts.unfurl.Ensemble
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: namespace
 types:
   AMIBootImage@unfurl.cloud/onecommons/std:aws/compute:
     name: AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
@@ -472,10 +470,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -486,6 +485,7 @@ types:
   APIServiceApp@unfurl.cloud/onecommons/std:generic_types:
     name: APIServiceApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
@@ -508,10 +508,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -519,6 +520,7 @@ types:
   AWSMetadata@unfurl.cloud/onecommons/std:aws/compute:
     name: AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -537,10 +539,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -551,6 +554,7 @@ types:
   AWSRedis@unfurl.cloud/onecommons/std:aws/db:
     name: AWSRedis@unfurl.cloud/onecommons/std:aws/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -582,10 +586,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -599,6 +604,7 @@ types:
   AWSRedis@unfurl.cloud/onecommons/unfurl-types:
     name: AWSRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -628,10 +634,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -645,6 +652,7 @@ types:
   AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s:
     name: AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
     - unfurl.nodes.K8sRawResource@unfurl:tosca_plugins/k8s
@@ -664,10 +672,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -678,6 +687,7 @@ types:
   AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s:
     name: AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
     - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
@@ -697,10 +707,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -708,6 +719,7 @@ types:
   AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s:
     name: AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
@@ -726,10 +738,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -737,6 +750,7 @@ types:
   AtlasService@unfurl.cloud/onecommons/std:generic_types:
     name: AtlasService@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MongoDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -759,10 +773,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -772,6 +787,7 @@ types:
   AtlasService@unfurl.cloud/onecommons/unfurl-types:
     name: AtlasService@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MongoDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -792,10 +808,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -805,6 +822,7 @@ types:
   AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -838,10 +856,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -855,6 +874,7 @@ types:
   AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -886,10 +906,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -903,6 +924,7 @@ types:
   AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -936,10 +958,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -953,6 +976,7 @@ types:
   AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -984,10 +1008,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1001,6 +1026,7 @@ types:
   AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -1034,10 +1060,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1051,6 +1078,7 @@ types:
   AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types:
     name: AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -1082,10 +1110,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1099,6 +1128,7 @@ types:
   AwsVolume@unfurl.cloud/onecommons/unfurl-types:
     name: AwsVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
@@ -1129,10 +1159,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1146,6 +1177,7 @@ types:
   AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types:
     name: AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
@@ -1161,10 +1193,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1180,6 +1213,7 @@ types:
   AzureBootImage@unfurl.cloud/onecommons/std:azure/compute:
     name: AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
@@ -1201,10 +1235,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
@@ -1215,6 +1250,7 @@ types:
   AzureCompute@unfurl.cloud/onecommons/std:azure/compute:
     name: AzureCompute@unfurl.cloud/onecommons/std:azure/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -1240,10 +1276,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
@@ -1258,6 +1295,7 @@ types:
   AzureDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -1283,10 +1321,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1298,6 +1337,7 @@ types:
   AzureDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -1320,10 +1360,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1335,6 +1376,7 @@ types:
   AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute:
     name: AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -1354,10 +1396,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
@@ -1370,6 +1413,7 @@ types:
   CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -1395,10 +1439,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1410,6 +1455,7 @@ types:
   CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -1432,10 +1478,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1447,6 +1494,7 @@ types:
   CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types:
     name: CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -1464,10 +1512,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1475,6 +1524,7 @@ types:
   ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.relationships.ConnectsTo.Azure
     - unfurl.relationships.ConnectsTo.CloudAccount
@@ -1496,16 +1546,18 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
     name: ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.relationships.ConnectsTo.Azure
     - unfurl.relationships.ConnectsTo.CloudAccount
@@ -1524,16 +1576,18 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.relationships.ConnectsTo.DigitalOcean
     - unfurl.relationships.ConnectsTo.CloudAccount
@@ -1555,16 +1609,18 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types:
     name: ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.relationships.ConnectsTo.DigitalOcean
     - unfurl.relationships.ConnectsTo.CloudAccount
@@ -1583,16 +1639,18 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   ContainerApp@unfurl.cloud/onecommons/std:generic_types:
     name: ContainerApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
     - App@unfurl.cloud/onecommons/std:generic_types
@@ -1615,10 +1673,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -1626,6 +1685,7 @@ types:
   DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute:
     name: DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -1651,10 +1711,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.DigitalOcean:
@@ -1668,6 +1729,7 @@ types:
   DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -1693,10 +1755,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1708,6 +1771,7 @@ types:
   DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -1730,10 +1794,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1745,6 +1810,7 @@ types:
   EBSVolume@unfurl.cloud/onecommons/std:aws/compute:
     name: EBSVolume@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Volume@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.BlockStorage
@@ -1779,10 +1845,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1796,6 +1863,7 @@ types:
   EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute:
     name: EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.AttachesTo
@@ -1814,10 +1882,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1833,6 +1902,7 @@ types:
   EC2Compute@unfurl.cloud/onecommons/std:aws/compute:
     name: EC2Compute@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -1858,10 +1928,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1876,6 +1947,7 @@ types:
   EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute:
     name: EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -1895,10 +1967,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -1911,6 +1984,7 @@ types:
   ExternalDNS@unfurl.cloud/onecommons/std:k8s:
     name: ExternalDNS@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm
     - unfurl.nodes.Installation
@@ -1930,10 +2004,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -1946,6 +2021,7 @@ types:
   GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - BootImage@unfurl.cloud/onecommons/std:generic_types
     - Configuration@unfurl.cloud/onecommons/std:generic_types
@@ -1967,10 +2043,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -1981,6 +2058,7 @@ types:
   GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - FloatingIP@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2000,10 +2078,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2016,6 +2095,7 @@ types:
   GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Compute@unfurl.cloud/onecommons/std:generic_types
     - ServiceHost@unfurl.cloud/onecommons/std:generic_types
@@ -2041,10 +2121,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2059,6 +2140,7 @@ types:
   GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute:
     name: GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -2077,10 +2159,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2091,6 +2174,7 @@ types:
   GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
     - unfurl.nodes.Repository
@@ -2117,10 +2201,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2128,6 +2213,7 @@ types:
   GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types:
     name: GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Repository
@@ -2145,10 +2231,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2156,6 +2243,7 @@ types:
   GenericContainerService@unfurl.cloud/onecommons/std:generic_types:
     name: GenericContainerService@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ContainerService@unfurl.cloud/onecommons/std:generic_types
     - Service@unfurl.cloud/onecommons/std:generic_types
@@ -2175,10 +2263,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2186,6 +2275,7 @@ types:
   GenericContainerService@unfurl.cloud/onecommons/unfurl-types:
     name: GenericContainerService@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Service@unfurl.cloud/onecommons/unfurl-types
@@ -2203,10 +2293,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2214,6 +2305,7 @@ types:
   GenericRedis@unfurl.cloud/onecommons/std:generic_types:
     name: GenericRedis@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -2239,10 +2331,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2250,6 +2343,7 @@ types:
   GenericRedis@unfurl.cloud/onecommons/unfurl-types:
     name: GenericRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -2272,10 +2366,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2283,6 +2378,7 @@ types:
   GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - SMTPServer@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -2307,10 +2403,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2318,6 +2415,7 @@ types:
   GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types:
     name: GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - SMTPServer@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -2339,10 +2437,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2350,6 +2449,7 @@ types:
   GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
@@ -2380,10 +2480,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2392,6 +2493,7 @@ types:
   GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types:
     name: GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
@@ -2412,10 +2514,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2424,6 +2527,7 @@ types:
   GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -2449,10 +2553,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2464,6 +2569,7 @@ types:
   GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -2486,10 +2592,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2501,6 +2608,7 @@ types:
   GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s:
     name: GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     - tosca.nodes.Root
@@ -2519,10 +2627,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -2530,6 +2639,7 @@ types:
   GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute:
     name: GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Volume@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.BlockStorage
@@ -2564,10 +2674,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2581,6 +2692,7 @@ types:
   GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute:
     name: GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     - tosca.relationships.AttachesTo
@@ -2599,10 +2711,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2618,6 +2731,7 @@ types:
   GoogleRedis@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -2649,10 +2763,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2666,6 +2781,7 @@ types:
   GoogleRedis@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleRedis@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -2695,10 +2811,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2712,6 +2829,7 @@ types:
   GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -2745,10 +2863,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2762,6 +2881,7 @@ types:
   GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -2793,10 +2913,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2810,6 +2931,7 @@ types:
   GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -2843,10 +2965,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2860,6 +2983,7 @@ types:
   GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -2891,10 +3015,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2908,6 +3033,7 @@ types:
   GoogleVolume@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleVolume@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.BlockStorage
     - tosca.nodes.Storage.BlockStorage
@@ -2938,10 +3064,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2955,6 +3082,7 @@ types:
   GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types:
     name: GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
@@ -2970,10 +3098,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -2989,6 +3118,7 @@ types:
   HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
@@ -3011,10 +3141,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
@@ -3025,6 +3156,7 @@ types:
   KubernetesIngressController@unfurl.cloud/onecommons/std:k8s:
     name: KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
@@ -3043,10 +3175,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3054,6 +3187,7 @@ types:
   KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types:
     name: KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -3069,10 +3203,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3080,6 +3215,7 @@ types:
   LocalContainerHost@unfurl.cloud/onecommons/std:generic_types:
     name: LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Container.Application.Docker
     - tosca.nodes.Container.Application
@@ -3101,10 +3237,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3112,6 +3249,7 @@ types:
   LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
     - ContainerImageSource@unfurl.cloud/onecommons/std:image_sources
@@ -3140,10 +3278,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3152,6 +3291,7 @@ types:
   LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types:
     name: LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
     - ContainerImageSource@unfurl.cloud/onecommons/unfurl-types
@@ -3171,10 +3311,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3183,6 +3324,7 @@ types:
   MariaDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -3210,10 +3352,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3221,6 +3364,7 @@ types:
   MariaDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MySQLDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -3246,10 +3390,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3257,6 +3402,7 @@ types:
   MongoDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MongoDB@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -3278,10 +3424,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3289,6 +3436,7 @@ types:
   MongoDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MongoDB@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -3308,10 +3456,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3319,6 +3468,7 @@ types:
   MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types:
     name: MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - WebApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
@@ -3342,10 +3492,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -3375,7 +3526,6 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3401,10 +3551,11 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: namespace
   PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/std:generic_types
     - SqlDB@unfurl.cloud/onecommons/std:generic_types
@@ -3432,10 +3583,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3443,6 +3595,7 @@ types:
   PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - PostgresDB@unfurl.cloud/onecommons/unfurl-types
     - SqlDB@unfurl.cloud/onecommons/unfurl-types
@@ -3468,10 +3621,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3479,6 +3633,7 @@ types:
   PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
@@ -3501,10 +3656,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
@@ -3515,6 +3671,7 @@ types:
   PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
     name: PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
@@ -3537,10 +3694,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s:
@@ -3552,6 +3710,7 @@ types:
   PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types:
     name: PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
@@ -3574,10 +3733,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.ComputeMachines:
@@ -3588,6 +3748,7 @@ types:
   PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s:
     name: PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - K8sContainerHost@unfurl.cloud/onecommons/std:k8s
     - ContainerHost@unfurl.cloud/onecommons/std:generic_types
@@ -3610,10 +3771,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl:tosca_plugins/k8s:
@@ -3625,6 +3787,7 @@ types:
   RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -3650,10 +3813,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3665,6 +3829,7 @@ types:
   RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -3687,10 +3852,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3702,6 +3868,7 @@ types:
   RedisInstance@unfurl.cloud/onecommons/std:generic_types:
     name: RedisInstance@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/std:generic_types
     - SoftwareComponent@unfurl.cloud/onecommons/std:generic_types
@@ -3728,10 +3895,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3739,6 +3907,7 @@ types:
   RedisInstance@unfurl.cloud/onecommons/unfurl-types:
     name: RedisInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - Redis@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.SoftwareComponent@unfurl.cloud/onecommons/unfurl-types
@@ -3763,10 +3932,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3774,6 +3944,7 @@ types:
   Route53DNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -3799,10 +3970,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3814,6 +3986,7 @@ types:
   Route53DNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -3836,10 +4009,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3851,6 +4025,7 @@ types:
   SQLWebApp@unfurl.cloud/onecommons/std:generic_types:
     name: SQLWebApp@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - WebApp@unfurl.cloud/onecommons/std:generic_types
     - _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
@@ -3874,10 +4049,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -3885,6 +4061,7 @@ types:
   SendGrid@unfurl.cloud/onecommons/std:generic_types:
     name: SendGrid@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - SMTPServer@unfurl.cloud/onecommons/std:generic_types
     - tosca.nodes.Root
@@ -3909,10 +4086,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3920,6 +4098,7 @@ types:
   SendGrid@unfurl.cloud/onecommons/unfurl-types:
     name: SendGrid@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - SMTPServer@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -3941,10 +4120,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3952,6 +4132,7 @@ types:
   UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
@@ -3979,10 +4160,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3993,6 +4175,7 @@ types:
   UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
@@ -4016,10 +4199,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4030,6 +4214,7 @@ types:
   UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types:
     name: UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
     - unfurl.nodes.K8sRawResource@unfurl:tosca_plugins/k8s
@@ -4049,10 +4234,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4063,6 +4249,7 @@ types:
   UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
     - __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
@@ -4093,10 +4280,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4105,6 +4293,7 @@ types:
   UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
     - __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
@@ -4125,10 +4314,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4137,6 +4327,7 @@ types:
   UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -4155,10 +4346,11 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4169,6 +4361,7 @@ types:
   UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types:
     name: UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -4185,10 +4378,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4199,6 +4393,7 @@ types:
   UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services:
     name: UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
     - tosca.nodes.Root
@@ -4224,10 +4419,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4239,6 +4435,7 @@ types:
   VolumeAttachment@unfurl.cloud/onecommons/std:generic_types:
     name: VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.AttachesTo
     - tosca.relationships.Root
@@ -4255,16 +4452,18 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
@@ -4284,10 +4483,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -4298,6 +4498,7 @@ types:
   unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.App@unfurl.cloud/onecommons/unfurl-types
@@ -4318,10 +4519,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -4329,6 +4531,7 @@ types:
   unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -4345,10 +4548,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -4359,6 +4563,7 @@ types:
   unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
@@ -4378,10 +4583,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
@@ -4392,6 +4598,7 @@ types:
   unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -4415,10 +4622,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
@@ -4433,6 +4641,7 @@ types:
   unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4450,10 +4659,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types:
@@ -4466,6 +4676,7 @@ types:
   unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -4489,10 +4700,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types:
@@ -4506,6 +4718,7 @@ types:
   unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
@@ -4524,10 +4737,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4536,6 +4750,7 @@ types:
   unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -4559,10 +4774,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -4577,6 +4793,7 @@ types:
   unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4594,10 +4811,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.AWSAccount:
@@ -4610,6 +4828,7 @@ types:
   unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.Configuration@unfurl.cloud/onecommons/unfurl-types
@@ -4629,10 +4848,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4643,6 +4863,7 @@ types:
   unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4660,10 +4881,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4676,6 +4898,7 @@ types:
   unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ServiceHost@unfurl.cloud/onecommons/unfurl-types
@@ -4699,10 +4922,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4717,6 +4941,7 @@ types:
   unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.nodes.Root
     - tosca.capabilities.Node
@@ -4733,10 +4958,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.GoogleCloudProject:
@@ -4747,6 +4973,7 @@ types:
   unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
@@ -4766,10 +4993,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4777,6 +5005,7 @@ types:
   unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
@@ -4796,10 +5025,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4807,6 +5037,7 @@ types:
   unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.CloudAccount
     - tosca.nodes.Root
@@ -4823,10 +5054,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4837,6 +5069,7 @@ types:
   unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.CloudObject
@@ -4854,10 +5087,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4865,6 +5099,7 @@ types:
   unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4885,10 +5120,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4897,6 +5133,7 @@ types:
   unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
@@ -4914,10 +5151,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4928,6 +5166,7 @@ types:
   unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -4945,10 +5184,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4959,6 +5199,7 @@ types:
   unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
@@ -4976,10 +5217,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -4990,6 +5232,7 @@ types:
   unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types
     - tosca.nodes.Root
@@ -5008,10 +5251,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -5024,6 +5268,7 @@ types:
   unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
@@ -5045,10 +5290,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -5056,6 +5302,7 @@ types:
   unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.DockerHost@unfurl.cloud/onecommons/unfurl-types
@@ -5075,10 +5322,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     dependencies:
       implementation_requirements:
         unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
@@ -5090,6 +5338,7 @@ types:
   unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
@@ -5111,10 +5360,11 @@ types:
             - metadata/title
             - metadata/topics
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations:
@@ -5122,6 +5372,7 @@ types:
   unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
@@ -5141,10 +5392,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -5153,6 +5405,7 @@ types:
   unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
     - unfurl.nodes.K8sRawResource@unfurl.cloud/onecommons/unfurl-types
@@ -5170,10 +5423,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -5184,6 +5438,7 @@ types:
   unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
     kind: component
+    source: git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.Root
     metadata:
@@ -5199,16 +5454,18 @@ types:
             - metadata/documentation_url
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
   unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.Root
     metadata:
@@ -5222,10 +5479,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []
@@ -5250,7 +5508,6 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
   unfurl.relationships.ConnectsTo.GoogleCloudProject:
     name: unfurl.relationships.ConnectsTo.GoogleCloudProject
     kind: component
@@ -5271,10 +5528,10 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
   unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.ConnectsTo
     - tosca.relationships.Root
@@ -5289,10 +5546,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -5300,6 +5558,7 @@ types:
   unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
     kind: component
+    source: git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
     extends:
     - tosca.relationships.Root
     metadata:
@@ -5313,10 +5572,11 @@ types:
             - kind
             - metadata/title
             - name
+            - source
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
-        dependent: true
+        dependent: owners
     unfurl.tosca.metadata:
       deployable: false
       implementations: []

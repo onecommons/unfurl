@@ -140,6 +140,8 @@ Cloudmap definitions
 
 .. jsonschema:: cloudmap-schema.json#/definitions/discovery
 
+.. jsonschema:: cloudmap-schema.json#/definitions/source
+
 .. jsonschema:: cloudmap-schema.json#/definitions/relationships
 
 .. jsonschema:: cloudmap-schema.json#/definitions/repository

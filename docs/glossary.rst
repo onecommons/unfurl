@@ -184,5 +184,15 @@ External instances
 
   External instances are instances that are part of a separate ensemble. They are only accessible through the `external` expression function unless the service template has corresponding node template with a ``select`` or ``substitute`` directive.
 
+Analyzer
+++++++++
+
+  A component that examines a resource, such as a repository, a container image or a service's API, and adds or updates cloud map records from what it finds. Each record it writes gets an entry, its analysis, listing the keys it applied.
+
+Dependent record
+++++++++++++++++
+
+  A cloud map record with a ``dependent`` mark, which ``unfurl cloudmap gc`` removes once nothing keeps it. A record marked ``owners`` stays while a chain of owners leads to it from a record without a mark: a record owns the records it names in ``contains`` or ``instantiates``, and those that name it in ``instantiated_by`` or ``source``. A record marked ``namespace`` stays while the repository its key derives from stays.
+
 .. Dependencies
 ..  Tracking dependencies between instances enable the incremental update of ensembles. Dependencies can be inferred through the relationships defined in TOSCA service template, by the expressions that define an instance's properties and attributes, or dynamically by configurators using the Task API.

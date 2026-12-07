@@ -1657,8 +1657,11 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = "  \"type\": \"object\","]
 #[doc = "  \"properties\": {"]
 #[doc = "    \"dependent\": {"]
-#[doc = "      \"description\": \"Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it.\","]
-#[doc = "      \"type\": \"boolean\""]
+#[doc = "      \"description\": \"Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``\\\"owners\\\"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``\\\"namespace\\\"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``\\\"owners\\\"``.\","]
+#[doc = "      \"enum\": ["]
+#[doc = "        \"owners\","]
+#[doc = "        \"namespace\""]
+#[doc = "      ]"]
 #[doc = "    },"]
 #[doc = "    \"last_changed\": {"]
 #[doc = "      \"description\": \"Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``.\","]
@@ -1695,9 +1698,9 @@ impl<'de> ::serde::Deserialize<'de> for ComponentVersionsKey {
 #[doc = r" </details>"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
 pub struct Discovery {
-    #[doc = "Created by analysis. ``unfurl cloudmap gc`` removes it once no record without this mark leads to it."]
+    #[doc = "Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``\"owners\"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``\"namespace\"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``\"owners\"``."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub dependent: ::std::option::Option<bool>,
+    pub dependent: ::std::option::Option<DiscoveryDependent>,
     #[doc = "Date and time analysis or a repository host sync last changed the record, conforming to RFC 3339. Each analysis in ``sources`` records when it last changed the record in its own ``last_changed``."]
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub last_changed: ::std::option::Option<::chrono::DateTime<::chrono::offset::Utc>>,
@@ -1719,6 +1722,78 @@ impl ::std::default::Default for Discovery {
             last_checked: Default::default(),
             sources: Default::default(),
         }
+    }
+}
+#[doc = "Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``\"owners\"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``\"namespace\"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``\"owners\"``."]
+#[doc = r""]
+#[doc = r" <details><summary>JSON schema</summary>"]
+#[doc = r""]
+#[doc = r" ```json"]
+#[doc = "{"]
+#[doc = "  \"description\": \"Marks a record ``unfurl cloudmap gc`` can remove, and says what keeps it. ``\\\"owners\\\"``: a chain of owners leads to it from a record without a mark. A record owns the file artifacts it names in ``contains``, the records it names in ``instantiates`` and, for an instantiation, ``instantiated``, and the records whose ``instantiated_by`` or ``source`` names it. ``\\\"namespace\\\"``: the repository its key derives from is kept, the repository of a file artifact (``<repository>#<rev>:<path>``) or the one whose package names a type or component (``Name@<package>``). Analysis sets the mark; a write that isn't from analysis removes it. A cloud map's ``true`` reads as ``\\\"owners\\\"``.\","]
+#[doc = "  \"enum\": ["]
+#[doc = "    \"owners\","]
+#[doc = "    \"namespace\""]
+#[doc = "  ]"]
+#[doc = "}"]
+#[doc = r" ```"]
+#[doc = r" </details>"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum DiscoveryDependent {
+    #[serde(rename = "owners")]
+    Owners,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+impl ::std::fmt::Display for DiscoveryDependent {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Owners => f.write_str("owners"),
+            Self::Namespace => f.write_str("namespace"),
+        }
+    }
+}
+impl ::std::str::FromStr for DiscoveryDependent {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "owners" => Ok(Self::Owners),
+            "namespace" => Ok(Self::Namespace),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DiscoveryDependent {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for DiscoveryDependent {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DiscoveryDependent {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "URL"]

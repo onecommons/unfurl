@@ -486,408 +486,807 @@ CloudMap
 │       │       (Odoo@unfurl.cloud/onecommons/blueprints/odoo) [seen]
 └── Types
     ├── Type AMIBootImage@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type APIServiceApp@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AWSMetadata@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AWSRedis@unfurl.cloud/onecommons/std:aws/db
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AWSRedis@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AcmeCertIssuer@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AcmeGoogleCloudDNSSolver@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── AcmeDnsSolver@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AcmeHttpSolver@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── AcmeCertSolver@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AtlasService@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AtlasService@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsMariaDB@unfurl.cloud/onecommons/std:aws/db
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsMariaDB@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsMySQL@unfurl.cloud/onecommons/std:aws/db
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsMySQL@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsPostgres@unfurl.cloud/onecommons/std:aws/db
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsRdsPostgres@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsVolume@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.BlockStorage
+    │   ├── extends
+    │   │   └── tosca.nodes.BlockStorage
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AwsVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.relationships.AttachesTo
+    │   ├── extends
+    │   │   └── tosca.relationships.AttachesTo
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AzureBootImage@unfurl.cloud/onecommons/std:azure/compute
-    │   └── extends
-    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AzureCompute@unfurl.cloud/onecommons/std:azure/compute
-    │   └── extends
-    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AzureDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AzureDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type AzurePublicIP@unfurl.cloud/onecommons/std:azure/compute
-    │   └── extends
-    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type CloudFlareDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type CloudFlareDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type CloudInitGenerator@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/std:azure/compute
-    │   └── extends
-    │       └── unfurl.relationships.ConnectsTo.Azure
+    │   ├── extends
+    │   │   └── unfurl.relationships.ConnectsTo.Azure
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ConnectsTo.AzureEnvironment@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.relationships.ConnectsTo.Azure
+    │   ├── extends
+    │   │   └── unfurl.relationships.ConnectsTo.Azure
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/std:digitalocean/compute
-    │   └── extends
-    │       └── unfurl.relationships.ConnectsTo.DigitalOcean
+    │   ├── extends
+    │   │   └── unfurl.relationships.ConnectsTo.DigitalOcean
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ConnectsTo.DigitalOceanEnvironment@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.relationships.ConnectsTo.DigitalOcean
+    │   ├── extends
+    │   │   └── unfurl.relationships.ConnectsTo.DigitalOcean
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ContainerApp@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── _ContainerAppBase@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type DigitalOceanCompute@unfurl.cloud/onecommons/std:digitalocean/compute
-    │   └── extends
-    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type DigitalOceanDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type DigitalOceanDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type EBSVolume@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── Volume@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Volume@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type EBSVolumeAttachment@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type EC2Compute@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type EC2PublicIP@unfurl.cloud/onecommons/std:aws/compute
-    │   └── extends
-    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type ExternalDNS@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm
+    │   ├── extends
+    │   │   └── unfurl.nodes.HelmRelease@unfurl:configurators/templates/helm
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GCPBootImage@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── BootImage@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GCPComputeAddress@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── FloatingIP@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GCPComputeInstance@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GCPMetadata@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
-    │   └── extends
-    │       └── ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── ContainerImageRepository@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericContainerService@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── ContainerService@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── ContainerService@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericContainerService@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.ContainerService@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericRedis@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericRedis@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericSMTPServer@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericSMTPServer@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GithubMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
-    │   └── extends
-    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   ├── extends
+    │   │   └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GithubMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleCloudDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleCloudDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleCloudExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleComputeDisk@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── Volume@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Volume@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleComputeDiskAttachment@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleRedis@unfurl.cloud/onecommons/std:gcp/db
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleRedis@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleSQLStorageMySQL@unfurl.cloud/onecommons/std:gcp/db
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleSQLStorageMySQL@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleSQLStoragePostgres@unfurl.cloud/onecommons/std:gcp/db
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleSQLStoragePostgres@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleVolume@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.BlockStorage
+    │   ├── extends
+    │   │   └── tosca.nodes.BlockStorage
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GoogleVolumeAttachment@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.relationships.AttachesTo
+    │   ├── extends
+    │   │   └── tosca.relationships.AttachesTo
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type KubernetesIngressController@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type KubernetesIngressController@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type LocalContainerHost@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── tosca.nodes.Container.Application.Docker
+    │   ├── extends
+    │   │   └── tosca.nodes.Container.Application.Docker
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
-    │   └── extends
-    │       └── __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
+    │   ├── extends
+    │   │   └── __LocalImageRepoSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── __LocalImageRepoSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type MariaDBInstance@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type MariaDBInstance@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MySQLDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type MongoDBInstance@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── MongoDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type MongoDBInstance@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MongoDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type MongoDBWebApp@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── WebApp@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── WebApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type Odoo@unfurl.cloud/onecommons/blueprints/odoo [seen]
     ├── Type PostgresDB@unfurl.cloud/onecommons/unfurl-types [seen]
     ├── Type PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type PostgresDBInstance@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── PostgresDB@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type PrivateContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type PrivateK8sContainerHost@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type PublicContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── ContainerComputeHost@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
-    │   └── extends
-    │       └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type RackspaceDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type RackspaceDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type RedisInstance@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type RedisInstance@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── Redis@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type Route53DNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type Route53DNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type SQLWebApp@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── WebApp@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── WebApp@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type SendGrid@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── SMTPServer@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type SendGrid@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── SMTPServer@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlCNamedDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   ├── extends
+    │   │   └── UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlCNamedDNSZone@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── UnfurlUserDNSZone@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sResource@unfurl:tosca_plugins/k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
-    │   └── extends
-    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   ├── extends
+    │   │   └── MirroredRepoImageSource@unfurl.cloud/onecommons/std:image_sources
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlCloudMirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── MirroredRepoImageSource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/std:gcp/compute
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlGoogleCloudServiceAccount@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type UnfurlUserDNSZone@unfurl.cloud/onecommons/std:dns_services
-    │   └── extends
-    │       └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   ├── extends
+    │   │   └── unfurl.nodes.DNSZone@unfurl:configurators/templates/dns
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type VolumeAttachment@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── tosca.relationships.AttachesTo
+    │   ├── extends
+    │   │   └── tosca.relationships.AttachesTo
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.AMIBootImage@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.APIServiceApp@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.ContainerApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.AWSMetadata@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.AzureBootImage@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.AzureCompute@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.AzurePublicIP@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.DigitalOceanCompute@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.DockerComputeHost@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.ContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.EC2Compute@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.EC2PublicIP@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GCPBootImage@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.BootImage@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GCPComputeAddress@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.FloatingIP@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GCPComputeInstance@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.Compute@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GCPMetadata@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.nodes.Root
+    │   ├── extends
+    │   │   └── tosca.nodes.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GoogleCloudFolder@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GoogleCloudOrganization@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.GoogleCloudResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GoogleCloudProject@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.CloudAccount
+    │   ├── extends
+    │   │   └── unfurl.nodes.CloudAccount
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.GoogleCloudServiceKey@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.GoogleCloudObject@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.K8sCluster@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.K8sJobResource@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.K8sNamespace@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes._K8sResourceHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.K8sSecretResource@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.LocalDockerHost@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.Container.Application.Docker@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.MongoDBWebApp@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.PublicK8sContainerHost@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sContainerHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.SQLWebApp@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.WebApp@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.TraefikDockerComputeHost@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.HttpsProxyContainerComputeHost@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.nodes.UnfurlCloudAPIDefinition@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   ├── extends
+    │   │   └── unfurl.nodes.K8sResource@unfurl.cloud/onecommons/unfurl-types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/std:generic_types
-    │   └── extends
-    │       └── tosca.relationships.Root
+    │   ├── extends
+    │   │   └── tosca.relationships.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.relationships.ConfiguredBy@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.relationships.Root
+    │   ├── extends
+    │   │   └── tosca.relationships.Root
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type unfurl.relationships.ConnectsTo.AWSAccount [seen]
     ├── Type unfurl.relationships.ConnectsTo.GoogleCloudProject [seen]
     ├── Type unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
-    │   └── extends
-    │       └── tosca.relationships.ConnectsTo
+    │   ├── extends
+    │   │   └── tosca.relationships.ConnectsTo
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     └── Type unfurl.relationships.DNSRecords@unfurl.cloud/onecommons/unfurl-types
-        └── extends
-            └── tosca.relationships.Root
+        ├── extends
+        │   └── tosca.relationships.Root
+        └── source
+            └── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
+                │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
 """
 
 

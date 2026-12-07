@@ -499,6 +499,20 @@ class ArtifactMetadata(CommonMetadata):
 
 TypeRefStatus = Literal["unknown", "absent", "present", "failed", "validated"]
 
+Dependent = Literal["owners", "namespace"]
+"""How ``unfurl cloudmap gc`` decides to keep a dependent record: through
+the records that own it, or through the repository its key derives from."""
+
+
+def as_dependent(value: object) -> Optional[Dependent]:
+    """``value`` as a ``metadata.discovery.dependent`` mark: ``True``, the
+    form before there were two, is ``"owners"``."""
+    if value is True or value == "owners":
+        return "owners"
+    if value == "namespace":
+        return "namespace"
+    return None
+
 
 class PipelineArtifact(TypedDict):
     """An artifact produced by a CI pipeline job or workflow run."""
@@ -961,15 +975,18 @@ class Discovery:
     """The sources of this record's metadata, by URL, such as a PR for a
     manual edit, or an analyzer, whose entry records what its analysis
     applied."""
-    dependent: bool = False
-    """Created by analysis; ``unfurl cloudmap gc`` removes it once no record
-    without this mark leads to it. A write through Unfurl that isn't from
+    dependent: Optional[Dependent] = None
+    """Whether ``unfurl cloudmap gc`` may remove the record, and what keeps
+    it: ``"owners"`` while a chain of owners leads to it from a record
+    without a mark, ``"namespace"`` while the repository its key derives
+    from is kept. Set by analysis; a write through Unfurl that isn't from
     analysis clears it."""
     applied: InitVar[object] = None
     """The ``applied`` map of a cloud map written before ``sources`` was keyed
     by analyzer: ignored."""
 
     def __post_init__(self, applied: object = None):
+        self.dependent = as_dependent(self.dependent)
         if isinstance(self.sources, list):
             raise ValueError(
                 "discovery.sources is a list, its form before it became a map of "
@@ -2160,16 +2177,57 @@ class CloudMapWriter(CloudMapView):
     # --- Add records ---
 
     @abstractmethod
-    def add_record(self, record: "CloudMapRecord", *, dependent: bool = True) -> None:
+    def add_record(
+        self,
+        record: "CloudMapRecord",
+        *,
+        dependent: Optional[Dependent] = None,
+        merge: bool = True,
+    ) -> None:
         """Add or replace a record in the cloudmap.
         For :class:`VersionedRecord` (``Artifact`` / ``Service``
         / ``Instantiation``), each entry of ``record.versions`` are
         also added under its own ``obj.url``
 
-        ``dependent=False`` says the record exists on its own, such as an
-        image in a registry: analysis leaves it unmarked
-        (``metadata.discovery.dependent``), so ``unfurl cloudmap gc`` never
-        removes it. It can only remove the mark, never add it.
+        During analysis, a newly built ``record`` is merged into the stored
+        record with the same key:
+
+        - It adds the keys the stored record doesn't have, unless a key would
+          replace, or go inside, a key it can't change. A list, and a field
+          stored whole such as a repository's ``branches``, is one key.
+        - It changes or deletes only the keys that this analyzer's earlier
+          analysis applied, or that an analyzer sharing one of its ``scopes``
+          applied, and the keys no analysis applied that still have their
+          default value.
+        - Every other key keeps its value: one another analyzer's analysis
+          applied, or a person or repository host sync set.
+        - Writing the value another analysis applied to a key shares that
+          key with it.
+        - A record no analysis applied any key to is entirely this
+          analyzer's if the URL being analyzed names it.
+
+        A record retrieved from this context (``get_artifact(url)`` etc.),
+        changed and added back as the same object has every change applied.
+        The analyzer takes over the keys it changed, with the values they
+        had before any analysis. ``merge=False`` writes a newly built record
+        the same way: the stored record becomes ``record``, whoever set its
+        keys. Outside analysis ``merge`` has no effect.
+
+        ``dependent`` marks a record the analysis creates
+        (``metadata.discovery.dependent``) for ``unfurl cloudmap gc``:
+
+        - ``"owners"`` keeps it while a chain of owners leads to it from an
+          unmarked record. Its owners name it in ``contains`` (a file),
+          ``instantiates`` or an instantiation's ``instantiated``, or it
+          names them in ``instantiated_by`` or ``source``.
+        - ``"namespace"`` keeps it while the repository its key derives from
+          is kept: a file in the repository (``<repository>#<rev>:<path>``),
+          or a type or component named in its package (``Name@<package>``).
+
+        On a record that exists, a mark replaces the one it has, but doesn't
+        mark one that has none. Without ``dependent``, a record whose key
+        derives from a repository in the store is marked ``"namespace"``, and
+        any other is left unmarked or loses its mark.
         """
 
     @abstractmethod
@@ -2192,8 +2250,8 @@ class CloudMapWriter(CloudMapView):
 
         artifact, instantiation, _fetch = create_oci_artifact(image)
         if instantiation:
-            self.add_record(instantiation, dependent=False)
-        self.add_record(artifact, dependent=False)
+            self.add_record(instantiation)
+        self.add_record(artifact)
         return artifact
 
 
@@ -2214,14 +2272,26 @@ class AnalyzerContext(CloudMapWriter):
         resulting record to the cloudmap. Returns the record that was
         added or already existed.
 
-        The records the analysis creates are marked ``dependent``, and
-        ``unfurl cloudmap gc`` removes them once no record refers to them:
-        record ``url`` in the record that uses it.
+        ``unfurl cloudmap gc`` removes the records the analysis marks
+        ``dependent`` once what keeps them is gone (see :py:meth:`add_record`).
         """
 
 
 class Analyzer:
-    """Common base for cloudmap analyzers."""
+    """Common base for cloudmap analyzers.
+
+    Each record an analyzer adds or returns is recorded as its analysis, an
+    entry in the record's ``metadata.discovery.sources`` keyed by the
+    analyzer, listing the keys it applied. The analyzer's next analysis of
+    the record undoes what that one applied and the new one doesn't.
+
+    A newly built record is merged into the stored one: the analyzer adds
+    keys and changes only the keys its own analyses, or those of an analyzer
+    sharing one of its ``scopes``, applied. A stored record retrieved from
+    the context, changed and added back, or a record added with
+    ``merge=False``, has every change applied. See
+    :py:meth:`CloudMapWriter.add_record`.
+    """
 
     version: str = ""
     """This analyzer's version, recorded with what it produces if it isn't
@@ -2369,10 +2439,12 @@ class URLAnalyzer(Analyzer):
         :class:`Artifact` is added to the cloudmap by the caller; return
         ``None`` if no artifact should be recorded.
 
-        Key the returned record by the URL, or have it reference the records
-        this analysis creates (in ``references`` or ``contains``). Otherwise
-        ``unfurl cloudmap gc`` can remove them, and the next analysis
-        recreates them.
+        Unfurl adds the returned record without ``dependent``. A record
+        this analysis adds with ``dependent="owners"`` needs an owner, such
+        as the returned record naming it in ``instantiates``, or in
+        ``contains`` if it's a file.
+        Otherwise ``unfurl cloudmap gc`` removes it, and the next analysis
+        recreates it.
         """
         return None
 

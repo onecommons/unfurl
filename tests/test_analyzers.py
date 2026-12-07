@@ -35,6 +35,7 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     ArtifactMetadata,
     CloudType,
     CommonMetadata,
+    Component,
     Discovery,
     EntitySchema,
     Instantiation,
@@ -2192,7 +2193,7 @@ kind: Project
                         "last_changed": _NOW,
                     },
                 },
-                dependent=True,
+                dependent="owners",
                 last_changed=_NOW,
             )
         ),
@@ -2393,6 +2394,9 @@ class _StubURLAnalyzer(URLAnalyzer):
     url_schemes = ("stub:",)
     emits: dict = {}
     recurses: dict = {}
+    # what it passes to `add_record`
+    dependent: Optional[str] = None
+    merge = True
 
     def __init__(self, url: str):
         self.url = url
@@ -2407,15 +2411,16 @@ class _StubURLAnalyzer(URLAnalyzer):
             if isinstance(record, Artifact) and primary is None:
                 primary = record  # returned for the caller to add
             else:
-                directory.add_record(record)
+                directory.add_record(record, dependent=self.dependent, merge=self.merge)
         for url in self.recurses.get(self.url, ()):
             directory.analyze_url(url, "yes")
         return primary
 
 
-def _stub_cloudmap(tmp_path, emits, recurses=None):
+def _stub_cloudmap(tmp_path, emits, recurses=None, dependent=None):
     _StubURLAnalyzer.emits = emits
     _StubURLAnalyzer.recurses = recurses or {}
+    _StubURLAnalyzer.dependent = dependent
     cm = CloudMap(
         repo=None,
         host_branch="main",
@@ -2477,10 +2482,11 @@ def _dependent(record):
 
 
 def test_dependent_is_the_context_s(tmp_path: Path) -> None:
-    """``dependent`` is the context's, whatever an analyzer writes there: every
-    record an analysis creates is marked, except the record of the url asked
-    for and a record a person added, and an analysis of a record's own url
-    clears it."""
+    """``dependent`` is the context's, whatever an analyzer writes there: a
+    record an analyzer adds with ``dependent="owners"`` is marked when the
+    analysis creates it, except the record of the url asked for and a record
+    a person added, and an analysis of a record's own url clears it. The
+    record a URL analyzer returns is unmarked."""
 
     def forged(url: str, dependent: bool) -> Artifact:
         return Artifact(
@@ -2500,7 +2506,9 @@ def test_dependent_is_the_context_s(tmp_path: Path) -> None:
             ],
         }
 
-    cm = _stub_cloudmap(tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]})
+    cm = _stub_cloudmap(
+        tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]}, dependent="owners"
+    )
     db = cm.directory.store
     context = cm.directory.context
     context.add_record(_art("pkg:generic/person"))
@@ -2512,7 +2520,7 @@ def test_dependent_is_the_context_s(tmp_path: Path) -> None:
             "pkg:generic/main": False,  # what stub:outer's analysis returns
             "pkg:generic/outer": True,
             "pkg:generic/person": False,
-            "pkg:generic/inner-main": True,  # what a nested analysis returns
+            "pkg:generic/inner-main": False,  # what a nested analysis returns
             "pkg:generic/inner": True,
         }
 
@@ -2521,8 +2529,68 @@ def test_dependent_is_the_context_s(tmp_path: Path) -> None:
         outer = context.get_artifact("pkg:generic/outer")
         assert outer
         outer.metadata.title = "asked for"
-        context.add_record(outer)
+        context.add_record(outer, dependent="owners")
     assert not _dependent(db.artifacts["pkg:generic/outer"])
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["repository stored", "no repository"])
+def test_an_analyzer_s_records_are_unmarked_by_default(tmp_path: Path, stored: bool) -> None:
+    """Without ``dependent`` an analyzer's records aren't marked, except a
+    record whose key derives from a repository in the store, which is marked
+    ``namespace``: a file artifact, a namespaced type or component, or an
+    instantiation keyed by a file. A person's write clears that mark, and
+    analysis doesn't put it back, nor on analyzing the record's own url."""
+    file = "git://e.com/r.git#:f.yaml"
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:outer": [_art("pkg:generic/outer")],
+            "stub:inner": [
+                _art("pkg:generic/inner-main"),
+                _art("pkg:generic/inner"),
+                _art(file),
+                CloudType(name="global.Type", kind="component"),
+                CloudType(name="App@e.com/r", kind="component"),
+                Component(url="App@e.com/r:mod", metadata=CommonMetadata(title="c")),
+                Instantiation(url=file, metadata=CommonMetadata(title="i")),
+            ],
+        },
+        recurses={"stub:outer": ["stub:inner"]},
+    )
+    db = cm.directory.store
+    if stored:
+        db.add_record(Repository(url="git://e.com/r.git", path="r"))
+    cm.analyze_url("stub:outer")
+    namespace = "namespace" if stored else None
+
+    def mark(record: Any) -> Optional[str]:
+        discovery = record.metadata.discovery
+        return discovery.dependent if discovery else None
+
+    assert {key: mark(record) for key, record in db.artifacts.items()} == {
+        "pkg:generic/outer": None,
+        "pkg:generic/inner-main": None,
+        "pkg:generic/inner": None,
+        file: namespace,
+    }
+    assert mark(db.types["global.Type"]) is None
+    assert mark(db.types["App@e.com/r"]) == namespace
+    assert mark(db.components["App@e.com/r:mod"]) == namespace
+    assert mark(db.instantiations[file]) == namespace
+    if not stored:
+        return
+
+    edited = db.artifacts[file]
+    edited.metadata.title = "by hand"
+    context = cm.directory.context
+    context.add_record(edited)
+    assert mark(db.artifacts[file]) is None, "a person's write clears it"
+    with context._tracking_provenance("stub:other", new_analysis=True):
+        context.add_record(_art(file, digest="again"))
+    assert mark(db.artifacts[file]) is None, "analysis doesn't mark a person's record"
+    with context._tracking_provenance(file, new_analysis=True):
+        context.add_record(_art(file, digest="asked for"))
+    assert mark(db.artifacts[file]) is None, "analyzing its own url clears it"
 
 
 def test_comparing_forks_keeps_dependent(tmp_path: Path) -> None:
@@ -2537,6 +2605,7 @@ def test_comparing_forks_keeps_dependent(tmp_path: Path) -> None:
                 Repository(url=fork, path="fork", fork_of=upstream, branches={"main": "b" * 40}),
             ]
         },
+        dependent="owners",
     )
     cm.analyze_url("stub:forks")
     db = cm.directory.store
@@ -2548,8 +2617,8 @@ def test_comparing_forks_keeps_dependent(tmp_path: Path) -> None:
 
 
 def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
-    """Kept by the writes of any analysis and by bookkeeping, cleared by every
-    other write."""
+    """Kept by the writes of any analysis with ``dependent`` and by
+    bookkeeping, cleared by every other write."""
 
     def emits() -> Dict[str, list]:
         return {
@@ -2558,13 +2627,17 @@ def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
                 _art("pkg:generic/sibling"),
             ],
             "stub:inner": [
+                # returned, so added unmarked
+                _art("pkg:generic/inner-main"),
                 _art("pkg:generic/inner"),
                 _art("pkg:generic/edited"),
                 _art("pkg:generic/person"),
             ],
         }
 
-    cm = _stub_cloudmap(tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]})
+    cm = _stub_cloudmap(
+        tmp_path, emits(), recurses={"stub:outer": ["stub:inner"]}, dependent="owners"
+    )
     db = cm.directory.store
     context = cm.directory.context
     context.add_record(_art("pkg:generic/person"))
@@ -2591,41 +2664,44 @@ def test_dependent_marks_what_analysis_creates(tmp_path: Path) -> None:
         stored = context.get_artifact("pkg:generic/inner")
         assert stored
         stored.metadata.title = "touched"
-        context.add_record(stored)
+        context.add_record(stored, dependent="owners")
     assert _dependent(db.artifacts["pkg:generic/inner"])
-    # an analysis that says the record exists on its own
+    # an analysis that says the record exists on its own, as the default does
     with context._tracking_provenance("stub:other", new_analysis=True):
-        context.add_record(_art("pkg:generic/inner"), dependent=False)
+        context.add_record(_art("pkg:generic/inner"))
     assert not _dependent(db.artifacts["pkg:generic/inner"])
     # but can't mark one a person added
     with context._tracking_provenance("stub:other", new_analysis=True):
-        context.add_record(_art("pkg:generic/person"))
+        context.add_record(_art("pkg:generic/person"), dependent="owners")
     assert not _dependent(db.artifacts["pkg:generic/person"])
-    # nor can bookkeeping keep a mark it's told to remove
+    # bookkeeping keeps the mark whatever it passes
     sibling = db.artifacts["pkg:generic/sibling"]
     with context._bookkeeping():
-        context.add_record(sibling, dependent=False)
-    assert not _dependent(sibling)
+        context.add_record(sibling)
+    assert _dependent(sibling)
 
 
-@pytest.mark.parametrize("refers", [False, True], ids=["no reference", "a reference"])
-def test_a_record_keyed_unlike_its_url_keeps_what_it_references(
-    tmp_path: Path, refers: bool
+@pytest.mark.parametrize("field", ["", "references", "contains", "instantiates"])
+def test_a_record_keyed_unlike_its_url_keeps_what_it_owns(
+    tmp_path: Path, field: str
 ) -> None:
     """A URL analyzer's record keyed unlike the URL stays unmarked, but keeps
-    the records the analysis created only if it references them, as the
-    analyzer contract says."""
+    a dependent record the analysis created only if it owns it, as the
+    analyzer contract says: a reference doesn't, nor does ``contains``, which
+    names only files."""
     from unfurl.cloudmap.gc import find_garbage
 
     root = _art("pkg:generic/root")
-    if refers:
-        root.references = {("", "pkg:generic/product"): None}
-    cm = _stub_cloudmap(tmp_path, {"stub:one": [root, _art("pkg:generic/product")]})
+    if field:
+        setattr(root, field, {("", "pkg:generic/product"): None})
+    cm = _stub_cloudmap(
+        tmp_path, {"stub:one": [root, _art("pkg:generic/product")]}, dependent="owners"
+    )
     cm.analyze_url("stub:one")
     db = cm.directory.store
     assert not _dependent(db.artifacts["pkg:generic/root"])
     assert _dependent(db.artifacts["pkg:generic/product"])
-    if not refers:
+    if field != "instantiates":
         assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
         return
     assert find_garbage(db) == []
@@ -2665,6 +2741,7 @@ def _analyze_an_image(
             "stub:inner": [CloudType(name="inner.Type", kind="component")],
         },
         recurses={"stub:outer": ["stub:inner"]},
+        dependent="owners",
     )
     cm.register_url_analyzer(_Imaging)
     with patch("unfurl.cloudmap.oci.create_oci_artifact", return_value=(image, build, None)):
@@ -2710,6 +2787,59 @@ class _Other(_StubURLAnalyzer):
     """Another analyzer, for the urls stub:two starts."""
 
     url_schemes = ("stub:two",)
+
+
+class _Replacing(_StubURLAnalyzer):
+    """An analyzer that adds its records with ``merge=False``, for the urls
+    stub:three starts."""
+
+    url_schemes = ("stub:three",)
+    merge = False
+
+
+@pytest.mark.parametrize("merge", [True, False], ids=["merged", "merge=False"])
+def test_merge_false_takes_over_what_others_set(tmp_path: Path, merge: bool) -> None:
+    """A newly built record added with ``merge=False`` replaces the keys
+    another analysis applied and a person set, taking them over with what
+    the record had before any analysis; merged, they keep their values."""
+    url = "pkg:generic/a"
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [_art("pkg:generic/one"), Artifact(url=url, metadata=ArtifactMetadata(title="T"))],
+            "stub:two": [_art("pkg:generic/two")],
+            "stub:three": [_art("pkg:generic/three")],
+        },
+    )
+    cm.analyze_url("stub:one")
+    db = cm.directory.store
+    edited = db.artifacts[url]
+    edited.metadata.description = "by hand"
+    cm.directory.context.add_record(edited)
+
+    analyzer = _Replacing if not merge else _Other
+    cm.register_url_analyzer(analyzer)
+    source = "stub:three" if not merge else "stub:two"
+    _StubURLAnalyzer.emits[source] = [
+        _art(f"pkg:generic/{source}"),
+        Artifact(url=url, metadata=ArtifactMetadata(title="T2", description="D2")),
+    ]
+    cm.analyze_url(source)
+
+    record = db.artifacts[url]
+    applied = _applied_of(record)
+    if merge:
+        assert (record.metadata.title, record.metadata.description) == ("T", "by hand")
+        assert applied[_stub_key(cm)] == ["metadata/title"]
+        assert cm.analyzer_ref(analyzer).key not in applied
+    else:
+        assert (record.metadata.title, record.metadata.description) == ("T2", "D2")
+        # stub:one's analysis added the title; the person set the description
+        assert applied[cm.analyzer_ref(analyzer).key] == [
+            {"metadata/description": "by hand"},
+            "metadata/title",
+        ]
+        assert _stub_key(cm) not in applied
 
 
 def test_each_analyzer_s_analysis_is_an_entry_of_its_own(tmp_path: Path) -> None:
@@ -4396,6 +4526,37 @@ def _analyze_library(cm, lib):
         )
 
 
+def test_a_type_library_s_types_are_owned_by_its_artifact(tmp_path, monkeypatch):
+    """Each type a library defines names the library's artifact as its
+    ``source`` and is marked ``owners``, so gc removes it with the artifact
+    though the repository its namespace names stays."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    cm = _stub_cloudmap(tmp_path, {})
+    db = cm.directory.store
+    db.add_record(
+        Repository(
+            url=_LIBRARY_URL,
+            path="org/lib",
+            contains={("", "dummy-ensemble.yaml"): None},
+        )
+    )
+    _analyze_library(cm, _type_library(tmp_path))
+    artifact_url = _LIBRARY_URL + "#:dummy-ensemble.yaml"
+    assert db.types
+    for cloud_type in db.types.values():
+        discovery = cloud_type.metadata.discovery
+        assert cloud_type.source == artifact_url, cloud_type.name
+        assert discovery and discovery.dependent == "owners", cloud_type.name
+
+    artifact = db.get_artifact(artifact_url)
+    assert artifact
+    assert not {r.key for r in find_garbage(db)} & set(db.types)
+    db.delete_record(artifact)
+    assert set(db.types) <= {r.key for r in find_garbage(db)}
+
+
 def test_a_type_library_records_its_concrete_types(tmp_path, monkeypatch):
     from unfurl.cloudmap.analyzers import IMPLEMENTATION_REQUIREMENTS_LABEL
     from unfurl.cloudmap.db import CloudMapDB
@@ -4538,7 +4699,12 @@ def _library_analyzer(lib):
             repo_info = Repository(url=_LIBRARY_URL, path="org/lib")
             metadata = spec.template.tpl.get("metadata") or {}
             for cloud_type in UnfurlAnalyzer._library_cloud_types(
-                None, spec, repo_info, metadata, directory
+                None,
+                spec,
+                repo_info,
+                metadata,
+                repo_info.artifact_url("dummy-ensemble.yaml"),
+                directory,
             ):
                 directory.add_record(cloud_type)
             return Artifact(url="pkg:generic/lib")

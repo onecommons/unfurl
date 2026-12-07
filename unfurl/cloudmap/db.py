@@ -44,6 +44,7 @@ from urllib.parse import urljoin, urlparse, unquote
 from ..logs import getLogger
 from ..merge import _json_pointer_unescape, copy_dict
 from ..tosca_plugins.cloudmap_defs import (
+    Dependent,
     is_old_claim,
     CloudMapWriter,
     Artifact,
@@ -810,7 +811,8 @@ def drop_old_discovery(document: object) -> None:
     """Drop from each record of the cloud map ``document``, and its versions,
     the ``metadata.discovery`` an older form wrote: a top-level ``applied``,
     and the analyzer claims of the typed URLs ``sources`` were before it was
-    keyed by analyzer.
+    keyed by analyzer. A ``dependent: true`` becomes ``"owners"``, and
+    ``false`` is dropped.
 
     Must match ``drop_old_discovery`` in ``rust/git-sync/src/formats/cloudmap.rs``.
     """
@@ -830,6 +832,10 @@ def _drop_old_record_discovery(record: object) -> None:
     discovery = metadata.get("discovery") if isinstance(metadata, dict) else None
     if isinstance(discovery, dict):
         discovery.pop("applied", None)
+        if discovery.get("dependent") is True:
+            discovery["dependent"] = "owners"
+        elif discovery.get("dependent") is False:
+            del discovery["dependent"]
         sources = discovery.get("sources")
         if isinstance(sources, dict):
             for key in [k for k, v in sources.items() if is_old_claim(v)]:
@@ -990,7 +996,13 @@ class CloudMapDB(CloudMapStore):
         """
         return getattr(self, section, {}).get(key)
 
-    def add_record(self, record: CloudMapRecord, *, dependent: bool = True) -> None:
+    def add_record(
+        self,
+        record: CloudMapRecord,
+        *,
+        dependent: Optional[Dependent] = None,
+        merge: bool = True,
+    ) -> None:
         if isinstance(record, Repository):
             self.repositories[record.url] = record
         elif isinstance(record, Artifact):

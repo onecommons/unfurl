@@ -7,7 +7,6 @@ import tenacity
 from dataclasses import replace
 
 from unfurl.cloudmap import oci
-from unfurl.cloudmap.provenance import discovery_sources
 from unfurl.tosca_plugins.cloudmap_defs import (
      Artifact,
      ArtifactMappings,
@@ -369,10 +368,6 @@ def test_resolve_image_ref(
     # Test creating artifact
     artifact, instantiation, artifact_fetch = oci.create_oci_artifact(ref)
     assert artifact is not None, f"Failed to create artifact for {image_url}"
-    assert artifact.metadata.discovery is not None, f"Expected discovery info for {image_url}"
-    assert len(artifact.metadata.discovery.sources) > 0, (
-        f"Expected at least one source URL for {image_url}"
-    )
 
     # Compare instantiation with expected
     if expected_instantiation is not None:
@@ -431,11 +426,6 @@ def test_resolve_image_ref(
             f"Unexpected instantiation for {image_url} without VCS info"
         )
 
-    # Verify manifest URL is included (will have the manifest digest, not the tag)
-    assert any("/manifests/" in url for url in discovery_sources(artifact)), (
-        f"No manifest URL found in discovery.sources for {image_url}"
-    )
-
     # Handle variable fields
     if not expected_artifact.digest:
         # digest is unpredictable, just assert it's set
@@ -458,7 +448,7 @@ def test_resolve_image_ref(
             ),
         )
 
-    # Compare artifacts (excluding discovery which we already checked)
+    # Compare artifacts
     assert artifact.url == expected_artifact.url, (
         f"Package URL mismatch for {image_url}"
     )

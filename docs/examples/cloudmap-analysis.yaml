@@ -1,0 +1,22 @@
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+artifacts:
+  git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml:
+    type:
+      cloudmap.artifacts.unfurl.Ensemble:
+    references:
+      git://unfurl.cloud/onecommons/std.git#v1.1.1:.:
+        cloudmap.artifacts.unfurl.Package:
+          version: 1.1.1
+    digest: git:tree:5fe07694589fe54e2fb60f250e793db684bbeb95
+    metadata:
+      discovery:
+        last_changed: '2026-01-01T00:00:00Z'
+        sources:
+          git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer:
+            applied:
+            - digest
+            - references/git:~1~1unfurl.cloud~1onecommons~1std.git#v1.1.1:./cloudmap.artifacts.unfurl.Package/version
+            - type/cloudmap.artifacts.unfurl.Ensemble
+            last_changed: '2026-01-01T00:00:00Z'
+        dependent: owners

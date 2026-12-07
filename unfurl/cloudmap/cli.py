@@ -401,7 +401,7 @@ def cloudmap_graph(
         cloudmap_graph_console(cloud_map.directory.store, url)
 
 
-@cloudmap.command("gc", short_help="Remove records nothing refers to any more.")
+@cloudmap.command("gc", short_help="Remove dependent records nothing keeps any more.")
 @click.pass_context
 @_cloudmap_options
 @_clone_root_option
@@ -420,7 +420,7 @@ def cloudmap_gc(
     commit: bool,
     dryrun: bool,
 ) -> None:
-    """Remove records marked as dependent and no longer referenced by other records."""
+    """Remove the records marked dependent that nothing keeps any more."""
     _cloudmap_gc(_local_env(ctx, project), cloudmap_name, clone_root, commit, dryrun)
 
 
