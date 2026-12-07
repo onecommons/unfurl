@@ -306,7 +306,7 @@ class TestAnalyzeCheckout:
         self._analyze(db, repo, "main", ["a.txt"])
         assert self._claims(db, generic) == {
             self.URL: {
-                "git://github.com/onecommons/unfurl.git#v0.0.0-test:"
+                "git://github.com/onecommons/unfurl.git#:"
                 "unfurl/tosca_plugins/cloudmap_defs.py#RepositoryAnalyzer"
             }
         }
@@ -380,7 +380,7 @@ class TestAnalyzeCheckout:
         db = self._db()
         repo = self._checkout_ab(tmp_path)
         file = f"{self.URL}#:a.txt"
-        unfurl = "git://github.com/onecommons/unfurl.git#v0.0.0-test"
+        unfurl = "git://github.com/onecommons/unfurl.git"
         db.add_record(Artifact(url=file))
         db.add_record(
             Artifact(

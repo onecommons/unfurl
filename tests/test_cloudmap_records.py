@@ -239,7 +239,7 @@ def test_a_record_is_found_under_a_claimed_and_an_unclaimed_source(
     from unfurl.cloudmap.gc import find_garbage
 
     legacy, claimed = "git://example.com/acme/legacy.git", "git://example.com/acme/x.git"
-    analyzer = "git://github.com/onecommons/unfurl.git#v0.0.0-test:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
+    analyzer = "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
     sources = {
         legacy: None,
         claimed: {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {analyzer: None}}},

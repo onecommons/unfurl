@@ -73,34 +73,20 @@ from .. import __version__
 from ..localenv import LocalEnv
 from .db import CloudMapStore, extends_children, subtype_closure
 from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit, sanitize_url
-from ..util import UnfurlError, get_package_digest, is_relative_to, split_url_fragment
+from ..util import UnfurlError, is_relative_to, split_url_fragment
 
 if TYPE_CHECKING:
     from ..support import ContainerImage
 
 
-# Unfurl's repository: with a revision, it names a built-in analyzer, and alone
+# Unfurl's repository: with a path, it names a built-in analyzer, and alone
 # it claims the writes no analyzer makes
 UNFURL_REPOSITORY = "git://github.com/onecommons/unfurl.git"
 
 
-def unfurl_revision() -> str:
-    """The revision of Unfurl's repository that's running: a release's tag,
-    otherwise its commit."""
-    version = __version__(True)
-    if ".dev" in version or "+" in version or version == "0.0.0":
-        return get_package_digest()
-    return "v" + version
-
-
-def _at(revision: str) -> str:
-    """Unfurl's repository at ``revision``, or with none if it's unknown."""
-    return f"{UNFURL_REPOSITORY}#{revision}" if revision else UNFURL_REPOSITORY
-
-
 @dataclasses.dataclass(frozen=True)
 class AnalyzerRef:
-    """An analyzer as a claim names it: the git url of its class, with a
+    """An analyzer as a claim names it: the git url of its class, without a
     revision, or "" if its file is in no git repository; and, for an analyzer
     that isn't built in, its version and Unfurl's."""
 
@@ -125,7 +111,7 @@ def _identity(url: str) -> str:
 
 def unfurl_ref() -> AnalyzerRef:
     """What claims the writes no analyzer makes: Unfurl itself."""
-    return AnalyzerRef(_at(unfurl_revision()))
+    return AnalyzerRef(UNFURL_REPOSITORY)
 
 
 def _repository_url(repo: git.Repo) -> str:
@@ -182,8 +168,7 @@ def analyzer_ref(cls: type, file: str = "") -> AnalyzerRef:
     package = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     if file and is_relative_to(file, package):
         path = os.path.relpath(file, os.path.dirname(package))
-        repository, revision = UNFURL_REPOSITORY, unfurl_revision()
-        return AnalyzerRef(f"{repository}#{revision}:{path}#{cls.__name__}")
+        return AnalyzerRef(f"{UNFURL_REPOSITORY}#:{path}#{cls.__name__}")
     version = str(getattr(cls, "version", "") or "")
     repository, path = _located(file) if file else ("", "")
     url = f"{repository}#:{path}#{cls.__name__}" if repository else ""

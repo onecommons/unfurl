@@ -18,7 +18,6 @@ from unfurl.cloudmap import (
 from unfurl.cloudmap.provenance import (
     Provenance,
     ProvenanceTrackingContext,
-    unfurl_revision as _unfurl_revision,
     discovery_sources,
     record_discovery_source,
     record_identity,
@@ -1354,7 +1353,7 @@ class TestAnalyzeUrlPipelineRuns:
         for url in sources:
             assert _claim(run, url) == {
                 "instantiated_by": {
-                    "git://github.com/onecommons/unfurl.git#v0.0.0-test": None,
+                    "git://github.com/onecommons/unfurl.git": None,
                     cm.analyzer_ref(_Enricher).url: None,
                 }
             }, url
@@ -1369,20 +1368,16 @@ class TestAnalyzeUrlPipelineRuns:
         for url in sources:
             assert _claim(run, url) == {
                 "instantiated_by": {
-                    "git://github.com/onecommons/unfurl.git#v0.0.0-test": None
+                    "git://github.com/onecommons/unfurl.git": None
                 }
             }, url
 
     def test_reanalyzing_an_unchanged_run_leaves_its_claims(self, tmp_path):
-        """A run fetched and enriched as before changes no claim, though
-        Unfurl's revision has."""
-        from unfurl.cloudmap import provenance
-
+        """A run fetched and enriched as before changes no claim."""
         cm, _Enricher, analyze = self._enriching_cloudmap(tmp_path)
         analyze()
         before = cm.directory.store.instantiations[self.RUN].asdict()
-        with patch.object(provenance, "unfurl_revision", lambda: "v9.9.9-test"):
-            analyze("yes")
+        analyze("yes")
         run = cm.directory.store.instantiations[self.RUN]
         assert run.asdict() == before
 
@@ -1403,7 +1398,7 @@ class TestAnalyzeUrlPipelineRuns:
         assert not any("metadata/description" in fields for fields in applied.values())
         for url in _sources(run):
             assert set(_claim(run, url)["instantiated_by"]) == {
-                "git://github.com/onecommons/unfurl.git#v0.0.0-test",
+                "git://github.com/onecommons/unfurl.git",
                 cm.analyzer_ref(_Enricher).url,
             }, url
 
@@ -2499,7 +2494,7 @@ kind: Project
 
 def _built_in(name: str, module: str = "unfurl/cloudmap/analyzers.py") -> Dict[str, Any]:
     """The claim of the built-in analyzer ``name``, at the revision the tests pin."""
-    url = f"git://github.com/onecommons/unfurl.git#v0.0.0-test:{module}#{name}"
+    url = f"git://github.com/onecommons/unfurl.git#:{module}#{name}"
     return {EntitySchema.CloudMapAnalyzer: {"instantiated_by": {url: None}}}
 
 
@@ -3820,9 +3815,8 @@ def test_a_claim_changes_only_when_its_analyzer_changes_the_record(
 
 def test_writes_outside_any_analyzer_are_unfurl_s(tmp_path: Path) -> None:
     """An outer analyzer doesn't claim what a nested analysis writes outside
-    an analyzer of its own: Unfurl does, and a change under a new revision
-    replaces Unfurl's entry under the old one, which an unchanged write
-    leaves."""
+    an analyzer of its own: Unfurl does, under its repository alone, whether
+    or not the write changes the record."""
     from unfurl.cloudmap import provenance
 
     cm = _stub_cloudmap(tmp_path, {})
@@ -3837,11 +3831,10 @@ def test_writes_outside_any_analyzer_are_unfurl_s(tmp_path: Path) -> None:
                 )
         return _claim(cm.directory.store.artifacts["pkg:generic/x"], "stub:nested")
 
-    unfurl = "git://github.com/onecommons/unfurl.git"
-    assert write("old") == {"instantiated_by": {f"{unfurl}#v0.0.0-test": None}}
-    with patch.object(provenance, "unfurl_revision", return_value="v0.0.1-test"):
-        assert write("old") == {"instantiated_by": {f"{unfurl}#v0.0.0-test": None}}
-        assert write("new") == {"instantiated_by": {f"{unfurl}#v0.0.1-test": None}}
+    unfurl = {"instantiated_by": {provenance.UNFURL_REPOSITORY: None}}
+    assert write("old") == unfurl
+    assert write("old") == unfurl
+    assert write("new") == unfurl
 
 
 def test_a_file_s_repository_has_the_file_s_claim(tmp_path: Path) -> None:
@@ -4478,40 +4471,20 @@ def test_analyze_url_records_a_canonical_source(tmp_path):
     )
 
 
-def test_a_built_in_analyzer_is_named_by_unfurl_s_revision() -> None:
-    """A release's tag, or a development install's commit, with no version."""
+def test_a_built_in_analyzer_is_named_without_unfurl_s_revision() -> None:
+    """A release, a development install and one with no metadata name a
+    built-in analyzer, and Unfurl's own claim, the same way."""
     from unfurl.cloudmap import provenance
 
-    path = "unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
-    # not the revision the tests pin
-    with patch.object(provenance, "unfurl_revision", _unfurl_revision), patch.object(
-        provenance, "__version__", return_value="1.4.0"
-    ):
-        assert provenance.analyzer_ref(UnfurlAnalyzer) == provenance.AnalyzerRef(
-            f"git://github.com/onecommons/unfurl.git#v1.4.0:{path}"
-        )
-    with patch.object(provenance, "unfurl_revision", _unfurl_revision), patch.object(
-        provenance, "__version__", return_value="1.4.1.dev5"
-    ), patch.object(provenance, "get_package_digest", return_value="abc1234"):
-        assert provenance.analyzer_ref(UnfurlAnalyzer).url == (
-            f"git://github.com/onecommons/unfurl.git#abc1234:{path}"
-        )
-    # no distribution metadata: its commit, not a tag that doesn't exist
-    with patch.object(provenance, "unfurl_revision", _unfurl_revision), patch.object(
-        provenance, "__version__", return_value="0.0.0"
-    ), patch.object(provenance, "get_package_digest", return_value="abc1234"):
-        assert provenance.analyzer_ref(UnfurlAnalyzer).url == (
-            f"git://github.com/onecommons/unfurl.git#abc1234:{path}"
-        )
-    # a development build that recorded no commit: no revision at all
-    with patch.object(provenance, "unfurl_revision", _unfurl_revision), patch.object(
-        provenance, "__version__", return_value="1.4.1.dev5"
-    ), patch.object(provenance, "get_package_digest", return_value=""):
-        assert provenance.unfurl_ref().url == "git://github.com/onecommons/unfurl.git"
-        assert provenance.unfurl_ref().identity == provenance.UNFURL_REPOSITORY
-        assert provenance.analyzer_ref(UnfurlAnalyzer).url == (
-            f"git://github.com/onecommons/unfurl.git#:{path}"
-        )
+    analyzer = provenance.AnalyzerRef(
+        "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
+    )
+    for version in ("1.4.0", "1.4.1.dev5", "0.0.0"):
+        with patch.object(provenance, "__version__", return_value=version):
+            assert provenance.analyzer_ref(UnfurlAnalyzer) == analyzer
+            assert provenance.unfurl_ref() == provenance.AnalyzerRef(
+                provenance.UNFURL_REPOSITORY
+            )
 
 
 def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
