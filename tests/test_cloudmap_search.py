@@ -609,3 +609,14 @@ def test_analyze_says_when_a_selection_matches_nothing(tmp_path: Path, monkeypat
     assert code == 0, output
     assert "No records match." in output
     assert not analyzed
+
+
+def test_a_records_commit_subject_fits_a_git_host():
+    from unfurl.cloudmap import records_subject
+
+    assert records_subject("Analyze", ["git://unfurl.cloud/a/b.git"]) == (
+        "Analyze git://unfurl.cloud/a/b.git"
+    )
+    assert records_subject("Analyze", ["a", "b"]) == "Analyze 2 records"
+    long = records_subject("Add", ["git://unfurl.cloud/x/" + "y" * 100])
+    assert len(long) == 72 and long.endswith("…")

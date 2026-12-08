@@ -1569,9 +1569,11 @@ def _analyze_urls(
             cloud_map.update_repository(move.from_, status="moved", moved_to=move.to),
         )
     only_added = not (body.deleted or body.private or body.moved)
-    verb = "Added" if only_added else "Updated"
-    names = ", ".join(r["key"] for r in added)
-    return added, skipped, body.commit_msg or f"{verb} {len(added)} record(s): {names}"
+    from ..cloudmap import records_subject
+
+    verb = "Add" if only_added else "Update"
+    subject = records_subject(verb, [r["key"] for r in added])
+    return added, skipped, body.commit_msg or subject
 
 
 @app.post("/cloudmap/analyze")

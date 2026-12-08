@@ -15,7 +15,7 @@ from typing_extensions import Literal
 from ..localenv import LocalEnv
 from ..tosca_plugins.cloudmap_defs import RECORD_SECTIONS, section_of
 from ..util import UnfurlValidationError
-from . import CloudMap, _backend
+from . import CloudMap, _backend, records_subject
 
 _SECTIONS = [section for _, section in RECORD_SECTIONS]
 
@@ -463,8 +463,7 @@ def cloudmap_analyze(
             failed.append(url)
     cloud_map.directory.compare_forks()
     if added:
-        names = ", ".join(f"{r.__class__.__name__}({r.key})" for r in added)
-        cloud_map.save(f"Added {len(added)} record(s): {names}")
+        cloud_map.save(records_subject("Analyze", [r.key for r in added]))
     for url in failed:
         click.echo(f"{url} skipped: already added or failed to add record")
 

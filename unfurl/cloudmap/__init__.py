@@ -944,6 +944,16 @@ class CloudMapConfig(NamedTuple):
     "The cloudmap's repository configuration, or {} if it has none."
 
 
+def records_subject(verb: str, keys: List[str]) -> str:
+    """A commit subject saying ``verb`` was done to the records at ``keys``,
+    within the 72 characters git hosts show; the commit's rollup names each
+    record."""
+    if len(keys) != 1:
+        return f"{verb} {len(keys)} records"
+    subject = f"{verb} {keys[0]}"
+    return subject if len(subject) <= 72 else subject[:71] + "…"
+
+
 class CloudMap:
     """
     Manages a cloudmap repository with a cloudmap.yaml file.
