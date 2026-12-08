@@ -401,8 +401,9 @@ else:
             Create or update projects on GitHub.
             If the target project has changed, update the records.
 
-            If merge is True and there a local repositories associate with the directory,
-            merge and push any changes in the local repository.
+            Push the local clones that are ahead of the host; with ``force``, also
+            those behind or diverged from it, after merging its branch with the
+            "ours" strategy.
 
             Returns True has a change was made to the repository host.
             """
@@ -426,7 +427,6 @@ else:
                 # Check if repo already exists on GitHub
                 try:
                     repo = dest_group.get_repo(repo_info.name)
-                    do_merge = not force and merge
                 except GithubException as e:
                     if e.status == 404:
                         # Repo doesn't exist, create it
@@ -449,7 +449,6 @@ else:
                             )
                             continue
                         repo = self.create_project(repo_info, owner)
-                        do_merge = False
                         changed = True
                     else:
                         self.logger.error(
@@ -468,7 +467,7 @@ else:
                     remote_url = self.git_url_with_auth(repo)
                     git_repo = directory.find_repo(repo.clone_url, self.name)
                     self._push_to_host(
-                        git_repo, repo_info, directory, remote_url, do_merge, force
+                        git_repo, repo_info, directory, remote_url, force
                     )
 
             return changed

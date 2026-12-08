@@ -259,7 +259,6 @@ class GitlabManager(RepositoryHost):
         repo_info: Repository,
         dest_group: Group,
         directory: Directory,
-        merge: bool,
         force: bool,
     ) -> None:
         try:
@@ -270,14 +269,12 @@ class GitlabManager(RepositoryHost):
                     self.logger.info("dry run: would have updated project %s", name)
                 else:
                     self.update_project_metadata(repo_info, dest)
-                do_merge = not force and merge
             else:
                 if self.dryrun:
                     self.logger.info("dry run: would have created project %s", name)
                     return
                 # create the project
                 dest = self.create_project(repo_info, dest_group)
-                do_merge = False
         except Exception:
             self.logger.error(
                 "Unexpected error updating project metadata for %s",
@@ -289,15 +286,16 @@ class GitlabManager(RepositoryHost):
         if directory.repos_root:
             remote_url = self.git_url_with_auth(dest)
             repo = directory.find_repo(dest.http_url_to_repo, self.name)
-            self._push_to_host(repo, repo_info, directory, remote_url, do_merge, force)
+            self._push_to_host(repo, repo_info, directory, remote_url, force)
 
     def to_host(self, directory: Directory, merge: bool, force: bool) -> bool:
         """
         Create or update projects in a gitlab instance.
         If the target project has changed, update the records.
 
-        If merge is True and there a local repositories associate with the directory,
-        merge and push any changes in the local repository.
+        Push the local clones that are ahead of the host; with ``force``, also
+        those behind or diverged from it, after merging its branch with the
+        "ours" strategy.
 
         Returns True has a change was made to the repository host.
         """
@@ -331,7 +329,7 @@ class GitlabManager(RepositoryHost):
             dest, repo_info = projects[name]
             if repo_info:
                 self._sync_project_to_host(
-                    dest, repo_info, dest_group, directory, merge, force
+                    dest, repo_info, dest_group, directory, force
                 )
 
             # delete any extra projects

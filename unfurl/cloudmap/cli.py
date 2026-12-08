@@ -261,7 +261,12 @@ def _host_command(
                 "--force",
                 default=False,
                 is_flag=True,
-                help="Force push to repository host",
+                help="Push a local clone that is behind or has diverged from the "
+                "host's default branch. Unfurl first merges the host's branch into "
+                "the clone with the 'ours' strategy, so the host gets the clone's "
+                "files and keeps its own history. Without --force, Unfurl pushes a "
+                "clone only when the push fast-forwards the host's branch. This "
+                "applies to GitLab and GitHub hosts, not the local host.",
             )(f)
         f = _analyze_options(f)
         f = _clone_root_option(f)

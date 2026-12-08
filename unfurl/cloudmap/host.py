@@ -20,6 +20,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Literal,
     Optional,
     Tuple,
     TypedDict,
@@ -101,6 +102,25 @@ def match_namespace(path: str, namespace: str) -> bool:
     return path.startswith(os.path.join(namespace, ""))
 
 
+PushRelation = Literal["new", "same", "ahead", "behind", "diverged"]
+
+
+def compare_with_remote_branch(
+    repo: GitRepo, commit: git.Commit, dest_branch: str
+) -> PushRelation:
+    """How ``commit`` relates to the remote-tracking branch ``dest_branch``."""
+    if dest_branch not in repo.repo.references:
+        return "new"
+    dest_commit = repo.repo.references[dest_branch].commit
+    if commit == dest_commit:
+        return "same"
+    if repo.repo.is_ancestor(dest_commit, commit):
+        return "ahead"
+    if repo.repo.is_ancestor(commit, dest_commit):
+        return "behind"
+    return "diverged"
+
+
 def force_merge_local_and_push_to_remote(
     repo: GitRepo,
     remote_name: str,
@@ -108,19 +128,21 @@ def force_merge_local_and_push_to_remote(
     merge=False,
     force=False,
     logger=logger,
-) -> None:
-    """Make the remote repo match the local repo using force push or merge "ours" strategy."""
+) -> bool:
+    """Push the current branch to ``remote_name``, after merging ``dest_branch``
+    into it with the "ours" strategy if ``merge``, or force pushing if ``force``.
+
+    Returns whether the push succeeded.
+    """
     if merge:
         assert not force  # why do you want to do both?
-        # merge the remote branch into the current local HEAD
-        # Use "ours" merge strategy so the resulting tree of the merge is always that of the current branch head, effectively
-        # ignoring all changes from all other branches.
-        # This creates a merge commit equivalent to a force push without rewriting history
+        # The merge commit keeps the current branch's tree and has dest_branch
+        # as a parent, so the push replaces its content without rewriting
+        # history. The "ours" strategy never fast-forwards.
         repo.repo.git.merge(
             dest_branch, s="ours", m=f"set {dest_branch} to {repo.repo.active_branch}"
         )
 
-    # push local HEAD to remote "main" branch
     # skip the pipeline because that might cause additional commits
     remote = repo.repo.remotes[remote_name]
     pushinfolist = remote.push(o="ci.skip", follow_tags=True, force=force)
@@ -129,8 +151,9 @@ def force_merge_local_and_push_to_remote(
         logger.error(
             f"pushed to {sanitize_url(remote.url, True)} failed: {pushinfo.summary}"
         )
-    else:
-        logger.info(f"pushed to {sanitize_url(remote.url, True)}: {pushinfo.summary}")
+        return False
+    logger.info(f"pushed to {sanitize_url(remote.url, True)}: {pushinfo.summary}")
+    return True
 
 
 class _LocalGitRepos:
@@ -277,9 +300,9 @@ class RepositoryHost:
 
     def to_host(self, directory: Directory, merge: bool, force: bool) -> bool:
         """
-        Update or create repositories on this repository host.
-        If merge is True and there a local repositories associate with the directory,
-        merge and push any changes in the local repository.
+        Update or create repositories on this repository host, and push the
+        local clones that are ahead of it; with ``force``, also those behind or
+        diverged from it, after merging its branch with the "ours" strategy.
 
         Returns True has a change was made to the repository host.
         """
@@ -436,6 +459,15 @@ class RepositoryHost:
             repo, cloned = self.fetch_repo(remote_url, r, directory)
             assert repo
             remote_branch = f"{self.name or 'origin'}/{r.default_branch}"
+            # untracked files don't count: analysis lists files from HEAD's
+            # tree, and git refuses a checkout that would overwrite one
+            if directory.may_update(repo) and repo.is_dirty():
+                self.logger.warning(
+                    "%s has uncommitted changes, so its analysis is skipped",
+                    repo.working_dir,
+                )
+                directory.context._mark_failed()
+                return
             if directory.may_update(repo) and remote_branch in repo.repo.references:
                 local = r.default_branch
                 fast_forward = local not in repo.repo.heads or repo.repo.is_ancestor(
@@ -469,9 +501,11 @@ class RepositoryHost:
         repo_info: Repository,
         directory: Directory,
         remote_url: str,
-        do_merge: bool,
         force: bool,
     ) -> None:
+        """Push the local clone of ``repo_info`` to this host if it's ahead of
+        the host's default branch, or, if ``force``, behind or diverged from it,
+        after merging the host's branch with the "ours" strategy."""
         if not repo:
             repo = directory.find_repo(repo_info.url, self.name)
         if repo:
@@ -495,34 +529,41 @@ class RepositoryHost:
                     if not self.dryrun:
                         repo.checkout(default_branch)
                     commit = repo.repo.head.commit
-                branch_exists = dest_branch in repo.repo.references
-                if (
-                    not branch_exists
-                    or commit != repo.repo.references[dest_branch].commit
-                ):
-                    # now update project repository
-                    self.logger.info(
-                        f"{force and '(force) ' or ' '}{do_merge and 'merging' or 'pushing'} local repository to {repo.safe_url}"
-                    )
-                    if self.dryrun:
-                        self._log_dry_push(repo, commit, dest_branch, branch_exists)
-                    else:
-                        # maybe merge and (maybe) force push the current branch into dest_branch
-                        force_merge_local_and_push_to_remote(
-                            repo,
-                            self.name,
-                            dest_branch,
-                            merge=branch_exists and do_merge,
-                            force=force,
-                            logger=self.logger,
-                        )
-                        if do_merge:
-                            # we might have create a merge commit, update the directory
-                            repo_info.update_branch(repo)
-                else:
+                relation = compare_with_remote_branch(repo, commit, dest_branch)
+                if relation == "same":
                     self.logger.debug(
                         f"skipping push: no change detected on branch {dest_branch} for {repo.safe_url}"
                     )
+                    return
+                if relation == "behind" and not force:
+                    self.logger.info(
+                        "skipping push to %s: %s is behind %s; pull first",
+                        repo.safe_url,
+                        repo.working_dir,
+                        dest_branch,
+                    )
+                    return
+                if relation == "diverged" and not force:
+                    self.logger.warning(
+                        "skipping push to %s: %s has diverged from %s; merge first",
+                        repo.safe_url,
+                        repo.working_dir,
+                        dest_branch,
+                    )
+                    return
+                merge = relation in ("behind", "diverged")
+                if self.dryrun:
+                    self._log_dry_push(repo, commit, dest_branch, relation)
+                    return
+                self.logger.info(
+                    "%s local repository to %s",
+                    f"merging {dest_branch} (ours) and pushing" if merge else "pushing",
+                    repo.safe_url,
+                )
+                if force_merge_local_and_push_to_remote(
+                    repo, self.name, dest_branch, merge=merge, logger=self.logger
+                ):
+                    repo_info.update_branch(repo)
             except Exception:
                 self.logger.error(
                     f"Unexpected error updating upstream git for {repo_info.url}",
@@ -530,18 +571,22 @@ class RepositoryHost:
                 )
 
     def _log_dry_push(
-        self, repo: GitRepo, commit: git.Commit, dest_branch: str, branch_exists: bool
+        self,
+        repo: GitRepo,
+        commit: git.Commit,
+        dest_branch: str,
+        relation: PushRelation,
     ) -> None:
         """Log what pushing ``commit`` to ``dest_branch`` would have done."""
         summary = cast(str, commit.summary)
-        behind = ""
-        if branch_exists and repo.repo.is_ancestor(
-            commit, repo.repo.references[dest_branch].commit
-        ):
-            # a sync's import fast-forwards it first, but a dry one doesn't
-            behind = f" ({repo.working_dir} is behind {dest_branch})"
+        if relation == "new":
+            how = f"(new branch {dest_branch})"
+        elif relation == "ahead":
+            how = f"(fast-forward of {dest_branch})"
+        else:
+            how = f"after merging {dest_branch} with the ours strategy ({repo.working_dir} is {'behind' if relation == 'behind' else 'diverged from'} {dest_branch})"
         self.logger.info(
-            f"dry run: would have pushed commit {commit.hexsha[:6]} {commit.committed_datetime} {summary}{behind}"
+            f"dry run: would have pushed commit {commit.hexsha[:6]} {commit.committed_datetime} {summary} {how}"
         )
 
     def get_pipeline_runs(
@@ -716,8 +761,10 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                             cloudmap_local_repo.working_dir,
                             repo.working_dir,
                         )
-                    elif cloudmap_local_repo:
-                        repo.pull(cloudmap_local_repo.working_dir)
+                    elif cloudmap_local_repo and not self._pull_from_clone(
+                        repo, cloudmap_local_repo, directory
+                    ):
+                        continue
                 if self.dryrun:
                     self.logger.info(
                         "dry run: would have pushed %s to %s",
@@ -728,6 +775,39 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                     repo.push()
                 matched = True
         return matched
+
+    def _pull_from_clone(
+        self, repo: GitRepo, source: GitRepo, directory: Directory
+    ) -> bool:
+        """Fast-forward ``repo`` to the default branch of the clone ``source``.
+
+        Returns whether the pull succeeded.
+        """
+        record = directory.context.get_repository(get_repository_url(repo.url))
+        branch = (
+            (record.default_branch if record else "")
+            or source.default_branch
+            or repo.default_branch
+            or "main"
+        )
+        code, out, err = repo.run_cmd(["pull", source.working_dir, branch, "--ff-only"])
+        if code:
+            self.logger.warning(
+                "skipping push of %s: pulling %s from %s failed: %s %s",
+                sanitize_url(repo.url, True),
+                branch,
+                sanitize_url(source.working_dir, True),
+                out,
+                err,
+            )
+            return False
+        self.logger.verbose(
+            "pulled %s from %s into %s",
+            branch,
+            sanitize_url(source.working_dir, True),
+            repo.working_dir,
+        )
+        return True
 
     @staticmethod
     def git_to_repository(remote: git.Remote, path: str) -> "Repository":

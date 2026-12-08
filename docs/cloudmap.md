@@ -35,7 +35,11 @@ For example, this command will update the cloudmap with metadata from local clon
 
 where `../my-repos` is the path to a directory containing one or more git repositories.
 
-If repository host is remote, the import option will also pull the latest upstream changes into local git clones if the ``clone_root`` option is specified.
+If the repository host is GitLab or GitHub and you give ``--clone-root``, import also updates the local git clones in that directory. It clones a repository that has no local clone. It fetches the host's branches into each clone, then does one of the following:
+
+- If the clone has uncommitted changes, import leaves its branches and files alone and doesn't analyze it. It logs a warning. The import counts as incomplete, so Unfurl keeps the records that earlier analyses of the repository wrote. Untracked files don't count as changes.
+- If the clone's default branch is behind the host's or missing, import fast-forwards it to the host's branch and checks it out.
+- If the clone's default branch has commits the host doesn't have, import keeps the branch and checks out the host's commit as a detached HEAD. Unfurl analyzes only what is on the host. Run `git checkout main` in the clone (or the name of its default branch) to go back to your commits.
 
 Import updates the cloudmap in a local branch, so you have manually merge those changed upstream if desired or use `unfurl cloudmap sync` described below.
 
@@ -45,7 +49,18 @@ Import updates the cloudmap in a local branch, so you have manually merge those 
 
 You can update a gitlab or unfurl cloud instance with latest in the cloud map using the {cli}`unfurl cloudmap export<unfurl-cloudmap-export>` command.
 
-For each matching repository in the cloudmap, a new project will be created if missing or existing project metadata will be updated. Then local git clones of the projects will be use to merge and push git changes to the host. The ``--force`` flag can be used to force push changes instead of merging.
+For each matching repository in the cloudmap, a new project will be created if missing or existing project metadata will be updated. Then Unfurl pushes the local git clones of the projects to the host. It compares each clone's default branch with the host's:
+
+| Clone | Without `--force` | With `--force` |
+|---|---|---|
+| same commit as the host | doesn't push | doesn't push |
+| ahead of the host | pushes (a fast-forward) | pushes (a fast-forward) |
+| behind the host | doesn't push, logs "behind ...; pull first" | merges, then pushes |
+| diverged from the host | doesn't push, logs "diverged from ...; merge first" | merges, then pushes |
+
+With `--force`, Unfurl merges the host's branch into the clone with git's `ours` strategy. The merge commit keeps the clone's files and has the host's commit as a parent. So the push replaces the host's files without rewriting its history, and it works on a protected branch. `--force` never force pushes. If the host has no such branch yet, for example a project export just created, Unfurl pushes the clone as it is.
+
+These rules apply to GitLab and GitHub hosts. A local host (`local`, or a host whose `type` is `local`) pushes each clone to its remote with `git push`, and `--force` changes nothing. If the remote rejects the push, Unfurl merges the remote's branch into the clone and pushes again. A local host can have a `clone_root` that differs from the cloud map's. Then Unfurl first pulls the cloud map's clone of each repository into the host's clone with `git pull --ff-only`. If that pull fails, Unfurl logs a warning and doesn't push that repository.
 
 For example: `unfurl cloudmap export my_gitlab --namespace my_group`
 

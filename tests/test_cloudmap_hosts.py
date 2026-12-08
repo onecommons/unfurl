@@ -1447,7 +1447,7 @@ def test_a_dry_push_to_a_host_changes_no_repository(
         branches={"main": base},
     )
     before = (_git_state(clone), _git_state(host_path))
-    host._push_to_host(None, repo_info, cloud_map.directory, str(host_path), True, False)
+    host._push_to_host(None, repo_info, cloud_map.directory, str(host_path), False)
     if dryrun:
         assert (_git_state(clone), _git_state(host_path)) == before
         assert repo_info.branches == {"main": base}
@@ -1488,6 +1488,315 @@ def test_a_dry_fetch_from_a_host_checks_nothing_out(
         assert _git_state(clone) == before
     else:
         assert git.Repo(clone).head.commit == host_main
+
+
+def _clone_and_host(tmp_path: Path, relation: str) -> Tuple[Path, Path]:
+    """A bare repository "host.git" and the clone of it ``_clone_of_host``
+    makes, whose "main" is the "same" as the host's, "ahead", "behind" or
+    "diverged" from it; or, if "new", an empty host and a clone with a commit."""
+    from tests.test_ensemble_repository_versions import _git
+
+    if relation == "new":
+        host = tmp_path / "host.git"
+        _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(host))
+        _git(host, "config", "receive.advertisePushOptions", "true")
+        clone = tmp_path / "repos" / "g" / "p"
+        clone.mkdir(parents=True)
+        _git(clone, "init", "-q", "-b", "main")
+        _git(clone, "remote", "add", "origin", "https://unfurl.example/g/p.git")
+        (clone / "base").write_text("base")
+        _git(clone, "add", "base")
+        _git(clone, "commit", "-q", "-m", "base")
+        return host, clone
+    host, clone, _ = _clone_of_host(tmp_path, host_ahead=relation != "ahead")
+    if relation == "same":
+        _git(clone, "pull", "-q", "--ff-only", str(host), "main")
+    elif relation == "diverged":
+        (clone / "local").write_text("local")
+        _git(clone, "add", "local")
+        _git(clone, "commit", "-q", "-m", "local")
+    return host, clone
+
+
+def _push_with_rule(
+    tmp_path: Path, memory_store: MemoryStore, relation: str, force: bool, dryrun: bool
+) -> Tuple[Path, Path, Repository, Mock, git.Commit, git.Commit]:
+    """Push the clone ``_clone_and_host`` makes to its host through the
+    production push path; return what the test compares."""
+    from unfurl.cloudmap.host import RepositoryHost
+
+    host_path, clone = _clone_and_host(tmp_path, relation)
+    clone_head = git.Repo(clone).head.commit
+    # an empty host's "main" stands for the clone's: unused, as nothing is pushed
+    host_head = clone_head if relation == "new" else git.Repo(host_path).commit("main")
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=memory_store({}))
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    host.dryrun = dryrun
+    repo_info = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        branches={"main": host_head.hexsha},
+    )
+    host._push_to_host(None, repo_info, cloud_map.directory, str(host_path), force)
+    logger.error.assert_not_called()
+    return host_path, clone, repo_info, logger, host_head, clone_head
+
+
+def _logged(logger: Mock) -> str:
+    return "\n".join(
+        call.args[0] % call.args[1:] if len(call.args) > 1 else str(call.args[0])
+        for method in (logger.info, logger.warning)
+        for call in method.call_args_list
+    )
+
+
+@pytest.mark.parametrize("relation", ["same", "new", "ahead", "behind", "diverged"])
+@pytest.mark.parametrize("force", [False, True])
+def test_a_push_to_a_host_only_fast_forwards_without_force(
+    tmp_path: Path, memory_store: MemoryStore, relation: str, force: bool
+):
+    """A clone ahead of the host fast-forwards it, and one the host has no
+    branch for is pushed as it is. One behind or diverged is pushed only
+    with ``force``, after an "ours" merge of the host's branch, so the host
+    keeps its history and gets the clone's tree."""
+    host_path, clone, repo_info, logger, host_head, clone_head = _push_with_rule(
+        tmp_path, memory_store, relation, force, False
+    )
+    new_head = git.Repo(host_path).commit("main")
+    if relation == "same" or (relation in ("behind", "diverged") and not force):
+        assert new_head == host_head
+        assert git.Repo(clone).head.commit == clone_head
+        assert repo_info.branches == {"main": host_head.hexsha}
+        if relation == "behind":
+            assert "behind h/main; pull first" in _logged(logger)
+        elif relation == "diverged":
+            assert "diverged from h/main; merge first" in _logged(logger)
+        return
+    assert repo_info.branches == {"main": new_head.hexsha}
+    assert git.Repo(clone).head.commit == new_head
+    if relation in ("ahead", "new"):
+        assert new_head == clone_head
+    else:
+        assert new_head.tree == clone_head.tree
+        assert set(new_head.parents) == {clone_head, host_head}
+
+
+@pytest.mark.parametrize(
+    "relation, logged",
+    [
+        ("ahead", "(fast-forward of h/main)"),
+        ("diverged", "is diverged from h/main"),
+        ("behind", "is behind h/main"),
+    ],
+)
+def test_a_dry_push_logs_how_it_would_push(
+    tmp_path: Path, memory_store: MemoryStore, relation: str, logged: str
+):
+    host_path, clone, repo_info, logger, host_head, clone_head = _push_with_rule(
+        tmp_path, memory_store, relation, True, True
+    )
+    assert logged in _logged(logger)
+    assert git.Repo(host_path).commit("main") == host_head
+    assert git.Repo(clone).head.commit == clone_head
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_the_cli_export_pushes_a_diverged_clone_only_with_force(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool
+):
+    """``cloudmap export --force`` reaches the push rule of a GitLab host."""
+    from tests.test_ensemble_repository_versions import PROJECT, _git
+
+    url, cloudmap_clone, _ = _cloudmap_clone(tmp_path, monkeypatch)
+    _git(cloudmap_clone, "checkout", "-q", "main")
+    (cloudmap_clone / "cloudmap.yaml").write_text(
+        """apiVersion: unfurl/v1.0.0
+kind: CloudMap
+repositories:
+  git://unfurl.example/g/p.git:
+    path: g/p
+    name: p
+    protocols:
+    - https
+    default_branch: main
+"""
+    )
+    _git(cloudmap_clone, "commit", "-q", "-am", "add g/p")
+    (tmp_path / "project" / "unfurl.yaml").write_text(
+        PROJECT
+        + f"""environments:
+  defaults:
+    cloudmaps:
+      repositories:
+        cloudmap:
+          url: {url}
+"""
+    )
+    host_path, clone = _clone_and_host(tmp_path, "diverged")
+    host_head = git.Repo(host_path).commit("main")
+    clone_head = git.Repo(clone).head.commit
+
+    manager = GitlabManager.__new__(GitlabManager)
+    manager.name = "h"
+    manager.path = ""
+    manager.hostname = "unfurl.example"
+    manager.canonical_url = ""
+    manager.host_branch = ""
+    manager.logger = Mock()
+    project = Mock(http_url_to_repo="https://unfurl.example/g/p.git")
+
+    def projects_in_group(group, projects) -> None:
+        projects["g/p"][0] = project
+
+    args = ["--home", "", "cloudmap", "export", "h", "--project", str(tmp_path / "project")]
+    args += ["--clone-root", str(tmp_path / "repos"), "--analyze", "no"]
+    if force:
+        args.append("--force")
+    with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
+        GitlabManager, "ensure_group", return_value=Mock()
+    ), patch.object(
+        GitlabManager, "_get_projects_from_group", side_effect=projects_in_group
+    ), patch.object(GitlabManager, "update_project_metadata"), patch.object(
+        GitlabManager, "git_url_with_auth", return_value=str(host_path)
+    ):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    manager.logger.error.assert_not_called()
+    new_head = git.Repo(host_path).commit("main")
+    if force:
+        assert new_head.tree == clone_head.tree
+        assert set(new_head.parents) == {clone_head, host_head}
+    else:
+        assert new_head == host_head
+        assert "merge first" in _logged(manager.logger)
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_an_import_leaves_a_clone_with_uncommitted_changes_alone(
+    tmp_path: Path, memory_store: MemoryStore, dirty: bool
+):
+    """A clone with uncommitted changes isn't checked out or analyzed, and
+    the import is incomplete; a clean clone ahead of the host is detached at
+    the host's commit and analyzed."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
+
+    class _Produces(RepositoryAnalyzer):
+        def analyze(self, directory, repo_info, root_path):
+            directory.add_record(CloudType(name="product.Type", kind="component"))
+            return None
+
+    host_path, clone, _ = _clone_of_host(tmp_path, host_ahead=False)
+    (clone / "untracked").write_text("untracked")
+    if dirty:
+        (clone / "base").write_text("changed")
+    db = memory_store({})
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=db)
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    record = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        default_branch="main",
+    )
+    db.add_record(record)
+    before = _git_state(clone)
+    context = cloud_map.directory.context
+    with patch.object(
+        Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]
+    ), context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+        host._fetch_and_analyze_repo(record, cloud_map.directory, None, str(host_path))
+    logger.error.assert_not_called()
+    clone_repo = git.Repo(clone)
+    assert clone_repo.commit("h/main") == git.Repo(host_path).commit("main")
+    if dirty:
+        assert _git_state(clone) == before
+        assert db.get_type("product.Type") is None
+        assert provenance.errors
+        assert "has uncommitted changes" in _logged(logger)
+    else:
+        assert clone_repo.head.is_detached
+        assert clone_repo.head.commit == clone_repo.commit("h/main")
+        assert db.get_type("product.Type")
+        assert not provenance.errors and not provenance.failed
+
+
+def _two_clone_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, diverged: bool, branch: str
+) -> Dict[str, Path]:
+    """A bare repository "host.git", reached through the url
+    https://unfurl.example/g/p.git, with a clone of it in "cloudmap-repos"
+    a commit ahead of it and one in "host-repos" that, if ``diverged``, has
+    a different commit of its own."""
+    from tests.test_ensemble_repository_versions import _git
+
+    host = tmp_path / "host.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", branch, str(host))
+    url = "https://unfurl.example/g/p.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{host}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", url, str(seed))
+    _git(seed, "checkout", "-q", "-B", branch)
+    (seed / "base").write_text("base")
+    _git(seed, "add", "base")
+    _git(seed, "commit", "-q", "-m", "base")
+    _git(seed, "push", "-q", "origin", branch)
+    paths = dict(host=host)
+    for name in ("cloudmap", "host"):
+        clone = tmp_path / f"{name}-repos" / "g" / "p"
+        _git(tmp_path, "clone", "-q", url, str(clone))
+        paths[f"{name}_clone"] = clone
+        if name == "cloudmap" or diverged:
+            (clone / name).write_text(name)
+            _git(clone, "add", name)
+            _git(clone, "commit", "-q", "-m", name)
+    return paths
+
+
+@pytest.mark.parametrize(
+    "diverged, branch", [(False, "main"), (True, "main"), (False, "trunk")]
+)
+def test_a_local_host_pulls_the_cloudmap_s_clone_before_pushing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_store: MemoryStore,
+    diverged: bool,
+    branch: str,
+):
+    """With a clone root of its own, the local host fast-forwards its clone
+    to the cloud map's clone and pushes it; if that pull fails, it doesn't
+    push."""
+    from unfurl.cloudmap.host import LocalRepositoryHost
+
+    paths = _two_clone_roots(tmp_path, monkeypatch, diverged, branch)
+    host_head = git.Repo(paths["host"]).commit(branch)
+    cloudmap_head = git.Repo(paths["cloudmap_clone"]).head.commit
+    host_clone_head = git.Repo(paths["host_clone"]).head.commit
+    db = memory_store({})
+    # the record of a local host's import: no default_branch
+    db.add_record(
+        Repository(url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"])
+    )
+    cloud_map = CloudMap(
+        None, "", localrepo_root=str(tmp_path / "cloudmap-repos"), db=db
+    )
+    logger = Mock()
+    host = LocalRepositoryHost("local", str(tmp_path / "host-repos"), logger=logger)
+    host.to_host(cloud_map.directory, True, False)
+    host_clone = git.Repo(paths["host_clone"])
+    if diverged:
+        assert host_clone.head.commit == host_clone_head
+        assert git.Repo(paths["host"]).commit(branch) == host_head
+        assert "skipping push of" in _logged(logger)
+    else:
+        logger.warning.assert_not_called()
+        assert host_clone.head.commit == cloudmap_head
+        assert git.Repo(paths["host"]).commit(branch) == cloudmap_head
 
 
 @pytest.mark.parametrize(
@@ -1644,6 +1953,7 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
         checkout = Mock()
         checkout.repo.references = []
         checkout.working_dir = str(tmp_path)
+        checkout.is_dirty.return_value = False
         def analyze() -> Dict[Tuple[str, str], dict]:
             from unfurl.cloudmap.provenance import record_identity
 
