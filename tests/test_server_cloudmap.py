@@ -2096,6 +2096,173 @@ def test_a_key_finds_the_record_holding_a_version_at_it(server_env):
             _terminate_process(p)
 
 
+_FILTERED_CLOUDMAP = """\
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+repositories:
+  git://example.com/r1.git:
+    git: git://example.com/r1.git
+    path: r1
+    upstream_refs:
+      git://unfurl.cloud/a.git:
+        branches:
+          main: {status: ahead}
+      git://staging.unfurl.cloud/b.git:
+        branches:
+          main: {status: diverged}
+  git://example.com/r2.git:
+    git: git://example.com/r2.git
+    path: r2
+    upstream_refs:
+      git://staging.unfurl.cloud/b.git:
+        branches:
+          main: {status: ahead}
+  git://example.com/r3.git:
+    git: git://example.com/r3.git
+    path: r3
+    upstream_refs:
+      git://unfurl.cloud/c.git:
+        branches:
+          dev: {status: diverged}
+          main: {status: behind}
+artifacts:
+  pkg:npm/lib:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+    versions:
+      "@1.0": {}
+  pkg:generic/a_b:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+  pkg:generic/a%25b:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+  pkg:generic/aXb:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+  pkg:generic/A_b:
+    type:
+      cloudmap.artifacts.unfurl.Package:
+"""
+
+
+@pytest.mark.parametrize("server_env", server_env)
+def test_key_and_wildcard_filters_agree(server_env):
+    """``$key`` and ``*`` filter terms select the same records on every
+    server variant (git-sync's SQL on the rust fast-path), in CloudMapDB and
+    through CloudMapProxy; ``/cloudmap/facets`` counts them."""
+    from unfurl.cloudmap.db import CloudMapDB
+    from unfurl.cloudmap.proxy import CloudMapProxy
+    from unfurl.tosca_plugins.cloudmap_defs import section_of
+
+    is_rust = "rust" in server_env
+    lib = ("artifacts", "pkg:npm/lib")
+    a_b, a_pct, a_x, cap = (
+        ("artifacts", f"pkg:generic/{name}") for name in ("a_b", "a%25b", "aXb", "A_b")
+    )
+    r1, r2, r3 = (("repositories", f"git://example.com/r{i}.git") for i in (1, 2, 3))
+    everything = {lib, a_b, a_pct, a_x, cap, r1, r2, r3}
+    prod = "/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status"
+    cases = [
+        ([("filter", "$key=pkg:npm/lib@1.0")], {lib}),
+        ([("filter", '"$key"=pkg:npm/lib')], {lib}),
+        ([("filter", "$key^=pkg:npm/lib@")], {lib}),
+        ([("filter", "$key!=pkg:npm/lib@1.0")], everything - {lib}),
+        ([("filter", "!$key^=pkg:npm/lib@")], everything - {lib}),
+        ([("filter", "$key^=pkg:generic/a_")], {a_b}),
+        ([("filter", "$key^=pkg:generic/a%")], {a_pct}),
+        ([("filter", "$key^=pkg:generic/a")], {a_b, a_pct, a_x}),
+        ([("any", "$key^=pkg:generic/a_,$key^=pkg:generic/A")], {a_b, cap}),
+        (
+            [("filter", "$key^=pkg:generic/"), ("filter", "$key!=pkg:generic/aXb")],
+            {a_b, a_pct, cap},
+        ),
+        ([("filter", "/upstream_refs/*/branches/*/status=ahead")], {r1, r2}),
+        ([("filter", "!/upstream_refs/*/branches/*/status=ahead")], everything - {r1, r2}),
+        ([("filter", "/upstream_refs/*/branches/*/status^=div")], {r1, r3}),
+        ([("filter", "/upstream_refs/*/branches/dev")], {r3}),
+        ([("exists", "/upstream_refs/*/branches/dev")], {r3}),
+        ([("filter", f"{prod}=ahead")], {r1}),
+        ([("filter", f"{prod}=diverged")], {r3}),
+        ([("any", f"{prod}=ahead,{prod}=diverged")], {r1, r3}),
+        ([("filter", "!" + f"{prod}=ahead")], everything - {r1}),
+        ([("filter", '"/upstream_refs/*"')], set()),
+        (
+            [("filter", "$key^=git://example.com/"), ("any", f"{prod}=ahead,{prod}=behind")],
+            {r1, r3},
+        ),
+    ]
+    rejected = [
+        ("filter", "$key"),
+        ("filter", "$key<:Foo"),
+        ("filter", "!$key!=x"),
+        ("filter", "/upstream_refs/*=[1]"),
+        ("filter", "/type/*<:Foo"),
+        ("filter", "/upstream_refs/a*b"),
+        ("any", "/upstream_refs/*b,$key=x"),
+    ]
+
+    runner = CliRunner()
+    port = _next_port()
+    with runner.isolated_filesystem() as tmpdir:
+        cloudmap_path = os.path.abspath("cloudmap.yaml")
+        with open(cloudmap_path, "w") as f:
+            f.write(_FILTERED_CLOUDMAP)
+        repo = GitRepo(Repo.init("."))
+        repo.add_all(os.path.abspath("."))
+        repo.commit_files([cloudmap_path], "Add cloudmap")
+
+        extra_env = _env_for(server_env, "cloudmap-filters")
+        if is_rust:
+            extra_env["UNFURL_CLOUDMAP_REPO"] = os.path.abspath(".")
+            extra_env["UNFURL_CLOUDMAP_DB_URL"] = _cloudmap_db_url()
+
+        ctx = get_context("spawn")
+        error_queue = ctx.Queue()
+        p = ctx.Process(
+            target=serve_server,
+            args=(HOST, port, None, ".", f"{tmpdir}", {"home": ""}),
+            kwargs={"error_queue": error_queue, "extra_env": extra_env},
+        )
+        p._error_queue = error_queue
+        try:
+            start_server_process(p, port, is_rust=is_rust)
+            base_url = f"http://{HOST}:{port}"
+            local = CloudMapDB(cloudmap_path)
+            proxy = CloudMapProxy(base_url)
+            for params, expected in cases:
+                res = requests.get(f"{base_url}/cloudmap", params=params)
+                assert res.status_code == 200, (params, res.text)
+                result = res.json()["result"]
+                got = {
+                    (section, key)
+                    for section in ("artifacts", "repositories")
+                    for key in result.get(section) or {}
+                }
+                assert got == expected, params
+                facets = requests.get(
+                    f"{base_url}/cloudmap/facets", params=[("group_by", "type"), *params]
+                )
+                assert facets.status_code == 200, (params, facets.text)
+                assert facets.json()["total"] == len(expected), (params, facets.text)
+                kwargs = {
+                    name: [value for n, value in params if n == name]
+                    for name in ("filter", "any", "exists")
+                }
+                for store in (local, proxy):
+                    found = {(section_of(r), r.key) for r in store.search(**kwargs)}
+                    assert found == expected, (type(store).__name__, params)
+            for name, bad in rejected:
+                res = requests.get(f"{base_url}/cloudmap", params={name: bad})
+                assert res.status_code == 400, (name, bad, res.text)
+                res = requests.get(
+                    f"{base_url}/cloudmap/facets", params={"group_by": "type", name: bad}
+                )
+                assert res.status_code == 400, (name, bad, res.text)
+        finally:
+            _terminate_process(p)
+
+
 def test_default_cloudmap_resolution(monkeypatch):
     """A request naming no project reads the rust server's worktree when there
     is one, else the public cloudmap; a server not started by the cli refuses

@@ -788,6 +788,94 @@ async fn find_records_alias_lookup(sync: &SyncedRepo, _tmp: &TempDir) {
     );
 }
 
+/// A key query matches a record whose key, or one of whose aliases' keys,
+/// equals or starts with its value; its negation, a record none of whose
+/// keys does. A prefix is compared exactly: `%` and `_` aren't wildcards.
+async fn key_queries_match_the_key_or_an_alias(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let path = "/artifacts";
+    for (key, json) in [
+        ("pkg:npm/lib", serde_json::json!({"versions": {"@1.0": {}}})),
+        ("key%x", serde_json::json!({"marker": 1})),
+        ("key_y", serde_json::json!({})),
+        ("keyAz", serde_json::json!({})),
+        ("Key%z", serde_json::json!({})),
+    ] {
+        sync.create_record(Some("cloudmap.yaml"), path, key, json, None, false)
+            .await
+            .expect("create");
+    }
+    let keys = |groups: Vec<Vec<JsonQuery>>| async move {
+        let query = RecordQuery::default().path(path).json_any(groups);
+        let found = sync.find_records(&query).await.expect("find");
+        let mut keys: Vec<String> = found.into_iter().map(|r| r.key).collect();
+        keys.sort();
+        keys
+    };
+    let eq = |key: &str| JsonQuery::key_equals(key.to_string());
+    let prefix = |key: &str| JsonQuery::key_starts_with(key.to_string());
+    let everything = keys(Vec::new()).await;
+    let but =
+        |key: &str| -> Vec<String> { everything.iter().filter(|k| *k != key).cloned().collect() };
+    let lib = "pkg:npm/lib";
+
+    assert_eq!(keys(vec![vec![eq(lib)]]).await, [lib]);
+    assert_eq!(
+        keys(vec![vec![eq("pkg:npm/lib@1.0")]]).await,
+        [lib],
+        "an alias"
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("pkg:npm/lib@1")]]).await,
+        [lib],
+        "an alias"
+    );
+    assert!(keys(vec![vec![eq("pkg:npm/lib@2.0")]]).await.is_empty());
+    assert_eq!(
+        keys(vec![vec![prefix("key%")]]).await,
+        ["key%x"],
+        "`%` is literal"
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("key_")]]).await,
+        ["key_y"],
+        "`_` is literal"
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("key")]]).await,
+        ["key%x", "keyAz", "key_y"],
+        "case matters"
+    );
+    assert_eq!(keys(vec![vec![eq(lib).negate()]]).await, but(lib));
+    assert_eq!(
+        keys(vec![vec![eq("pkg:npm/lib@1.0").negate()]]).await,
+        but(lib),
+        "the negation matches none of a record's keys"
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("pkg:npm/lib@").negate()]]).await,
+        but(lib)
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("key%"), prefix("key_")]]).await,
+        ["key%x", "key_y"],
+        "two prefixes ORed"
+    );
+    let marked = JsonQuery::exists(vec!["marker".to_string()]).expect("query");
+    assert_eq!(
+        keys(vec![vec![marked, prefix("Key")]]).await,
+        ["Key%z", "key%x"],
+        "with a JSON query"
+    );
+    assert_eq!(
+        keys(vec![vec![prefix("key")], vec![eq("key_y").negate()]]).await,
+        ["key%x", "keyAz"],
+        "two groups AND"
+    );
+}
+
 /// The `(path, key)` of the records at any of `keys`, sorted.
 async fn found_by_keys(sync: &SyncedRepo, keys: &[&str], alias: bool) -> Vec<(String, String)> {
     let query = RecordQuery::default()
@@ -2284,6 +2372,212 @@ crud_test!(conflict_rolls_back_alias_writes);
 crud_test!(create_resurrects_tombstone);
 crud_test!(create_with_pending_token_on_committed_file_is_conflict);
 crud_test!(find_records_alias_lookup);
+crud_test!(key_queries_match_the_key_or_an_alias);
+crud_test!(wildcard_queries_match_any_member_or_element);
+crud_test!(prefix_wildcards_match_the_keys_with_the_prefix);
+
+/// A [`PREFIX_WILDCARD`] token steps into the members of an object whose
+/// key starts with its prefix, compared exactly, but not into an array.
+async fn prefix_wildcards_match_the_keys_with_the_prefix(sync: &SyncedRepo, _tmp: &TempDir) {
+    use serde_json::json;
+    use unfurl_git_sync::{PREFIX_WILDCARD, WILDCARD};
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let path = "/artifacts";
+    let prod = "git://unfurl.cloud/a";
+    let staging = "git://staging.unfurl.cloud/b";
+    let branch = |status: &str| json!({"branches": {"main": {"status": status}}});
+    for (key, record) in [
+        (
+            "p1",
+            json!({"upstream_refs": {prod: branch("ahead"), staging: branch("diverged")}}),
+        ),
+        ("p2", json!({"upstream_refs": {staging: branch("ahead")}})),
+        (
+            "p3",
+            json!({"upstream_refs": {"git://unfurl.cloud/": branch("diverged")}}),
+        ),
+        (
+            "p4",
+            json!({"weird": {"a%_\"\\.x": 1, "a%Zx": 2, "A%_\"\\.y": 3, "a*": 7}}),
+        ),
+        (
+            "p5",
+            json!({"upstream_refs": [{"git://unfurl.cloud/c": branch("ahead")}]}),
+        ),
+        (
+            "p6",
+            json!({"metadata": {"discovery": {"sources": {"zz://only/here": null}}}}),
+        ),
+    ] {
+        sync.create_record(Some("cloudmap.yaml"), path, key, record, None, false)
+            .await
+            .expect("create");
+    }
+    let keys = |query: JsonQuery| async move {
+        let query = RecordQuery::default().path(path).json_queries([query]);
+        let found = sync.find_records(&query).await.expect("find");
+        let mut keys: Vec<String> = found.into_iter().map(|r| r.key).collect();
+        keys.sort();
+        keys
+    };
+    // `+` marks a wildcard here, as `*` does in a filter
+    let tokens = |path: &[&str]| -> Vec<String> {
+        path.iter()
+            .map(|t| match t.strip_suffix('+') {
+                Some("") => WILDCARD.to_string(),
+                Some(prefix) => format!("{PREFIX_WILDCARD}{prefix}"),
+                None => t.to_string(),
+            })
+            .collect()
+    };
+    let eq = |path: &[&str], value: serde_json::Value| {
+        JsonQuery::new(tokens(path), value).expect("query")
+    };
+    let status = |prefix: &str| -> Vec<String> {
+        let upstream = format!("{prefix}+");
+        tokens(&["upstream_refs", &upstream, "branches", "+", "status"])
+    };
+    let at = |prefix: &str, value: &str| JsonQuery::new(status(prefix), json!(value)).expect("q");
+    assert_eq!(keys(at("git://unfurl.cloud/", "ahead")).await, ["p1"]);
+    assert_eq!(
+        keys(at("git://unfurl.cloud/", "diverged")).await,
+        ["p3"],
+        "a key that is the prefix"
+    );
+    assert_eq!(keys(at("git://", "ahead")).await, ["p1", "p2"]);
+    let not_ahead = keys(at("git://unfurl.cloud/", "ahead").negate()).await;
+    assert!(!not_ahead.contains(&"p1".to_string()), "{not_ahead:?}");
+    for other in ["p2", "p3", "p4", "p5"] {
+        assert!(
+            not_ahead.contains(&other.to_string()),
+            "{other}: {not_ahead:?}"
+        );
+    }
+    // a wildcard under the sources map isn't the key its index serves
+    for source in ["+", "zz://only/+"] {
+        let path = tokens(&["metadata", "discovery", "sources", source]);
+        let present = keys(JsonQuery::exists(path.clone()).expect("q")).await;
+        assert!(present.contains(&"p6".to_string()), "{source}: {present:?}");
+        let absent = keys(JsonQuery::missing(path).expect("q")).await;
+        assert!(!absent.contains(&"p6".to_string()), "{source}: {absent:?}");
+    }
+    let index = tokens(&["upstream_refs", "0+"]);
+    assert!(
+        keys(JsonQuery::exists(index).expect("q")).await.is_empty(),
+        "an index isn't a key"
+    );
+    let upstream = tokens(&["upstream_refs", "git://unfurl.cloud/+"]);
+    assert_eq!(
+        keys(JsonQuery::exists(upstream).expect("q")).await,
+        ["p1", "p3"]
+    );
+    assert_eq!(keys(eq(&["weird", "a%_\"\\.+"], json!(1))).await, ["p4"]);
+    assert!(
+        keys(eq(&["weird", "a%_\"\\.+"], json!(2))).await.is_empty(),
+        "`%`, `_`"
+    );
+    assert!(
+        keys(eq(&["weird", "a%_\"\\.+"], json!(3))).await.is_empty(),
+        "case"
+    );
+    assert_eq!(keys(eq(&["weird", "a+"], json!(7))).await, ["p4"]);
+    let prefix = JsonQuery::starts_with(status("git://unfurl.cloud/"), "div".to_string());
+    assert_eq!(keys(prefix.expect("q")).await, ["p3"]);
+    assert!(JsonQuery::new(tokens(&["weird", "a+"]), json!([1])).is_err());
+}
+
+/// A [`WILDCARD`] token steps into every member of an object and every
+/// element of an array; the query matches if it matches at any of them, and
+/// its negation if it matches at none. A `*` token is a member named `*`.
+async fn wildcard_queries_match_any_member_or_element(sync: &SyncedRepo, _tmp: &TempDir) {
+    use serde_json::json;
+    use unfurl_git_sync::WILDCARD;
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let path = "/artifacts";
+    let branch = |status: serde_json::Value| json!({"branches": {"main": {"status": status}}});
+    for (key, record) in [
+        (
+            "w1",
+            json!({"upstream_refs": {"r1": branch(json!("ahead")), "r2": branch(json!("behind"))}}),
+        ),
+        (
+            "w2",
+            json!({"upstream_refs": {"r1": {"branches": {
+                "main": {"status": "diverged"}, "x": {"status": ["ahead"]}}}}}),
+        ),
+        ("w3", json!({"upstream_refs": {"*": branch(json!("even"))}})),
+        ("w4", json!({"upstream_refs": [branch(json!("ahead"))]})),
+        ("w5", json!({"upstream_refs": "ahead"})),
+        ("w6", json!({"flags": {"a": true, "b": null, "n": 5}})),
+    ] {
+        sync.create_record(Some("cloudmap.yaml"), path, key, record, None, false)
+            .await
+            .expect("create");
+    }
+    let keys = |query: JsonQuery| async move {
+        let query = RecordQuery::default().path(path).json_queries([query]);
+        let found = sync.find_records(&query).await.expect("find");
+        let mut keys: Vec<String> = found.into_iter().map(|r| r.key).collect();
+        keys.sort();
+        keys
+    };
+    let tokens = |path: &str| -> Vec<String> {
+        path.split('/')
+            .map(|t| if t == "+" { WILDCARD } else { t }.to_string())
+            .collect()
+    };
+    let eq = |path: &str, value: serde_json::Value| JsonQuery::new(tokens(path), value).expect("q");
+    let status = "upstream_refs/+/branches/+/status";
+
+    assert_eq!(keys(eq(status, json!("ahead"))).await, ["w1", "w2", "w4"]);
+    let not_ahead = keys(eq(status, json!("ahead")).negate()).await;
+    assert!(
+        not_ahead
+            .iter()
+            .all(|k| !["w1", "w2", "w4"].contains(&k.as_str()))
+            && ["w3", "w5", "w6"]
+                .iter()
+                .all(|k| not_ahead.contains(&k.to_string())),
+        "{not_ahead:?}"
+    );
+    let prefix = JsonQuery::starts_with(tokens(status), "div".to_string()).expect("q");
+    assert_eq!(keys(prefix).await, ["w2"]);
+    let exists = |path: &str| JsonQuery::exists(tokens(path)).expect("q");
+    assert_eq!(
+        keys(exists("upstream_refs/+/branches")).await,
+        ["w1", "w2", "w3", "w4"]
+    );
+    assert_eq!(
+        keys(exists("upstream_refs/+")).await,
+        ["w1", "w2", "w3", "w4"]
+    );
+    assert_eq!(
+        keys(eq("+", json!("ahead"))).await,
+        ["w5"],
+        "a top-level wildcard"
+    );
+    assert_eq!(keys(eq(status, json!("even"))).await, ["w3"]);
+    assert_eq!(
+        keys(eq("upstream_refs/*/branches/main/status", json!("even"))).await,
+        ["w3"],
+        "a `*` token is a member named `*`"
+    );
+    assert!(
+        keys(eq("upstream_refs/*/branches/main/status", json!("ahead")))
+            .await
+            .is_empty()
+    );
+    for value in [json!(true), json!(null), json!(5)] {
+        assert_eq!(keys(eq("flags/+", value.clone())).await, ["w6"], "{value}");
+    }
+    assert!(keys(eq("flags/+", json!(false))).await.is_empty());
+    assert!(JsonQuery::new(tokens("flags/+"), json!(["a"])).is_err());
+    assert!(JsonQuery::one_of(tokens("flags/+"), vec!["a".to_string()], None).is_err());
+}
 crud_test!(find_records_follow_walk);
 
 /// The keys a walk from `init` along `paths` returns.

@@ -205,6 +205,7 @@ fn tags(tag: &str) -> JsonQuery {
         value: tag.into(),
         op: QueryOp::Equals,
         types: None,
+        record_key: false,
     }
 }
 

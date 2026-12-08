@@ -107,10 +107,10 @@ pub use model::{
     canonical_facet_key, canonical_json_text, Applied, BatchOp, BatchOutcome, BranchRebased,
     CommitOptions, CommitRollup, Committed, ConflictState, Cursor, Exported, FacetColumnRow,
     FacetPath, FacetRows, FacetSpec, Failed, File, FileFailure, FollowSpec, Followed, Forked,
-    HeldRecord, JsonQuery, MergedUpstream, OpenOptions, QueryOp, Rebased, Record, RecordConflict,
-    RecordConflictKind, RecordQuery, Resolution, RollupTxn, ScanOptions, SyncOutcome, Txn, TxnMeta,
-    TxnRecord, TypeClosure, ValidationFailure, WorkingDir, Worktree, WorktreeFilter,
-    WriteFileOutcome, WriteOutcome,
+    HeldRecord, JsonQuery, MergedUpstream, OpenOptions, PathStep, QueryOp, Rebased, Record,
+    RecordConflict, RecordConflictKind, RecordQuery, Resolution, RollupTxn, ScanOptions,
+    SyncOutcome, Txn, TxnMeta, TxnRecord, TypeClosure, ValidationFailure, WorkingDir, Worktree,
+    WorktreeFilter, WriteFileOutcome, WriteOutcome, PREFIX_WILDCARD, WILDCARD,
 };
 #[doc(inline)]
 pub use rollup::parse_commit_rollup;

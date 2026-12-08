@@ -134,6 +134,19 @@ The searches below are the ones Unfurl Cloud's interface makes.
 
 Two filter operators compare type names through the types' `extends`: `PATH<:TYPE` matches a value that is `TYPE` or one of its subtypes, and `PATH:>TYPE` one that is `TYPE` or one of its supertypes. `TYPE` can be a JSON array of names, meaning any of them. `--type` doesn't apply to the `types` section, whose records have no `type`: there, `/name<:TYPE` selects a type and the types that extend it.
 
+A filter on the path `$key` tests the record's key instead of a value in it. `$key=KEY`, `$key!=KEY` and `$key^=PREFIX` compare the value as text. They match a record whose own key matches, or the key of one of its versions, as `--key` does. `$key!=KEY` and `!$key^=PREFIX` match a record none of whose keys matches. `$key` takes no other operator. To test a field named `$key`, write the path `/$key`.
+
+A path segment `*` matches every member of an object and every element of an array. A segment `PREFIX*` matches every member of an object whose key starts with `PREFIX`. Write a `/` in the prefix as `~1` and a `~` as `~0`, as everywhere in a JSON Pointer. A filter with a wildcard matches if it matches at any value the path reaches; with `!` or `!=`, it matches if it matches at none. A `*` anywhere else in a segment is an error. A wildcard can't take an array value, `<:` or `:>`. To match a key that holds a `*`, quote the path: `--filter '"/tags/a*"=x'`.
+
+This search finds the repositories under `git://example.com/` that are ahead of, or have diverged from, an upstream on `git://unfurl.cloud/`:
+
+```
+$ unfurl cloudmap search --filter '$key^=git://example.com/' \
+    --any '/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=ahead,/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=diverged'
+Repository git://example.com/r1.git
+Repository git://example.com/r3.git
+```
+
 **Types that can fill a requirement.** Types that extend the requirement's type, are deployable, and either need no provider or need one the environment's connections provide. List the environment's connection types, by their full names, after `:>`. For an environment with no connections, use `unfurl.relationships.ConnectsTo.ComputeMachines`. In an environment with an AWS account:
 
 ```

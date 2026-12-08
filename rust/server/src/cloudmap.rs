@@ -25,7 +25,7 @@ use unfurl_git_sync::{
     canonical_facet_key, canonical_json_text, BatchOp, CommitRef, ConflictState, DbConfig,
     FacetColumnRow, FacetPath, FacetRows, FacetSpec, FollowSpec, Followed, FormatRegistry,
     JsonQuery, Layers, Record, RecordQuery, ScanOptions, SyncedRepo, TxnMeta, TypeClosure,
-    WorktreeFilter,
+    WorktreeFilter, PREFIX_WILDCARD, WILDCARD,
 };
 
 use crate::clone::{relative, Cloner, RequestAccess};
@@ -1570,7 +1570,8 @@ impl Selection {
         // `exists` is a path that has to exist in the record, read whole:
         // unlike a `filter`, its keys may contain "="
         for path in exists.iter().filter(|p| !p.trim().is_empty()) {
-            let query = JsonQuery::exists(pointer_tokens(path)?)
+            let tokens = query_segments(path, false).map_err(LocalError::BadRequest)?;
+            let query = JsonQuery::exists(tokens)
                 .map_err(|e| LocalError::BadRequest(format!("exists {path:?}: {e}")))?;
             json_filters.push(query);
         }
@@ -2373,6 +2374,34 @@ fn pointer_segments(path: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
+/// [`pointer_segments`] for a `filter` or `exists` path, each segment
+/// holding `*` a wildcard ([`wildcard_token`]) unless the path was
+/// `quoted`. Ports `_query_tokens`.
+fn query_segments(path: &str, quoted: bool) -> Result<Vec<String>, String> {
+    let token = |segment: String| match segment {
+        s if !quoted && s.contains('*') => wildcard_token(s),
+        // checked here: a token starting with a backslash reads as a wildcard
+        s if s.contains('"') || s.contains('\\') => Err(format!(
+            "path segment {s:?} can't contain a quote or backslash"
+        )),
+        s => Ok(s),
+    };
+    pointer_segments(path)?.into_iter().map(token).collect()
+}
+
+/// The token of an unquoted path segment: `*` is a [`WILDCARD`], and
+/// `<prefix>*` a [`PREFIX_WILDCARD`] token. Ports `_wildcard_token`.
+fn wildcard_token(segment: String) -> Result<String, String> {
+    match segment.find('*') {
+        None => Ok(segment),
+        Some(_) if segment == "*" => Ok(WILDCARD.to_string()),
+        Some(at) if at + 1 == segment.len() => Ok(format!("{PREFIX_WILDCARD}{}", &segment[..at])),
+        Some(_) => Err(format!(
+            "path segment {segment:?} can only end with `*`; quote the path for a key with `*`"
+        )),
+    }
+}
+
 /// Render reference tokens back to normalized JSON Pointer text,
 /// re-escaping per RFC 6901 — the inverse of [`pointer_tokens`].
 fn pointer_text(tokens: &[String]) -> String {
@@ -2912,8 +2941,12 @@ impl<'a> TermReader<'a> {
         if negated {
             self.pos += 1;
         }
+        let quoted = self.rest().starts_with('"');
         let (path, op) = self.path()?;
-        let tokens = pointer_segments(&path)?;
+        if path.trim() == KEY_PATH {
+            return self.key_term(op, negated);
+        }
+        let tokens = query_segments(&path, quoted)?;
         let query = match op {
             None => JsonQuery::exists(tokens).map_err(|e| e.to_string())?,
             Some(TermOp::NotEquals) if negated => {
@@ -2923,7 +2956,32 @@ impl<'a> TermReader<'a> {
         };
         Ok(if negated { query.negate() } else { query })
     }
+
+    /// The rest of a `$key` term, whose value is text, as a prefix's is.
+    /// Ports `_TermReader.key_term`.
+    fn key_term(&mut self, op: Option<TermOp>, negated: bool) -> Result<JsonQuery, String> {
+        let op = match op {
+            None => return Err("`$key` needs an operator: every record has a key".to_string()),
+            Some(TermOp::NotEquals) if negated => {
+                return Err("a leading `!` can't negate `!=`; compare with `=`".to_string())
+            }
+            Some(TermOp::Types(_)) => return Err("`$key` takes `=`, `!=` or `^=`".to_string()),
+            Some(op) => op,
+        };
+        let Value::String(value) = self.value(TermOp::StartsWith)? else {
+            return Err("a `$key` value has to be a string".to_string());
+        };
+        let query = match op {
+            TermOp::StartsWith => JsonQuery::key_starts_with(value),
+            TermOp::NotEquals => JsonQuery::key_equals(value).negate(),
+            _ => JsonQuery::key_equals(value),
+        };
+        Ok(if negated { query.negate() } else { query })
+    }
 }
+
+/// The `filter` path that names the record's key.
+const KEY_PATH: &str = "$key";
 
 /// A `filter` term's operator, as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2984,7 +3042,14 @@ fn type_names(value: Value) -> Result<Vec<String>, String> {
 /// Ports `_parse_json_filter` in `unfurl/cloudmap/db.py`. A quoted path or
 /// value is a JSON string; a value starting with `[` is a JSON array,
 /// matched exactly, or for `<:` and `:>`, a list of type names. A bare path
-/// runs to the first `=`, `<:` or `:>`, and a bare value to the end.
+/// runs to the first `=`, `<:` or `:>`, and a bare value to the end. The
+/// path `$key` is the record's key, compared as text with `=`, `!=` or `^=`;
+/// `/$key` is a member named `$key`. A `*` segment of an unquoted path steps
+/// into every member of an object and every element of an array, and a
+/// `<prefix>*` segment into every member of an object whose key starts with
+/// the prefix; a `*` anywhere else in a segment is an error. A path with
+/// either can't take an array value, `<:` or `:>`. In a quoted path, `*` is
+/// part of a key.
 fn parse_json_filter(expr: &str) -> Result<JsonQuery, LocalError> {
     TermReader::new(expr, false)
         .term()
@@ -4863,6 +4928,59 @@ mod tests {
         assert_eq!(read(&none, None, Some(&body)), pair("u", "t"));
         assert_eq!(read(&none, Some("private_token=t"), None), None, "no user");
         assert_eq!(read(&none, None, None), None);
+    }
+
+    /// `$key` and `*` parse as `_parse_json_filter` reads them.
+    #[test]
+    fn key_and_wildcard_terms_parse() {
+        use super::{parse_any, parse_json_filter};
+        use unfurl_git_sync::{QueryOp, WILDCARD};
+        let parsed = |expr: &str| parse_json_filter(expr).unwrap_or_else(|_| panic!("{expr}"));
+        let key_term = |expr: &str| {
+            let q = parsed(expr);
+            assert!(q.record_key && q.tokens.is_empty(), "{expr}: {q:?}");
+            (q.op, q.value)
+        };
+        assert_eq!(key_term("$key=1"), (QueryOp::Equals, "1".into()));
+        assert_eq!(key_term(" $key ^=a%_"), (QueryOp::StartsWith, "a%_".into()));
+        assert_eq!(key_term("$key!=x"), (QueryOp::NotEquals, "x".into()));
+        assert_eq!(key_term("!$key^=x"), (QueryOp::NotStartsWith, "x".into()));
+        assert_eq!(key_term(r#""$key"="a,b""#), (QueryOp::Equals, "a,b".into()));
+        assert_eq!(key_term("$key=[a]"), (QueryOp::Equals, "[a]".into()));
+        let member = parsed("/$key=x");
+        assert!(
+            !member.record_key && member.tokens == ["$key"],
+            "{member:?}"
+        );
+        for bad in [
+            "$key", "!$key", "!$key!=x", "$key<:T", "$key:>T", "/a/*=[1]", "/a/*<:T",
+        ] {
+            assert!(parse_json_filter(bad).is_err(), "{bad}");
+        }
+        let tokens = |expr: &str| parsed(expr).tokens;
+        assert_eq!(tokens("/a/*/b=1"), ["a", WILDCARD, "b"]);
+        assert_eq!(tokens(r#""/a/*/b"=1"#), ["a", "*", "b"]);
+        assert_eq!(tokens("!/a/*"), ["a", WILDCARD]);
+        assert_eq!(
+            tokens(r#"/u/git:~1~1x~1*/b/a"\.*"#),
+            ["u", "\\git://x/", "b", r#"\a"\."#]
+        );
+        assert_eq!(tokens(r#""/a/b*c/*d"=1"#), ["a", "b*c", "*d"]);
+        for bad in [
+            "/a/b*c=1",
+            "/a/*b=1",
+            "/a/**=1",
+            "/x*=[1]",
+            "/x*<:T",
+            r#""/\\x"=1"#,
+        ] {
+            assert!(parse_json_filter(bad).is_err(), "{bad}");
+        }
+        let any = parse_any("$key^=a,/s/*=ahead").unwrap_or_else(|_| panic!("any"));
+        assert!(
+            any[0].record_key && any[1].tokens == ["s", WILDCARD],
+            "{any:?}"
+        );
     }
 
     #[test]

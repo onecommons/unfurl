@@ -282,6 +282,179 @@ def test_a_type_term_matches_as_git_sync_does(self_first: bool) -> None:
             _record_matcher(types, (), [bad])
 
 
+def test_a_key_term_matches_the_key_or_a_versions_key() -> None:
+    """``$key`` compares the record's key, or one of its versions' keys, as
+    text with ``=``, ``!=`` and ``^=``; its negation matches a record none of
+    whose keys does. ``/$key`` is a member named ``$key``."""
+    from unfurl.cloudmap.db import _record_matcher
+
+    records: Dict[Tuple[str, str], Any] = {
+        ("artifacts", "pkg:npm/lib"): {"versions": {"@1.0": {}}, "marker": 1},
+        ("artifacts", "key%x"): {"$key": "inside"},
+        ("artifacts", "key_y"): {},
+        ("artifacts", "keyAz"): {},
+        ("artifacts", "Key%z"): {},
+        ("artifacts", "42"): {},
+        ("types", "Foo@unfurl.cloud/x"): {"versions": {"#v2": {}}},
+    }
+
+    def found(filters: Sequence[str] = (), any: Sequence[str] = ()) -> Set[str]:
+        matcher = _record_matcher({}, (), filters, any_exprs=any)
+        assert matcher is not None
+        return {key for (section, key), r in records.items() if matcher(section, key, r)}
+
+    everything = {key for _, key in records}
+    lib = "pkg:npm/lib"
+    cases = [
+        (f"$key={lib}", {lib}),
+        ("$key=pkg:npm/lib@1.0", {lib}),
+        ('"$key"="pkg:npm/lib@1.0"', {lib}),
+        ("$key^=pkg:npm/lib@1", {lib}),
+        ("$key=pkg:npm/lib@2.0", set()),
+        ("$key=Foo@unfurl.cloud/x#v2", {"Foo@unfurl.cloud/x"}),
+        ("$key=42", {"42"}),
+        ("$key^=key%", {"key%x"}),
+        ("$key^=key_", {"key_y"}),
+        ("$key^=key", {"key%x", "key_y", "keyAz"}),
+        ("$key^=", everything),
+    ]
+    for expr, expected in cases:
+        assert found([expr]) == expected, expr
+        negated = expr.replace("=", "!=", 1) if "^=" not in expr else "!" + expr
+        assert found([negated]) == everything - expected, negated
+        assert found(["!" + expr]) == everything - expected, expr
+    assert found(["$key!=pkg:npm/lib@1.0"]) == everything - {lib}, "none of its keys"
+    assert found(["/$key=inside"]) == {"key%x"}, "a member named $key"
+    assert found(any=["$key^=key%,$key^=key_"]) == {"key%x", "key_y"}
+    assert found(any=["/marker,$key^=Key"]) == {lib, "Key%z"}
+    assert found(["$key^=key", "$key!=key_y"]) == {"key%x", "keyAz"}
+    assert found(["$key^=key"], any=["/$key,$key=keyAz"]) == {"key%x", "keyAz"}
+    for bad in ("$key", "!$key", " $key ", "!$key!=x", "$key<:T", "$key:>T"):
+        with pytest.raises(ValueError):
+            _record_matcher({}, (), [bad])
+    with pytest.raises(ValueError):
+        _record_matcher({}, (), (), any_exprs=["/marker,$key"])
+
+
+def test_a_wildcard_matches_any_member_or_element() -> None:
+    """A ``*`` segment steps into every member of an object and every element
+    of an array; a term matches if it matches at any of them, and its
+    negation if it matches at none. In a quoted path, ``*`` is a member
+    named ``*``."""
+    from unfurl.cloudmap.db import _record_matcher
+
+    def branch(status: Any) -> Dict[str, Any]:
+        return {"branches": {"main": {"status": status}}}
+
+    records: Dict[str, Any] = {
+        "w1": {"upstream_refs": {"r1": branch("ahead"), "r2": branch("behind")}},
+        "w2": {
+            "upstream_refs": {
+                "r1": {
+                    "branches": {
+                        "main": {"status": "diverged"},
+                        "x": {"status": ["ahead"]},
+                    }
+                }
+            }
+        },
+        "w3": {"upstream_refs": {"*": branch("even")}},
+        "w4": {"upstream_refs": [branch("ahead")]},
+        "w5": {"upstream_refs": "ahead"},
+        "w6": {"flags": {"a": True, "b": None, "n": 5}},
+    }
+
+    def found(
+        filters: Sequence[str] = (),
+        any: Sequence[str] = (),
+        exists: Sequence[str] = (),
+    ) -> Set[str]:
+        matcher = _record_matcher({}, (), filters, exists, any_exprs=any)
+        assert matcher is not None
+        return {key for key, r in records.items() if matcher("artifacts", key, r)}
+
+    everything = set(records)
+    status = "/upstream_refs/*/branches/*/status"
+    cases = [
+        (f"{status}=ahead", {"w1", "w2", "w4"}),
+        (f"{status}^=div", {"w2"}),
+        (f"{status}=even", {"w3"}),
+        ("/upstream_refs/*/branches", {"w1", "w2", "w3", "w4"}),
+        ("/upstream_refs/*", {"w1", "w2", "w3", "w4"}),
+        ("/*=ahead", {"w5"}),
+        ('"/upstream_refs/*/branches/main/status"=even', {"w3"}),
+        ('"/upstream_refs/*/branches/main/status"=ahead', set()),
+        ("/flags/*=true", {"w6"}),
+        ("/flags/*=null", {"w6"}),
+        ("/flags/*=5", {"w6"}),
+        ("/flags/*=false", set()),
+    ]
+    for expr, expected in cases:
+        assert found([expr]) == expected, expr
+        assert found(["!" + expr]) == everything - expected, expr
+    assert found([f"{status}!=ahead"]) == everything - {"w1", "w2", "w4"}
+    assert found(exists=["/upstream_refs/*/branches"]) == {"w1", "w2", "w3", "w4"}
+    assert found(any=[f"{status}=ahead,{status}=diverged"]) == {"w1", "w2", "w4"}
+    assert found([f"{status}=ahead"], any=["$key=w4,$key=w2"]) == {"w2", "w4"}
+    for bad in ("/flags/*=[1]", '/flags/*=["a"]', "/flags/*<:T", "!/flags/*:>T"):
+        with pytest.raises(ValueError, match="with `\\*`"):
+            _record_matcher({}, (), [bad])
+    assert found(['"/flags/*"=[1]']) == set(), "a quoted `*` is a member"
+
+
+def test_a_prefix_wildcard_matches_the_keys_with_the_prefix() -> None:
+    """A ``<prefix>*`` segment steps into the members of an object whose key
+    starts with the prefix, after ``~1`` and ``~0`` unescape, compared
+    exactly; not into an array. A ``*`` elsewhere in an unquoted segment is
+    an error; in a quoted path it is part of a key."""
+    from unfurl.cloudmap.db import _record_matcher
+
+    prod, staging = "git://unfurl.cloud/a", "git://staging.unfurl.cloud/b"
+
+    def branch(status: str) -> Dict[str, Any]:
+        return {"branches": {"main": {"status": status}}}
+
+    records: Dict[str, Any] = {
+        "p1": {"upstream_refs": {prod: branch("ahead"), staging: branch("diverged")}},
+        "p2": {"upstream_refs": {staging: branch("ahead")}},
+        "p3": {"upstream_refs": {"git://unfurl.cloud/": branch("diverged")}},
+        "p4": {"weird": {'a%_"\\.x': 1, "a%Zx": 2, 'A%_"\\.y': 3, "a*": 7, "~/k": 8}},
+        "p5": {"upstream_refs": [{"git://unfurl.cloud/c": branch("ahead")}]},
+    }
+
+    def found(filters: Sequence[str] = (), any: Sequence[str] = ()) -> Set[str]:
+        matcher = _record_matcher({}, (), filters, any_exprs=any)
+        assert matcher is not None
+        return {key for key, r in records.items() if matcher("artifacts", key, r)}
+
+    everything = set(records)
+    unfurl_cloud = "/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status"
+    cases = [
+        (f"{unfurl_cloud}=ahead", {"p1"}),
+        (f"{unfurl_cloud}=diverged", {"p3"}),
+        (f"{unfurl_cloud}^=div", {"p3"}),
+        ("/upstream_refs/git:~1~1*/branches/*/status=ahead", {"p1", "p2"}),
+        ("/upstream_refs/git:~1~1unfurl.cloud~1*", {"p1", "p3"}),
+        ("/upstream_refs/0*", set()),
+        ('/weird/a%_"\\.*=1', {"p4"}),
+        ('/weird/a%_"\\.*=2', set()),
+        ('/weird/a%_"\\.*=3', set()),
+        ("/weird/a*=7", {"p4"}),
+        ("/weird/~0~1*=8", {"p4"}),
+        ('"/weird/a*"=7', {"p4"}),
+        ('"/weird/a*"=1', set()),
+    ]
+    for expr, expected in cases:
+        assert found([expr]) == expected, expr
+        assert found(["!" + expr]) == everything - expected, expr
+    assert found(any=[f"{unfurl_cloud}=ahead,{unfurl_cloud}=diverged"]) == {"p1", "p3"}
+    for bad in ("/a/b*c=1", "/a/*b=1", "/a/**=1", "/x*=[1]", "/x*<:T", '"/\\\\x"=1'):
+        with pytest.raises(ValueError):
+            _record_matcher({}, (), [bad])
+    with pytest.raises(ValueError):
+        _record_matcher({}, (), (), ["/a/b*c"])
+
+
 def test_search_finds_a_record_by_its_key(tmp_path: Path) -> None:
     code, output = _search(tmp_path, "--text", "example.com/OODO", "--output", "json")
     assert code == 0, output

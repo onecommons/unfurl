@@ -12,8 +12,8 @@ use crate::db::tables::{At, RecordRow};
 use crate::db::{across, Db};
 use crate::error::{Error, Result};
 use crate::model::{
-    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, Layered, QueryOp,
-    Record, RecordQuery, TypeClosure, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
+    ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, Layered, PathStep,
+    QueryOp, Record, RecordQuery, TypeClosure, WorktreeFilter, MAX_SEARCH_CHARS, MIN_SEARCH_CHARS,
 };
 
 impl RecordRow {
@@ -1158,6 +1158,27 @@ fn negated(jq: &JsonQuery, clause: String) -> String {
     }
 }
 
+/// A [`JsonQuery::record_key`] test, unnegated: `r.key` or the key of one
+/// of its alias rows equals, or starts with, the string bound as `param`.
+/// The prefix is compared exactly, as the JSON prefix test is: LIKE would
+/// read `%` and `_` as wildcards, and on SQLite ignore ASCII case.
+fn key_clause(jq: &JsonQuery, param: &str, postgres: bool) -> String {
+    let test = |column: &str| match (jq.op, postgres) {
+        (QueryOp::StartsWith | QueryOp::NotStartsWith, true) => {
+            format!("starts_with({column}, {param})")
+        }
+        (QueryOp::StartsWith | QueryOp::NotStartsWith, false) => {
+            format!("substr({column}, 1, length({param})) = {param}")
+        }
+        _ => format!("{column} = {param}"),
+    };
+    format!(
+        "({} OR EXISTS (SELECT 1 FROM alias a WHERE a.record_id = r.id AND {}))",
+        test("r.key"),
+        test("a.key")
+    )
+}
+
 /// One JSON predicate, numbering its placeholders from `*idx` as
 /// [`add_json_query_args_sqlite`] binds them.
 ///
@@ -1168,15 +1189,72 @@ fn negated(jq: &JsonQuery, clause: String) -> String {
 /// its integer indexes and a scalar's key NULL) to match postgres, where the
 /// equivalent `.*` jsonpath can't use a GIN index; address a member by
 /// putting its key in the query path.
+///
+/// A wildcard path's clause sits inside one `EXISTS` per wildcard
+/// ([`wildcard_scopes_sqlite`]), and reads the member the last one steps to.
 fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
+    if jq.record_key {
+        let at = *idx;
+        *idx += 1;
+        return negated(jq, key_clause(jq, &format!("?{at}"), false));
+    }
+    let (scopes, json, depth) = wildcard_scopes_sqlite(jq, idx);
+    let clause = value_clause_sqlite(jq, &json, idx);
+    negated(jq, format!("{scopes}{clause}{}", ")".repeat(depth)))
+}
+
+/// The `EXISTS (… WHERE` scopes that step into the members at each wildcard
+/// [`PathStep`] in `jq`'s path, numbering the placeholders of their paths,
+/// and a prefix's, from `*idx`; with the JSON the rest of the path reads,
+/// and how many scopes to close. [`PathStep::Any`] takes every member of an
+/// object and element of an array (a scalar's row has a NULL key);
+/// [`PathStep::Prefix`], the members of an object whose key starts with
+/// the prefix, compared exactly, as [`key_clause`] does. The JSON is
+/// `r.json` without a wildcard; otherwise the member, as JSON text, which
+/// `json_each`'s `value` is only for an object or an array.
+fn wildcard_scopes_sqlite(jq: &JsonQuery, idx: &mut usize) -> (String, String, usize) {
+    let mut scopes = String::new();
+    let mut json = "r.json".to_string();
+    let wildcards = jq.steps().filter(|step| step.is_wildcard());
+    let mut depth = 0;
+    for (level, step) in (1..).zip(wildcards) {
+        depth = level;
+        let w = format!("w{level}");
+        let path = *idx;
+        let members = match step {
+            PathStep::Prefix(_) => {
+                let p = path + 1;
+                *idx += 2;
+                format!("typeof({w}.key) = 'text' AND substr({w}.key, 1, length(?{p})) = ?{p}")
+            }
+            _ => {
+                *idx += 1;
+                format!("{w}.key IS NOT NULL")
+            }
+        };
+        scopes.push_str(&format!(
+            "EXISTS (SELECT 1 FROM json_each({json}, ?{path}) {w} WHERE {members} AND "
+        ));
+        json = format!(
+            "(CASE {w}.type WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' \
+             WHEN 'object' THEN {w}.value WHEN 'array' THEN {w}.value \
+             ELSE json_quote({w}.value) END)"
+        );
+    }
+    (scopes, json, depth)
+}
+
+/// [`json_clause_sqlite`]'s test of the value at the rest of `jq`'s path in
+/// `json`, unnegated.
+fn value_clause_sqlite(jq: &JsonQuery, json: &str, idx: &mut usize) -> String {
     let at = *idx;
-    let clause = match jq.op {
+    match jq.op {
         QueryOp::Exists | QueryOp::Missing => {
             // `json_type` returns NULL only when the path doesn't resolve; a
             // JSON null yields the string 'null', so it counts as existing --
             // same as postgres' bare-path `@?`.
             *idx += 1;
-            format!("json_type(r.json, ?{at}) IS NOT NULL")
+            format!("json_type({json}, ?{at}) IS NOT NULL")
         }
         QueryOp::StartsWith | QueryOp::NotStartsWith => {
             // compared exactly, as postgres' `starts with` does: LIKE would
@@ -1184,7 +1262,7 @@ fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
             // matching as its text (4200 for the prefix "42").
             *idx += 2;
             format!(
-                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                "EXISTS (SELECT 1 FROM json_each({json}, ?{at}) jq \
                  WHERE jq.type = 'text' AND substr(jq.value, 1, length(?{p})) = ?{p} \
                  AND typeof(jq.key) != 'text')",
                 p = at + 1
@@ -1195,26 +1273,25 @@ fn json_clause_sqlite(jq: &JsonQuery, idx: &mut usize) -> String {
             // elements and a scalar give themselves, strings only
             *idx += 2;
             format!(
-                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                "EXISTS (SELECT 1 FROM json_each({json}, ?{at}) jq \
                  WHERE CASE WHEN typeof(jq.key) = 'text' THEN jq.key \
                  WHEN jq.type = 'text' THEN jq.value END \
                  IN (SELECT value FROM json_each(?{})))",
                 at + 1
             )
         }
-        QueryOp::Equals | QueryOp::NotEquals => json_equals_clause_sqlite(&jq.value, idx),
-    };
-    negated(jq, clause)
+        QueryOp::Equals | QueryOp::NotEquals => json_equals_clause_sqlite(&jq.value, json, idx),
+    }
 }
 
 /// The [`QueryOp::Equals`] test for `value`, numbering placeholders from
 /// `*idx`. Booleans and null are matched on `type` because sqlite renders
 /// them as 1/0/NULL, which would also equal the numbers 1 and 0.
-fn json_equals_clause_sqlite(value: &serde_json::Value, idx: &mut usize) -> String {
+fn json_equals_clause_sqlite(value: &serde_json::Value, json: &str, idx: &mut usize) -> String {
     let at = *idx;
     let of_type = |ty: &str| {
         format!(
-            "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+            "EXISTS (SELECT 1 FROM json_each({json}, ?{at}) jq \
              WHERE jq.type = '{ty}' AND typeof(jq.key) != 'text')"
         )
     };
@@ -1225,7 +1302,7 @@ fn json_equals_clause_sqlite(value: &serde_json::Value, idx: &mut usize) -> Stri
         // string's quotes, so the string "[]" isn't the empty array.
         serde_json::Value::Array(_) => {
             *idx += 2;
-            format!("r.json -> ?{at} = json(?{})", at + 1)
+            format!("{json} -> ?{at} = json(?{})", at + 1)
         }
         serde_json::Value::Bool(b) => {
             *idx += 1;
@@ -1238,7 +1315,7 @@ fn json_equals_clause_sqlite(value: &serde_json::Value, idx: &mut usize) -> Stri
         _ => {
             *idx += 2;
             format!(
-                "EXISTS (SELECT 1 FROM json_each(r.json, ?{at}) jq \
+                "EXISTS (SELECT 1 FROM json_each({json}, ?{at}) jq \
                  WHERE jq.value = ?{} AND typeof(jq.key) != 'text')",
                 at + 1
             )
@@ -1309,6 +1386,23 @@ fn expanded_names(jq: &JsonQuery) -> Result<Vec<String>> {
     }
 }
 
+/// The paths of [`wildcard_scopes_sqlite`]'s scopes, each followed by its
+/// prefix if it has one, then the path [`value_clause_sqlite`] reads.
+fn add_json_paths_sqlite(
+    args: &mut sqlx::sqlite::SqliteArguments<'_>,
+    jq: &JsonQuery,
+) -> Result<()> {
+    use sqlx::Arguments;
+    let mut wildcards = jq.steps().filter(|step| step.is_wildcard());
+    for path in jq.sql_paths() {
+        args.add(path).map_err(arg_err)?;
+        if let Some(PathStep::Prefix(prefix)) = wildcards.next() {
+            args.add(prefix.to_string()).map_err(arg_err)?;
+        }
+    }
+    Ok(())
+}
+
 /// [`add_filter_args_sqlite`]'s values for one of the query's JSON
 /// predicates, in the order its clause numbers them.
 fn add_json_query_args_sqlite<'q>(
@@ -1316,7 +1410,12 @@ fn add_json_query_args_sqlite<'q>(
     jq: &'q JsonQuery,
 ) -> Result<()> {
     use sqlx::Arguments;
-    args.add(jq.sql_path()).map_err(arg_err)?;
+    if jq.record_key {
+        return args
+            .add(jq.value.as_str().unwrap_or_default())
+            .map_err(arg_err);
+    }
+    add_json_paths_sqlite(args, jq)?;
     match jq.op {
         // the path is the whole clause; nothing else to bind
         QueryOp::Exists | QueryOp::Missing => {}
@@ -1571,7 +1670,10 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
 #[cfg(feature = "postgres")]
 fn json_clause_pg(jq: &JsonQuery, idx: &mut usize) -> String {
     let at = *idx;
-    let clause = if jq.indexed_key().is_some() {
+    let clause = if jq.record_key {
+        *idx += 1;
+        key_clause(jq, &format!("${at}::text"), true)
+    } else if jq.indexed_key().is_some() {
         // the key-existence `?` the sources index serves
         *idx += 1;
         format!("{SOURCE_URLS} ? ${at}")
@@ -1612,7 +1714,10 @@ fn json_clause_pg(jq: &JsonQuery, idx: &mut usize) -> String {
 #[cfg(feature = "postgres")]
 fn add_json_query_args_pg(args: &mut sqlx::postgres::PgArguments, jq: &JsonQuery) -> Result<()> {
     use sqlx::Arguments;
-    if let Some(key) = jq.indexed_key() {
+    if jq.record_key {
+        args.add(jq.value.as_str().unwrap_or_default())
+            .map_err(arg_err)?;
+    } else if let Some(key) = jq.indexed_key() {
         args.add(key).map_err(arg_err)?;
     } else if matches!(jq.op, QueryOp::In | QueryOp::NotIn) {
         args.add(jq.tokens.clone()).map_err(arg_err)?;

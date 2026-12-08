@@ -80,6 +80,14 @@ if os.environ.get("PY_COLORS") == "0":
     click.rich_click.COLOR_SYSTEM = None  # disable colors
 click.rich_click.OPTION_ENVVAR_FIRST = False
 click.rich_click.ENVVAR_STRING = "(${})"
+# rich-click's default metavar pattern, `<[^>]+>`, colours everything from a
+# filter's `<:` to the next `:>`
+click.rich_click.HIGHLIGHTER_PATTERNS = [
+    r"(^|[^\w\-])(?P<switch>-([^\W0-9][\w\-]*\w|[^\W0-9]))",
+    r"(^|[^\w\-])(?P<option>--([^\W0-9][\w\-]*\w|[^\W0-9]))",
+    r"(?P<metavar><[A-Za-z][\w\-]*>)",
+]
+click.rich_click.HIGHLIGHTER = None  # else its default overrides the patterns
 click.rich_click.OPTION_GROUPS = {
     "unfurl": [
         {

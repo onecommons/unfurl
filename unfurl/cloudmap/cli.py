@@ -437,7 +437,8 @@ def cloudmap_gc(
 @click.option(
     "--kind",
     type=click.Choice(_SECTIONS),
-    help="Only records in this section.",
+    metavar="SECTION",
+    help="Only records in this section: " + ", ".join(_SECTIONS) + ".",
 )
 @click.option(
     "--type",
@@ -452,12 +453,23 @@ def cloudmap_gc(
     "filters",
     multiple=True,
     metavar="EXPR",
-    help="Only records whose value at a JSON Pointer path matches: PATH=VALUE "
-    "(equals the value, or is an array containing it), PATH!=VALUE (doesn't), "
-    "PATH^=PREFIX (a string starting with it), PATH<:TYPE (a string, array "
-    "element or object key that is the type or a subtype), PATH:>TYPE (the "
-    "type or a supertype), or PATH (the path exists). A leading ! negates the "
-    "expression. Quote a path or value as a JSON string to include = or ,, "
+    help="Only records whose value at a JSON Pointer PATH matches EXPR, one of:\n\n"
+    "\b\n"
+    "PATH=VALUE    is or contains VALUE\n"
+    "PATH!=VALUE   doesn't\n"
+    "PATH^=PREFIX  starts with PREFIX\n"
+    "PATH<:TYPE    is TYPE or a subtype\n"
+    "PATH:>TYPE    is TYPE or a supertype\n"
+    "PATH          exists\n"
+    "!EXPR         negates EXPR\n\n"
+    "A value contains VALUE if it's an array holding it. <: and :> test a "
+    "string, an array's elements or an object's keys.\n\n"
+    "The PATH $key is the record's key or a version's key, compared as text "
+    "with =, != or ^=.\n\n"
+    "A path segment ``*`` matches every member of an object and element of an "
+    "array, and ``PREFIX*`` every member whose key starts with PREFIX; the "
+    "expression matches if it matches at any of them.\n\n"
+    "Quote a path or value as a JSON string to include =, , or a literal ``*``, "
     "and quote the expression for the shell: --filter '/type<:tosca.nodes.Compute'. "
     "Repeatable.",
 )
@@ -473,7 +485,8 @@ def cloudmap_gc(
     "--exists",
     multiple=True,
     metavar="PATH",
-    help="Only records where this JSON Pointer path exists, read whole. Repeatable.",
+    help="Only records where this JSON Pointer path exists, read whole. A "
+    "segment ``*`` or ``PREFIX*`` is a wildcard, as in --filter. Repeatable.",
 )
 @click.option(
     "--text",

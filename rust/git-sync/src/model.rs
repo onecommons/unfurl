@@ -592,7 +592,9 @@ impl RecordQuery {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonQuery {
     /// Unescaped JSON-Pointer reference tokens, e.g.
-    /// `["metadata", "discovery", "sources"]`.
+    /// `["metadata", "discovery", "sources"]`. A [`WILDCARD`] token steps
+    /// into every member of an object and every element of an array, and
+    /// the query matches if it matches at any of them.
     pub tokens: Vec<String>,
     /// The value to compare against.
     pub value: serde_json::Value,
@@ -603,18 +605,69 @@ pub struct JsonQuery {
     /// same worktrees and `file_path` as the records searched. A name without
     /// a type record expands to itself.
     pub types: Option<TypeClosure>,
+    /// Compare the string `value` with the record's key and the keys of its
+    /// [`Alias`] rows instead of a value in its JSON; `tokens` is then
+    /// empty. Its operator is one of [`QueryOp::Equals`],
+    /// [`QueryOp::StartsWith`] and their opposites, and the opposites match a
+    /// record none of whose keys matches.
+    pub record_key: bool,
 }
 
-/// Reject reference tokens the SQL path syntax can't express: empties,
-/// and tokens containing a quote or backslash, which `$."…"` paths have
-/// no escape for. Shared by [`JsonQuery::new`] and [`FacetPath::new`].
-fn validate_path_tokens(tokens: &[String]) -> Result<()> {
-    if tokens.is_empty() || tokens.iter().any(|t| t.is_empty()) {
+/// The [`JsonQuery::tokens`] token written `*` in a filter: every member of
+/// an object and every element of an array. A path segment can't be empty,
+/// so the empty string is free to stand for it.
+pub const WILDCARD: &str = "";
+
+/// The first character of a [`JsonQuery::tokens`] token written `<prefix>*`
+/// in a filter, which [`PathStep::Prefix`] reads. A path segment can't hold a
+/// backslash, so the character is free to mark one.
+pub const PREFIX_WILDCARD: char = '\\';
+
+/// A step of a [`JsonQuery`] path, read from its token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStep<'a> {
+    /// The member of an object at this key.
+    Member(&'a str),
+    /// Every member of an object and every element of an array: [`WILDCARD`].
+    Any,
+    /// Every member of an object whose key starts with this prefix: a token
+    /// starting with [`PREFIX_WILDCARD`].
+    Prefix(&'a str),
+}
+
+impl<'a> PathStep<'a> {
+    /// The step `token` stands for.
+    pub fn of(token: &'a str) -> Self {
+        match token.strip_prefix(PREFIX_WILDCARD) {
+            Some(prefix) => Self::Prefix(prefix),
+            None if token == WILDCARD => Self::Any,
+            None => Self::Member(token),
+        }
+    }
+
+    /// Whether the step is a wildcard, either kind.
+    pub fn is_wildcard(self) -> bool {
+        !matches!(self, Self::Member(_))
+    }
+}
+
+/// The message for a query [`JsonQuery::new`] and [`JsonQuery::one_of`]
+/// refuse a wildcard in.
+const WILDCARD_REFUSED: &str = "a path with `*` can't take an array value, `<:` or `:>`";
+
+/// Reject reference tokens the SQL path syntax can't express: empties, and
+/// tokens containing a quote or backslash, which `$."…"` paths have no
+/// escape for; with `wildcards`, a token may be a wildcard [`PathStep`]
+/// instead. Shared by [`JsonQuery::new`] and [`FacetPath::new`].
+fn validate_path_tokens(tokens: &[String], wildcards: bool) -> Result<()> {
+    let named = |t: &&String| !wildcards || !PathStep::of(t).is_wildcard();
+    if tokens.is_empty() || tokens.iter().filter(named).any(|t| t.is_empty()) {
         return Err(Error::Other(
             "json query needs a path of non-empty segments".to_string(),
         ));
     }
-    if let Some(bad) = tokens.iter().find(|t| t.contains('"') || t.contains('\\')) {
+    let unquotable = |t: &&String| t.contains('"') || t.contains('\\');
+    if let Some(bad) = tokens.iter().filter(named).find(unquotable) {
         return Err(Error::Other(format!(
             "json query path segment {bad:?} can't contain a quote or backslash"
         )));
@@ -625,11 +678,35 @@ fn validate_path_tokens(tokens: &[String]) -> Result<()> {
 /// Reference tokens as SQL/JSON path syntax:
 /// `$."metadata"."discovery"."sources"`. Every token is quoted so that
 /// tokens containing "." or " " resolve; see [`validate_path_tokens`].
+///
+/// A [`PathStep::Any`] is `.**{1}`, which gives an object's member values
+/// and an array's elements; lax mode's `.*` unwraps an array first. A
+/// [`PathStep::Prefix`] is `.keyvalue()` filtered on the key, behind a test
+/// that the member steps since the last wildcard reach an object:
+/// `.keyvalue()` unwraps an array too, and raises on a scalar, which ends
+/// the whole `@?` with NULL.
 fn sql_path_from(tokens: &[String]) -> String {
     let mut path = String::from("$");
+    let mut run = String::new();
     for token in tokens {
-        path.push_str(&format!(".\"{token}\""));
+        match PathStep::of(token) {
+            PathStep::Member(name) => run.push_str(&format!(".\"{name}\"")),
+            PathStep::Any => {
+                path.push_str(&run);
+                path.push_str(".**{1}");
+                run.clear();
+            }
+            PathStep::Prefix(prefix) => {
+                let literal = serde_json::Value::from(prefix).to_string();
+                path.push_str(&format!(
+                    " ? (@{run}.type() == \"object\"){run}.keyvalue() \
+                     ? (@.key starts with {literal}).value"
+                ));
+                run.clear();
+            }
+        }
     }
+    path.push_str(&run);
     path
 }
 
@@ -641,6 +718,32 @@ impl JsonQuery {
     /// quote or a backslash, which the path syntax has no escape for.
     pub fn sql_path(&self) -> String {
         sql_path_from(&self.tokens)
+    }
+
+    /// The path as SQLite paths, which have no wildcard: the path up to the
+    /// first wildcard [`PathStep`], then the path from each wildcard to the
+    /// next or to the end, `$` where that is empty.
+    ///
+    /// ```
+    /// use unfurl_git_sync::{JsonQuery, WILDCARD};
+    /// let tokens = ["a", WILDCARD, "b", "\\p\"", "c"].map(String::from).to_vec();
+    /// let query = JsonQuery::new(tokens, "x".into()).unwrap();
+    /// assert_eq!(query.sql_paths(), [r#"$."a""#, r#"$."b""#, r#"$."c""#]);
+    /// assert_eq!(
+    ///     query.sql_path(),
+    ///     r#"$."a".**{1} ? (@."b".type() == "object")."b".keyvalue() ? (@.key starts with "p\"").value."c""#
+    /// );
+    /// ```
+    pub fn sql_paths(&self) -> Vec<String> {
+        self.tokens
+            .split(|token| PathStep::of(token).is_wildcard())
+            .map(sql_path_from)
+            .collect()
+    }
+
+    /// The path's steps, one per token.
+    pub fn steps(&self) -> impl Iterator<Item = PathStep<'_>> {
+        self.tokens.iter().map(|token| PathStep::of(token))
     }
 
     /// The postgres SQL/JSON path for this query, with the value written into
@@ -705,7 +808,10 @@ impl JsonQuery {
 
     /// Build a query, rejecting tokens the path syntax can't express.
     pub fn new(tokens: Vec<String>, value: serde_json::Value) -> Result<Self> {
-        validate_path_tokens(&tokens)?;
+        validate_path_tokens(&tokens, true)?;
+        if value.is_array() && tokens.iter().any(|t| PathStep::of(t).is_wildcard()) {
+            return Err(Error::Other(WILDCARD_REFUSED.to_string()));
+        }
         if value.is_object() {
             return Err(Error::Other(
                 "json query value can't be an object: address a member by putting \
@@ -718,7 +824,28 @@ impl JsonQuery {
             value,
             op: QueryOp::Equals,
             types: None,
+            record_key: false,
         })
+    }
+
+    /// A [`Self::record_key`] query: the record's key, or an alias's, is
+    /// `key`.
+    pub fn key_equals(key: String) -> Self {
+        Self {
+            tokens: Vec::new(),
+            value: serde_json::Value::String(key),
+            op: QueryOp::Equals,
+            types: None,
+            record_key: true,
+        }
+    }
+
+    /// A [`Self::record_key`] query: the record's key, or an alias's, starts
+    /// with `prefix`.
+    pub fn key_starts_with(prefix: String) -> Self {
+        let mut query = Self::key_equals(prefix);
+        query.op = QueryOp::StartsWith;
+        query
     }
 
     /// A [`QueryOp::In`] query: one of the values at the path is one of
@@ -736,6 +863,9 @@ impl JsonQuery {
             return Err(Error::Other(
                 "json query needs at least one name".to_string(),
             ));
+        }
+        if tokens.iter().any(|t| PathStep::of(t).is_wildcard()) {
+            return Err(Error::Other(WILDCARD_REFUSED.to_string()));
         }
         let mut query = Self::new(tokens, names.into())?;
         query.op = QueryOp::In;
@@ -763,6 +893,7 @@ impl JsonQuery {
         match self.tokens.as_slice() {
             [metadata, discovery, sources, key]
                 if matches!(self.op, QueryOp::Exists | QueryOp::Missing)
+                    && !PathStep::of(key).is_wildcard()
                     && metadata == "metadata"
                     && discovery == "discovery"
                     && sources == "sources" =>
@@ -820,7 +951,7 @@ impl FacetPath {
     /// Build a path, rejecting tokens the SQL path syntax can't express
     /// (the same rule as [`JsonQuery::new`]).
     pub fn new(tokens: Vec<String>, rollup: bool) -> Result<Self> {
-        validate_path_tokens(&tokens)?;
+        validate_path_tokens(&tokens, false)?;
         Ok(Self {
             tokens,
             rollup,

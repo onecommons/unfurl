@@ -226,7 +226,12 @@ operator, one of ``"eq"``, ``"ne"``, ``"prefix"``, ``"not-prefix"``,
 ``"exists"``, ``"missing"``, ``"in"`` and ``"not-in"``. As parsed, a ``<:`` or
 ``:>`` term is ``"subtypes"`` or ``"supertypes"``, or with ``not-`` before
 it, with a list of type names; :func:`_record_matcher` expands it to ``"in"``
-or ``"not-in"`` and a set of names."""
+or ``"not-in"`` and a set of names. A ``$key`` term has no reference tokens:
+it tests the record's key with ``"eq"``, ``"ne"``, ``"prefix"`` or
+``"not-prefix"`` and a string."""
+
+_KEY_PATH = "$key"
+"""The ``filter`` path that names the record's key."""
 
 _NEGATIONS = {
     "ne": "eq",
@@ -257,20 +262,64 @@ _JSON_DECODER = json.JSONDecoder()
 _SPACE = " \t\r\n"
 
 
-def _query_tokens(path: str) -> List[str]:
-    """:func:`_pointer_tokens` for a ``filter`` or ``exists`` path, stripped
-    of surrounding whitespace.
+_WILDCARD = ""
+"""The reference token a ``*`` segment becomes: every member of an object
+and every element of an array. A segment can't be empty, so the empty
+string is free to stand for it, as it does in git-sync's ``WILDCARD``."""
+
+_PREFIX_WILDCARD = "\\"
+"""The first character of the reference token a ``<prefix>*`` segment
+becomes: every member of an object whose key starts with the prefix. A
+segment can't hold a backslash, so the character is free to mark one, as it
+does in git-sync's ``PREFIX_WILDCARD``."""
+
+_WILDCARD_REFUSED = "a path with `*` can't take an array value, `<:` or `:>`"
+
+
+def _is_wildcard(token: str) -> bool:
+    return token == _WILDCARD or token.startswith(_PREFIX_WILDCARD)
+
+
+def _wildcard_token(segment: str) -> str:
+    """The token of an unquoted path segment: ``*`` is :data:`_WILDCARD`,
+    and ``<prefix>*`` a :data:`_PREFIX_WILDCARD` token.
 
     Raises:
-        ValueError: If a segment is empty or holds a ``"`` or ``\\``, which
+        ValueError: If a ``*`` is anywhere but at the segment's end.
+    """
+    at = segment.find("*")
+    if at == -1:
+        return segment
+    if segment == "*":
+        return _WILDCARD
+    if at == len(segment) - 1:
+        return _PREFIX_WILDCARD + segment[:at]
+    raise ValueError(
+        f"path segment {segment!r} can only end with `*`; quote the path for a "
+        "key with `*`"
+    )
+
+
+def _query_tokens(path: str, quoted: bool = False) -> List[str]:
+    """:func:`_pointer_tokens` for a ``filter`` or ``exists`` path, stripped
+    of surrounding whitespace, each segment holding ``*`` a wildcard
+    (:func:`_wildcard_token`) unless the path was ``quoted``.
+
+    Raises:
+        ValueError: If a segment is empty, holds a ``*`` it can't, or other
+            than a wildcard's prefix, holds a ``"`` or ``\\``, which
             git-sync's SQL path syntax can't escape.
     """
-    tokens = _pointer_tokens(path.strip())
-    for token in tokens:
-        if '"' in token or "\\" in token:
+    tokens: List[str] = []
+    for token in _pointer_tokens(path.strip()):
+        if not quoted and "*" in token:
+            tokens.append(_wildcard_token(token))
+        elif '"' in token or "\\" in token:
             raise ValueError(
                 f"path segment {token!r} can't contain a quote or backslash"
             )
+        else:
+            tokens.append(token)
     return tokens
 
 
@@ -404,8 +453,11 @@ class _TermReader:
         negated = self.text.startswith("!", self.pos)
         if negated:
             self.pos += 1
+        quoted = self.text.startswith('"', self.pos)
         path, op = self.path()
-        tokens = _query_tokens(path)
+        if path.strip() == _KEY_PATH:
+            return self.key_term(op, negated)
+        tokens = _query_tokens(path, quoted)
         if op is None:
             return tokens, None, "missing" if negated else "exists"
         if negated and op == "ne":
@@ -413,7 +465,21 @@ class _TermReader:
         value = self.value(op)
         if op in ("subtypes", "supertypes"):
             value = _type_names(value)
+        # a list is an exact array or, from here, type names
+        if isinstance(value, list) and any(map(_is_wildcard, tokens)):
+            raise ValueError(_WILDCARD_REFUSED)
         return tokens, value, _OPPOSITES[op] if negated else op
+
+    def key_term(self, op: Optional[str], negated: bool) -> FilterTerm:
+        """The rest of a ``$key`` term, whose value is text, as a prefix's is."""
+        if op is None:
+            raise ValueError("`$key` needs an operator: every record has a key")
+        if negated and op == "ne":
+            raise ValueError("a leading `!` can't negate `!=`; compare with `=`")
+        if op not in ("eq", "ne", "prefix"):
+            raise ValueError("`$key` takes `=`, `!=` or `^=`")
+        value = self.value("prefix")
+        return [], value, _OPPOSITES[op] if negated else op
 
 
 def _type_names(value: Any) -> List[str]:
@@ -443,7 +509,13 @@ def _parse_json_filter(expr: str) -> FilterTerm:
     A quoted path or value is a JSON string; a value starting with ``[`` is a
     JSON array, matched exactly, or for ``<:`` and ``:>``, a list of type
     names. A bare path runs to the first ``=``, ``<:`` or ``:>``, and a bare
-    value to the end.
+    value to the end. The path ``$key`` is the record's key, compared as text
+    with ``=``, ``!=`` or ``^=``; ``/$key`` is a member named ``$key``. A
+    ``*`` segment of an unquoted path steps into every member of an object
+    and every element of an array, and a ``<prefix>*`` segment into every
+    member of an object whose key starts with the prefix; a ``*`` anywhere
+    else in a segment is an error. A path with either can't take an array
+    value, ``<:`` or ``:>``. In a quoted path, ``*`` is part of a key.
 
     Raises:
         ValueError: If the term doesn't parse; the endpoints answer 400.
@@ -494,6 +566,8 @@ def _json_filter_matches(
     names, and one of the strings a facet on the path counts (the string, an
     array's elements, an object's keys) has to be in it. A path that doesn't
     resolve never matches ``"eq"``, ``"prefix"``, ``"exists"`` or ``"in"``.
+    With a :data:`_WILDCARD` in the path, the term matches if it matches at
+    any of the values the path reaches (:func:`_values_at`).
 
     Raises:
         ValueError: For a ``<:`` or ``:>`` term :func:`_record_matcher` hasn't
@@ -503,17 +577,44 @@ def _json_filter_matches(
         raise ValueError(f"the type names of {op} {value!r} aren't expanded")
     if op in _NEGATIONS:
         return not _json_filter_matches(record, tokens, value, _NEGATIONS[op])
-    current: Any = record
-    for token in tokens:
-        if not isinstance(current, dict) or token not in current:
-            return False
-        current = current[token]
+    return any(
+        _value_matches(current, value, op) for current in _values_at(record, tokens)
+    )
+
+
+def _values_at(current: Any, tokens: List[str]) -> Iterator[Any]:
+    """The values ``tokens`` reach from ``current``: a token steps to an
+    object's member, a :data:`_WILDCARD` to each member of an object and
+    each element of an array, and a :data:`_PREFIX_WILDCARD` token to each
+    member of an object whose key starts with its prefix."""
+    if not tokens:
+        yield current
+        return
+    token, rest = tokens[0], tokens[1:]
+    if token == _WILDCARD:
+        children = current.values() if isinstance(current, dict) else current
+        if isinstance(current, (dict, list)):
+            for child in children:
+                yield from _values_at(child, rest)
+    elif token.startswith(_PREFIX_WILDCARD):
+        if isinstance(current, dict):
+            prefix = token[len(_PREFIX_WILDCARD) :]
+            for key, child in current.items():
+                if isinstance(key, str) and key.startswith(prefix):
+                    yield from _values_at(child, rest)
+    elif isinstance(current, dict) and token in current:
+        yield from _values_at(current[token], rest)
+
+
+def _value_matches(current: Any, value: Any, op: str) -> bool:
+    """Whether ``current``, the value at a term's path, passes the
+    unnegated operator ``op`` with ``value``."""
     if op == "in":
         values = current if isinstance(current, (list, dict)) else [current]
         return any(isinstance(v, str) and v in value for v in values)
     if op == "exists":
-        # the walk above resolved, so the path is there -- a null or an empty
-        # container counts, only a missing path doesn't
+        # the path resolved -- a null or an empty container counts, only a
+        # missing path doesn't
         return True
     if op == "prefix":
         # strings only: a number never matches a prefix, matching postgres'
@@ -600,17 +701,36 @@ def _version_key(section: str, record_key: str, version: str) -> str:
     return join_resource_url(record_key, version)
 
 
+def _record_keys(section: str, record_key: str, record: Any) -> Iterator[str]:
+    """The record's key, then its versions' keys."""
+    yield record_key
+    versions = record.get("versions") if isinstance(record, dict) else None
+    if isinstance(versions, dict):
+        for version in versions:
+            if isinstance(version, str) and version:
+                yield _version_key(section, record_key, version)
+
+
 def _record_has_key(section: str, record_key: str, record: Any, key: str) -> bool:
     """Whether ``key`` is the record's key or one of its versions' keys."""
-    if record_key == key:
-        return True
-    versions = record.get("versions") if isinstance(record, dict) else None
-    return isinstance(versions, dict) and any(
-        isinstance(version, str)
-        and version
-        and _version_key(section, record_key, version) == key
-        for version in versions
-    )
+    return key in _record_keys(section, record_key, record)
+
+
+def _term_matches(section: str, record_key: str, record: Any, term: FilterTerm) -> bool:
+    """Whether the record at ``record_key`` passes ``term``. A ``$key`` term
+    matches if the record's key or one of its versions' keys does, and its
+    negation if none does."""
+    tokens, value, op = term
+    if tokens:
+        return _json_filter_matches(record, tokens, value, op)
+    if op in _NEGATIONS:
+        return not _term_matches(
+            section, record_key, record, ([], value, _NEGATIONS[op])
+        )
+    keys = _record_keys(section, record_key, record)
+    if op == "prefix":
+        return any(key.startswith(value) for key in keys)
+    return value in keys
 
 
 def _record_matcher(
@@ -679,9 +799,9 @@ def _record_matcher(
         if search is not None and not _record_has_text(record_key, record, search):
             return False
         return all(
-            _json_filter_matches(record, *json_filter) for json_filter in json_filters
+            _term_matches(section, record_key, record, term) for term in json_filters
         ) and all(
-            any(_json_filter_matches(record, *term) for term in group)
+            any(_term_matches(section, record_key, record, term) for term in group)
             for group in groups
         )
 

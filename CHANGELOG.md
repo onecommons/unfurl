@@ -244,6 +244,8 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 
 * **Debugger Support**: Set `UNFURL_DEBUGPY=<port>` or `UNFURL_DEBUGPY=1` (defaults to 5678) to wait for remote debugger on startup. (Requires [debugpy](https://pypi.org/project/debugpy/) to be installed.)
 
+* `unfurl cloudmap search`, `GET /cloudmap` and `GET /cloudmap/facets` filters: `$key` tests a record's key, or one of its versions' keys, with `=`, `!=` and `^=`. A path segment `*` matches any member or array element, and `PREFIX*` the members whose key starts with PREFIX; quote the path for a literal `*`. For example, `--filter '$key^=git:///home/me/repos' --any '/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=ahead'`.
+
 #### Unfurl Project Creation
 
 * Revamp how ensembles and projects are [registered](https://docs.unfurl.run/projects.html#registering-projects):

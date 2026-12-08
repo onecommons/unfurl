@@ -307,6 +307,9 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "!/metadata/discovery                           the path doesn't exist\n"
             "/type<:tosca.nodes.Compute                     the type or a subtype\n"
             "/dependencies/implementation_requirements:>X   the type or a supertype\n"
+            "$key^=git://example.com/                       the record's key\n"
+            "/upstream_refs/*/branches/*/status=ahead       any member or element\n"
+            "/upstream_refs/git:~1~1unfurl.cloud~1*         members whose key starts so\n"
             "```\n"
             "\n"
             "``=`` matches when the value at the path equals the value or "
@@ -331,15 +334,32 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "an object's keys; anything else never matches. A type without "
             "a record is only itself.\n"
             "\n"
+            "The path ``$key`` is the record's key, not a value in it: "
+            "``=``, ``!=`` and ``^=`` compare its value, always read as text, "
+            "with the record's key and the keys of its versions. A record "
+            "matches when any of them does, and ``!=`` or a ``!`` matches when "
+            "none does. ``$key`` takes no other operator; ``/$key`` is a member "
+            "named ``$key``.\n"
+            "\n"
+            "A path segment ``*`` steps into every member of an object and "
+            "every element of an array, and a segment ``<prefix>*`` into every "
+            "member of an object whose key starts with the prefix, after "
+            "``~1`` and ``~0`` are unescaped. The term matches when it matches "
+            "at any value the path reaches; a ``!`` or ``!=`` matches when it "
+            "matches at none. A ``*`` anywhere else in a segment is an error, "
+            "as is a path with a ``*`` and an array value, ``<:`` or ``:>``. "
+            'In a quoted path, ``*`` is part of a key: ``"/tags/*"=x``.\n'
+            "\n"
             "A bare path runs to the first ``=``, ``<:`` or ``:>``. A path or a value in double "
             "quotes is a JSON string, with JSON's escapes, so it can hold "
             '``=``, ``,``, ``!``, ``^`` and ``:``: ``"/metadata/a=b"=x``. No path '
-            'segment can hold a ``"`` or a ``\\``. Values are read as JSON: '
+            'segment but a ``<prefix>*`` can hold a ``"`` or a ``\\``. Values are '
+            "read as JSON: "
             "``true``, ``false``, "
             "``null`` and numbers keep their type, a value starting with "
             '``[`` is an array (``["a","b"]``, not ``[a,b]``), a quoted '
             'value is always a string (``="42"``), and anything else is a '
-            "string. Wildcards in the path aren't supported yet. Combines "
+            "string. Combines "
             "with the other selection parameters: a record has to match all "
             "of them."
         ),
@@ -375,7 +395,9 @@ class CloudMapSelectionQuery(CloudMapBaseQuery):
             "A JSON Pointer path (RFC 6901) that has to exist in the record, "
             "like a ``filter`` with no operator but read whole, so a key may "
             "contain ``=``: ``/metadata/discovery/sources/pkg:oci~1x?a=b``. "
-            "Repeatable; combines with the other selection parameters."
+            "A ``*`` segment and a ``<prefix>*`` segment are wildcards, as in "
+            "a ``filter``; use a ``filter`` with a quoted path for a key with "
+            "a ``*``. Repeatable; combines with the other selection parameters."
         ),
     )
 
