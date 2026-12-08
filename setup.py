@@ -14,6 +14,7 @@ derived from git tags by ``setuptools-scm``. This file exists only to:
    non-git builds.
 4. Materialize the ``unfurl/vendor/tosca`` symlink into a real directory for
    distribution builds (see ``_materialize_vendor_symlinks``).
+5. Copy the user docs into the built package's ``unfurl/docs`` (see ``build_py_with_docs``).
 """
 
 import os
@@ -21,8 +22,11 @@ import re
 import shutil
 import subprocess
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
+from types import ModuleType
 
 from setuptools import setup
+from setuptools.command.build_py import build_py
 
 _here = os.path.dirname(os.path.abspath(__file__))
 
@@ -146,8 +150,33 @@ if _in_git_checkout:
             f.write("# Generated at build time by setup.py. Do not edit.\n")
             f.write(f'GIT_SHA = "{_sha}"\n')
 
+
+def _load_user_docs() -> ModuleType:
+    # by path: importing the unfurl package needs its dependencies
+    spec = spec_from_file_location(
+        "_unfurl_user_docs", os.path.join(_here, "unfurl", "ai", "user_docs.py")
+    )
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class build_py_with_docs(build_py):
+    """build_py that also copies the user docs from ``docs/`` into ``unfurl/docs``."""
+
+    def run(self) -> None:
+        super().run()
+        docs_dir = os.path.join(_here, "docs")
+        if self.editable_mode or not os.path.isdir(docs_dir):
+            return
+        dest = os.path.join(self.build_lib, "unfurl", "docs")
+        copied = _load_user_docs().copy_docs(docs_dir, dest)
+        self.announce(f"copied {len(copied)} doc files to {dest}", level=2)
+
+
 try:
-    setup()
+    setup(cmdclass={"build_py": build_py_with_docs})
 finally:
     # Restore any symlinks materialized above, once the build has read the
     # real files. Matters only for non-isolated builds run directly in a

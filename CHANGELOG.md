@@ -248,6 +248,10 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 
 * `unfurl cloudmap graph` shows a repository's `upstream_refs` as an edge to each upstream, labelled with how its branches and tags compare, e.g. `main: diverged (ahead 1, behind 3); 2 branches ahead; 5 tags missing`; its JSON output, and the servers' `GET /cloudmap/graph`, also carry each upstream's whole entry. `rels=upstream_refs` follows them on both servers. `unfurl cloudmap search` text output and a `follow` without `rels` now include these upstream repositories too. Local clone records now record their `default_branch`. Long labels in the graph and search text output wrap instead of being cut off.
 
+* `unfurl ai docs [PAGE]` prints the path of the user docs that ship with the installed Unfurl, or of one page, such as `unfurl ai docs jobs`. The unfurl skill tells agents to read them.
+
+* `unfurl ai skill install` now installs a symlink to the skill in the installed Unfurl, so the skill changes when you upgrade Unfurl. `--copy` copies it instead. If it can't create the symlink, it copies the skill and says so.
+
 #### Unfurl Project Creation
 
 * Revamp how ensembles and projects are [registered](https://docs.unfurl.run/projects.html#registering-projects):

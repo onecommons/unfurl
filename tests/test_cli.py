@@ -5,6 +5,7 @@ import unittest
 from collections.abc import MutableSequence
 import io
 import sys
+from typing import Dict
 import unfurl
 from unfurl.result import serialize_value
 from click.testing import CliRunner
@@ -650,29 +651,54 @@ def test_a_pipenv_exit_code_reaches_create_venv() -> None:
     assert sys.exit is not None and sys.exit.__name__ == "exit"
 
 
-def test_skill_install():
-    import unfurl
+def _skill_source() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(unfurl.__file__)), "ai", "skills", "unfurl")
 
-    source = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", "unfurl")
-    with open(os.path.join(source, "SKILL.md")) as f:
-        skill = f.read()
+
+def _skill_files(path: str) -> Dict[str, bytes]:
+    files: Dict[str, bytes] = {}
+    for root, dirs, names in os.walk(path):
+        for name in names:
+            full = os.path.join(root, name)
+            with open(full, "rb") as f:
+                files[os.path.relpath(full, path)] = f.read()
+    return files
+
+
+def test_skill_install():
+    source = _skill_source()
+    source_files = _skill_files(source)
     runner = CliRunner()
     with runner.isolated_filesystem():
-        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
+        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl/"])
         assert result.exit_code == 0, result.output
-        with open("skills/unfurl/SKILL.md") as f:
-            assert f.read() == skill
-        assert os.path.exists("skills/unfurl/references/permissions.md")
+        assert "Linked" in result.output
+        assert os.path.islink("skills/unfurl")
+        assert os.readlink("skills/unfurl") == source
 
-        with open("skills/unfurl/references/removed.md", "w") as f:
-            f.write("from an older version")
+        # replaces an existing link
+        os.unlink("skills/unfurl")
+        os.symlink(os.path.abspath("elsewhere"), "skills/unfurl")
         result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
         assert result.exit_code == 0, result.output
-        assert not os.path.exists("skills/unfurl/references/removed.md")
+        assert os.readlink("skills/unfurl") == source
+
+        # replaces a copy
+        result = runner.invoke(
+            cli, ["ai", "skill", "install", "--copy", "--target", "skills/unfurl"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Copied" in result.output
+        assert not os.path.islink("skills/unfurl")
+        assert _skill_files("skills/unfurl") == source_files
+        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
+        assert result.exit_code == 0, result.output
+        assert os.readlink("skills/unfurl") == source
 
         os.makedirs("empty")
         result = runner.invoke(cli, ["ai", "skill", "install", "--target", "empty"])
         assert result.exit_code == 0, result.output
+        assert os.path.islink("empty")
 
         os.makedirs("notaskill")
         with open("notaskill/keep.txt", "w") as f:
@@ -684,7 +710,68 @@ def test_skill_install():
 
         result = runner.invoke(cli, ["ai", "skill", "install", "--project"])
         assert result.exit_code == 0, result.output
-        assert os.path.exists(".claude/skills/unfurl/SKILL.md")
+        assert os.readlink(".claude/skills/unfurl") == source
 
         result = runner.invoke(cli, ["ai", "skill", "install", "--project", "--target", "x"])
         assert result.exit_code == 2
+    assert _skill_files(source) == source_files
+
+
+def test_skill_install_copy():
+    source = _skill_source()
+    source_files = _skill_files(source)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        result = runner.invoke(
+            cli, ["ai", "skill", "install", "--copy", "--target", "skills/unfurl"]
+        )
+        assert result.exit_code == 0, result.output
+        assert not os.path.islink("skills/unfurl")
+        assert _skill_files("skills/unfurl") == source_files
+
+        with open("skills/unfurl/references/removed.md", "w") as f:
+            f.write("from an older version")
+        result = runner.invoke(
+            cli, ["ai", "skill", "install", "--copy", "--target", "skills/unfurl"]
+        )
+        assert result.exit_code == 0, result.output
+        assert not os.path.exists("skills/unfurl/references/removed.md")
+
+        # replaces a link without writing through it
+        os.symlink(source, "link")
+        result = runner.invoke(cli, ["ai", "skill", "install", "--copy", "--target", "link"])
+        assert result.exit_code == 0, result.output
+        assert not os.path.islink("link")
+        assert _skill_files("link") == source_files
+    assert _skill_files(source) == source_files
+
+
+def test_skill_install_falls_back_to_copy(monkeypatch):
+    def no_symlinks(*args, **kw):
+        raise OSError("symbolic links aren't supported")
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
+        assert result.exit_code == 0, result.output
+        assert "Couldn't create a symlink" in result.output
+        assert "Copied" in result.output
+        assert not os.path.islink("skills/unfurl")
+        assert _skill_files("skills/unfurl") == _skill_files(_skill_source())
+
+
+def test_skill_install_wont_replace_its_source(tmp_path, monkeypatch):
+    from unfurl.ai import cli as ai_cli
+
+    source = tmp_path / "ai" / "skills" / "unfurl"
+    os.makedirs(source)
+    (source / "SKILL.md").write_text("skill")
+    monkeypatch.setattr(ai_cli, "__file__", str(tmp_path / "ai" / "cli.py"))
+    # wide enough that rich's error box doesn't wrap the long temp path
+    result = CliRunner().invoke(
+        cli, ["ai", "skill", "install", "--target", str(source)], env={"COLUMNS": "1000"}
+    )
+    assert result.exit_code == 1
+    assert "is the skill's source" in result.output
+    assert (source / "SKILL.md").read_text() == "skill"

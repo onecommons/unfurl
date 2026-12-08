@@ -9,7 +9,7 @@ Unfurl deploys the services a TOSCA blueprint describes and records what it did 
 
 Run `unfurl <command> --help` when you need an option not covered here. Options differ between commands; don't assume one command's option exists on another.
 
-For what this skill doesn't cover, read the user docs at https://docs.unfurl.run: `jobs.html` (how a job plans, renders and runs, and the files it writes), `ensembles.html`, `configurators.html`, `expressions.html`, `secrets.html` and `cloudmap.html`.
+For what this skill doesn't cover, read the user docs for the installed Unfurl: run `unfurl ai docs` and read the files in the folder it prints. Start with `jobs.rst`, which says how a job plans, renders and runs, and the files it writes. Others include `ensembles.rst`, `configurators.rst`, `expressions.rst`, `secrets.rst` and `cloudmap.md`. If `unfurl ai docs` fails, use https://docs.unfurl.run instead.
 
 If the project has an `AGENTS.md`, read it first: it says what's particular to the project. Update it when the user asks you to.
 

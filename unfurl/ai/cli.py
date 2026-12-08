@@ -299,20 +299,81 @@ def skill():
     is_flag=True,
     help="Install it in the current project's .claude/skills/unfurl instead.",
 )
-def skill_install(target: Optional[str], project: bool) -> None:
-    """Copy the unfurl skill to an agent's skills directory, replacing an older copy."""
+@click.option(
+    "--copy",
+    is_flag=True,
+    help="Copy the skill instead of linking to it.",
+)
+def skill_install(target: Optional[str], project: bool, copy: bool) -> None:
+    """Install the unfurl skill in an agent's skills directory, replacing an older install.
+
+    It installs a symlink to the skill in this Unfurl's package, so the skill changes when
+    you upgrade Unfurl. --copy copies the skill instead. If it can't create the symlink, as
+    on Windows without the privilege to, it copies the skill and says so."""
     if target and project:
         raise click.UsageError("use --target or --project, not both")
-    source = os.path.join(os.path.dirname(__file__), "skills", "unfurl")
+    source = os.path.abspath(os.path.join(os.path.dirname(__file__), "skills", "unfurl"))
     if project:
         target = os.path.join(".claude", "skills", "unfurl")
     elif not target:
         target = os.path.join(os.path.expanduser("~"), ".claude", "skills", "unfurl")
-    if os.path.isdir(target) and os.listdir(target):
-        if not os.path.isfile(os.path.join(target, "SKILL.md")):
+    target = os.path.abspath(target)
+    if os.path.realpath(target) == os.path.realpath(source) and not os.path.islink(target):
+        raise click.ClickException(f"{target} is the skill's source, so it won't be replaced")
+    _remove_skill_install(target)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if not copy:
+        try:
+            os.symlink(source, target, target_is_directory=True)
+        except (OSError, NotImplementedError) as err:
+            click.echo(f"Couldn't create a symlink ({err}), so copying the skill instead.")
+        else:
+            click.echo(f"Linked {target} to the unfurl skill in {source}")
+            return
+    shutil.copytree(source, target)
+    click.echo(f"Copied the unfurl skill to {target}")
+
+
+def _remove_skill_install(target: str) -> None:
+    if os.path.islink(target):
+        os.unlink(target)
+    elif os.path.isdir(target):
+        if os.listdir(target) and not os.path.isfile(os.path.join(target, "SKILL.md")):
             raise click.ClickException(
                 f"{target} isn't empty and doesn't hold a skill, so it won't be replaced"
             )
         shutil.rmtree(target)
-    shutil.copytree(source, target, dirs_exist_ok=True)
-    click.echo(f"Installed the unfurl skill in {os.path.abspath(target)}")
+
+
+@ai.command("docs", short_help="Print the path of the user docs for this Unfurl.")
+@click.pass_context
+@click.argument("page", required=False)
+def ai_docs(ctx: Context, page: Optional[str]) -> None:
+    """Print the path of the folder that holds the user docs for this version of Unfurl, or of PAGE in it.
+
+    The docs are the documentation site's reStructuredText and Markdown pages, with the
+    examples they include in examples/. PAGE can leave out its extension, as in
+    "unfurl ai docs jobs". It prints paths, not the pages. It exits with 1 if this
+    install of Unfurl has no docs, or if there's no page named PAGE."""
+    from .user_docs import find_docs_dir, find_page, list_pages
+
+    package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    docs_dir = find_docs_dir(package_dir)
+    if not docs_dir:
+        missing = os.path.join(package_dir, "docs")
+        click.echo(
+            f"This install of Unfurl has no docs: {missing} doesn't exist."
+            " Read them at https://docs.unfurl.run",
+            err=True,
+        )
+        ctx.exit(1)
+    if not page:
+        click.echo(docs_dir)
+        return
+    path = find_page(docs_dir, page)
+    if not path:
+        click.echo(f'There\'s no page named "{page}". The pages are:', err=True)
+        for name in list_pages(docs_dir):
+            click.echo(f"  {name}", err=True)
+        ctx.exit(1)
+    click.echo(path)

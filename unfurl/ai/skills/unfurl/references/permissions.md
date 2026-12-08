@@ -13,6 +13,7 @@ Add to `.claude/settings.json` (shared with the project) or `.claude/settings.lo
   },
   "permissions": {
     "allow": [
+      "Bash(unfurl ai docs *)",
       "Bash(unfurl status *)",
       "Bash(unfurl steps *)",
       "Bash(unfurl validate *)"
@@ -43,6 +44,7 @@ Add to `~/.gemini/antigravity-cli/settings.json` (macOS/Linux) or `%USERPROFILE%
 {
   "permissions": {
     "allow": [
+      "command(unfurl ai docs)",
       "command(unfurl status)",
       "command(unfurl steps)",
       "command(unfurl validate)",

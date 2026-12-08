@@ -519,6 +519,20 @@ The command adds the rules that are missing and removes none.
   Codex reads them only in a project you trust.
 :agy: Prints the rules. Antigravity reads its settings from your home directory, so add them there yourself.
 
+The unfurl skill teaches an AI agent to run Unfurl's commands, and ``AGENTS.md`` tells the agent to use it.
+Run ``unfurl ai skill install`` to install it for Claude Code in ``~/.claude/skills/unfurl``.
+``--project`` installs it in the project's ``.claude/skills/unfurl`` instead, and ``--target DIR`` in the folder you name.
+The command creates a symlink to the skill in the installed Unfurl, so the skill changes when you upgrade Unfurl.
+``--copy`` copies the skill instead, and the copy stays as it is until you install again.
+If the command can't create a symlink, as on Windows without the privilege to, it copies the skill and says so.
+Each install replaces the link or copy that an earlier install made.
+
+To find the user docs for the Unfurl you have installed, run ``unfurl ai docs``.
+It prints the path of a folder that holds this documentation's pages as reStructuredText and Markdown files, with their examples.
+``unfurl ai docs jobs`` prints the path of ``jobs.rst``.
+The skill tells agents to read these files.
+The folder leaves out the command reference: run ``unfurl COMMAND --help`` instead.
+
 budgets
 +++++++
 

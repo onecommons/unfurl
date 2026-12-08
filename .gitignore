@@ -3,6 +3,8 @@ build/
 dist/
 # generated at build time by setup.py (git short sha for get_package_digest)
 unfurl/_installed_sha.py
+# the user docs, copied into a built package by setup.py
+unfurl/docs/
 *.egg-info/
 *.egg
 .eggs
