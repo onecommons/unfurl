@@ -3,6 +3,7 @@
 from collections.abc import Mapping, MutableSequence
 from typing_extensions import MutableMapping, Self
 from abc import ABC, abstractmethod, ABCMeta
+import copy
 import datetime
 import io
 import logging
@@ -684,6 +685,21 @@ class ResultsItem(Result):
     def get_before_set(self) -> bool:
         return self.last_computed != MAX_CHANGE_COUNT_SET
 
+    def mark_unchanged(self) -> None:
+        """Make this item and the items nested in it count as unmodified."""
+        if isinstance(self.resolved, Results):
+            self.resolved = self.resolved.unchanged_copy()
+            if self.original is _Missing:
+                self.original = self.resolved
+        elif not self.is_computed():
+            if isinstance(self.resolved, (Mapping, MutableSequence)):
+                # so a task's edits to a plain map or list still count
+                self.original = copy.deepcopy(self.resolved)
+            else:
+                self.original = self.resolved
+        if not self.is_computed():
+            self.last_computed = MAX_CHANGE_COUNT
+
     def has_diff(self):
         "Was the item modified?"
         if isinstance(self.resolved, Results):
@@ -800,6 +816,15 @@ class Results(ABC, metaclass=ProxyableType):
         copy._deleted = self._deleted.copy()
         copy.applyTemplates = self.applyTemplates
         return copy
+
+    def unchanged_copy(self) -> Self:
+        """Return a copy whose items, nested ones included, count as unmodified."""
+        unchanged = self.copy()
+        unchanged._deleted = {}
+        for item in unchanged._values():
+            if isinstance(item, ResultsItem):
+                item.mark_unchanged()
+        return unchanged
 
     @overload
     def get_copy(self, key: str, default: T) -> T: ...
@@ -1008,6 +1033,18 @@ class Results(ABC, metaclass=ProxyableType):
         else:
             result = Result(resolved)
         resolved = result.resolved = self._transform(key, result.resolved)
+        if (
+            isinstance(resolved, Results)
+            and not isinstance(resolved, CollectionProxy)
+            and is_computed(val)
+            and resolved.has_diff()
+        ):
+            # edits made while evaluating an expression aren't changes to its result.
+            # result may be the referenced item itself, so don't modify it
+            copied = Result(resolved.unchanged_copy(), result.select)
+            copied.external = result.external
+            result = copied
+            resolved = result.resolved
         if self.validate if validate is None else validate:
             self._validate(key, resolved, val)
         if self.defs:

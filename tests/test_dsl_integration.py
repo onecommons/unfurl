@@ -1472,6 +1472,256 @@ def test_reading_a_property_doesnt_save_it_as_an_attribute(
         forget_modules()
 
 
+COMPUTED_COPY_BLUEPRINT = """
+from typing import Any, Callable, Dict, Optional
+import tosca
+from tosca import Attribute, Computed, Eval, Property
+from unfurl.configurator import TaskView
+from unfurl.tosca_plugins import expr
+
+
+class TopInputs(tosca.TopologyInputs):
+    version: str = "VERSION"
+
+
+class Base(tosca.nodes.Root):
+    base: Dict[str, str] = Property(factory=lambda: {"A": "a"})
+    merged: Dict[str, str] = Eval(
+        expr.template(
+            contents="{% set x = a.copy() %}{% set _ = x.update(b) %}{{ x }}",
+            vars=dict(a=Eval({"eval": ".::base"}), b={"V": TopInputs.version, "N": {"k": "v"}}),
+        )
+    )
+    rendered: Optional[str] = Attribute(default=None)
+
+
+class App(Base):
+    def configure(self, **kw: Any) -> Callable[["App", TaskView], bool]:
+        return App.render
+
+    def render(self, task: TaskView) -> bool:
+        self.rendered = task.query(".::merged")["V"]
+        return True
+
+
+class CopyApp(App):
+    def _merged(self) -> Dict[str, str]:
+        d = self.base.copy()
+        d["V"] = "VERSION"
+        d["N"] = {"k": "v"}
+        return d
+
+    merged: Dict[str, str] = Computed(factory=_merged)
+
+
+class Reader(tosca.nodes.Root):
+    app: Base
+    rendered: Optional[str] = Attribute(default=None)
+
+    def configure(self, **kw: Any) -> Callable[["Reader", TaskView], bool]:
+        return Reader.render
+
+    def render(self, task: TaskView) -> bool:
+        self.rendered = self.app.merged["V"]
+        return True
+
+
+class Setter(App):
+    seen: Optional[str] = Attribute(default=None)
+
+    def configure(self, **kw: Any) -> Callable[["Setter", TaskView], bool]:
+        return Setter.edit
+
+    def edit(self, task: TaskView) -> bool:
+        merged = task.target.attributes["merged"]
+        self.seen = merged.get("SET")
+        merged["SET"] = "v"
+        merged["A"] = "edited"
+        return True
+
+
+class CopySetter(CopyApp):
+    def configure(self, **kw: Any) -> Callable[["CopySetter", TaskView], bool]:
+        return CopySetter.edit
+
+    def edit(self, task: TaskView) -> bool:
+        merged = task.target.attributes["merged"]
+        merged["N"]["k"] = "z"
+        return True
+
+
+class AliasApp(Base):
+    alias: Dict[str, str] = Eval({"eval": ".::base"})
+    alias_has_y: Optional[bool] = Attribute(default=None)
+
+    def configure(self, **kw: Any) -> Callable[["AliasApp", TaskView], bool]:
+        return AliasApp.edit
+
+    def edit(self, task: TaskView) -> bool:
+        self.rendered = task.target.attributes["base"].get("X")
+        task.target.attributes["base"]["X"] = "x"
+        assert task.target.attributes["alias"]["X"] == "x"
+        task.target.attributes["base"]["Y"] = "y"
+        self.alias_has_y = "Y" in task.target.attributes["alias"]
+        return True
+
+
+class AliasReader(tosca.nodes.Root):
+    app: AliasApp
+    rendered: Optional[str] = Attribute(default=None)
+
+    def configure(self, **kw: Any) -> Callable[["AliasReader", TaskView], bool]:
+        return AliasReader.render
+
+    def render(self, task: TaskView) -> bool:
+        self.rendered = self.app.alias["X"]
+        return True
+
+
+app = App("app")
+copyapp = CopyApp("copyapp")
+shared = Base("shared")
+reader = Reader("reader", app=shared)
+EXTRA
+"""
+
+# the same template as Base.merged, in YAML
+YAML_APP = """
+    topology_template:
+      node_templates:
+        yamlapp:
+          type: App
+          properties:
+            merged:
+              eval:
+                template: "{% set x = a.copy() %}{% set _ = x.update(b) %}{{ x }}"
+              vars:
+                a:
+                  eval: .::base
+                b:
+                  V:
+                    get_input: version
+                  N:
+                    k: v
+"""
+
+
+def _computed_copy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "__pycache__").mkdir()
+    blueprint = tmp_path / "service_template.py"
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: service_template.py\n" + YAML_APP
+    )
+
+    def forget_modules() -> None:
+        for name in list(sys.modules):
+            if name.startswith("service_template"):
+                sys.modules.pop(name, None)
+
+    def deploy(version: str, extra: str = "", **options: Any) -> Any:
+        forget_modules()
+        contents = COMPUTED_COPY_BLUEPRINT.replace("VERSION", version).replace(
+            "EXTRA", extra
+        )
+        if not blueprint.exists() or blueprint.read_text() != contents:
+            blueprint.write_text(contents)
+        manifest = LocalEnv(
+            str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        ).get_manifest()
+        job = Runner(manifest).run(JobOptions(skip_local_install=True, **options))
+        assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+        assert job.status == Status.ok, job.summary()
+        return job
+
+    return deploy, forget_modules
+
+
+def test_reading_a_computed_copy_doesnt_save_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Edits an expression makes to a copy while it's evaluated don't make a task's read a change."""
+    deploy, forget_modules = _computed_copy_project(tmp_path, monkeypatch)
+    try:
+        for version, options in [("one", {}), ("two", dict(force=True))]:
+            job = deploy(version, **options)
+            ran = sorted(task.target.name for task in job.workDone.values() if task.result)
+            assert ran == ["app", "copyapp", "reader", "yamlapp"]
+            saved, stale = [], []
+            for name in ["app", "copyapp", "yamlapp", "shared"]:
+                instance = job.rootResource.find_instance(name)
+                assert instance
+                if "merged" in instance._attributes:
+                    saved.append(name)
+                if instance.attributes["merged"] != {"A": "a", "V": version, "N": {"k": "v"}}:
+                    stale.append(name)
+                if name != "shared" and instance.attributes["rendered"] != version:
+                    stale.append(name + ".rendered")
+            reader = job.rootResource.find_instance("reader")
+            assert reader
+            if reader.attributes["rendered"] != version:
+                stale.append("reader.rendered")
+            assert (version, saved, stale) == (version, [], [])
+    finally:
+        forget_modules()
+
+
+def test_a_task_editing_a_computed_map_saves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deploy, forget_modules = _computed_copy_project(tmp_path, monkeypatch)
+    try:
+        expected = {"A": "edited", "V": "one", "N": {"k": "v"}, "SET": "v"}
+        copy_expected = {"A": "a", "V": "one", "N": {"k": "z"}}
+        extra = 'setter = Setter("setter")\ncopysetter = CopySetter("copysetter")'
+        job = deploy("one", extra)
+        setter = job.rootResource.find_instance("setter")
+        assert setter
+        assert setter.attributes["seen"] is None
+        assert setter._attributes["merged"] == expected
+        copysetter = job.rootResource.find_instance("copysetter")
+        assert copysetter
+        assert copysetter._attributes.get("merged") == copy_expected
+
+        job = deploy("two", extra, force=True)
+        setter = job.rootResource.find_instance("setter")
+        assert setter
+        assert setter.attributes["seen"] == "v"
+        assert setter.attributes["merged"] == expected
+        copysetter = job.rootResource.find_instance("copysetter")
+        assert copysetter
+        assert copysetter.attributes["merged"] == copy_expected
+    finally:
+        forget_modules()
+
+
+def test_an_expression_reading_an_edited_map_doesnt_lose_the_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deploy, forget_modules = _computed_copy_project(tmp_path, monkeypatch)
+    extra = 'aliasapp = AliasApp("aliasapp")\naliasreader = AliasReader("aliasreader", app=aliasapp)'
+    try:
+        for options in [{}, dict(force=True)]:
+            job = deploy("one", extra, **options)
+            aliasapp = job.rootResource.find_instance("aliasapp")
+            assert aliasapp
+            assert aliasapp._attributes["base"] == {"A": "a", "X": "x", "Y": "y"}
+            assert "alias" not in aliasapp._attributes
+            aliasreader = job.rootResource.find_instance("aliasreader")
+            assert aliasreader
+            assert aliasreader.attributes["rendered"] == "x"
+        assert aliasapp.attributes["rendered"] == "x"
+        assert aliasapp.attributes["alias_has_y"] is True
+    finally:
+        forget_modules()
+
+
 def test_manifest_cache_notices_an_edit_that_keeps_the_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
