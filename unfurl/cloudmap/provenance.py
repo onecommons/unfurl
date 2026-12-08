@@ -26,8 +26,10 @@ from typing import (
     Dict,
     Generator,
     Iterable,
+    Iterator,
     List,
     Optional,
+    Sequence,
     TYPE_CHECKING,
     Set,
     Tuple,
@@ -945,6 +947,30 @@ class AnalyzerFacade(AnalyzerContext):
         tracker = self.__live()
         return [tracker._lend(r) for r in tracker.find_repositories()]
 
+    def search(
+        self,
+        kind: str = "",
+        types: Sequence[str] = (),
+        filter: Sequence[str] = (),
+        exists: Sequence[str] = (),
+        any: Sequence[str] = (),
+        text: str = "",
+        limit: Optional[int] = None,
+        key: str = "",
+    ) -> Iterator[CloudMapRecord]:
+        tracker = self.__live()
+        found = tracker.search(
+            _plain_str(kind),
+            [_plain_str(t) for t in types],
+            [_plain_str(f) for f in filter],
+            [_plain_str(e) for e in exists],
+            [_plain_str(a) for a in any],
+            _plain_str(text),
+            limit,
+            _plain_str(key),
+        )
+        return iter([tracker._lend(r) for r in found])
+
     # --- CloudMapWriter ---
 
     @property
@@ -985,13 +1011,14 @@ class AnalyzerFacade(AnalyzerContext):
             tracker._accept(record), dependent=mark, merge=merge is not False
         )
 
-    def delete_record(self, record: CloudMapRecord) -> None:
-        """Delete the stored record ``record`` names, if this analyzer
-        alone produced it."""
+    def delete_record(self, record: CloudMapRecord, *, merge: bool = True) -> None:
+        """Delete the stored record ``record`` names, if this analyzer alone
+        produced every field of it, or with ``merge=False``, whoever did,
+        unless it has versions."""
         tracker = self.__live()
         stored = tracker.get_record(section_of(record), _plain_str(record.key))
         if stored is not None:
-            tracker._check_deletable(stored, self.__ref)
+            tracker._check_deletable(stored, self.__ref, merge is not False)
             tracker.delete_record(stored)
 
     def add_image_artifact(self, image: Union["ContainerImage", str]) -> Artifact:
@@ -1231,15 +1258,20 @@ class ProvenanceTrackingContext(AnalyzerContext):
                     f"an analyzer's version can't replace the record {version.key}"
                 )
 
-    def _check_deletable(self, record: CloudMapRecord, ref: AnalyzerRef) -> None:
+    def _check_deletable(
+        self, record: CloudMapRecord, ref: AnalyzerRef, merge: bool = True
+    ) -> None:
         """Raise unless the analyzer ``ref`` may delete the stored ``record``,
-        which mustn't have versions. If the analysis wrote it, ``ref`` alone
-        must have. A record the analysis created must be no more; any other,
-        as it was before the analysis, must be ``dependent`` and analysed by
-        ``ref`` alone."""
+        which mustn't have versions. Without ``merge``, that's all. Otherwise,
+        if the analysis wrote it, ``ref`` alone must have. A record the
+        analysis created must be no more; any other, as it was before the
+        analysis, must have ``ref``'s analysis as its only one, and that
+        analysis must have applied every one of its fields."""
         if getattr(record, "versions", None):
             # the store deletes each version by its own url
             raise UnfurlError(f"an analyzer can't delete {record.key}: it has versions")
+        if not merge:
+            return
         identity = record_identity(record)
         refused = UnfurlError(
             f"an analyzer can delete only a record it alone produced, not {record.key}"
@@ -1251,7 +1283,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 raise refused
             return
         before = self._before.get(identity) or record.asdict()
-        if not _dependent(before) or set(_applied(before)) != {ref.key}:
+        applied = _applied(before)
+        if set(applied) != {ref.key}:
+            raise refused
+        own = {applied_pointer(item) for item in applied[ref.key]}
+        if not own.issuperset(field_pointers(before)):
             raise refused
 
     def _analyzed(self, *urls: str) -> None:
@@ -1464,7 +1500,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
             for found in self.__context.find_repositories()
         )
 
-    def delete_record(self, record: CloudMapRecord) -> None:
+    def delete_record(self, record: CloudMapRecord, *, merge: bool = True) -> None:
         self._snapshots.pop(record_identity(record), None)
         self.__context.delete_record(record)
 
@@ -1529,6 +1565,23 @@ class ProvenanceTrackingContext(AnalyzerContext):
 
     def find_types(self) -> Iterable[CloudType]:
         return self.__context.find_types()
+
+    def search(
+        self,
+        kind: str = "",
+        types: Sequence[str] = (),
+        filter: Sequence[str] = (),
+        exists: Sequence[str] = (),
+        any: Sequence[str] = (),
+        text: str = "",
+        limit: Optional[int] = None,
+        key: str = "",
+    ) -> Iterator[CloudMapRecord]:
+        for record in self.__context.search(
+            kind, types, filter, exists, any, text, limit, key
+        ):
+            self._read(record)
+            yield record
 
     # --- Pass-throughs ---
 

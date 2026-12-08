@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Set,
     Tuple,
     cast,
 )
@@ -258,6 +260,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 record_type=False,
             )
 
+            defined: Optional[Set[str]] = None
             if node:
                 root_def = assert_not_none(node.toscaEntityTemplate.type_definition)
                 # a dependency is named qualified, which find_type doesn't take
@@ -283,6 +286,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                         owned_defs.append(type_def)
                     else:
                         other_defs.append(type_def)
+                defined = {types.get_typename(type_def) for type_def in owned_defs}
                 cloud_types = cloud_types_from_tosca(
                     node.topology,
                     types,
@@ -300,7 +304,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                     ctx=context,
                 )
             elif self.artifact_type == EntitySchema.TOSCASchema:
-                cloud_types = self._library_cloud_types(
+                cloud_types, defined = self._library_cloud_types(
                     spec, repo_info, metadata, artifact_url, context
                 )
             else:
@@ -311,6 +315,8 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                 context.add_record(
                     cloud_type, dependent="owners" if cloud_type.source else None
                 )
+            if defined is not None:
+                _remove_undefined_types(context, artifact_url, defined)
 
             # Create Instantiation and Service for Ensemble artifacts
             if self.artifact_type == EntitySchema.Ensemble and typename:
@@ -381,10 +387,11 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         metadata: Dict[str, Any],
         source: str,
         context: AnalyzerContext,
-    ) -> List[CloudType]:
+    ) -> Tuple[List[CloudType], Set[str]]:
         """The types a type library's package defines, for a template that
         only exists to export them, with ``source``, the library's artifact;
-        `cloud_types_from_tosca` decides which are concrete and listed."""
+        `cloud_types_from_tosca` decides which are concrete and listed. Also
+        the names of all of them."""
         topology = assert_not_none(spec.topology)
         custom_defs = assert_not_none(spec.template.topology_template).custom_defs
         types = ResourceTypesByName(repo_info.package_id, custom_defs)
@@ -399,7 +406,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             # check reads; data, capability and other types aren't listed
             if isinstance(typedef, (NodeType, RelationshipType)):
                 package_defs.append(typedef)
-        return cloud_types_from_tosca(
+        cloud_types = cloud_types_from_tosca(
             topology,
             types,
             package_defs,
@@ -407,6 +414,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             source=source,
             ctx=context,
         )
+        return cloud_types, {types.get_typename(typedef) for typedef in package_defs}
 
     @classmethod
     def init(
@@ -727,6 +735,21 @@ def create_cloud_type_from_type_info(
         **extensions,
     )
     return _unless_held(cloud_type, ctx)
+
+
+def _remove_undefined_types(
+    context: AnalyzerContext, source: str, defined: Set[str]
+) -> None:
+    """Delete the types whose ``source`` is ``source`` that aren't in
+    ``defined``, leaving those the analyzer may not delete."""
+    found = context.search("types", filter=["/source=" + json.dumps(source)])
+    for cloud_type in list(found):
+        if not isinstance(cloud_type, CloudType) or cloud_type.name in defined:
+            continue
+        try:
+            context.delete_record(cloud_type)
+        except UnfurlError as err:
+            logger.debug("keeping type %s: %s", cloud_type.name, err)
 
 
 def _unless_held(

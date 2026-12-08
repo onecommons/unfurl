@@ -775,28 +775,6 @@ class CloudMapStore(CloudMapWriter):
         return found
 
     @abstractmethod
-    def search(
-        self,
-        kind: str = "",
-        types: Sequence[str] = (),
-        filter: Sequence[str] = (),
-        exists: Sequence[str] = (),
-        any: Sequence[str] = (),
-        text: str = "",
-        limit: Optional[int] = None,
-        key: str = "",
-    ) -> Iterator[CloudMapRecord]:
-        """The records of section ``kind``, or of every section, that ``GET
-        /cloudmap``'s parameters of the same names select, ``types`` being
-        its repeated ``type`` and ``any`` its repeated ``any``, including
-        changes not saved yet; no more than ``limit`` of them, if given.
-        ``key`` selects the records at that key or with a version at it.
-
-        Raises:
-            ValueError: For an argument the endpoint answers with a 400 or 422.
-        """
-
-    @abstractmethod
     def save(self, msg: str = "", commit: bool = True) -> Any:
         """Persist the records added so far, describing them with ``msg``.
 
@@ -1032,7 +1010,7 @@ class CloudMapDB(CloudMapStore):
                 f"unsupported cloudmap record type: {type(record).__name__}"
             )
 
-    def delete_record(self, record: CloudMapRecord) -> None:
+    def delete_record(self, record: CloudMapRecord, *, merge: bool = True) -> None:
         """Remove ``record`` (and any version variants) from the
         appropriate section. Missing keys are silently ignored.
         Inverse of :meth:`add_record`.

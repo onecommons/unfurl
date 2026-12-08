@@ -3754,6 +3754,8 @@ class Editor(URLAnalyzer):
         nested.metadata.title = "changed through analyze_url"
         for found in context.find_artifacts():
             found.metadata.title = "changed through find_artifacts"
+        for found in context.search("artifacts"):
+            found.metadata.description = "changed through search"
         return None
 """
 
@@ -3784,6 +3786,7 @@ def test_an_analyzer_reads_copies(tmp_path: Path) -> None:
     assert editor.seen[0] is cm.directory.do_analysis
     assert db.services["https://svc.example.com/nested"].metadata.title == ""
     assert db.artifacts["pkg:generic/kept"].metadata.title == "old"
+    assert db.artifacts["pkg:generic/kept"].metadata.description == ""
     assert db.artifacts["pkg:generic/edited"].metadata.title == "edited"
 
 
@@ -3969,6 +3972,7 @@ class Deleter(URLAnalyzer):
             "pkg:generic/persons",
             "pkg:generic/unmarked",
             "pkg:generic/legacy",
+            "pkg:generic/edited",
         ):
             try:
                 context.delete_record(Artifact(url=key))
@@ -3980,10 +3984,10 @@ class Deleter(URLAnalyzer):
 
 
 def test_an_analyzer_deletes_only_what_it_alone_produced(tmp_path: Path) -> None:
-    """A dependent record only the analyzer analysed goes. One another
-    analyzer also analysed, one nothing analysed, such as a person's, one
-    that isn't dependent, and one whose old-shape sources were dropped
-    stay."""
+    """A record only the analyzer analysed goes, whether or not it's
+    dependent. One another analyzer also analysed, one nothing analysed,
+    such as a person's, one whose old-shape sources were dropped, and one
+    with a field the analysis didn't apply stay."""
     (deleter,) = _sandboxed(tmp_path, _DELETER, "Deleter")
     cm = _stub_cloudmap(tmp_path, {})
     cm.register_url_analyzer(deleter)
@@ -3999,23 +4003,76 @@ def test_an_analyzer_deletes_only_what_it_alone_produced(tmp_path: Path) -> None
             sources = {"delete:x": {EntitySchema.CloudMapAnalyzer: claim}}
         return Discovery(sources=sources, dependent=dependent)
 
-    def add(key: str, discovery: Optional[Discovery]) -> None:
-        db.add_record(Artifact(url=key, metadata=ArtifactMetadata(discovery=discovery)))
+    def add(key: str, discovery: Optional[Discovery], **fields: str) -> None:
+        metadata = ArtifactMetadata(discovery=discovery, **fields)
+        db.add_record(Artifact(url=key, metadata=metadata))
 
     add("pkg:generic/mine", claimed(mine))
     add("pkg:generic/shared", claimed(mine, "git://e.com/b.git#:b.py#B"))
     add("pkg:generic/persons", None)
     add("pkg:generic/unmarked", claimed(mine, dependent=False))
     add("pkg:generic/legacy", claimed(mine, legacy=None))
+    add("pkg:generic/edited", claimed(mine), title="analysed", description="a person's")
     cm.analyze_url("delete:x")
-    assert deleter.results == ["deleted", "refused", "refused", "refused", "refused"]
-    assert "pkg:generic/mine" not in db.artifacts
+    assert deleter.results == ["deleted", "refused", "refused", "deleted", "refused", "refused"]
+    assert not {"pkg:generic/mine", "pkg:generic/unmarked"} & set(db.artifacts)
     assert {
         "pkg:generic/shared",
         "pkg:generic/persons",
-        "pkg:generic/unmarked",
         "pkg:generic/legacy",
+        "pkg:generic/edited",
     } <= set(db.artifacts)
+
+
+_FORCE_DELETER = """
+from unfurl.tosca_plugins.cloudmap_defs import Artifact, URLAnalyzer
+
+
+class ForceDeleter(URLAnalyzer):
+    url_schemes = ("force:",)
+    results = []
+
+    @classmethod
+    def init_from_url(cls, url, parsed):
+        return cls()
+
+    def analyze_url(self, context):
+        for key in ("pkg:generic/shared", "pkg:generic/persons", "pkg:generic/versioned"):
+            try:
+                context.delete_record(Artifact(url=key), merge=False)
+                ForceDeleter.results.append("deleted")
+            except Exception:
+                ForceDeleter.results.append("refused")
+        return None
+"""
+
+
+def test_an_analyzer_deletes_any_record_without_merging(tmp_path: Path) -> None:
+    """``merge=False`` deletes a record another analyzer analysed and a
+    person's, but not one with versions."""
+    (deleter,) = _sandboxed(tmp_path, _FORCE_DELETER, "ForceDeleter")
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.register_url_analyzer(deleter)
+    _configured(cm, deleter, tmp_path / "analyzers" / "sandboxed0.py")
+    db = cm.directory.store
+    other = {"git://e.com/b.git#:b.py#B": {"applied": ["metadata/title"]}}
+    db.add_record(
+        Artifact(
+            url="pkg:generic/shared",
+            metadata=ArtifactMetadata(title="b", discovery=Discovery(sources=other)),
+        )
+    )
+    db.add_record(Artifact(url="pkg:generic/persons", metadata=ArtifactMetadata(title="mine")))
+    db.add_record(
+        Artifact(
+            url="pkg:generic/versioned",
+            versions={"pkg:generic/versioned@1": Artifact(url="pkg:generic/versioned@1")},
+        )
+    )
+    cm.analyze_url("force:x")
+    assert deleter.results == ["deleted", "deleted", "refused"]
+    assert not {"pkg:generic/shared", "pkg:generic/persons"} & set(db.artifacts)
+    assert "pkg:generic/versioned" in db.artifacts
 
 
 _TOUCHER = """
@@ -4698,14 +4755,15 @@ def _library_analyzer(lib):
             spec = _load_library(lib)
             repo_info = Repository(url=_LIBRARY_URL, path="org/lib")
             metadata = spec.template.tpl.get("metadata") or {}
-            for cloud_type in UnfurlAnalyzer._library_cloud_types(
+            cloud_types, _ = UnfurlAnalyzer._library_cloud_types(
                 None,
                 spec,
                 repo_info,
                 metadata,
                 repo_info.artifact_url("dummy-ensemble.yaml"),
                 directory,
-            ):
+            )
+            for cloud_type in cloud_types:
                 directory.add_record(cloud_type)
             return Artifact(url="pkg:generic/lib")
 
@@ -4752,6 +4810,80 @@ def test_reanalyzing_a_type_library_keeps_its_records(tmp_path, monkeypatch):
     analyzer = cm.analyzer_ref(_library_analyzer(lib)).key
     assert _sources(db.types["SubLeaf@example.com/org/lib"]) == [analyzer]
     assert _sources(db.types[_LEAF]) == [analyzer]
+
+
+_CONCRETE_TYPE = """      %s:
+        derived_from: tosca.nodes.Root
+        interfaces:
+          Standard:
+            operations:
+              configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+"""
+_EXTRA_TYPES = "".join(_CONCRETE_TYPE % name for name in ("Extra", "Shared", "Edited"))
+
+
+def test_reanalyzing_a_type_library_removes_the_types_it_no_longer_defines(
+    tmp_path, monkeypatch
+):
+    """A type gone from the library's artifact goes, unless another analysis
+    also applied keys to it or a person edited it. The types it still
+    defines keep their records and a person's edit, and a type from another
+    artifact stays."""
+    from unfurl.tosca_plugins.cloudmap_defs import Source
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    artifact_url = _LIBRARY_URL + "#:dummy-ensemble.yaml"
+    extra = "Extra@example.com/org/lib"
+    shared = "Shared@example.com/org/lib"
+    elsewhere = "Elsewhere@example.com/org/lib"
+    cm = _stub_cloudmap(tmp_path, {})
+    db = cm.directory.store
+    lib = _type_library(tmp_path, _EXTRA_TYPES)
+    _analyze_library(cm, lib)
+    assert db.types[extra].source == artifact_url
+    analyzer = cm.analyzer_ref(UnfurlAnalyzer).key
+    assert _sources(db.types[extra]) == [analyzer]
+
+    db.types[_LEAF].metadata.homepage_url = "https://person.example.com"
+    context = cm.directory.context
+    edited = context.get_type("Edited@example.com/org/lib")
+    assert edited
+    edited.metadata.homepage_url = "https://person.example.com"
+    context.add_record(edited)
+    discovery = db.types[shared].metadata.discovery
+    assert discovery
+    discovery.sources["git://e.com/b.git#:b.py#B"] = Source(applied=["metadata/vendor"])
+    db.add_record(
+        CloudType(
+            name=elsewhere,
+            kind="component",
+            source=_LIBRARY_URL + "#:other.yaml",
+            metadata=CommonMetadata(
+                discovery=Discovery(
+                    sources={analyzer: {"applied": ["name", "kind", "source"]}}
+                )
+            ),
+        )
+    )
+    leaf = db.types[_LEAF]
+
+    _type_library(tmp_path)
+    _analyze_library(cm, lib)
+    provenance = cm.directory.context.provenance
+    assert not provenance.failed and not provenance.errors
+    assert extra not in db.types
+    assert shared in db.types
+    assert "Edited@example.com/org/lib" in db.types
+    assert elsewhere in db.types
+    assert db.types[_LEAF] is leaf
+    assert leaf.metadata.homepage_url == "https://person.example.com"
+    assert _sources(leaf) == [analyzer]
+
+    # Leaf turns abstract: still defined, so it stays
+    _type_library(tmp_path, "      SubLeaf:\n        derived_from: Leaf\n")
+    _analyze_library(cm, lib)
+    assert "SubLeaf@example.com/org/lib" in db.types
+    assert db.types[_LEAF] is leaf
 
 
 def test_a_dependency_stub_never_overwrites_the_package_s_own_record(tmp_path, monkeypatch):
@@ -4887,6 +5019,52 @@ def test_a_deployment_never_takes_its_blueprint_s_types(tmp_path, monkeypatch):
         assert owned["source"].endswith("#:ensemble-template.yaml%23spec/service_template")
         assert TOSCA_METADATA_EXTENSION in owned
         assert analyze(cm, "ensemble.yaml") == owned
+
+
+def test_reanalyzing_a_blueprint_removes_a_dependency_type_it_no_longer_defines(
+    tmp_path, monkeypatch
+):
+    """A dependency type the blueprint defines goes once the blueprint no
+    longer requires it, though it still defines it; its root type stays."""
+    from unfurl.tosca_plugins.cloudmap_defs import RepositoryMetadata
+
+    import git
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    with_db = _BLUEPRINT.replace(
+        "          - host: {node: tosca.nodes.Compute}\n",
+        "          - host: {node: tosca.nodes.Compute}\n"
+        "          - db: {node: MyDb}\n"
+        "      MyDb:\n"
+        "        derived_from: tosca.nodes.Root\n",
+    )
+    without_db = with_db.replace("          - db: {node: MyDb}\n", "")
+    assert with_db != _BLUEPRINT and "MyDb:" in without_db
+    checkout = tmp_path / "myapp"
+    checkout.mkdir()
+    template = checkout / "ensemble-template.yaml"
+    repo = git.Repo.init(checkout)
+    repo.create_remote("origin", "https://example.com/org/myapp.git")
+    working = MagicMock()
+    working.working_dir = str(checkout)
+    url = "git://example.com/org/myapp.git"
+    cm = _stub_cloudmap(tmp_path, {})
+    db = cm.directory.store
+
+    for content in (with_db, without_db):
+        template.write_text(content)
+        repo.index.add(["ensemble-template.yaml"])
+        repo.index.commit("blueprint")
+        with cm.directory.context._tracking_provenance(url, new_analysis=True):
+            cm.directory.analyze(
+                Repository(url=url, path="org/myapp", metadata=RepositoryMetadata()),
+                working,
+                ["ensemble-template.yaml"],
+            )
+        if content is with_db:
+            assert "MyDb@example.com/org/myapp" in db.types
+    assert "MyDb@example.com/org/myapp" not in db.types
+    assert "MyApp@example.com/org/myapp" in db.types
 
 
 def test_a_mirrored_blueprint_owns_its_root_type(tmp_path, monkeypatch):

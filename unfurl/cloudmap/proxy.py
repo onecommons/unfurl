@@ -1145,7 +1145,7 @@ class CloudMapProxy(CloudMapStore):
         self._cache.add_record(record)
         self._stage_write(section, record.key, record, absent)
 
-    def delete_record(self, record: CloudMapRecord) -> None:
+    def delete_record(self, record: CloudMapRecord, *, merge: bool = True) -> None:
         # Inverse of add_record: drop from the local cache and stage a
         # delete marker so the next POST tombstones the record on the
         # server. The endpoint signals deletes via

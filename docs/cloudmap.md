@@ -97,7 +97,7 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 
 ### Remove orphaned dependencies
 
-A dependent record has a `dependent` mark in its `metadata.discovery`. The mark says what keeps the record. Re-analyzing never removes a record. To remove the dependent records nothing keeps any more:
+A dependent record has a `dependent` mark in its `metadata.discovery`. The mark says what keeps the record. Apart from the types described in {ref}`cloudmap-analyses`, re-analyzing doesn't remove a record. To remove the dependent records nothing keeps any more:
 
 `unfurl cloudmap gc --commit`
 
@@ -124,7 +124,7 @@ They don't mark repositories, container images, pipeline runs, types without a p
 
 It works on the local clone of the cloud map's repository, which it first fast-forwards from its remote, and refuses to run if the clone has uncommitted changes, can't be fast-forwarded, or has records git-sync rejected. The commit isn't pushed: push it yourself, and a cloud map server picks it up when it next pulls. Records written to a server without `--commit` aren't in the repository yet, so a record they refer to can be removed: commit them first with `unfurl cloudmap commit`.
 
-To keep a record, delete its `dependent` mark. Any change you write to the record through Unfurl or a cloud map server also clears the mark.
+To keep a record from `gc`, delete its `dependent` mark. Any change you write to the record through Unfurl or a cloud map server also clears the mark. When you add or change a field that way, an analyzer also no longer deletes the record; see {ref}`cloudmap-analyses`.
 
 ### Search a cloud map
 
@@ -291,6 +291,8 @@ An analysis also replaces the analyses of any analyzer that shares one of its `s
 An analyzer adds the keys a record doesn't have. It changes only the keys that its own analyses or the analyses it replaces applied. It also changes keys nobody applied that still have their default value. A key another analysis applied, or a person set, keeps its value. An analyzer that writes the same value as another analysis lists the key too. Unfurl undoes a key only when no remaining analysis lists it.
 
 When you change a record through Unfurl or a cloud map server, Unfurl removes the keys you change from every `applied` list, so analysis leaves them alone. When you edit the cloud map file by hand, remove the keys you change from the `applied` lists yourself.
+
+An analyzer can delete a record that its analysis created. It can also delete a record whose only entry with `applied` is its own, if that entry lists every field the record has. So when you add or change a field of a record, an analyzer no longer deletes the record. An analyzer can't delete a record that another analyzer's entry has keys in, or a record without any analysis, such as one you added. When `UnfurlAnalyzer` analyzes a TOSCA file again, it deletes the types whose `source` is that file and that it doesn't record this time. For a type library, those are the types the file no longer defines. For a blueprint, they are the types it defines that are no longer its root type or one of its dependencies. A type that another analyzer also applied keys to stays.
 
 ## Future directions
 

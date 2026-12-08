@@ -23,6 +23,7 @@ from unfurl.cloudmap.proxy import (
 from unfurl.tosca_plugins.cloudmap_defs import (
     Artifact,
     ArtifactMetadata,
+    CloudType,
     Discovery,
 )
 
@@ -211,6 +212,38 @@ def test_search_sends_its_arguments_and_matches_what_is_staged() -> None:
     ):
         assert param in params
     assert {record.key for record in found} == {"pkg:generic/a", "pkg:generic/new"}
+
+
+def test_the_tosca_analyzer_asks_for_the_types_of_its_artifact() -> None:
+    """The TOSCA analyzer finds the types of the artifact it analyzed with one
+    ``search`` for that ``source``, staged ones included, and deletes those
+    it didn't define."""
+    from unfurl.cloudmap.analyzers import _remove_undefined_types
+
+    source = "git://example.com/org/lib.git#:dummy-ensemble.yaml"
+    server = _response(
+        {
+            "types": {
+                "A@example.com/org/lib": {"kind": "component", "source": source},
+                "D@example.com/org/lib": {"kind": "component", "source": source},
+                # as a server that ignores `filter` returns it
+                "B@example.com/org/lib": {"kind": "component", "source": "other"},
+            }
+        }
+    )
+    proxy, session = _make_proxy(get_returns=[_make_response(server)])
+    proxy.add_record(CloudType(name="C@example.com/org/lib", kind="component", source=source))
+
+    _remove_undefined_types(proxy, source, {"D@example.com/org/lib"})
+
+    assert session.get.call_count == 1
+    params = session.get.call_args.kwargs["params"]
+    assert ("kind", "types") in params
+    assert ("filter", f'/source="{source}"') in params
+    assert proxy.get_record("types", "A@example.com/org/lib") is None
+    assert proxy.get_record("types", "C@example.com/org/lib") is None
+    assert proxy.get_record("types", "B@example.com/org/lib") is not None
+    assert proxy.get_record("types", "D@example.com/org/lib") is not None
 
 
 def test_search_refuses_a_text_without_asking() -> None:

@@ -24,6 +24,7 @@ from typing import (
     Dict,
     Tuple,
     Iterable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -2056,6 +2057,28 @@ class CloudMapView(ABC):
     @abstractmethod
     def find_repositories(self) -> Iterable["Repository"]: ...
 
+    @abstractmethod
+    def search(
+        self,
+        kind: str = "",
+        types: Sequence[str] = (),
+        filter: Sequence[str] = (),
+        exists: Sequence[str] = (),
+        any: Sequence[str] = (),
+        text: str = "",
+        limit: Optional[int] = None,
+        key: str = "",
+    ) -> Iterator[CloudMapRecord]:
+        """The records of section ``kind``, or of every section, that ``GET
+        /cloudmap``'s parameters of the same names select, ``types`` being
+        its repeated ``type`` and ``any`` its repeated ``any``, including
+        changes not saved yet; no more than ``limit`` of them, if given.
+        ``key`` selects the records at that key or with a version at it.
+
+        Raises:
+            ValueError: For an argument the endpoint answers with a 400 or 422.
+        """
+
     def resolve_cloudmap_url(self, cloudmap_url: str) -> Optional[str]:
         """Convert a CloudMap pseudo-URL to a resolvable (e.g. https://) git URL.
 
@@ -2231,7 +2254,7 @@ class CloudMapWriter(CloudMapView):
         """
 
     @abstractmethod
-    def delete_record(self, record: "CloudMapRecord") -> None:
+    def delete_record(self, record: "CloudMapRecord", *, merge: bool = True) -> None:
         """Remove a record from the cloudmap.
 
         Inverse of :meth:`add_record`: dispatches by concrete type
@@ -2241,6 +2264,22 @@ class CloudMapWriter(CloudMapView):
         ``obj.url`` so a parent delete cleans up its variants too.
         Implementations should treat missing keys as a no-op rather
         than raising.
+
+        During analysis, deleting a record the analyzer may not delete
+        raises :py:class:`~unfurl.util.UnfurlError`. An analyzer may delete:
+
+        - a record its analysis created;
+        - a record whose only analysis (an entry in
+          ``metadata.discovery.sources`` with ``applied``) is its own, if
+          that analysis applied every field the record has, whatever its
+          ``dependent`` mark.
+
+        It may not delete a record with versions, a record another analyzer
+        wrote during the analysis, a record another analysis applied keys
+        to, or a record no analysis applied any key to, such as one a person
+        added. ``merge=False`` deletes any record without versions, whoever
+        wrote it, as ``add_record(record, merge=False)`` replaces it.
+        Outside analysis ``merge`` has no effect.
         """
 
     def add_image_artifact(self, image: "ContainerImage") -> "Artifact":
@@ -2291,6 +2330,11 @@ class Analyzer:
     the context, changed and added back, or a record added with
     ``merge=False``, has every change applied. See
     :py:meth:`CloudMapWriter.add_record`.
+
+    An analyzer can delete a record its analysis created, or one whose only
+    analysis is its own and applied every field the record has;
+    ``delete_record(record, merge=False)`` deletes any
+    record without versions. See :py:meth:`CloudMapWriter.delete_record`.
     """
 
     version: str = ""
