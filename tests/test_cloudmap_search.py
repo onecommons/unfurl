@@ -527,3 +527,81 @@ def test_search_prints_a_tree_for_each_record_found(tmp_path: Path) -> None:
     roots = [line for line in output.splitlines() if line.startswith(kinds)]
     assert [root.split()[0] for root in roots] == ["Artifact", "Artifact"]
     assert _ODOO_ENSEMBLE in roots[0] or _ODOO_ENSEMBLE[:60] in roots[0]
+
+
+# the --analyze value each URL got, in the last _analyze
+modes: Dict[str, str] = {}
+
+
+def _analyze(tmp_path: Path, monkeypatch, *args: str) -> Tuple[int, str, List[str]]:
+    """``unfurl cloudmap analyze`` on the project ``_search`` makes, recording
+    the URLs it would analyze instead of analyzing them."""
+    from unfurl.cloudmap import CloudMap
+
+    _search(tmp_path)  # makes the project
+    analyzed: List[str] = []
+    modes.clear()
+
+    def analyze_url(self, url, analyze="default"):
+        analyzed.append(url)
+        modes[url] = analyze
+        return None
+
+    monkeypatch.setattr(CloudMap, "analyze_url", analyze_url)
+    project = tmp_path / "project"
+    result = CliRunner().invoke(
+        cli, ["--home", "", "cloudmap", "analyze", "--project", str(project), *args]
+    )
+    return result.exit_code, click.unstyle(result.output), analyzed
+
+
+def test_analyze_selects_records_as_search_does(tmp_path: Path, monkeypatch):
+    prefix = "git://unfurl.cloud/onecommons/"
+    code, output, analyzed = _analyze(
+        tmp_path, monkeypatch, "--kind", "repositories", "--filter", f"$key^={prefix}"
+    )
+    assert code == 0, output
+    fixture = CloudMapDB(str(tmp_path / "cloudmap.yaml"))
+    expected = sorted(k for k in fixture.repositories if k.startswith(prefix))
+    assert expected and sorted(analyzed) == expected
+    # selected records are already there, so they're analyzed again by default
+    assert set(modes.values()) == {"yes"}
+
+
+def test_analyze_keeps_an_explicit_mode_for_a_selection(tmp_path: Path, monkeypatch):
+    code, output, analyzed = _analyze(
+        tmp_path, monkeypatch, "--analyze", "save-only", "--kind", "repositories"
+    )
+    assert code == 0, output
+    assert analyzed and set(modes.values()) == {"save-only"}
+
+
+def test_analyze_takes_urls_with_a_selection_but_not_type_names(
+    tmp_path: Path, monkeypatch
+):
+    """Types are keyed by name, which isn't a URL to analyze."""
+    code, output, analyzed = _analyze(
+        tmp_path, monkeypatch, "https://example.com/given", "--text", "unfurl-types"
+    )
+    assert code == 0, output
+    assert analyzed[0] == "https://example.com/given"
+    # a URL given keeps analyze's default
+    assert modes["https://example.com/given"] == "default"
+    assert len(analyzed) > 1
+    assert all("://" in url or url.startswith("pkg:") for url in analyzed)
+
+
+def test_analyze_needs_urls_or_a_selection(tmp_path: Path, monkeypatch):
+    code, output, analyzed = _analyze(tmp_path, monkeypatch)
+    assert code == 2
+    assert "give URLs, or options that select records" in output
+    assert not analyzed
+
+
+def test_analyze_says_when_a_selection_matches_nothing(tmp_path: Path, monkeypatch):
+    code, output, analyzed = _analyze(
+        tmp_path, monkeypatch, "--filter", "$key^=git://nowhere.example/"
+    )
+    assert code == 0, output
+    assert "No records match." in output
+    assert not analyzed

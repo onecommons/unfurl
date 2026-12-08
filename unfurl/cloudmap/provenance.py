@@ -1104,6 +1104,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # each (None for one it created), and who wrote each
         self._before: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
         self._writers: Dict[Tuple[str, str], Set[str]] = {}
+        # the records the analysis rewrites without having produced them
+        self._not_produced: Set[Tuple[str, str]] = set()
 
     # --- Tracking ---
 
@@ -1149,6 +1151,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
         if not self._sources:
             self._before = {}
             self._writers = {}
+            self._not_produced = set()
             if not self._host_sync:
                 self._originals = {}
                 self._nested_analyses = {}
@@ -1187,6 +1190,12 @@ class ProvenanceTrackingContext(AnalyzerContext):
             self._analyzers.pop()
             self._facades.pop()
             self._lent.pop()
+
+    def _produced_elsewhere(self, record: CloudMapRecord) -> None:
+        """Until the analysis in progress ends, a write of ``record`` that no
+        analysis has applied a field of applies only the fields it changes,
+        even if the url analyzed names it."""
+        self._not_produced.add(record_identity(record))
 
     def _running(self, facade: AnalyzerFacade) -> bool:
         """Whether ``facade`` is the one the innermost analyzer call was given."""
@@ -1414,7 +1423,9 @@ class ProvenanceTrackingContext(AnalyzerContext):
         ref = self._claimant
         if self._sources:
             # an untracked record the url being analyzed names is the analysis's
-            produced_before = source_names_record(self._sources[-1], record.key)
+            produced_before = identity not in self._not_produced and (
+                source_names_record(self._sources[-1], record.key)
+            )
             _set_sources(
                 record,
                 self._analysed(

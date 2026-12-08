@@ -151,7 +151,7 @@ from .db import CloudMapDB
 from .db import CloudMapStore
 from .provenance import AnalyzerRef, ProvenanceTrackingContext, analyzer_ref
 from .upstream import compare_with_upstream, save_local_clones
-from .host import LocalRepositoryHost, RepositoryHost, _LocalGitRepos
+from .host import LocalRepositoryHost, RepositoryHost, _LocalGitRepos, canonize_url
 
 logger = getLogger("unfurl")
 
@@ -368,7 +368,7 @@ class AnalyzerRegistry:
         return descend
 
 
-Analyze_Options = Literal["yes", "no", "save-only", "default", "metadata"]
+Analyze_Options = Literal["yes", "no", "save-only", "default", "metadata", "local"]
 
 # (repository url, branch, whether it's for a new clone) -> the path of its checkout
 RepoLocator = Callable[[str, str, bool], str]
@@ -386,6 +386,31 @@ def _refreshed_unchanged(before: Dict[str, Any], refreshed: Repository) -> bool:
         if isinstance(metadata, dict):
             metadata.pop("discovery", None)
     return before == after
+
+
+def _remotes_of(
+    repo: GitRepo, repo_info: Repository, canonical_urls: Dict[str, str]
+) -> List[str]:
+    """The names of ``repo``'s remotes for ``repo_info``'s repository or the
+    one it mirrors, including a remote named after a repository host in
+    ``canonical_urls`` (its ``canonical_url`` by name) that maps its url to
+    one of them."""
+
+    def key(url: str) -> str:
+        return get_repository_url(url).removesuffix(".git")
+
+    def canonical(remote: git.Remote) -> str:
+        if remote.name not in canonical_urls:
+            return ""
+        url = normalize_git_url(remote.url)
+        return key(canonize_url(canonical_urls[remote.name], url))
+
+    wanted = {key(url) for url in (repo_info.url, repo_info.mirror_of) if url}
+    return [
+        remote.name
+        for remote in repo.repo.remotes
+        if remote.url and (key(remote.url) in wanted or canonical(remote) in wanted)
+    ]
 
 
 class Directory(_LocalGitRepos):
@@ -979,6 +1004,8 @@ class CloudMap:
         self.logger = logger
         self.dryrun = dryrun
         self.shared = shared
+        # set while an "analyze local" runs: nested analyses don't contact hosts either
+        self._local_only = False
         self.host_branch = host_branch or source_branch
         self.source_branch = source_branch
         self.local_env = local_env
@@ -1838,7 +1865,9 @@ class CloudMap:
             url: The URL to add. Can be a git URL, pkg: PURL, or a service URL.
             analyze: Whether to analyze the repository ("yes", "no", "save-only", "default") (default: "default").
                 "metadata" refreshes an existing repository record from its host without
-                cloning it, and otherwise acts like "no".
+                cloning it, and otherwise acts like "no". "local" analyzes the local
+                clone of a repository already in the cloudmap, or a file in it, as the
+                clone has it, without contacting its host or fetching.
 
         Returns:
             If analyze != "yes" return None if the URL is already in the database,
@@ -1852,11 +1881,18 @@ class CloudMap:
         repeat = analyze == "yes" and not top_level
         if repeat and source in tracked._nested_analyses:
             return tracked._nested_analyses[source]
-        with tracked._tracking_provenance(source, new_analysis=True):
-            record = self._analyze_url(tracked, url, analyze, is_local_path)
-            if record is not None and top_level:
-                # what was asked for, whatever its key
-                tracked.add_record(record)
+        local_run = top_level and analyze == "local"
+        if local_run:
+            self._local_only = True
+        try:
+            with tracked._tracking_provenance(source, new_analysis=True):
+                record = self._analyze_url(tracked, url, analyze, is_local_path)
+                if record is not None and top_level:
+                    # what was asked for, whatever its key
+                    tracked.add_record(record)
+        finally:
+            if local_run:
+                self._local_only = False
         if repeat:
             tracked._nested_analyses[source] = record
         return record
@@ -1883,6 +1919,13 @@ class CloudMap:
             if not isinstance(record, Repository):
                 return None
             repo_info = record
+        return self._analyze_checkout_of(repo_info, repo, branch, paths)
+
+    def _analyze_checkout_of(
+        self, repo_info: Repository, repo: GitRepo, branch: str, paths: List[str]
+    ) -> Repository:
+        """:py:meth:`analyze_checkout` once it has ``repo_info``."""
+        context = self.directory.context
         default_branch = repo_info.default_branch or repo.default_branch or "main"
         repo_info.revision = "" if branch == default_branch else branch
         try:
@@ -1900,6 +1943,9 @@ class CloudMap:
                 self.directory.maybe_analyze(
                     repo_info, repo, dict(repo_info.contains), analyzed
                 )
+                # what the record has besides ``contains`` came from its host
+                # or its import, not from analyzing the checkout
+                context._produced_elsewhere(repo_info)
                 context.add_record(repo_info)
         finally:
             repo_info.revision = ""
@@ -2016,6 +2062,26 @@ class CloudMap:
         """
         parts = urlparse(url)
 
+        if analyze == "local":
+            if is_local_path or self._is_git_url(url):
+                return self._analyze_local_clone(context, url)
+            self.logger.warning(
+                "%s isn't a repository or a file in one, so it can't be analyzed locally",
+                url,
+            )
+            return None
+        if self._local_only:
+            # URL analyzers reach registries and services: a repository goes
+            # straight to its clone, anything else keeps what's there
+            if is_local_path or self._is_git_url(url):
+                return self._add_repository_record(context, url, analyze)
+            self.logger.verbose("not analyzing %s in a local analysis", url)
+            return (
+                context.get_artifact(url)
+                or context.get_service(url)
+                or context.get_instantiation(url)
+            )
+
         if is_local_path:
             # url is a a local path, assume its repository and skip the URL analyzers
             self.logger.verbose("Analysis is adding a local git repository: %s", url)
@@ -2081,6 +2147,72 @@ class CloudMap:
         context.add_record(service)
         return service
 
+    def _canonical_urls(self) -> Dict[str, str]:
+        """The ``canonical_url`` of each repository host configured with one,
+        by host name, read from the configuration alone."""
+        if not self.local_env:
+            return {}
+        context = self.local_env.get_context()
+        hosts: Dict[str, HostConfig] = context.get("cloudmaps", {}).get("hosts", {})
+        canonical_urls: Dict[str, str] = {}
+        for name, host_config in hosts.items():
+            if host_config.get("canonical_url"):
+                canonical_urls[name] = self.local_env.map_value(
+                    host_config["canonical_url"], context.get("variables")
+                )
+        return canonical_urls
+
+    def _analyze_local_clone(
+        self, context: ProvenanceTrackingContext, url: str
+    ) -> Optional[Repository]:
+        """Analyze the local clone of the repository ``url`` names, or just the
+        file it names in it, as the clone has it, without contacting the
+        repository's host or fetching. A clone with uncommitted changes, or
+        commits no remote branch of the repository (or the one it mirrors)
+        has, is skipped."""
+        repo_url, file_path, _, _ = split_git_url_with_commit(url)
+        repo_info = context.get_repository(get_repository_url(repo_url))
+        if repo_info is None:
+            self.logger.warning(
+                "%s isn't in the cloud map, so it can't be analyzed locally",
+                sanitize_url(repo_url),
+            )
+            return None
+        repo = self.directory.find_repo(repo_info.url, "")
+        if repo is None:
+            self.logger.warning(
+                "%s has no local clone to analyze", sanitize_url(repo_info.url)
+            )
+            return None
+        if repo.is_dirty():
+            self.logger.warning(
+                "%s has uncommitted changes, so it isn't analyzed", repo.working_dir
+            )
+            return None
+        remotes = _remotes_of(repo, repo_info, self._canonical_urls())
+        if not remotes:
+            self.logger.warning(
+                "%s has no remote for %s, so it isn't analyzed",
+                repo.working_dir,
+                sanitize_url(repo_info.url),
+            )
+            return None
+        if not repo.repo.git.for_each_ref(
+            "--contains", "HEAD", *(f"refs/remotes/{name}/" for name in remotes)
+        ).strip():
+            # only what was last fetched from the repository: unpushed work,
+            # or work only another remote has, isn't recorded
+            self.logger.warning(
+                "%s has commits no remote branch has, so it isn't analyzed; push them first",
+                repo.working_dir,
+            )
+            return None
+        self.directory._add_repo(repo)
+        branch = repo.active_branch or repo_info.get_default_branch()
+        return self._analyze_checkout_of(
+            repo_info, repo, branch, [file_path] if file_path else []
+        )
+
     def _add_repository_record(
         self,
         context: ProvenanceTrackingContext,
@@ -2110,6 +2242,11 @@ class CloudMap:
             # don't analyze the whole repo if a file path is specified, just analyze the file
             self.directory.do_analysis = False
         repo_info = context.get_repository(canonical_url)
+        if self._local_only and repo_info is not None:
+            # a repository a local analysis reaches: its clone, without its host
+            if analyze in ("yes", "save-only"):
+                return self._analyze_local_clone(context, url)
+            return None
         if analyze not in ("yes", "metadata") and repo_info is not None:
             # if not analyzing, return None if the repository already exists
             return None
@@ -2137,10 +2274,13 @@ class CloudMap:
                 sanitize_url(repo_url),
             )
             return None
+        if self._local_only:
+            # a new repository a local analysis reaches: a record from its URL alone
+            download = False
         # re-import the repository if need to analyze it
         if repo_info is None or download or analyze == "metadata":
             # Try to import via a matching repository host
-            if self.local_env:
+            if self.local_env and not self._local_only:
                 host = CloudMap.get_host(
                     self.local_env,
                     repo_url,
@@ -2239,7 +2379,7 @@ class CloudMap:
                 commit = repo_info.branches.get(
                     revision, repo_info.tags.get(revision, "")
                 )
-            if not host and self.local_env:
+            if not host and self.local_env and not self._local_only:
                 host = CloudMap.get_host(
                     self.local_env,
                     repo_url,

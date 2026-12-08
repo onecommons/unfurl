@@ -106,6 +106,85 @@ def _cloudmap_options(f: F) -> F:
     )(f)
 
 
+# the options that select records: `search` prints them, `analyze` analyzes their keys
+_SELECTION_OPTIONS = [
+    click.option(
+        "--kind",
+        type=click.Choice(_SECTIONS),
+        metavar="SECTION",
+        help="Only records in this section: " + ", ".join(_SECTIONS) + ".",
+    ),
+    click.option(
+        "--type",
+        "types",
+        multiple=True,
+        metavar="NAME",
+        help="Only records of this type, or of a type that extends it. Repeatable: "
+        "a record of any one of the types will match.",
+    ),
+    click.option(
+        "--filter",
+        "filters",
+        multiple=True,
+        metavar="EXPR",
+        help="Only records whose value at a JSON Pointer PATH matches EXPR, one of:\n\n"
+        "\b\n"
+        "PATH=VALUE    is or contains VALUE\n"
+        "PATH!=VALUE   doesn't\n"
+        "PATH^=PREFIX  starts with PREFIX\n"
+        "PATH<:TYPE    is TYPE or a subtype\n"
+        "PATH:>TYPE    is TYPE or a supertype\n"
+        "PATH          exists\n"
+        "!EXPR         negates EXPR\n\n"
+        "A value contains VALUE if it's an array holding it. <: and :> test a "
+        "string, an array's elements or an object's keys.\n\n"
+        "The PATH $key is the record's key or a version's key, compared as text "
+        "with =, != or ^=.\n\n"
+        "A path segment ``*`` matches every member of an object and element of an "
+        "array, and ``PREFIX*`` every member whose key starts with PREFIX; the "
+        "expression matches if it matches at any of them.\n\n"
+        "Quote a path or value as a JSON string to include =, , or a literal ``*``, "
+        "and quote the expression for the shell: --filter '/type<:tosca.nodes.Compute'. "
+        "Repeatable.",
+    ),
+    click.option(
+        "--any",
+        "any_terms",
+        multiple=True,
+        metavar="TERMS",
+        help="Only records matching at least one of these comma-separated --filter "
+        "expressions. Repeatable: every --any has to match.",
+    ),
+    click.option(
+        "--exists",
+        multiple=True,
+        metavar="PATH",
+        help="Only records where this JSON Pointer path exists, read whole. A "
+        "segment ``*`` or ``PREFIX*`` is a wildcard, as in --filter. Repeatable.",
+    ),
+    click.option(
+        "--text",
+        default="",
+        metavar="TEXT",
+        help="Only records with TEXT in their key, a string value or a key that's"
+        " a URL or type name, ignoring case.",
+    ),
+    click.option(
+        "--key",
+        default="",
+        metavar="KEY",
+        help="Only the records at this key or with a version at it, in every section"
+        " or the --kind one.",
+    ),
+]
+
+
+def _selection_options(f: F) -> F:
+    for option in reversed(_SELECTION_OPTIONS):
+        f = option(f)
+    return f
+
+
 def _clone_root_option(f: F) -> F:
     return click.option(
         "--clone-root",
@@ -134,7 +213,8 @@ def _local_cloudmap_option(f: F) -> F:
     )(f)
 
 
-def _analyze_options(f: F) -> F:
+def _analyze_options(f: F, local: bool = False) -> F:
+    """--analyze, with the "local" choice only where ``local``."""
     f = click.option(
         "--skip-analysis",
         default=False,
@@ -142,12 +222,28 @@ def _analyze_options(f: F) -> F:
         help="Don't analyze files in repositories",
         hidden=True,
     )(f)
+    choices = ["default", "yes", "no", "save-only", "metadata"]
+    local_help = ""
+    if local:
+        choices.append("local")
+        local_help = "local      analyze the local clone as it is\n"
     return click.option(
         "--analyze",
         default="default",
-        type=click.Choice(["default", "yes", "no", "save-only", "metadata"]),
-        help='Analyze files. "save-only": save locally but don\'t analyze; "metadata": analyze but don\'t save; default is "yes" for import and sync, "no" for analyze',
+        type=click.Choice(choices),
+        metavar="MODE",
+        help="\b\n"
+        "yes        import from the host and analyze files\n"
+        "save-only  import and clone without analyzing\n"
+        "metadata   refresh what the host reports, without analyzing\n"
+        "no         only add what isn't there\n"
+        + local_help
+        + 'default    "yes" for import and sync, "no" for analyze',
     )(f)
+
+
+def _analyze_options_with_local(f: F) -> F:
+    return _analyze_options(f, local=True)
 
 
 def _host_options(f: F) -> F:
@@ -297,28 +393,39 @@ def cloudmap_sync(ctx: Context, host_name: str, **options) -> None:
 
 @cloudmap.command("analyze", short_help="Add records for URLs to the cloud map.")
 @click.pass_context
-@click.argument("urls", nargs=-1, required=True, metavar="URL...")
+@click.argument("urls", nargs=-1, metavar="[URL...]")
 @_cloudmap_options
 @_clone_root_option
-@_analyze_options
+@_analyze_options_with_local
 @_commit_option
 @_local_cloudmap_option
+@_selection_options
 def cloudmap_analyze(
     ctx: Context,
     urls: Tuple[str, ...],
     cloudmap_name: str,
     project: Optional[str],
     clone_root: Optional[str],
-    analyze: Literal["yes", "no", "save-only", "default", "metadata"],
+    analyze: Literal["yes", "no", "save-only", "default", "metadata", "local"],
     skip_analysis: bool,
     commit: bool,
     local_cloudmap: Optional[str],
+    kind: Optional[str],
+    types: Tuple[str, ...],
+    filters: Tuple[str, ...],
+    exists: Tuple[str, ...],
+    any_terms: Tuple[str, ...],
+    text: str,
+    key: str,
 ) -> None:
     """Add a record for each URL to the cloud map.
 
-    With --analyze yes, a URL already there is analyzed again, and the records it
-    no longer produces stay but no longer list it as a source.
+    With --analyze yes, a URL already there is analyzed again. To select
+    existing records to analyze use the "cloudmap search" options.
     """
+    selecting = bool(kind or types or filters or exists or any_terms or text or key)
+    if not urls and not selecting:
+        raise click.UsageError("give URLs, or options that select records")
     local_env = _local_env(ctx, project)
     if local_cloudmap:
         local_cloudmap = os.path.abspath(os.path.expanduser(local_cloudmap))
@@ -335,10 +442,21 @@ def cloudmap_analyze(
     ctx.call_on_close(cloud_map.close)
     if local_cloudmap:
         cloud_map.directory.local_cloudmap = local_cloudmap
+    # what a selection selects is already there: analyze it again unless told otherwise
+    selected_mode = "yes" if analyze == "default" else analyze
+    targets = [(url, analyze) for url in urls]
+    if selecting:
+        selected = _selected_urls(
+            cloud_map, kind, types, filters, exists, any_terms, text, key
+        )
+        targets += [(url, selected_mode) for url in selected]
+        if not targets:
+            click.echo("No records match.")
+            return
     added = []
     failed = []
-    for url in urls:
-        r = cloud_map.analyze_url(url, analyze)
+    for url, mode in targets:
+        r = cloud_map.analyze_url(url, mode)
         if r:
             added.append(r)
         else:
@@ -349,6 +467,33 @@ def cloudmap_analyze(
         cloud_map.save(f"Added {len(added)} record(s): {names}")
     for url in failed:
         click.echo(f"{url} skipped: already added or failed to add record")
+
+
+def _selected_urls(
+    cloud_map: CloudMap,
+    kind: Optional[str],
+    types: Tuple[str, ...],
+    filters: Tuple[str, ...],
+    exists: Tuple[str, ...],
+    any_terms: Tuple[str, ...],
+    text: str,
+    key: str,
+) -> Tuple[str, ...]:
+    """The keys of the records the selection options select, except types,
+    whose keys are names, not URLs."""
+    from .proxy import CloudMapProxyError
+
+    try:
+        found = cloud_map.directory.store.search(
+            kind or "", types, filters, exists, any=any_terms, text=text, key=key
+        )
+        return tuple(
+            record.key for record in found if section_of(record) != "types"
+        )
+    except ValueError as e:
+        raise click.UsageError(str(e))
+    except CloudMapProxyError as e:
+        raise click.ClickException(str(e))
 
 
 @cloudmap.command("commit", short_help="Commit records an earlier run left pending.")
@@ -448,74 +593,7 @@ def cloudmap_gc(
     help="The cloud map's file, in its repository or on its server, instead of "
     "the configured one.",
 )
-@click.option(
-    "--kind",
-    type=click.Choice(_SECTIONS),
-    metavar="SECTION",
-    help="Only records in this section: " + ", ".join(_SECTIONS) + ".",
-)
-@click.option(
-    "--type",
-    "types",
-    multiple=True,
-    metavar="NAME",
-    help="Only records of this type, or of a type that extends it. Repeatable: "
-    "a record of any one of the types will match.",
-)
-@click.option(
-    "--filter",
-    "filters",
-    multiple=True,
-    metavar="EXPR",
-    help="Only records whose value at a JSON Pointer PATH matches EXPR, one of:\n\n"
-    "\b\n"
-    "PATH=VALUE    is or contains VALUE\n"
-    "PATH!=VALUE   doesn't\n"
-    "PATH^=PREFIX  starts with PREFIX\n"
-    "PATH<:TYPE    is TYPE or a subtype\n"
-    "PATH:>TYPE    is TYPE or a supertype\n"
-    "PATH          exists\n"
-    "!EXPR         negates EXPR\n\n"
-    "A value contains VALUE if it's an array holding it. <: and :> test a "
-    "string, an array's elements or an object's keys.\n\n"
-    "The PATH $key is the record's key or a version's key, compared as text "
-    "with =, != or ^=.\n\n"
-    "A path segment ``*`` matches every member of an object and element of an "
-    "array, and ``PREFIX*`` every member whose key starts with PREFIX; the "
-    "expression matches if it matches at any of them.\n\n"
-    "Quote a path or value as a JSON string to include =, , or a literal ``*``, "
-    "and quote the expression for the shell: --filter '/type<:tosca.nodes.Compute'. "
-    "Repeatable.",
-)
-@click.option(
-    "--any",
-    "any_terms",
-    multiple=True,
-    metavar="TERMS",
-    help="Only records matching at least one of these comma-separated --filter "
-    "expressions. Repeatable: every --any has to match.",
-)
-@click.option(
-    "--exists",
-    multiple=True,
-    metavar="PATH",
-    help="Only records where this JSON Pointer path exists, read whole. A "
-    "segment ``*`` or ``PREFIX*`` is a wildcard, as in --filter. Repeatable.",
-)
-@click.option(
-    "--text",
-    default="",
-    metavar="TEXT",
-    help="Only records with TEXT in their key, a string value or a key that's"
-    " a URL or type name, ignoring case.",
-)
-@click.option(
-    "--key",
-    default="",
-    metavar="KEY",
-    help="Only the records at this key or with a version at it, in every section"
-    " or the --kind one.",
-)
+@_selection_options
 @click.option(
     "--limit",
     type=click.IntRange(min=1),

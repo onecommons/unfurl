@@ -252,6 +252,10 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 
 * `unfurl ai skill install` now installs a symlink to the skill in the installed Unfurl, so the skill changes when you upgrade Unfurl. `--copy` copies it instead. If it can't create the symlink, it copies the skill and says so.
 
+* `unfurl cloudmap analyze` takes the options `unfurl cloudmap search` does (`--kind`, `--type`, `--filter`, `--any`, `--exists`, `--text`, `--key`) to select existing records and analyze them again (`--analyze yes` unless you give another `--analyze`), with or without URLs, for example `unfurl cloudmap analyze --kind repositories --filter '$key^=git://unfurl.cloud/onecommons/'`.
+
+* `unfurl cloudmap analyze --analyze local` analyzes the local clones of repositories already in the cloud map as they are, without contacting their hosts or fetching. A clone with uncommitted changes, or commits no branch of the repository's own remote has, is skipped. The remote can be the repository's, the remote of the repository it mirrors, or a remote named after a repository host whose `canonical_url` maps it to the repository. The `--analyze` help now says what each value does: `metadata` refreshes what the host reports and doesn't analyze files.
+
 #### Unfurl Project Creation
 
 * Revamp how ensembles and projects are [registered](https://docs.unfurl.run/projects.html#registering-projects):

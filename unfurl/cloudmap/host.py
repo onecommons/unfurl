@@ -130,6 +130,13 @@ def compare_with_remote_branch(
     return "diverged"
 
 
+def canonize_url(canonical_url: str, url: str) -> str:
+    """``url``'s path on ``canonical_url``, or ``url`` if that's empty."""
+    if canonical_url:
+        return urljoin(canonical_url, urlparse(url).path)
+    return url
+
+
 def _is_remote_for(remote: git.Remote, url: str, dest: Repository) -> bool:
     """Whether ``remote`` is ``dest``, reached at ``url``."""
     same = {normalize_git_url_hard(u) for u in (url, dest.git_url()) if u}
@@ -502,11 +509,7 @@ class RepositoryHost:
 
     def canonize(self, url: str) -> str:
         """Convert URL to use canonical url if canonical_url is set."""
-        if self.canonical_url:
-            parts = urlparse(url)
-            return urljoin(self.canonical_url, parts.path)
-        else:
-            return url
+        return canonize_url(self.canonical_url, url)
 
     def _fetch_and_analyze_repo(
         self,

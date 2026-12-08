@@ -1,7 +1,8 @@
 """Cloudmap repository hosts: the GitHub and GitLab managers, syncing and analysis through a host."""
 
+import os
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from click.testing import CliRunner
 import pytest
 from unfurl.__main__ import cli
@@ -2777,3 +2778,320 @@ def test_same_commit_compares_branches_and_misses_a_missing_one(tmp_path: Path):
     _git(clone, "commit", "-q", "--allow-empty", "-m", "more")
     assert not cloud_map._same_commit("hosts/h", "main")
     assert not cloud_map._same_commit("hosts/missing", "main")
+
+
+def _local_analysis(tmp_path: Path, memory_store: MemoryStore, monkeypatch, record=True):
+    """A cloud map with a clone of g/p under "repos" (and its record, if
+    ``record``) in which reaching for a repository host fails, and the calls
+    to ``maybe_analyze`` it records."""
+    from tests.test_ensemble_repository_versions import _git
+
+    host, clone = _clone_and_host(tmp_path, "same")
+    # what the clone last fetched from its host
+    _git(clone, "fetch", "-q", str(host), "main:refs/remotes/origin/main")
+    db = memory_store({})
+    if record:
+        db.add_record(
+            Repository(
+                url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"],
+                default_branch="main",
+            )
+        )
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=db)
+    monkeypatch.setattr(
+        CloudMap, "get_host", Mock(side_effect=AssertionError("contacted the host"))
+    )
+    analyzed: List[str] = []
+    monkeypatch.setattr(
+        Directory,
+        "maybe_analyze",
+        lambda self, repo_info, repo, contains, analyzed_paths=None: analyzed.append(
+            repo.working_dir
+        ),
+    )
+    logger = Mock()
+    cloud_map.logger = logger
+    return cloud_map, clone, analyzed, logger
+
+
+def test_a_local_analysis_reads_the_clone_without_the_host(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    cloud_map, clone, analyzed, _ = _local_analysis(tmp_path, memory_store, monkeypatch)
+    record = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    assert isinstance(record, Repository)
+    assert [os.path.realpath(p) for p in analyzed] == [os.path.realpath(clone)]
+
+
+def test_a_local_analysis_skips_a_clone_with_uncommitted_changes(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    cloud_map, clone, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch
+    )
+    (clone / "base").write_text("changed")
+    assert cloud_map.analyze_url("git://unfurl.example/g/p.git", "local") is None
+    assert not analyzed
+    assert "has uncommitted changes" in _warned(logger)
+
+
+@pytest.mark.parametrize(
+    "url, warning",
+    [
+        ("git://unfurl.example/g/p.git", "isn't in the cloud map"),
+        ("https://example.com/service", "can't be analyzed locally"),
+    ],
+)
+def test_a_local_analysis_needs_a_repository_in_the_cloud_map(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch, url: str, warning: str
+):
+    cloud_map, _, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch, record=False
+    )
+    assert cloud_map.analyze_url(url, "local") is None
+    assert not analyzed
+    assert warning in _warned(logger)
+
+
+def _warned(logger: Mock) -> str:
+    return "\n".join(
+        call.args[0] % call.args[1:] if len(call.args) > 1 else str(call.args[0])
+        for call in logger.warning.call_args_list
+    )
+
+
+def test_a_local_analysis_keeps_nested_analyses_local(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    """The repositories and images an analyzed blueprint refers to are added
+    or analyzed without their hosts or registries."""
+    from unfurl.cloudmap import Directory
+
+    cloud_map, clone, analyzed, _ = _local_analysis(tmp_path, memory_store, monkeypatch)
+    nested: List[Optional[object]] = []
+    url_analyzers = Mock(side_effect=AssertionError("ran a URL analyzer"))
+    monkeypatch.setattr(CloudMap, "match_url_analyzer", url_analyzers)
+
+    def analyze(self, repo_info, repo, contains, analyzed_paths=None):
+        analyzed.append(repo.working_dir)
+        if len(analyzed) == 1:
+            # what the blueprint in g/p imports
+            nested.append(cloud_map.analyze_url("git://unfurl.example/other/lib.git", "yes"))
+            nested.append(cloud_map.analyze_url("pkg:oci/app?repository_url=r.example/app", "yes"))
+
+    monkeypatch.setattr(Directory, "maybe_analyze", analyze)
+    cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    library, image = nested
+    assert isinstance(library, Repository) and library.url == "git://unfurl.example/other/lib.git"
+    assert image is None
+    assert cloud_map._local_only is False
+
+
+@pytest.mark.parametrize("relation", ["behind", "ahead", "diverged"])
+def test_a_local_analysis_skips_a_clone_with_unpushed_commits(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch, relation: str
+):
+    """Only what a remote branch has is analyzed: a clone ahead of or diverged
+    from what it last fetched is skipped, one behind it is analyzed."""
+    from tests.test_ensemble_repository_versions import _git
+
+    cloud_map, clone, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch
+    )
+    if relation == "behind":
+        _git(clone, "reset", "-q", "--hard", "HEAD~1")
+    else:
+        if relation == "diverged":
+            _git(clone, "reset", "-q", "--hard", "HEAD~1")
+        _git(clone, "commit", "-q", "--allow-empty", "-m", "local")
+    record = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    if relation == "behind":
+        assert isinstance(record, Repository) and analyzed
+    else:
+        assert record is None and not analyzed
+        assert "has commits no remote branch has" in _warned(logger)
+
+
+@pytest.mark.parametrize(
+    "where, mirror", [("other", False), ("origin", False), ("upstream", True)]
+)
+def test_a_local_analysis_needs_the_commit_on_the_repositorys_own_remote(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch, where: str, mirror: bool
+):
+    """A commit only another remote has is unpushed: the clone is analyzed
+    only if a branch of the record's remote, or of the remote of the
+    repository it mirrors, has it."""
+    from tests.test_ensemble_repository_versions import _git
+
+    cloud_map, clone, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch
+    )
+    record = cloud_map.directory.store.get_repository("git://unfurl.example/g/p.git")
+    assert record is not None
+    if mirror:
+        record.mirror_of = "https://mirror.example/up/p"
+    _git(clone, "remote", "add", "other", "https://gitlab.example/x/p.git")
+    _git(clone, "remote", "add", "upstream", "git@mirror.example:up/p.git")
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "local")
+    _git(clone, "update-ref", f"refs/remotes/{where}/main", "HEAD")
+    result = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    if where == "other":
+        assert result is None and not analyzed
+        assert "has commits no remote branch has" in _warned(logger)
+    else:
+        assert isinstance(result, Repository) and analyzed
+
+
+def test_the_remotes_of_a_repository_ignore_credentials_scheme_and_suffix(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    from unfurl.cloudmap import _remotes_of
+
+    _, clone, _, _ = _local_analysis(tmp_path, memory_store, monkeypatch)
+    repo = GitRepo(git.Repo(clone))
+    repo.repo.remote("origin").set_url("https://user:pw@unfurl.example/g/p.git")
+    repo.repo.create_remote("ssh", "git@unfurl.example:g/p")
+    repo.repo.create_remote("other", "https://gitlab.example/g/p.git")
+    record = Repository(url="git://unfurl.example/g/p.git", path="g/p")
+    assert _remotes_of(repo, record, {}) == ["origin", "ssh"]
+    elsewhere = Repository(url="git://elsewhere.example/g/p.git", path="g/p")
+    assert _remotes_of(repo, elsewhere, {}) == []
+
+
+@pytest.mark.parametrize(
+    "hosts, analyzed_it",
+    [
+        # the layout fetch_repo makes for a host standing in for another
+        ({"staging": {"canonical_url": "https://unfurl.example"}}, True),
+        ({"staging": {"canonical_url": "https://other.example"}}, False),
+        ({"staging": {}}, False),
+        ({"production": {"canonical_url": "https://unfurl.example"}}, False),
+    ],
+)
+def test_a_local_analysis_reads_the_remote_of_a_host_with_a_canonical_url(
+    tmp_path: Path,
+    memory_store: MemoryStore,
+    monkeypatch,
+    hosts: Dict[str, Dict[str, str]],
+    analyzed_it: bool,
+):
+    """A remote named after a configured host whose ``canonical_url`` maps
+    its url to the repository's is the repository's remote, read from the
+    configuration without connecting to the host."""
+    from tests.test_ensemble_repository_versions import _git
+
+    cloud_map, clone, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch
+    )
+    for manager in (GitlabManager, GithubManager):
+        monkeypatch.setattr(
+            manager, "__init__", Mock(side_effect=AssertionError("connected"))
+        )
+    for config in hosts.values():
+        config.update(type="unfurl.cloud", url="https://staging.example/")
+    local_env = Mock()
+    local_env.get_context.return_value = {"cloudmaps": {"hosts": hosts}}
+    local_env.map_value.side_effect = lambda value, rules: value
+    local_env._get_repos.return_value = []
+    cloud_map.local_env = local_env
+    _git(clone, "remote", "rename", "origin", "staging")
+    _git(clone, "remote", "set-url", "staging", "https://staging.example/g/p.git")
+    # never fetched
+    _git(clone, "remote", "add", "canonical", "https://unfurl.example/g/p.git")
+    result = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    assert (result is not None) == analyzed_it
+    assert bool(analyzed) == analyzed_it
+    if not analyzed_it:
+        assert "has commits no remote branch has" in _warned(logger)
+
+
+def _applied_pointers(record: Repository) -> Set[str]:
+    """The fields every ``applied`` of ``record`` lists."""
+    from unfurl.cloudmap.provenance import _applied
+    from unfurl.tosca_plugins.cloudmap_defs import applied_pointer
+
+    return {
+        applied_pointer(item)
+        for items in _applied(record.asdict()).values()
+        for item in items
+    }
+
+
+@pytest.mark.parametrize("through", ["local", "checkout"])
+@pytest.mark.parametrize("changes", [False, True])
+def test_an_analysis_of_a_checkout_applies_only_contains_to_a_host_record(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch, through: str, changes: bool
+):
+    """A record a host sync wrote, analyzed in a checkout, is applied only
+    the ``contains`` the analysis changes: the host's fields are in no
+    ``applied``, however often it's analyzed."""
+    cloud_map, clone, analyzed, _ = _local_analysis(tmp_path, memory_store, monkeypatch)
+    record = cloud_map.directory.store.get_repository("git://unfurl.example/g/p.git")
+    assert record is not None
+    record.name = "p"
+    record.branches = {"main": "0" * 40}
+    record.metadata.description = "from the host"
+    record.contains = TypeRefs.urls_fromdict(
+        {"old.yaml": None, "kept.yaml": None}, keys_are_urls=True
+    )
+    found = ["kept.yaml", "ensemble.yaml"] if changes else ["old.yaml", "kept.yaml"]
+
+    def analyze(self, repo_info, repo, contains, analyzed_paths=None):
+        analyzed.append(repo.working_dir)
+        repo_info.contains = TypeRefs.urls_fromdict(
+            dict.fromkeys(found), keys_are_urls=True
+        )
+
+    monkeypatch.setattr(Directory, "maybe_analyze", analyze)
+    for run in range(2):
+        if through == "local":
+            result = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+        else:
+            result = cloud_map.analyze_checkout(
+                "git://unfurl.example/g/p.git", GitRepo(git.Repo(clone)), "main", []
+            )
+        assert result is record
+        assert sorted(path for _, path in record.contains) == sorted(found)
+        applied = _applied_pointers(record)
+        assert all(p.startswith("contains/") for p in applied), applied
+        if not changes:
+            assert not applied
+        elif run == 0:
+            # a write the same analysis repeats keeps only what the record has
+            assert {"contains/ensemble.yaml"} <= applied <= {
+                "contains/old.yaml",
+                "contains/ensemble.yaml",
+            }
+    assert len(analyzed) == 2
+
+
+def test_an_analysis_after_a_checkout_analysis_takes_the_record_over(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    """Leaving a record's fields alone lasts only for the analysis of the
+    checkout: a later analysis of its url that writes it, as an import
+    does, applies every field."""
+    cloud_map, _, _, _ = _local_analysis(tmp_path, memory_store, monkeypatch)
+    record = cloud_map.analyze_url("git://unfurl.example/g/p.git", "local")
+    assert record is not None and not _applied_pointers(record)
+    context = cloud_map.directory.context
+    with context._tracking_provenance(record.url, new_analysis=True):
+        context.add_record(record)
+    assert {"path", "default_branch"} <= _applied_pointers(record)
+
+
+def test_a_local_analysis_needs_a_remote_of_the_repository(
+    tmp_path: Path, memory_store: MemoryStore, monkeypatch
+):
+    from tests.test_ensemble_repository_versions import _git
+
+    cloud_map, clone, analyzed, logger = _local_analysis(
+        tmp_path, memory_store, monkeypatch
+    )
+    found = cloud_map.directory.find_repo("git://unfurl.example/g/p.git", "")
+    assert found is not None
+    _git(clone, "remote", "set-url", "origin", "https://gitlab.example/x/p.git")
+    monkeypatch.setattr(Directory, "find_repo", lambda self, url, hint: found)
+    assert cloud_map.analyze_url("git://unfurl.example/g/p.git", "local") is None
+    assert not analyzed
+    assert "has no remote for git://unfurl.example/g/p.git" in _warned(logger)
