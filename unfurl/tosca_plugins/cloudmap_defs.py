@@ -46,6 +46,7 @@ from typing_extensions import (
     Self,
     TypedDict,
     Unpack,
+    get_args,
 )
 from urllib.parse import (
     ParseResult,
@@ -1356,6 +1357,8 @@ UpstreamRefStatus = Literal[
 
 
 class UpstreamRefDict(TypedDict, total=False):
+    """How a branch or tag compares with the corresponding ref in an upstream repository."""
+
     status: Required[UpstreamRefStatus]
     ref: str
     commit: str
@@ -1366,6 +1369,8 @@ class UpstreamRefDict(TypedDict, total=False):
 
 
 class UpstreamRefsDict(TypedDict, total=False):
+    """How a repository's branches and tags compare with an upstream repository's."""
+
     branches: Dict[str, UpstreamRefDict]
     tags: Dict[str, UpstreamRefDict]
 
@@ -1403,6 +1408,32 @@ class UpstreamRef:
             result["behind"] = self.behind
         return result
 
+    def describe(self) -> str:
+        """The status with its commit counts, e.g. ``diverged (ahead 1, behind 3)``."""
+        if self.status == "ahead" and self.ahead is not None:
+            return f"ahead {self.ahead}"
+        if self.status == "behind" and self.behind is not None:
+            return f"behind {self.behind}"
+        if (
+            self.status == "diverged"
+            and self.ahead is not None
+            and self.behind is not None
+        ):
+            return f"diverged (ahead {self.ahead}, behind {self.behind})"
+        return self.status
+
+
+def _count_refs(one: str, many: str, refs: Iterable[UpstreamRef]) -> List[str]:
+    """``N branches ahead`` for each status of ``refs``, in the statuses' order."""
+    counts: Dict[str, int] = {}
+    for ref in refs:
+        counts[ref.status] = counts.get(ref.status, 0) + 1
+    return [
+        f"{counts[status]} {one if counts[status] == 1 else many} {status}"
+        for status in get_args(UpstreamRefStatus)
+        if status in counts and status != "identical"
+    ]
+
 
 @dataclass
 class UpstreamRefs:
@@ -1427,6 +1458,18 @@ class UpstreamRefs:
         if self.tags:
             result["tags"] = {k: v.asdict() for k, v in self.tags.items()}
         return result
+
+    def summary(self, default_branch: str) -> str:
+        """One line: ``default_branch``'s status in full, the other refs
+        counted by status, e.g. ``main: ahead 1; 2 branches behind; 5 tags missing``."""
+        parts: List[str] = []
+        default = self.branches.get(default_branch)
+        if default and default.status != "identical":
+            parts.append(f"{default_branch}: {default.describe()}")
+        others = (ref for name, ref in self.branches.items() if name != default_branch)
+        parts += _count_refs("branch", "branches", others)
+        parts += _count_refs("tag", "tags", self.tags.values())
+        return "; ".join(parts) or "up to date"
 
 
 ProjectStatus = Literal[

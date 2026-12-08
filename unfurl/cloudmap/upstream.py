@@ -423,6 +423,22 @@ def _compare_with_remotes(
     return compared
 
 
+def _default_branch(clone: GitRepo, remote_record: Optional[RecordLookup]) -> str:
+    """The branch ``clone``'s ``<remote>/HEAD`` names, else the
+    ``default_branch`` of its remote's record, else ""."""
+    if clone.default_branch:
+        return clone.default_branch
+    remote = clone.remote
+    if not remote or not remote_record:
+        return ""
+    try:
+        url = remote.url
+    except AttributeError:  # no url, only a pushurl
+        return ""
+    record = remote_record(get_repository_url(url)) if url else None
+    return record.default_branch if record else ""
+
+
 def local_repository(
     clone: GitRepo,
     repos_root: str = "",
@@ -443,6 +459,7 @@ def local_repository(
         path=os.path.relpath(working_dir, root) if in_root else working_dir,
         name=os.path.basename(working_dir),
         protocols=["file"],
+        default_branch=_default_branch(clone, remote_record),
         branches={head.name: head.commit.hexsha for head in repo.heads},
         tags=_commits_of(repo, "refs/tags/"),
         upstream_refs=compare_with_remotes(clone, remote_record, max_refs, siblings),

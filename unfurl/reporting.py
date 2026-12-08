@@ -37,6 +37,7 @@ from rich.tree import Tree
 from rich import box
 from rich.segment import Segment
 from rich.markup import escape
+from rich.text import Text
 import re
 
 from .tosca_plugins.cloudmap_defs import (
@@ -49,6 +50,7 @@ from .tosca_plugins.cloudmap_defs import (
     Artifact,
     Instantiation,
     TypeRefs,
+    UpstreamRefsDict,
 )
 
 if TYPE_CHECKING:
@@ -658,6 +660,8 @@ class CloudMapGraphVisitor:
         seen: bool = False,
         type_refs: Optional[TypeRefs] = None,
         walk_only: bool = False,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> bool:
         """Called for each record node.
 
@@ -667,6 +671,8 @@ class CloudMapGraphVisitor:
             walk_only: When True the record is being walked only so its edges
                        are discovered; a ``visit_type_ref`` has already been
                        emitted for it and no additional ref should be added.
+            label: A summary of the edge that reached the record.
+            refs: The ``upstream_refs`` entry of an ``upstream_refs`` edge.
         Returns:
             True to stop walking further, False to continue.
         """
@@ -693,8 +699,11 @@ class CloudMapGraphVisitor:
         *,
         missing: bool = False,
         type_refs: Optional[TypeRefs] = None,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> None:
-        """Called for a URL reference that is not resolved as a child record."""
+        """Called for a URL reference that is not resolved as a child record.
+        ``label`` and ``refs`` are as :meth:`visit_record` takes them."""
 
     def visit_type_ref(
         self,
@@ -748,6 +757,7 @@ EDGE_LABELS = frozenset(
         "repository",
         "service",
         "source",
+        "upstream_refs",
     }
 )
 """The relationships a walk's ``rels`` may name, as the rust format's
@@ -997,6 +1007,24 @@ class CloudMapGraphWalker:
             self._walk_child(url, visited, next_hops)
         self.visitor.leave_relationship(label)
 
+    def _walk_upstreams(self, record: Repository, visited: set, hops: Hops) -> None:
+        """Walk to each upstream repository ``record.upstream_refs`` names,
+        labelling each edge with a summary of its entry."""
+        next_hops = self._advance(hops, "upstream_refs")
+        if next_hops is None:
+            return
+        self.visitor.visit_relationship("upstream_refs")
+        default_branch = record.get_default_branch()
+        for url, upstream in record.upstream_refs.items():
+            self._walk_child(
+                url,
+                visited,
+                next_hops,
+                label=upstream.summary(default_branch),
+                refs=upstream.asdict(),
+            )
+        self.visitor.leave_relationship("upstream_refs")
+
     def _walk_edges(self, record: Any, kind: str, visited: set, hops: Hops) -> None:
         edges: List[Tuple[str, List[str]]] = []
 
@@ -1097,6 +1125,8 @@ class CloudMapGraphWalker:
 
         for label, urls in edges:
             self._walk_urls(label, urls, visited, hops)
+        if isinstance(record, Repository) and record.upstream_refs:
+            self._walk_upstreams(record, visited, hops)
 
     def _walk_child(
         self,
@@ -1105,13 +1135,17 @@ class CloudMapGraphWalker:
         hops: Hops,
         type_refs: Optional[TypeRefs] = None,
         _walk_only: bool = False,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> None:
         """Walk the records at ``url``, every section's, reached at ``hops``,
         reporting each under its own key.
 
         When *_walk_only* is True the record's edges are walked (to populate
         sections) but no ref is added to the current relationship list — a
-        ``visit_type_ref`` call should have already been made.
+        ``visit_type_ref`` call should have already been made. ``label`` and
+        ``refs`` describe the edge, as :meth:`CloudMapGraphVisitor.visit_record`
+        takes them.
         """
         if _walk_only:
             # ``url`` names a type, which get_repository() would take for a
@@ -1122,7 +1156,9 @@ class CloudMapGraphWalker:
             found = self._find_all_records(url, type_refs)
         if not found:
             if not _walk_only:
-                self.visitor.visit_ref(url, missing=True, type_refs=type_refs)
+                self.visitor.visit_ref(
+                    url, missing=True, type_refs=type_refs, label=label, refs=refs
+                )
             return
         for child_kind, child_record in found:
             # another spelling of the url, a JSON pointer or a pseudo-URL
@@ -1137,6 +1173,8 @@ class CloudMapGraphWalker:
                         child_record,
                         seen=True,
                         type_refs=_merge_typerefs(child_record, type_refs),
+                        label=label,
+                        refs=refs,
                     )
                 continue
             if self.visitor.visit_record(
@@ -1145,6 +1183,8 @@ class CloudMapGraphWalker:
                 child_record,
                 type_refs=_merge_typerefs(child_record, type_refs),
                 walk_only=_walk_only,
+                label=label,
+                refs=refs,
             ):
                 return
             going_on = self._walk_on(new)
@@ -1176,6 +1216,13 @@ def walk_cloudmap_graph_from(
     CloudMapGraphWalker(view, visitor, rels).walk_from(list(roots))
 
 
+def _wrapped(markup: str) -> Text:
+    """A tree label that wraps at the console's width instead of being cut off."""
+    text = Text.from_markup(markup, overflow="fold")
+    text.no_wrap = False
+    return text
+
+
 class RichTreeVisitor(CloudMapGraphVisitor):
     """Visitor that builds a rich.Tree for console output."""
 
@@ -1204,6 +1251,7 @@ class RichTreeVisitor(CloudMapGraphVisitor):
         record: "CloudMapRecord",
         guide_style: str = "",
         type_refs: Optional[TypeRefs] = None,
+        edge_label: str = "",
     ) -> str:
         title = ""
         if hasattr(record, "metadata") and hasattr(record.metadata, "title"):
@@ -1223,10 +1271,11 @@ class RichTreeVisitor(CloudMapGraphVisitor):
                 type_str = (
                     f"\n{styled_pipe}{pad}{escape(prefix)}({escape(', '.join(names))})"
                 )
-        return f"[bold]{kind}[/] {escape(url)}{type_str}"
+        suffix = f"   {escape(edge_label)}" if edge_label else ""
+        return f"[bold]{kind}[/] {escape(url)}{suffix}{type_str}"
 
     def start_graph(self, title: str) -> None:
-        self._root = Tree(f"[bold]{title}[/]")
+        self._root = Tree(_wrapped(f"[bold]{title}[/]"))
         self._stack = [self._root]
 
     def end_graph(self, empty: bool) -> None:
@@ -1236,7 +1285,7 @@ class RichTreeVisitor(CloudMapGraphVisitor):
             self.console.print(self._root)
 
     def start_section(self, name: str) -> None:
-        section = self._stack[0].add(f"[bold]{name}[/]")
+        section = self._stack[0].add(_wrapped(f"[bold]{name}[/]"))
         # Replace stack to: [root, section]
         self._stack = [self._stack[0], section]
 
@@ -1249,22 +1298,24 @@ class RichTreeVisitor(CloudMapGraphVisitor):
         seen: bool = False,
         type_refs: Optional[TypeRefs] = None,
         walk_only: bool = False,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> bool:
         style = self._KIND_STYLES.get(kind, "")
-        label = self._label(kind, url, record, style, type_refs)
+        label = self._label(kind, url, record, style, type_refs, label)
         if seen:
             parent = self._stack[-1] if self._stack else None
             if parent:
-                parent.add(f"{label} [dim]\\[seen][/]")
+                parent.add(_wrapped(f"{label} [dim]\\[seen][/]"))
             return False
         if walk_only:
             # Record is being walked only for its edges — visit_type_ref
             # already pushed a node, so just reuse it.
             return False
         if self._stack:
-            node = self._stack[-1].add(label, guide_style=style)
+            node = self._stack[-1].add(_wrapped(label), guide_style=style)
         else:
-            node = Tree(label, guide_style=style)
+            node = Tree(_wrapped(label), guide_style=style)
             self._root = node
             # For start_url mode, print each root immediately
             self._deferred_print = node
@@ -1278,7 +1329,7 @@ class RichTreeVisitor(CloudMapGraphVisitor):
             del self._deferred_print
 
     def visit_relationship(self, label: str) -> None:
-        branch = self._current().add(f"[dim]{label}[/]")
+        branch = self._current().add(_wrapped(f"[dim]{label}[/]"))
         self._stack.append(branch)
 
     def leave_relationship(self, label: str) -> None:
@@ -1288,7 +1339,7 @@ class RichTreeVisitor(CloudMapGraphVisitor):
         self,
         label: str,
     ) -> None:
-        self._current().add(f"[dim italic]{escape(label)}[/]")
+        self._current().add(_wrapped(f"[dim italic]{escape(label)}[/]"))
 
     def visit_ref(
         self,
@@ -1296,6 +1347,8 @@ class RichTreeVisitor(CloudMapGraphVisitor):
         *,
         missing: bool = False,
         type_refs: Optional[TypeRefs] = None,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> None:
         suffix = ""
         if type_refs:
@@ -1303,7 +1356,9 @@ class RichTreeVisitor(CloudMapGraphVisitor):
             suffix = f" ({escape(names)})"
         if missing:
             suffix += " \\[missing]"
-        self._current().add(f"[dim italic]{escape(url)}{suffix}[/]")
+        if label:
+            suffix += f"   {escape(label)}"
+        self._current().add(_wrapped(f"[dim italic]{escape(url)}{suffix}[/]"))
 
     def visit_type_ref(
         self,
@@ -1317,7 +1372,7 @@ class RichTreeVisitor(CloudMapGraphVisitor):
         if constraints and "version" in constraints:
             version = f" v{constraints['version']}"
         text = f"[dim italic]{escape(prefix)}{escape(name)}{escape(version)}[/]"
-        node = self._current().add(text)
+        node = self._current().add(_wrapped(text))
         # Push so that a subsequent walk_only record nests its edges here;
         # _type_ref_depth tracks the stack depth so leave_type_ref knows
         # whether leave_record already popped it.
@@ -1402,6 +1457,8 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
         seen: bool = False,
         type_refs: Optional[TypeRefs] = None,
         walk_only: bool = False,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> bool:
         node = self._ensure_record(kind, url)
         if not walk_only:
@@ -1415,6 +1472,7 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
                     ref["type_refs"] = [
                         _make_type_ref_json(n, c) for n, c in type_refs.aslist()
                     ]
+                _add_edge_detail(ref, label, refs)
                 rel_list.append(ref)
 
         if not seen:
@@ -1447,6 +1505,8 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
         *,
         missing: bool = False,
         type_refs: Optional[TypeRefs] = None,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> None:
         rel_list = self._current_rel_list()
         if rel_list is not None:
@@ -1459,6 +1519,7 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
                 ref["type_refs"] = [
                     _make_type_ref_json(n, c) for n, c in type_refs.aslist()
                 ]
+            _add_edge_detail(ref, label, refs)
             rel_list.append(ref)
 
     def visit_type_ref(
@@ -1476,6 +1537,15 @@ class JsonGraphVisitor(CloudMapGraphVisitor):
         from .server.schemas import GraphJson
 
         self.result = GraphJson(error=f"Record not found: {url}")
+
+
+def _add_edge_detail(
+    ref: "RecordRef", label: str, refs: Optional[UpstreamRefsDict]
+) -> None:
+    if label:
+        ref["label"] = label
+    if refs is not None:
+        ref["refs"] = refs
 
 
 def _make_type_ref_json(
@@ -1564,6 +1634,8 @@ class CollectVisitor(CloudMapGraphVisitor):
         seen: bool = False,
         type_refs: Optional[TypeRefs] = None,
         walk_only: bool = False,
+        label: str = "",
+        refs: Optional[UpstreamRefsDict] = None,
     ) -> bool:
         section_name = _CLOUDMAP_KIND_TO_SECTION.get(kind, kind.lower() + "s")
         pair = (section_name, url)

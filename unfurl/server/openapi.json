@@ -540,15 +540,22 @@
       },
       "CloudMapResponse.RecordRef": {
         "additionalProperties": true,
-        "description": "A reference to a record in the graph, used in relationship lists.",
+        "description": "A reference to a record in the graph, used in relationship lists.\nUnder ``upstream_refs``, ``label`` summarizes how the repository's refs\ncompare with the upstream's, and ``refs`` is its ``upstream_refs`` entry.",
         "properties": {
           "kind": {
             "title": "Kind",
             "type": "string"
           },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
           "missing": {
             "title": "Missing",
             "type": "boolean"
+          },
+          "refs": {
+            "$ref": "#/components/schemas/CloudMapResponse.UpstreamRefsDict"
           },
           "type_refs": {
             "items": {
@@ -584,6 +591,77 @@
           }
         },
         "title": "TypeRefJson",
+        "type": "object"
+      },
+      "CloudMapResponse.UpstreamRefDict": {
+        "additionalProperties": true,
+        "description": "How a branch or tag compares with the corresponding ref in an upstream repository.",
+        "properties": {
+          "ahead": {
+            "title": "Ahead",
+            "type": "integer"
+          },
+          "behind": {
+            "title": "Behind",
+            "type": "integer"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "local_commit": {
+            "title": "Local Commit",
+            "type": "string"
+          },
+          "merge_base": {
+            "title": "Merge Base",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "identical",
+              "ahead",
+              "behind",
+              "diverged",
+              "unrelated",
+              "missing",
+              "differs",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "UpstreamRefDict",
+        "type": "object"
+      },
+      "CloudMapResponse.UpstreamRefsDict": {
+        "additionalProperties": true,
+        "description": "How a repository's branches and tags compare with an upstream repository's.",
+        "properties": {
+          "branches": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CloudMapResponse.UpstreamRefDict"
+            },
+            "title": "Branches",
+            "type": "object"
+          },
+          "tags": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CloudMapResponse.UpstreamRefDict"
+            },
+            "title": "Tags",
+            "type": "object"
+          }
+        },
+        "title": "UpstreamRefsDict",
         "type": "object"
       },
       "CloudMapResult": {

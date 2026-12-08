@@ -522,6 +522,8 @@ def test_search_prints_a_tree_for_each_record_found(tmp_path: Path) -> None:
         tmp_path, "--kind", "artifacts", "--filter", "/metadata/title=Odoo"
     )
     assert code == 0, output
-    roots = [line for line in output.splitlines() if line[:1].isalpha()]
+    # a root's long url wraps onto lines of its own, which don't start with a kind
+    kinds = ("Artifact ", "Instantiation ")
+    roots = [line for line in output.splitlines() if line.startswith(kinds)]
     assert [root.split()[0] for root in roots] == ["Artifact", "Artifact"]
     assert _ODOO_ENSEMBLE in roots[0] or _ODOO_ENSEMBLE[:60] in roots[0]

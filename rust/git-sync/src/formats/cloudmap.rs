@@ -192,8 +192,13 @@ pub struct GraphEntry {
 /// What a [`GraphEntry`] names.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphItem {
-    /// A URL, with the types its entry gives it.
-    Url { url: String, types: Vec<NamedType> },
+    /// A URL, with the types its entry gives it, and for an upstream, how
+    /// the record's refs compare with its.
+    Url {
+        url: String,
+        types: Vec<NamedType>,
+        upstream: Option<Upstream>,
+    },
     /// Types named without a URL, under their entry's label.
     Types {
         label: String,
@@ -201,6 +206,14 @@ pub enum GraphItem {
     },
     /// An entry with neither a URL nor types, or the type a type extends.
     Label(String),
+}
+
+/// An `upstream_refs` entry: its summary, as `UpstreamRefs.summary` in
+/// `unfurl/tosca_plugins/cloudmap_defs.py` gives it, and the entry itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upstream {
+    pub label: String,
+    pub refs: serde_json::Value,
 }
 
 /// A type an entry names, with its constraints if it has any.
@@ -221,6 +234,8 @@ enum Field {
     Contained,
     /// A type's `extends`.
     Extends,
+    /// A repository's `upstream_refs`, keyed by upstream URL.
+    Upstreams,
 }
 
 /// The fields each section's graph entries come from, in the order
@@ -234,6 +249,7 @@ const GRAPH_FIELDS: &[(&str, &[(&str, Field)])] = &[
             ("mirror_of", Field::Url),
             ("moved_to", Field::Url),
             ("service", Field::Url),
+            ("upstream_refs", Field::Upstreams),
         ],
     ),
     (
@@ -296,6 +312,7 @@ impl GraphEntries {
                 Field::Typed => self.typed(name, value),
                 Field::Contained => self.contained(key, value),
                 Field::Extends => self.extends(key, value),
+                Field::Upstreams => self.upstreams(json, value),
             }
         }
     }
@@ -306,8 +323,31 @@ impl GraphEntries {
             item: GraphItem::Url {
                 url,
                 types: Vec::new(),
+                upstream: None,
             },
         });
+    }
+
+    /// An edge to each upstream a repository's `upstream_refs` names.
+    fn upstreams(&mut self, repository: &serde_json::Value, value: Option<&serde_json::Value>) {
+        let default_branch = repository
+            .get("default_branch")
+            .and_then(|v| v.as_str())
+            .filter(|branch| !branch.is_empty())
+            .unwrap_or("main");
+        for (url, refs) in value.and_then(|v| v.as_object()).into_iter().flatten() {
+            self.0.push(GraphEntry {
+                relationship: "upstream_refs",
+                item: GraphItem::Url {
+                    url: url.clone(),
+                    types: Vec::new(),
+                    upstream: Some(Upstream {
+                        label: upstream_label(refs, default_branch),
+                        refs: refs.clone(),
+                    }),
+                },
+            });
+        }
     }
 
     /// A field holding one URL, if it's a non-empty string.
@@ -374,6 +414,7 @@ impl GraphEntries {
             GraphItem::Url {
                 url: url.to_string(),
                 types,
+                upstream: None,
             }
         } else if !types.is_empty() {
             GraphItem::Types {
@@ -385,6 +426,82 @@ impl GraphEntries {
         };
         self.0.push(GraphEntry { relationship, item });
     }
+}
+
+/// The statuses of an `upstreamRef`, in the schema's order.
+const UPSTREAM_STATUSES: &[&str] = &[
+    "identical",
+    "ahead",
+    "behind",
+    "diverged",
+    "unrelated",
+    "missing",
+    "differs",
+    "unknown",
+];
+
+/// One line saying how a repository's refs compare with an upstream's:
+/// `default_branch`'s status in full, the other refs counted by status,
+/// e.g. `main: ahead 1; 2 branches behind; 5 tags missing`.
+pub fn upstream_label(refs: &serde_json::Value, default_branch: &str) -> String {
+    let refs_of = |kind: &str| {
+        refs.get(kind)
+            .and_then(|v| v.as_object())
+            .into_iter()
+            .flatten()
+    };
+    let mut parts = Vec::new();
+    let default = refs_of("branches").find(|(name, _)| *name == default_branch);
+    if let Some((_, compared)) = default.filter(|(_, c)| status_of(c) != "identical") {
+        parts.push(format!("{default_branch}: {}", describe_ref(compared)));
+    }
+    let others = refs_of("branches").filter(|(name, _)| *name != default_branch);
+    parts.extend(count_refs("branch", "branches", others.map(|(_, c)| c)));
+    parts.extend(count_refs("tag", "tags", refs_of("tags").map(|(_, c)| c)));
+    match parts.is_empty() {
+        true => "up to date".to_string(),
+        false => parts.join("; "),
+    }
+}
+
+fn status_of(compared: &serde_json::Value) -> &str {
+    compared
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+}
+
+/// A ref's status with its commit counts, e.g. `diverged (ahead 1, behind 3)`.
+fn describe_ref(compared: &serde_json::Value) -> String {
+    let count = |name: &str| compared.get(name).and_then(|v| v.as_u64());
+    match (status_of(compared), count("ahead"), count("behind")) {
+        ("ahead", Some(ahead), _) => format!("ahead {ahead}"),
+        ("behind", _, Some(behind)) => format!("behind {behind}"),
+        ("diverged", Some(ahead), Some(behind)) => {
+            format!("diverged (ahead {ahead}, behind {behind})")
+        }
+        (status, _, _) => status.to_string(),
+    }
+}
+
+/// `N branches ahead` for each status of `refs` but `identical`, in
+/// [`UPSTREAM_STATUSES`] order.
+fn count_refs<'a>(
+    one: &str,
+    many: &str,
+    refs: impl Iterator<Item = &'a serde_json::Value>,
+) -> Vec<String> {
+    let mut counts: std::collections::HashMap<&str, usize> = Default::default();
+    for compared in refs {
+        *counts.entry(status_of(compared)).or_default() += 1;
+    }
+    UPSTREAM_STATUSES[1..]
+        .iter()
+        .filter_map(|status| {
+            let n = *counts.get(status)?;
+            Some(format!("{n} {} {status}", if n == 1 { one } else { many }))
+        })
+        .collect()
 }
 
 /// Whether `map` is non-empty and every key starts with a URL scheme, as
@@ -1130,6 +1247,7 @@ pub const EDGE_LABELS: &[&str] = &[
     "repository",
     "service",
     "source",
+    "upstream_refs",
 ];
 
 /// The edges [`CloudMapFormat::follow_edges`] collects.
@@ -2823,6 +2941,7 @@ mod tests {
         GraphItem::Url {
             url: url.into(),
             types: named(types),
+            upstream: None,
         }
     }
 
@@ -2934,6 +3053,102 @@ mod tests {
                 entry("extends", GraphItem::Label("Base@example.com/types".into())),
                 entry("source", url("git://example.com/org/app.git#:app.py", &[])),
             ]
+        );
+    }
+
+    #[test]
+    fn graph_entries_lead_to_each_upstream_with_its_summary() {
+        let key = "git:///home/me/app";
+        let upstream = "git://example.com/org/app.git";
+        let entry_refs = json!({"branches": {"trunk": {"status": "ahead", "ahead": 1}}});
+        let repository = graph_record(
+            "/repositories",
+            key,
+            json!({
+                "default_branch": "trunk",
+                "fork_of": upstream,
+                "upstream_refs": {upstream: entry_refs, "git://example.com/other.git": {}},
+            }),
+        );
+        if let Some(err) = check_record_type("repositories", &repository.json) {
+            panic!("the record doesn't fit: {err:?}");
+        }
+        let upstream_entry = |url: &str, label: &str, refs: serde_json::Value| {
+            entry(
+                "upstream_refs",
+                GraphItem::Url {
+                    url: url.into(),
+                    types: Vec::new(),
+                    upstream: Some(Upstream {
+                        label: label.into(),
+                        refs,
+                    }),
+                },
+            )
+        };
+        assert_eq!(
+            CloudMapFormat::graph_entries(&repository),
+            [
+                entry("fork_of", url(upstream, &[])),
+                upstream_entry(upstream, "trunk: ahead 1", entry_refs),
+                upstream_entry("git://example.com/other.git", "up to date", json!({})),
+            ]
+        );
+        let followed: Vec<_> = CloudMapFormat
+            .follow_edges(&repository)
+            .into_iter()
+            .filter(|edge| edge.label == "upstream_refs")
+            .map(|edge| edge.key)
+            .collect();
+        assert_eq!(followed, [upstream, "git://example.com/other.git"]);
+        assert!(EDGE_LABELS.contains(&"upstream_refs"));
+    }
+
+    #[test]
+    fn an_upstream_label_gives_the_default_branch_and_counts_the_rest() {
+        let label = |refs: serde_json::Value| upstream_label(&refs, "main");
+        let state = |status: &str| json!({"status": status});
+        assert_eq!(label(json!({})), "up to date");
+        assert_eq!(
+            label(json!({"branches": {"main": {"status": "behind", "behind": 2}}})),
+            "main: behind 2"
+        );
+        assert_eq!(
+            label(json!({"branches": {"main": {"status": "diverged", "ahead": 1, "behind": 3}}})),
+            "main: diverged (ahead 1, behind 3)"
+        );
+        // without its counts, a status is shown alone
+        assert_eq!(
+            label(json!({"branches": {"main": state("diverged")}})),
+            "main: diverged"
+        );
+        assert_eq!(
+            label(json!({"branches": {"main": state("missing")}})),
+            "main: missing"
+        );
+        assert_eq!(
+            label(json!({
+                "branches": {
+                    "main": {"status": "diverged", "ahead": 1, "behind": 3},
+                    "b": state("ahead"), "a": state("ahead"), "c": state("diverged"),
+                    "d": state("identical"),
+                },
+                "tags": {
+                    "v1": state("missing"), "v2": state("missing"), "v3": state("missing"),
+                    "v4": state("missing"), "v5": state("missing"), "v6": state("unknown"),
+                },
+            })),
+            "main: diverged (ahead 1, behind 3); 2 branches ahead; 1 branch diverged; \
+             5 tags missing; 1 tag unknown"
+        );
+        // the default branch absent, or identical: only the counts
+        assert_eq!(
+            label(json!({"branches": {"dev": state("unrelated"), "main": state("identical")}})),
+            "1 branch unrelated"
+        );
+        assert_eq!(
+            upstream_label(&json!({"branches": {"main": state("differs")}}), "trunk"),
+            "1 branch differs"
         );
     }
 

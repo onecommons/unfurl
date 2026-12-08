@@ -128,6 +128,18 @@ Each clone gets a repository record (see the {ref}`schema <CloudMap Schema>`):
 - A branch is compared with the branch it tracks, otherwise with the same-named branch, as last fetched or as the remote repository's record in the main cloud map names it, whichever is later. Commits the clone doesn't have are looked for in other local clones of the same repository.
 - Its tags are compared with those of the remote repository's record in the main cloud map, as of its last import, if it has one.
 
+To see a clone's upstreams, run {cli}`unfurl cloudmap graph<unfurl-cloudmap-graph>` with the clone's key, and name the file with `--cloudmap`. Each upstream in its `upstream_refs` gets one line. The line gives the default branch's status in full, then counts the other branches and tags that differ, by status. `up to date` means every ref matched. `[missing]` means the upstream has no record in the cloud map you named:
+
+```
+$ unfurl cloudmap graph --cloudmap ../local-cloudmap.yaml git:///home/me/repos/discourse
+Repository git:///home/me/repos/discourse
+└── upstream_refs
+    ├── git://unfurl.cloud/onecommons/blueprints/discourse.git [missing]   main: ahead 1
+    └── git://gitlab.com/onecommons/blueprints/discourse.git [missing]   main: diverged (ahead 1, behind 3); 1 branch behind; 2 tags missing
+```
+
+With `--output json`, each upstream's reference also holds its whole `upstream_refs` entry, under `refs`.
+
 ### Remove orphaned dependencies
 
 A dependent record has a `dependent` mark in its `metadata.discovery`. The mark says what keeps the record. Apart from the types described in {ref}`cloudmap-analyses`, re-analyzing doesn't remove a record. To remove the dependent records nothing keeps any more:
@@ -177,7 +189,11 @@ This search finds the repositories under `git://example.com/` that are ahead of,
 $ unfurl cloudmap search --filter '$key^=git://example.com/' \
     --any '/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=ahead,/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=diverged'
 Repository git://example.com/r1.git
+└── upstream_refs
+    └── git://unfurl.cloud/a.git [missing]   main: ahead 2
 Repository git://example.com/r3.git
+└── upstream_refs
+    └── git://unfurl.cloud/c.git [missing]   main: diverged (ahead 1, behind 4)
 ```
 
 **Types that can fill a requirement.** Types that extend the requirement's type, are deployable, and either need no provider or need one the environment's connections provide. List the environment's connection types, by their full names, after `:>`. For an environment with no connections, use `unfurl.relationships.ConnectsTo.ComputeMachines`. In an environment with an AWS account:

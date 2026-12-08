@@ -250,11 +250,16 @@ pub struct CloudMapResponseGraphNodeJson {
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
 }
 /// A reference to a record in the graph, used in relationship lists.
+/// Under ``upstream_refs``, ``label`` summarizes how the repository's refs
+/// compare with the upstream's, and ``refs`` is its ``upstream_refs`` entry.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudMapResponseRecordRef {
     pub kind: Option<String>,
+    pub label: Option<String>,
     pub missing: Option<bool>,
+    /// How a repository's branches and tags compare with an upstream repository's.
+    pub refs: Option<CloudMapResponseUpstreamRefsDict>,
     pub type_refs: Option<Vec<CloudMapResponseTypeRefJson>>,
     pub url: Option<String>,
     /// Additional properties not defined in the schema.
@@ -269,6 +274,32 @@ pub struct CloudMapResponseTypeRefJson {
     pub label: Option<String>,
     #[serde(rename = "type")]
     pub r#type: Option<String>,
+    /// Additional properties not defined in the schema.
+    #[serde(flatten)]
+    pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
+}
+/// How a branch or tag compares with the corresponding ref in an upstream repository.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+pub struct CloudMapResponseUpstreamRefDict {
+    pub ahead: Option<i64>,
+    pub behind: Option<i64>,
+    pub commit: Option<String>,
+    pub local_commit: Option<String>,
+    pub merge_base: Option<String>,
+    #[serde(rename = "ref")]
+    pub r#ref: Option<String>,
+    pub status: Status,
+    /// Additional properties not defined in the schema.
+    #[serde(flatten)]
+    pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
+}
+/// How a repository's branches and tags compare with an upstream repository's.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+pub struct CloudMapResponseUpstreamRefsDict {
+    pub branches: Option<std::collections::HashMap<String, CloudMapResponseUpstreamRefDict>>,
+    pub tags: Option<std::collections::HashMap<String, CloudMapResponseUpstreamRefDict>>,
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
@@ -1042,61 +1073,7 @@ pub struct CloudmapUpstreamRef {
     #[serde(rename = "ref")]
     pub r#ref: Option<String>,
     /// identical, ahead, behind or diverged: as ahead and behind say. unrelated: the refs share no merge base. missing: the upstream has no corresponding ref. differs: the refs are at different commits, compared without a clone holding both. unknown: the upstream's record lists too many refs to say it has no corresponding ref.
-    pub status: CloudmapUpstreamRefStatus,
-}
-/// identical, ahead, behind or diverged: as ahead and behind say. unrelated: the refs share no merge base. missing: the upstream has no corresponding ref. differs: the refs are at different commits, compared without a clone holding both. unknown: the upstream's record lists too many refs to say it has no corresponding ref.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
-pub enum CloudmapUpstreamRefStatus {
-    #[serde(rename = "identical")]
-    #[default]
-    Identical,
-    #[serde(rename = "ahead")]
-    Ahead,
-    #[serde(rename = "behind")]
-    Behind,
-    #[serde(rename = "diverged")]
-    Diverged,
-    #[serde(rename = "unrelated")]
-    Unrelated,
-    #[serde(rename = "missing")]
-    Missing,
-    #[serde(rename = "differs")]
-    Differs,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-impl core::fmt::Display for CloudmapUpstreamRefStatus {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Identical => write!(f, "identical"),
-            Self::Ahead => write!(f, "ahead"),
-            Self::Behind => write!(f, "behind"),
-            Self::Diverged => write!(f, "diverged"),
-            Self::Unrelated => write!(f, "unrelated"),
-            Self::Missing => write!(f, "missing"),
-            Self::Differs => write!(f, "differs"),
-            Self::Unknown => write!(f, "unknown"),
-        }
-    }
-}
-impl core::str::FromStr for CloudmapUpstreamRefStatus {
-    type Err = String;
-    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
-        match s {
-            "identical" => Ok(Self::Identical),
-            "ahead" => Ok(Self::Ahead),
-            "behind" => Ok(Self::Behind),
-            "diverged" => Ok(Self::Diverged),
-            "unrelated" => Ok(Self::Unrelated),
-            "missing" => Ok(Self::Missing),
-            "differs" => Ok(Self::Differs),
-            "unknown" => Ok(Self::Unknown),
-            _ => Err(format!(
-                "unknown variant '{}', expected one of: {}",
-                s, "identical, ahead, behind, diverged, unrelated, missing, differs, unknown"
-            )),
-        }
-    }
+    pub status: Status,
 }
 /// A URL, or a relative one such as a path; no whitespace allowed.
 pub type CloudmapUrlString = String;
@@ -2511,6 +2488,59 @@ pub struct QueueStateResultQueueStateEntry {
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, oas3_gen_support::Default)]
+pub enum Status {
+    #[serde(rename = "identical")]
+    #[default]
+    Identical,
+    #[serde(rename = "ahead")]
+    Ahead,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "diverged")]
+    Diverged,
+    #[serde(rename = "unrelated")]
+    Unrelated,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "differs")]
+    Differs,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl core::fmt::Display for Status {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Identical => write!(f, "identical"),
+            Self::Ahead => write!(f, "ahead"),
+            Self::Behind => write!(f, "behind"),
+            Self::Diverged => write!(f, "diverged"),
+            Self::Unrelated => write!(f, "unrelated"),
+            Self::Missing => write!(f, "missing"),
+            Self::Differs => write!(f, "differs"),
+            Self::Unknown => write!(f, "unknown"),
+        }
+    }
+}
+impl core::str::FromStr for Status {
+    type Err = String;
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+        match s {
+            "identical" => Ok(Self::Identical),
+            "ahead" => Ok(Self::Ahead),
+            "behind" => Ok(Self::Behind),
+            "diverged" => Ok(Self::Diverged),
+            "unrelated" => Ok(Self::Unrelated),
+            "missing" => Ok(Self::Missing),
+            "differs" => Ok(Self::Differs),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err(format!(
+                "unknown variant '{}', expected one of: {}",
+                s, "identical, ahead, behind, diverged, unrelated, missing, differs, unknown"
+            )),
+        }
+    }
 }
 /// Error response returned by all endpoints on failure.
 #[serde_with::skip_serializing_none]

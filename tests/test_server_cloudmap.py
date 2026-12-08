@@ -2263,6 +2263,97 @@ def test_key_and_wildcard_filters_agree(server_env):
             _terminate_process(p)
 
 
+_UPSTREAM_CLOUDMAP = """\
+apiVersion: unfurl/v1.0.0
+kind: CloudMap
+repositories:
+  git://example.com/local.git:
+    path: local
+    default_branch: trunk
+    upstream_refs:
+      git://example.com/upstream.git:
+        branches:
+          trunk: {status: diverged, ahead: 1, behind: 3}
+          dev: {status: ahead, ahead: 2}
+        tags:
+          v1: {status: missing}
+      git://example.com/gone.git: {}
+  git://example.com/upstream.git:
+    path: upstream
+"""
+
+
+@pytest.mark.parametrize("server_env", server_env)
+def test_upstream_refs_edges_agree(server_env):
+    """Every server variant follows ``upstream_refs`` to each upstream, and
+    its graph labels each with the entry's summary and the entry itself."""
+    is_rust = "rust" in server_env
+    local = "git://example.com/local.git"
+    upstream = "git://example.com/upstream.git"
+    gone = "git://example.com/gone.git"
+    runner = CliRunner()
+    port = _next_port()
+    with runner.isolated_filesystem() as tmpdir:
+        cloudmap_path = os.path.abspath("cloudmap.yaml")
+        with open(cloudmap_path, "w") as f:
+            f.write(_UPSTREAM_CLOUDMAP)
+        repo = GitRepo(Repo.init("."))
+        repo.add_all(os.path.abspath("."))
+        repo.commit_files([cloudmap_path], "Add cloudmap")
+
+        extra_env = _env_for(server_env, "cloudmap-upstreams")
+        if is_rust:
+            extra_env["UNFURL_CLOUDMAP_REPO"] = os.path.abspath(".")
+            extra_env["UNFURL_CLOUDMAP_DB_URL"] = _cloudmap_db_url()
+
+        ctx = get_context("spawn")
+        error_queue = ctx.Queue()
+        p = ctx.Process(
+            target=serve_server,
+            args=(HOST, port, None, ".", f"{tmpdir}", {"home": ""}),
+            kwargs={"error_queue": error_queue, "extra_env": extra_env},
+        )
+        p._error_queue = error_queue
+        try:
+            start_server_process(p, port, is_rust=is_rust)
+            base_url = f"http://{HOST}:{port}"
+            for rels in ("upstream_refs", None):
+                params = {"kind": "repositories", "key": local, "follow": 10}
+                if rels:
+                    params["rels"] = rels
+                res = requests.get(f"{base_url}/cloudmap", params=params)
+                assert res.status_code == 200, (rels, res.text)
+                followed = res.json()["followed"]
+                assert {s: list(r) for s, r in followed.items()} == {
+                    "repositories": [upstream]
+                }, rels
+
+            expected = [
+                {
+                    "url": upstream,
+                    "kind": "Repository",
+                    "label": "trunk: diverged (ahead 1, behind 3); 1 branch ahead; 1 tag missing",
+                    "refs": {
+                        "branches": {
+                            "trunk": {"status": "diverged", "ahead": 1, "behind": 3},
+                            "dev": {"status": "ahead", "ahead": 2},
+                        },
+                        "tags": {"v1": {"status": "missing"}},
+                    },
+                },
+                {"url": gone, "missing": True, "label": "up to date", "refs": {}},
+            ]
+            for params in ({"url": local}, {"cloudmap_path": "cloudmap.yaml"}):
+                res = requests.get(f"{base_url}/cloudmap/graph", params=params)
+                assert res.status_code == 200, (params, res.text)
+                node = res.json()["sections"]["Repositories"][local]
+                assert _canonical(node["rels"]) == _canonical(
+                    {"upstream_refs": expected}
+                ), params
+        finally:
+            _terminate_process(p)
+
+
 def test_default_cloudmap_resolution(monkeypatch):
     """A request naming no project reads the rust server's worktree when there
     is one, else the public cloudmap; a server not started by the cli refuses

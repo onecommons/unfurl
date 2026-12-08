@@ -29,6 +29,7 @@ from ..graphql import (
     ResourceType as ResourceTypeType,
 )
 from ..util import JsonValue, find_schema_errors, load_cloudmap_schema
+from ..tosca_plugins.cloudmap_defs import UpstreamRefsDict
 
 
 # ---------------------------------------------------------------------------
@@ -45,12 +46,16 @@ class TypeRefJson(TypedDict, total=False):
 
 
 class RecordRef(TypedDict, total=False):
-    """A reference to a record in the graph, used in relationship lists."""
+    """A reference to a record in the graph, used in relationship lists.
+    Under ``upstream_refs``, ``label`` summarizes how the repository's refs
+    compare with the upstream's, and ``refs`` is its ``upstream_refs`` entry."""
 
     url: str
     kind: str
     missing: bool
     type_refs: List[TypeRefJson]
+    label: str
+    refs: UpstreamRefsDict
 
 
 RelEntry = Union[RecordRef, TypeRefJson, str]

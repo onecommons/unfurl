@@ -13,7 +13,7 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 use unfurl_git_sync::formats::cloudmap::{
-    names_document, record_reference, GraphEntry, GraphItem, NamedType,
+    names_document, record_reference, GraphEntry, GraphItem, NamedType, Upstream,
 };
 use unfurl_git_sync::git::repository_url;
 use unfurl_git_sync::{CloudMapFormat, Record, RecordQuery};
@@ -326,7 +326,7 @@ fn references(record: &Record, entries: &[GraphEntry]) -> Vec<Reference> {
     let mut found = Vec::new();
     for entry in entries {
         let (urls, type_only, types) = match &entry.item {
-            GraphItem::Url { url, types } => (vec![url.clone()], false, types.as_slice()),
+            GraphItem::Url { url, types, .. } => (vec![url.clone()], false, types.as_slice()),
             GraphItem::Types { types, .. } => (
                 types.iter().map(|t| t.name.clone()).collect(),
                 true,
@@ -600,23 +600,37 @@ impl Output {
                 .or_insert_with(|| Value::Array(Vec::new()));
             let Value::Array(list) = list else { continue };
             match entry.item {
-                GraphItem::Url { url, types } => {
+                GraphItem::Url {
+                    url,
+                    types,
+                    upstream,
+                } => {
                     let reference = Reference {
                         url,
                         from: record.file_path.clone(),
                         type_only: false,
                         types: type_names(&types),
                     };
+                    let upstream = upstream.as_ref();
                     if !index.complete && !self.resolved.contains(&reference.id()) {
-                        list.push(unresolved_json(&reference.url, &types));
+                        list.push(with_upstream(
+                            unresolved_json(&reference.url, &types),
+                            upstream,
+                        ));
                         continue;
                     }
                     let targets = targets(index, &reference);
                     if targets.is_empty() {
-                        list.push(missing_json(&reference.url, &types));
+                        list.push(with_upstream(
+                            missing_json(&reference.url, &types),
+                            upstream,
+                        ));
                     }
                     for target in targets {
-                        list.push(reference_json(target.record(), &types));
+                        list.push(with_upstream(
+                            reference_json(target.record(), &types),
+                            upstream,
+                        ));
                         if let (true, Target::Invented(record)) = (index.complete, target) {
                             invented_here.push(record);
                         }
@@ -711,6 +725,16 @@ fn unresolved_json(url: &str, types: &[NamedType]) -> Value {
     let mut reference = json!({"url": url});
     if !types.is_empty() {
         reference["type_refs"] = type_refs_json(types);
+    }
+    reference
+}
+
+/// `reference` with an upstream's `label` and `refs`, as
+/// `_add_edge_detail` in `unfurl/reporting.py` adds them.
+fn with_upstream(mut reference: Value, upstream: Option<&Upstream>) -> Value {
+    if let Some(upstream) = upstream {
+        reference["label"] = Value::String(upstream.label.clone());
+        reference["refs"] = upstream.refs.clone();
     }
     reference
 }

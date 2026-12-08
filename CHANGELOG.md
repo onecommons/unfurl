@@ -246,6 +246,8 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 
 * `unfurl cloudmap search`, `GET /cloudmap` and `GET /cloudmap/facets` filters: `$key` tests a record's key, or one of its versions' keys, with `=`, `!=` and `^=`. A path segment `*` matches any member or array element, and `PREFIX*` the members whose key starts with PREFIX; quote the path for a literal `*`. For example, `--filter '$key^=git:///home/me/repos' --any '/upstream_refs/git:~1~1unfurl.cloud~1*/branches/*/status=ahead'`.
 
+* `unfurl cloudmap graph` shows a repository's `upstream_refs` as an edge to each upstream, labelled with how its branches and tags compare, e.g. `main: diverged (ahead 1, behind 3); 2 branches ahead; 5 tags missing`; its JSON output, and the servers' `GET /cloudmap/graph`, also carry each upstream's whole entry. `rels=upstream_refs` follows them on both servers. `unfurl cloudmap search` text output and a `follow` without `rels` now include these upstream repositories too. Local clone records now record their `default_branch`. Long labels in the graph and search text output wrap instead of being cut off.
+
 #### Unfurl Project Creation
 
 * Revamp how ensembles and projects are [registered](https://docs.unfurl.run/projects.html#registering-projects):

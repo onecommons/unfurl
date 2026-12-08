@@ -386,6 +386,37 @@ def test_a_local_repository_record(work_clone, tmp_path):
     assert record.branches["main"] == base + "-dirty"
 
 
+def test_a_local_repository_records_its_default_branch(tmp_path):
+    """A clone's record names the branch its ``origin/HEAD`` does, else the one
+    its remote's record does, and labels its upstreams with it. A local cloud
+    map written before records had it still loads."""
+    upstream = git.Repo.init(tmp_path / "remote", initial_branch="trunk")
+    base = _commit(upstream, "base")
+    clone = git.Repo.clone_from(upstream.working_dir, tmp_path / "work")
+    _commit(clone, "local")
+    url = get_repository_url(upstream.working_dir)
+    record = local_repository(GitRepo(clone))
+    assert record.default_branch == "trunk"
+    assert record.upstream_refs[url].summary(record.get_default_branch()) == (
+        "trunk: ahead 1"
+    )
+
+    clone.git.remote("set-head", "origin", "--delete")
+    lookup = {url: Repository(url=url, default_branch="trunk")}.get
+    assert local_repository(GitRepo(clone), remote_record=lookup).default_branch == (
+        "trunk"
+    )
+    assert local_repository(GitRepo(clone), remote_record={}.get).default_branch == ""
+
+    path = tmp_path / "local-cloudmap.yaml"
+    key = "git://" + clone.working_dir
+    path.write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: CloudMap\nrepositories:\n"
+        f"  {key}:\n    protocols: [file]\n    branches: {{trunk: {base}}}\n"
+    )
+    assert CloudMapDB(str(path)).repositories[key].get_default_branch() == "main"
+
+
 def _directory(repos: Dict[str, object]) -> Mock:
     """A stand-in Directory with ``repos``."""
     directory = Mock(repos=repos, repos_root="")
