@@ -496,7 +496,7 @@ class RepositoryHost:
                     "dry run: would have updated project %s: %s", name, "; ".join(changes)
                 )
             else:
-                self.logger.info("dry run: project %s is up to date", name)
+                self.logger.verbose("dry run: project %s is up to date", name)
         elif changes:
             self.logger.info("updated project %s: %s", name, "; ".join(changes))
 
@@ -534,7 +534,16 @@ class RepositoryHost:
                     repo.repo.heads[local].commit, repo.repo.commit(remote_branch)
                 )
                 if self.dryrun:
-                    self.logger.info(
+                    up_to_date = (
+                        local in repo.repo.heads
+                        and not repo.repo.head.is_detached
+                        and repo.repo.active_branch.name == local
+                        and repo.repo.heads[local].commit
+                        == repo.repo.commit(remote_branch)
+                    )
+                    # a checkout that changes nothing only shows at verbose level
+                    log = self.logger.verbose if up_to_date else self.logger.info
+                    log(
                         "dry run: would have checked out %s in %s",
                         f"{remote_branch} as {local}"
                         if fast_forward

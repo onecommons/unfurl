@@ -512,7 +512,14 @@ class Directory(_LocalGitRepos):
                 )
                 continue
             if self.cloudmap.dryrun:
-                self.logger.info(
+                up_to_date = (
+                    default_branch in gitrepo.heads
+                    and gitrepo.heads[default_branch].commit
+                    == gitrepo.commit(host_branch)
+                )
+                # a merge that changes nothing only shows at verbose level
+                log = self.logger.verbose if up_to_date else self.logger.info
+                log(
                     "dry run: would have merged %s into %s in %s",
                     host_branch,
                     default_branch,
@@ -2366,7 +2373,14 @@ class CloudMap:
             and (self.commit or (self.dryrun and sync))
         )
         if moves_host_branch and self.dryrun:
-            self.logger.info(
+            assert self.repo
+            # a move that changes nothing only shows at verbose level
+            log = (
+                self.logger.verbose
+                if self._same_commit(self.host_branch, self.source_branch)
+                else self.logger.info
+            )
+            log(
                 "dry run: would have moved %s to %s",
                 self.host_branch,
                 self.source_branch,
@@ -2399,6 +2413,15 @@ class CloudMap:
             return True
         self.logger.verbose(f'nothing to commit for "{msg}"')
         return False
+
+    def _same_commit(self, branch: str, other: str) -> bool:
+        """Whether ``branch`` and ``other`` are at the same commit in the cloud
+        map's repository; not if either is missing."""
+        assert self.repo
+        try:
+            return self.repo.repo.commit(branch) == self.repo.repo.commit(other)
+        except (git.BadName, ValueError):
+            return False
 
     def save(self, msg: str) -> bool:
         if self.dryrun:

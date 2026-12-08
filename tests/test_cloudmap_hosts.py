@@ -14,6 +14,7 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     UpstreamRef,
 )
 from unfurl.util import UnfurlError
+from unfurl.logs import Levels
 from unfurl.repo import GitRepo
 from functools import partial
 from unittest.mock import Mock, patch
@@ -2603,11 +2604,17 @@ def test_a_gitlab_update_reports_what_changes(dryrun, caplog):
 
 
 def test_a_dry_run_says_an_unchanged_gitlab_project_is_up_to_date(caplog):
+    """At verbose level only, so the default log shows only changes."""
     manager = _gitlab_manager(True)
     dest_proj = Mock(description="same", topics=["games"], visibility="public")
     manager.gitlab = Mock()
     manager.gitlab.projects.get.return_value = dest_proj
     caplog.set_level("INFO", logger="unfurl")
+    manager.update_project_metadata(
+        _metadata_repo(description="same", topics=["games"]), Mock(id=1)
+    )
+    assert "up to date" not in caplog.text
+    caplog.set_level(Levels.VERBOSE.value, logger="unfurl")
     manager.update_project_metadata(
         _metadata_repo(description="same", topics=["games"]), Mock(id=1)
     )
@@ -2669,3 +2676,104 @@ def test_an_extra_gitlab_project_is_named_and_skipped(caplog):
     assert "would delete" not in caplog.text
     sync.assert_called_once()
     extra.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_gitlab_update_leaves_alone_what_the_record_lacks(dryrun, caplog):
+    """A record with no description, topics or visibility doesn't clear the
+    project's or make a private project public."""
+    manager = _gitlab_manager(dryrun)
+    dest_proj = Mock(description="On the host", topics=["games"], visibility="private")
+    manager.gitlab = Mock()
+    manager.gitlab.projects.get.return_value = dest_proj
+    repo_info = _metadata_repo()
+    repo_info.private = None
+    caplog.set_level("INFO", logger="unfurl")
+    assert not manager.update_project_metadata(repo_info, Mock(id=1))
+    assert "updated project" not in caplog.text
+    dest_proj.save.assert_not_called()
+    assert (dest_proj.description, dest_proj.topics, dest_proj.visibility) == (
+        "On the host",
+        ["games"],
+        "private",
+    )
+
+
+def _verbose(logger: Mock) -> str:
+    return "\n".join(
+        call.args[0] % call.args[1:] if len(call.args) > 1 else str(call.args[0])
+        for call in logger.verbose.call_args_list
+    )
+
+
+@pytest.mark.parametrize("relation", ["same", "behind"])
+def test_a_dry_fetch_logs_a_checkout_that_changes_nothing_at_verbose(
+    tmp_path: Path, memory_store: MemoryStore, relation: str
+):
+    """At the default level, a dry import names only the clones a real one
+    would move."""
+    from unfurl.cloudmap.host import RepositoryHost
+
+    host_path, clone = _clone_and_host(tmp_path, relation)
+    cloud_map = CloudMap(
+        None, "", localrepo_root=str(tmp_path / "repos"), skip_analysis=True,
+        db=memory_store({}),
+    )
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    host.dryrun = True
+    record = Repository(
+        url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"],
+        default_branch="main",
+    )
+    host._fetch_and_analyze_repo(record, cloud_map.directory, None, str(host_path))
+    message = "dry run: would have checked out h/main as main"
+    if relation == "same":
+        assert message not in _logged(logger)
+        assert message in _verbose(logger)
+    else:
+        assert message in _logged(logger)
+
+
+@pytest.mark.parametrize("relation", ["same", "behind"])
+def test_a_dry_sync_logs_a_merge_that_changes_nothing_at_verbose(
+    tmp_path: Path, memory_store: MemoryStore, relation: str
+):
+    from tests.test_ensemble_repository_versions import _git
+    from unfurl.cloudmap.host import RepositoryHost
+
+    host_path, clone = _clone_and_host(tmp_path, relation)
+    _git(clone, "fetch", "-q", str(host_path), "main:refs/remotes/origin/main")
+    db = memory_store({})
+    db.add_record(
+        Repository(
+            url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"],
+            default_branch="main",
+        )
+    )
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=db)
+    cloud_map.dryrun = True
+    logger = Mock()
+    cloud_map.directory.logger = logger
+    host = RepositoryHost("h", "", "", Mock())
+    host.hostname = "unfurl.example"
+    cloud_map.directory.merge_from_host(host)
+    message = "dry run: would have merged origin/main into main"
+    if relation == "same":
+        assert message not in _logged(logger)
+        assert message in _verbose(logger)
+    else:
+        assert message in _logged(logger)
+
+
+def test_same_commit_compares_branches_and_misses_a_missing_one(tmp_path: Path):
+    from tests.test_ensemble_repository_versions import _git
+
+    _, clone = _clone_and_host(tmp_path, "same")
+    _git(clone, "branch", "hosts/h")
+    cloud_map = CloudMap.__new__(CloudMap)
+    cloud_map.repo = GitRepo(git.Repo(clone))
+    assert cloud_map._same_commit("hosts/h", "main")
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "more")
+    assert not cloud_map._same_commit("hosts/h", "main")
+    assert not cloud_map._same_commit("hosts/missing", "main")

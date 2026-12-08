@@ -434,18 +434,26 @@ class GitlabManager(RepositoryHost):
         self, repo_info: Repository, dest: gitlab.base.RESTObject
     ) -> bool:
         """Update the project's description, topics and visibility, and with
-        ``save_internal`` its CI variables, from ``repo_info``. A dry run only
-        logs what would change."""
+        ``save_internal`` its CI variables, from ``repo_info``, leaving alone
+        each one the record doesn't have. A dry run only logs what would
+        change."""
         dest_proj: Project = self.gitlab.projects.get(dest.id)
         changes: List[str] = []
         description = repo_info.metadata.description
         topics = repo_info.metadata.topics
-        visibility = "private" if repo_info.private else "public"
-        if dest_proj.description != description:
+        visibility = (
+            None
+            if repo_info.private is None
+            else "private" if repo_info.private else "public"
+        )
+        set_description = bool(description) and dest_proj.description != description
+        if set_description:
             changes.append("description")
-        if dest_proj.topics != topics:
+        set_topics = bool(topics) and dest_proj.topics != topics
+        if set_topics:
             changes.append(f"topics {dest_proj.topics} → {topics}")
-        if dest_proj.visibility != visibility:
+        set_visibility = visibility is not None and dest_proj.visibility != visibility
+        if set_visibility:
             changes.append(f"visibility {dest_proj.visibility} → {visibility}")
         attributes_changed = bool(changes)
         local_vars = {}
@@ -466,9 +474,12 @@ class GitlabManager(RepositoryHost):
             return False
         changed = False
         if attributes_changed:
-            dest_proj.description = description
-            dest_proj.topics = topics
-            dest_proj.visibility = visibility
+            if set_description:
+                dest_proj.description = description
+            if set_topics:
+                dest_proj.topics = topics
+            if set_visibility:
+                dest_proj.visibility = visibility
             try:
                 dest_proj.save()
                 changed = True
