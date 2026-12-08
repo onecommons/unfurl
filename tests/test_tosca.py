@@ -710,7 +710,7 @@ spec:
             manifest3 = LocalEnv(
                 "manifest.yaml", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
             ).get_manifest()
-            assert "cache invalidated: 1 file(s) changed" in caplog.text
+            assert "cache invalidated: file(s) changed" in caplog.text
 
     finally:
         os.environ["UNFURL_USE_CACHE"] = UNFURL_USE_CACHE
