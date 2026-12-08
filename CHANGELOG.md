@@ -414,6 +414,11 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 * **cloudmap:** An analyzer that marks a record `dependent: namespace` when the record's key doesn't derive from a repository no longer gets the record removed by the next `unfurl cloudmap gc`. Unfurl leaves the record unmarked and logs a warning.
 * **cloudmap:** `unfurl cloudmap sync` through a host branch no longer stops with an error at a local clone that has diverged from the host. It logs a warning, and the clone is pushed only with `--force`.
 * **cloudmap:** With a local host whose clone root differs from the cloud map's, `export` and `sync` now pull the cloud map's clone into the host's clone (`git pull --ff-only`) before pushing it. The pull did nothing since 2023. If it fails, Unfurl logs a warning and doesn't push that repository.
+* **cloudmap:** `unfurl cloudmap export` and `sync` compare and push a local clone's default branch, even when another branch is checked out. They used to push the checked-out branch and record its commit as the default branch's. With `--force`, a clone that needs a merge but has another branch checked out is skipped with a warning.
+* **cloudmap:** `unfurl cloudmap export` and `sync` no longer push to a mirror (a repository with `mirror_of`), which shares the clone of the repository it mirrors. A mirror on the same host as that repository gets a remote of its own in the clone, so import fetches and analyzes the mirror's own commits.
+* **cloudmap:** Unfurl no longer saves a GitLab or GitHub host's token in the url of the remote it adds to a local clone, or in the `origin` of a clone it makes. It gives git the credentials when it fetches and pushes.
+* **cloudmap:** A local host whose clone root differs from the cloud map's fast-forwards and pushes its clone's default branch, even when that clone has another branch or a detached HEAD checked out. A push that fails is logged, and the export goes on with the next repository.
+* **cloudmap:** `unfurl cloudmap sync` through a host branch no longer fast-forwards a local clone with uncommitted changes. It logs a warning and leaves the clone alone, as the import does.
 * **tosca:** fix get_artifact function when a container image name contains its registry.
 * **job:**: When searching for connection properties to add as env vars only  evaluate properties when needed.
 * **job:**: remove empty digest heuristic in during the reconfigure digest check.
@@ -424,6 +429,7 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 
 * Drop Python 3.8 support.
 * `unfurl cloudmap import` no longer accepts `--dryrun`: it never ran as a dry run. `unfurl cloudmap export` and `sync` refuse `--dryrun` with `--commit`.
+* `unfurl cloudmap import` and `sync` with a GitLab or GitHub host that has no `canonical_url` update the cloud map on its source branch (usually "main"), not on a `hosts/<host name>` branch, unless the host's configuration sets `host_branch`. So `sync` with such a host no longer needs `--commit`. A host with `canonical_url` still uses `hosts/<host name>`.
 * `unfurl cloudmap export --force` and `sync --force`, and the `force` input of the cloud map's export operation, no longer force push. `--force` now pushes a clone that is behind or has diverged from the host, after merging the host's branch into it with the `ours` strategy. The host keeps its history, and the push works on a protected branch. Without `--force`, Unfurl pushes only a clone that fast-forwards the host's branch.
 * The kompose configurator requires kompose 1.28.0 or later (tested with 1.38.0) and fails with an error on an older one. Converting with these versions changes the generated resources:
   - Named volumes in a ``docker-compose.yml`` supplied in ``files`` must be declared in its top-level ``volumes`` section, or the conversion fails.

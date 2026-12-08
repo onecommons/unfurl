@@ -62,7 +62,13 @@ For each matching repository in the cloudmap, a new project will be created if m
 
 With `--force`, Unfurl merges the host's branch into the clone with git's `ours` strategy. The merge commit keeps the clone's files and has the host's commit as a parent. So the push replaces the host's files without rewriting its history, and it works on a protected branch. `--force` never force pushes. If the host has no such branch yet, for example a project export just created, Unfurl pushes the clone as it is.
 
-These rules apply to GitLab and GitHub hosts. A local host (`local`, or a host whose `type` is `local`) pushes each clone to its remote with `git push`, and `--force` changes nothing. If the remote rejects the push, Unfurl merges the remote's branch into the clone and pushes again. A local host can have a `clone_root` that differs from the cloud map's. Then Unfurl first pulls the cloud map's clone of each repository into the host's clone with `git pull --ff-only`. If that pull fails, Unfurl logs a warning and doesn't push that repository.
+Unfurl pushes only the clone's default branch, to the host's default branch. It does this even when you have another branch checked out. If the clone has a detached HEAD, Unfurl checks out the default branch first. The merge needs the default branch checked out. So if you have another branch checked out, Unfurl doesn't merge or push. It logs a warning instead.
+
+Unfurl doesn't push a mirror, a repository whose record has `mirror_of` set. The host updates a mirror itself.
+
+Unfurl doesn't save the host's credentials in a clone. The remote it adds to a clone has the host's url without them. Unfurl gives them to git when it fetches and pushes.
+
+These rules apply to GitLab and GitHub hosts. A local host (`local`, or a host whose `type` is `local`) pushes each clone to its remote with `git push`, and `--force` changes nothing. If the remote rejects the push, Unfurl merges the remote's branch into the clone and pushes again. A local host can have a `clone_root` that differs from the cloud map's. Then Unfurl first fast-forwards the default branch of the host's clone to the cloud map's clone of the repository. It runs `git pull --ff-only` if that branch is checked out, and `git fetch` into the branch otherwise. Then it pushes that branch. If the fast-forward fails, Unfurl logs a warning and doesn't push that repository. If a push fails, Unfurl logs an error and goes on with the next repository.
 
 For example: `unfurl cloudmap export my_gitlab --namespace my_group`
 
@@ -72,13 +78,13 @@ The {cli}`unfurl cloudmap sync<unfurl-cloudmap-sync>` command synchronizes the c
 
 1. Update the host branch with the latest from the repository host. A host with `canonical_url` set uses a branch named "hosts/{host_name}". Other hosts use "main" itself, unless you set the host's `host_branch`.
 
-2. Merge the host branch into "main".  If a conflict is detected, the command abort with a merge error in the cloud map repository. Then, if the host branch isn't "main", Unfurl fast-forwards each local clone's default branch to the host's. If a clone has diverged from the host, Unfurl logs a warning and leaves the clone's branch as it is. Step 3 then pushes that clone only with `--force`.
+2. Merge the host branch into "main".  If a conflict is detected, the command abort with a merge error in the cloud map repository. Then, if the host branch isn't "main", Unfurl fast-forwards each local clone's default branch to the host's. If a clone has diverged from the host, Unfurl logs a warning and leaves the clone's branch as it is. Step 3 then pushes that clone only with `--force`. If a clone has uncommitted changes, Unfurl logs a warning and leaves the clone alone. Untracked files don't count as changes.
 
 For example, if a repository branch or tags was changed in both branches there will be a merge conflict. If so, manually merge the changes in the local git clones (they will be recorded on the remote branch), sync them with the cloud map, then re-run this command.
 
 3. Update the repository host with any changes it needs to match the cloud map.
 
-Unless the host is configured to use the main branch itself, `unfurl cloudmap sync` needs `--commit`: the import is committed to the host branch before "main" is checked out.
+If the host branch isn't "main", `unfurl cloudmap sync` needs `--commit`: the import is committed to the host branch before "main" is checked out.
 
 The user is responsible for pushing any changes to the upstream cloud map repository, for example:
 

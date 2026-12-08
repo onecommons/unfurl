@@ -580,7 +580,7 @@ class TestGithubManager:
 
         result = manager.git_url_with_auth(mock_repo)
 
-        assert result == "https://secret_token@github.com/user/repo.git"
+        assert result == "https://x-access-token:secret_token@github.com/user/repo.git"
 
     @patch("unfurl.cloudmap.github.Github")
     @patch("unfurl.cloudmap.github.Auth")
@@ -1603,13 +1603,17 @@ def test_a_dry_push_logs_how_it_would_push(
 
 
 def _run_gitlab_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: List[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: List[str],
+    auth_url: str = "",
 ) -> Tuple[Mock, Path, git.Commit, git.Commit]:
     """Run ``cloudmap`` ``command`` against a GitLab host "h" whose API calls
     are stubbed, with real git underneath: its one project g/p is the bare
     repository a clone in "repos" has diverged from. With ``sync``, the cloud
-    map goes through the branch "hosts/h". Returns the host's logger, the
-    host's path and its head and the clone's before the run."""
+    map goes through the branch "hosts/h". The host gives git ``auth_url``,
+    if set, as the project's url with credentials. Returns the host's logger,
+    the host's path and its head and the clone's before the run."""
     from tests.test_ensemble_repository_versions import PROJECT, _git
 
     url, cloudmap_clone, _ = _cloudmap_clone(tmp_path, monkeypatch)
@@ -1618,9 +1622,12 @@ def _run_gitlab_cli(
     clone_head = git.Repo(clone).head.commit
     # as with a real host, the url of the remote "h" is the record's
     host_url = "https://unfurl.example/g/p.git"
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3" if auth_url else "2")
     monkeypatch.setenv("GIT_CONFIG_KEY_1", f"url.{host_path}.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_1", host_url)
+    if auth_url:
+        monkeypatch.setenv("GIT_CONFIG_KEY_2", f"url.{host_path}.insteadOf")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_2", auth_url)
     record = Repository(
         url="git://unfurl.example/g/p.git",
         path="g/p",
@@ -1681,7 +1688,7 @@ repositories:
     ), patch.object(GitlabManager, "update_project_metadata"), patch.object(
         GitlabManager, "gitlab_project_fields", return_value=_reported(record)
     ), patch.object(
-        GitlabManager, "git_url_with_auth", return_value=host_url
+        GitlabManager, "git_url_with_auth", return_value=auth_url or host_url
     ):
         result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, (result.output, result.exception)
@@ -2234,3 +2241,304 @@ def test_a_mirror_shares_the_clone_of_what_it_mirrors(
     other = Repository(url="git://gitlab.example/g/p.git", path="g/p", protocols=["https"])
     repo = directory.clone_repo(other, str(upstream))
     assert Path(repo.working_dir).resolve() == (root / "gitlab.example" / "g" / "p").resolve()
+
+
+def _bare_copy(tmp_path: Path, source: Path, name: str, commit: str = "") -> Path:
+    """A bare clone of ``source`` named ``name``, with a commit adding the
+    file ``commit`` on "main" if set."""
+    from tests.test_ensemble_repository_versions import _git
+
+    bare = tmp_path / name
+    _git(tmp_path, "clone", "-q", "--bare", str(source), str(bare))
+    _git(bare, "config", "receive.advertisePushOptions", "true")
+    if commit:
+        work = tmp_path / f"{name}-work"
+        _git(tmp_path, "clone", "-q", str(bare), str(work))
+        (work / commit).write_text(commit)
+        _git(work, "add", commit)
+        _git(work, "commit", "-q", "-m", commit)
+        _git(work, "push", "-q", "origin", "main")
+    return bare
+
+
+def test_a_mirror_isn_t_pushed_to_its_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory_store: MemoryStore
+):
+    """A clone's commits on its upstream's branch aren't pushed to a mirror
+    that shares the clone; the host updates a pull mirror itself."""
+    from unfurl.cloudmap.host import RepositoryHost
+
+    upstream, clone, base = _clone_of_host(tmp_path, host_ahead=False)
+    mirror_path = _bare_copy(tmp_path, upstream, "mirror.git")
+    mirror_url = "https://gitlab.example/g/p.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{mirror_path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", mirror_url)
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=memory_store({}))
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    mirror = Repository(
+        url="git://gitlab.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        mirror_of="git://unfurl.example/g/p.git",
+        branches={"main": base},
+    )
+    # what the import did
+    host.fetch_repo(mirror_url, mirror, cloud_map.directory)
+    repo = cloud_map.directory.find_repo(mirror_url, "h")
+    assert repo and Path(repo.working_dir).resolve() == clone.resolve()
+    host._push_to_host(repo, mirror, cloud_map.directory, mirror_url, True)
+    logger.error.assert_not_called()
+    assert git.Repo(mirror_path).commit("main").hexsha == base
+    assert mirror.branches == {"main": base}
+    assert "is a mirror" in _logged(logger)
+
+
+def test_a_mirror_on_the_same_host_is_fetched_from_its_own_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory_store: MemoryStore
+):
+    """A mirror on the host of the repository it mirrors gets a remote of
+    its own in their shared clone, and is fetched and checked out from it."""
+    from unfurl.cloudmap.host import RepositoryHost
+
+    upstream, clone, base = _clone_of_host(tmp_path, host_ahead=False)
+    mirror_path = _bare_copy(tmp_path, upstream, "mirror.git", commit="mirrored")
+    upstream_url = "https://unfurl.example/g/p.git"
+    mirror_url = "https://unfurl.example/g/m.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{upstream}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", upstream_url)
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", f"url.{mirror_path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", mirror_url)
+    cloud_map = CloudMap(
+        None,
+        "",
+        localrepo_root=str(tmp_path / "repos"),
+        skip_analysis=True,
+        db=memory_store({}),
+    )
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    record = Repository(
+        url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"]
+    )
+    host.fetch_repo(upstream_url, record, cloud_map.directory)
+    mirror = Repository(
+        url="git://unfurl.example/g/m.git",
+        path="g/m",
+        protocols=["https"],
+        mirror_of="git://unfurl.example/g/p.git",
+        default_branch="main",
+    )
+    host._fetch_and_analyze_repo(mirror, cloud_map.directory, None, mirror_url)
+    logger.error.assert_not_called()
+    clone_repo = git.Repo(clone)
+    mirror_head = git.Repo(mirror_path).commit("main")
+    assert clone_repo.remote("h").url == upstream_url
+    assert clone_repo.head.commit == mirror_head
+    remote = [r for r in clone_repo.remotes if r.url == mirror_url]
+    assert len(remote) == 1 and remote[0].name != "h"
+    assert clone_repo.commit(f"{remote[0].name}/main") == mirror_head
+
+
+@pytest.mark.parametrize("relation", ["same", "ahead", "diverged"])
+def test_a_push_to_a_host_pushes_the_default_branch(
+    tmp_path: Path, memory_store: MemoryStore, relation: str
+):
+    """The push rule compares and pushes the clone's default branch, not
+    the branch it has checked out, and doesn't merge into another branch.
+    The branch checked out is a commit ahead of the default branch, or, if
+    that is ahead of the host, at the host's commit."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from tests.test_ensemble_repository_versions import _git
+
+    host_path, clone = _clone_and_host(tmp_path, relation)
+    host_head = git.Repo(host_path).commit("main")
+    local_main = git.Repo(clone).commit("main")
+    if relation == "ahead":
+        _git(clone, "checkout", "-q", "-b", "feature", host_head.hexsha)
+    else:
+        _git(clone, "checkout", "-q", "-b", "feature")
+        (clone / "feature").write_text("feature")
+        _git(clone, "add", "feature")
+        _git(clone, "commit", "-q", "-m", "feature")
+    feature = git.Repo(clone).head.commit
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=memory_store({}))
+    logger = Mock()
+    host = RepositoryHost("h", "", "", logger)
+    repo_info = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        branches={"main": host_head.hexsha},
+    )
+    host._push_to_host(None, repo_info, cloud_map.directory, str(host_path), True)
+    logger.error.assert_not_called()
+    host_repo = git.Repo(host_path)
+    assert "feature" not in host_repo.heads
+    clone_repo = git.Repo(clone)
+    assert clone_repo.active_branch.name == "feature"
+    assert clone_repo.head.commit == feature
+    if relation == "ahead":
+        assert host_repo.commit("main") == local_main
+        assert repo_info.branches == {"main": local_main.hexsha}
+    else:
+        assert host_repo.commit("main") == host_head
+        assert repo_info.branches == {"main": host_head.hexsha}
+        assert clone_repo.commit("main") == local_main
+    if relation == "diverged":
+        assert "isn't checked out" in _logged(logger)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_local_host_pushes_its_clone_s_default_branch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_store: MemoryStore,
+    broken: bool,
+):
+    """A local host updates the default branch of a clone with a detached
+    HEAD from the cloud map's clone and pushes it. If ``broken``, a push to
+    another repository fails, which is logged, and the export goes on."""
+    from unfurl.cloudmap.host import LocalRepositoryHost
+    from tests.test_ensemble_repository_versions import _git
+
+    paths = _two_clone_roots(tmp_path, monkeypatch, False, "main")
+    _git(paths["host_clone"], "checkout", "-q", "--detach")
+    detached = git.Repo(paths["host_clone"]).head.commit
+    cloudmap_head = git.Repo(paths["cloudmap_clone"]).head.commit
+    if broken:
+        # a clone in the host's root whose remote is missing
+        clone = tmp_path / "host-repos" / "g" / "q"
+        _git(tmp_path, "clone", "-q", str(paths["host_clone"]), str(clone))
+        _git(clone, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    db = memory_store({})
+    db.add_record(
+        Repository(url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"])
+    )
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "cloudmap-repos"), db=db)
+    logger = Mock()
+    host = LocalRepositoryHost("local", str(tmp_path / "host-repos"), logger=logger)
+    host.to_host(cloud_map.directory, True, False)
+    host_clone = git.Repo(paths["host_clone"])
+    assert host_clone.head.is_detached and host_clone.head.commit == detached
+    assert host_clone.commit("main") == cloudmap_head
+    assert git.Repo(paths["host"]).commit("main") == cloudmap_head
+    if broken:
+        logger.error.assert_called_once()
+        assert "missing.git" in str(logger.error.call_args)
+    else:
+        logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_a_sync_doesn_t_fast_forward_a_clone_with_uncommitted_changes(
+    tmp_path: Path, memory_store: MemoryStore, conflicting: bool
+):
+    """After the import, a sync leaves a clone with uncommitted changes on
+    its branch, as the import did."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from tests.test_ensemble_repository_versions import _git
+
+    host_path, clone, base = _clone_of_host(tmp_path, host_ahead=True)
+    _git(clone, "fetch", "-q", str(host_path), "main:refs/remotes/origin/main")
+    # the host's commit added "new"
+    (clone / ("new" if conflicting else "base")).write_text("changed")
+    if conflicting:
+        _git(clone, "add", "new")
+    before = _git_state(clone)
+    db = memory_store({})
+    db.add_record(
+        Repository(
+            url="git://unfurl.example/g/p.git",
+            path="g/p",
+            protocols=["https"],
+            default_branch="main",
+        )
+    )
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=db)
+    logger = Mock()
+    cloud_map.directory.logger = logger
+    host = RepositoryHost("h", "", "", Mock())
+    host.hostname = "unfurl.example"
+    cloud_map.directory.merge_from_host(host)
+    assert _git_state(clone) == before
+    assert git.Repo(clone).commit("main").hexsha == base
+    assert "has uncommitted changes" in _logged(logger)
+
+
+def test_a_host_s_credentials_aren_t_stored_in_a_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The remote added for a host with credentials has its url without
+    them; git gets them from the environment when it fetches and pushes."""
+    secret = "s3cret-token"
+    seen: List[Tuple[str, Dict[str, str]]] = []
+    fetch, push = git.Remote.fetch, git.Remote.push
+
+    def record(name, method):
+        def call(self, *args, **kw):
+            seen.append((name, dict(self.repo.git.environment())))
+            return method(self, *args, **kw)
+
+        return call
+
+    with patch.object(git.Remote, "fetch", record("fetch", fetch)), patch.object(
+        git.Remote, "push", record("push", push)
+    ):
+        logger, host_path, host_head, clone_head = _run_gitlab_cli(
+            tmp_path,
+            monkeypatch,
+            ["export", "--force"],
+            auth_url=f"https://user:{secret}@unfurl.example/g/p.git",
+        )
+    new_head = git.Repo(host_path).commit("main")
+    assert set(new_head.parents) == {clone_head, host_head}
+    config = (tmp_path / "repos" / "g" / "p" / ".git" / "config").read_text()
+    leaked = secret in config or "user@" in config
+    assert not leaked
+    assert {name for name, _ in seen} == {"fetch", "push"}
+    for name, env in seen:
+        given = (env.get("UNFURL_GIT_USERNAME"), env.get("UNFURL_GIT_PASSWORD"))
+        assert given == ("user", secret), name
+
+
+def test_a_clone_made_for_a_host_has_no_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory_store: MemoryStore
+):
+    """A clone made to fetch from a host with credentials gets them from the
+    environment, and its origin is the url without them."""
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+
+    secret = "s3cret-token"
+    host_path, _, _ = _clone_of_host(tmp_path, host_ahead=True)
+    url = "https://unfurl.example/g/p.git"
+    auth_url = f"https://user:{secret}@unfurl.example/g/p.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    for i, mapped in enumerate((url, auth_url)):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{i}", f"url.{host_path}.insteadOf")
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{i}", mapped)
+    cloud_map = CloudMap(
+        None, "", localrepo_root=str(tmp_path / "new-repos"), db=memory_store({})
+    )
+    host = RepositoryHost("h", "", "", getLogger("unfurl"))
+    record = Repository(url="git://unfurl.example/g/p.git", path="g/p", protocols=["https"])
+    seen: List[Dict[str, str]] = []
+    clone_from = git.Repo.clone_from
+
+    def record_clone(*args, **kw):
+        seen.append(dict(kw.get("env") or {}))
+        return clone_from(*args, **kw)
+
+    with patch.object(git.Repo, "clone_from", side_effect=record_clone):
+        repo, cloned = host.fetch_repo(auth_url, record, cloud_map.directory)
+    assert repo and cloned
+    assert repo.repo.head.commit == git.Repo(host_path).commit("main")
+    config = (Path(repo.working_dir) / ".git" / "config").read_text()
+    leaked = secret in config or "user@" in config
+    assert not leaked
+    assert [(env.get("UNFURL_GIT_USERNAME"), env.get("UNFURL_GIT_PASSWORD")) for env in seen] == [
+        ("user", secret)
+    ]

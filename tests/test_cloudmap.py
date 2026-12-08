@@ -8,7 +8,6 @@ from click.testing import CliRunner
 import pytest
 from unfurl.util import change_cwd
 from ruamel.yaml import YAML
-from unfurl.repo import sanitize_url
 from unfurl.testing import init_project, run_cmd, run_job_cmd
 from unfurl.cloudmap import (
     CloudMapDB,
@@ -267,6 +266,17 @@ def test_create(runner: CliRunner, caplog, monkeypatch):
     assert 'nothing to commit for "synced to testProvider"' in caplog.text
 
 
+def _without_userinfo(url: str) -> str:
+    """``url`` without its ``user:password@``."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    return urlunsplit(parts._replace(netloc=host))
+
+
 @skip_integration
 def test_sync(runner, caplog):
     # run again, should be a no op
@@ -280,7 +290,9 @@ def test_sync(runner, caplog):
         "found git repo git://unfurl.cloud/feb20a/dashboard.git",
         'nothing to commit for "Update hosts/testProvider with latest from testProvider/feb20a"',
         "syncing to feb20a",
-        f"skipping push: no change detected on branch testProvider/main for {sanitize_url(UNFURL_TEST_CLOUDMAP_URL)}/feb20a/dashboard.git",
+        # the remote's url carries no credentials: they go through git's
+        # credential helper
+        f"skipping push: no change detected on branch testProvider/main for {_without_userinfo(UNFURL_TEST_CLOUDMAP_URL)}/feb20a/dashboard.git",
         'nothing to commit for "synced to testProvider"',
     ]:
         assert msg in caplog.text

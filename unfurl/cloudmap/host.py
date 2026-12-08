@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import os
 import os.path
+import re
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -33,7 +34,15 @@ import git
 from tosca.loader import get_safe_mode
 
 from ..logs import getLogger, UnfurlLogger
-from ..repo import GitRepo, is_git_worktree, normalize_git_url, sanitize_url
+from ..repo import (
+    GitRepo,
+    credentials_env,
+    is_git_worktree,
+    normalize_git_url,
+    normalize_git_url_hard,
+    sanitize_url,
+    split_url_credentials,
+)
 from ..tosca_plugins.cloudmap_defs import (
     HostConfig,
     Instantiation,
@@ -121,31 +130,46 @@ def compare_with_remote_branch(
     return "diverged"
 
 
+def _is_remote_for(remote: git.Remote, url: str, dest: Repository) -> bool:
+    """Whether ``remote`` is ``dest``, reached at ``url``."""
+    same = {normalize_git_url_hard(u) for u in (url, dest.git_url()) if u}
+    return normalize_git_url_hard(remote.url) in same
+
+
 def force_merge_local_and_push_to_remote(
     repo: GitRepo,
     remote_name: str,
     dest_branch: str,
+    branch: str,
     merge=False,
     force=False,
     logger=logger,
+    env: Optional[Dict[str, str]] = None,
 ) -> bool:
-    """Push the current branch to ``remote_name``, after merging ``dest_branch``
-    into it with the "ours" strategy if ``merge``, or force pushing if ``force``.
+    """Push ``branch`` to the branch of the same name on ``remote_name``, after
+    merging ``dest_branch`` into it with the "ours" strategy if ``merge`` (it
+    must be checked out), or force pushing if ``force``. ``env`` is added to
+    the push's environment.
 
     Returns whether the push succeeded.
     """
     if merge:
         assert not force  # why do you want to do both?
+        assert repo.active_branch == branch
         # The merge commit keeps the current branch's tree and has dest_branch
         # as a parent, so the push replaces its content without rewriting
         # history. The "ours" strategy never fast-forwards.
-        repo.repo.git.merge(
-            dest_branch, s="ours", m=f"set {dest_branch} to {repo.repo.active_branch}"
-        )
+        repo.repo.git.merge(dest_branch, s="ours", m=f"set {dest_branch} to {branch}")
 
     # skip the pipeline because that might cause additional commits
     remote = repo.repo.remotes[remote_name]
-    pushinfolist = remote.push(o="ci.skip", follow_tags=True, force=force)
+    with repo.repo.git.custom_environment(**(env or {})):
+        pushinfolist = remote.push(
+            f"refs/heads/{branch}:refs/heads/{branch}",
+            o="ci.skip",
+            follow_tags=True,
+            force=force,
+        )
     pushinfo = pushinfolist[0]
     if pushinfolist.error:
         logger.error(
@@ -388,12 +412,38 @@ class RepositoryHost:
             return True
         return False
 
+    def git_access(self, local: "Directory", url: str) -> Tuple[str, Dict[str, str]]:
+        """``url`` without its credentials, and the environment that gives
+        them to git, added to ``local``'s for that url."""
+        plain, username, password = split_url_credentials(url)
+        if not username or urlparse(url).scheme not in ("http", "https"):
+            return url, local.git_env(url)
+        env = local.git_env(plain)
+        env.update(
+            credentials_env(plain, username, password or "", {**os.environ, **env})
+        )
+        return plain, env
+
+    def remote_name(self, repo: GitRepo, url: str, dest: Repository) -> str:
+        """The name of the remote for ``dest`` at ``url`` in ``repo``: this
+        host's name, unless a remote of that name has another repository."""
+        name = self.name or "origin"
+        try:
+            remote = repo.repo.remote(name)
+        except ValueError:
+            return name
+        if _is_remote_for(remote, url, dest):
+            return name
+        # e.g. a mirror on the host of the repository it mirrors
+        return f"{name}-{re.sub(r'[^A-Za-z0-9._-]+', '-', dest.path)}"
+
     def fetch_repo(
         self, push_url: str, dest: Repository, local: "Directory"
     ) -> Tuple[Optional[GitRepo], bool]:
         # return the repo and if it need to be cloned
         # add remote for target repo
-        repo = local.find_repo(push_url, self.name)
+        url, env = self.git_access(local, push_url)
+        repo = local.find_repo(url, self.name)
         if not repo:
             repo = local.find_repo(dest.url, self.name)
         if not repo and dest.mirror_of:
@@ -405,24 +455,22 @@ class RepositoryHost:
             return repo, False
         if not repo:
             if local.repos_root:
-                repo = local.clone_repo(dest, push_url)
+                repo = local.clone_repo(dest, url, env)
             else:
                 return None, False
-        remote_name = self.name or "origin"
+        remote_name = self.remote_name(repo, url, dest)
         try:
             dest_remote = repo.repo.remote(remote_name)
         except ValueError:
-            dest_remote = git.Remote.create(repo.repo, remote_name, push_url)
+            dest_remote = git.Remote.create(repo.repo, remote_name, url)
             local._add_remote(dest_remote)
         else:
-            if normalize_git_url(dest_remote.url, hard=3) != normalize_git_url(
-                dest.git_url(), hard=3
-            ):
+            if not _is_remote_for(dest_remote, url, dest):
                 self.logger.warning(
-                    f"{normalize_git_url(dest_remote.url, hard=3)} doesn't match {normalize_git_url(dest.git_url(), hard=3)} for remote '{remote_name}' in {repo.working_dir}"
+                    f"{normalize_git_url(dest_remote.url, hard=3)} doesn't match {normalize_git_url(url, hard=3)} for remote '{remote_name}' in {repo.working_dir}"
                 )
                 # XXX should we set the url?
-        if self.canonical_url and push_url != dest.git_url():
+        if self.canonical_url and url != dest.git_url():
             # add a remote so we can match this repository with mirror hosts
             canonical_remote_name = "canonical"
             try:
@@ -436,7 +484,7 @@ class RepositoryHost:
                     git.Remote.create(repo.repo, canonical_remote_name, dest.git_url())
                 )
         if not missing:  # if it wasn't just cloned
-            with repo.repo.git.custom_environment(**local.git_env(push_url)):
+            with repo.repo.git.custom_environment(**env):
                 dest_remote.fetch()
         return repo, missing
 
@@ -458,7 +506,8 @@ class RepositoryHost:
         try:
             repo, cloned = self.fetch_repo(remote_url, r, directory)
             assert repo
-            remote_branch = f"{self.name or 'origin'}/{r.default_branch}"
+            remote_name = self.remote_name(repo, remote_url, r)
+            remote_branch = f"{remote_name}/{r.default_branch}"
             # untracked files don't count: analysis lists files from HEAD's
             # tree, and git refuses a checkout that would overwrite one
             if directory.may_update(repo) and repo.is_dirty():
@@ -503,7 +552,15 @@ class RepositoryHost:
     ) -> None:
         """Push the local clone of ``repo_info`` to this host if it's ahead of
         the host's default branch, or, if ``force``, behind or diverged from it,
-        after merging the host's branch with the "ours" strategy."""
+        after merging the host's branch with the "ours" strategy.
+        A mirror isn't pushed."""
+        if repo_info.mirror_of:
+            self.logger.info(
+                "skipping push to %s: it is a mirror of %s",
+                repo_info.url,
+                repo_info.mirror_of,
+            )
+            return
         if not repo:
             repo = directory.find_repo(repo_info.url, self.name)
         if repo:
@@ -512,21 +569,30 @@ class RepositoryHost:
                 # get the latest from the remote
                 repo, cloned = self.fetch_repo(remote_url, repo_info, directory)
                 assert repo
+                remote_name = self.remote_name(repo, remote_url, repo_info)
                 default_branch = repo_info.get_default_branch()
-                dest_branch = f"{self.name}/{default_branch}"
+                dest_branch = f"{remote_name}/{default_branch}"
                 if repo.active_branch:
-                    commit = repo.repo.head.commit
-                elif self.dryrun and default_branch in repo.repo.heads:
-                    self.logger.info(
-                        "dry run: would have checked out %s in %s",
-                        default_branch,
-                        repo.working_dir,
-                    )
-                    commit = repo.repo.heads[default_branch].commit
+                    checked_out = repo.active_branch == default_branch
+                elif self.dryrun:
+                    if default_branch in repo.repo.heads:
+                        self.logger.info(
+                            "dry run: would have checked out %s in %s",
+                            default_branch,
+                            repo.working_dir,
+                        )
+                    checked_out = True
                 else:
-                    if not self.dryrun:
-                        repo.checkout(default_branch)
-                    commit = repo.repo.head.commit
+                    repo.checkout(default_branch)
+                    checked_out = True
+                if default_branch not in repo.repo.heads:
+                    self.logger.debug(
+                        "skipping push: %s has no branch %s",
+                        repo.working_dir,
+                        default_branch,
+                    )
+                    return
+                commit = repo.repo.heads[default_branch].commit
                 relation = compare_with_remote_branch(repo, commit, dest_branch)
                 if relation == "same":
                     self.logger.debug(
@@ -550,6 +616,15 @@ class RepositoryHost:
                     )
                     return
                 merge = relation in ("behind", "diverged")
+                if merge and not checked_out:
+                    self.logger.warning(
+                        "skipping push to %s: %s isn't checked out in %s, so %s can't be merged into it",
+                        repo.safe_url,
+                        default_branch,
+                        repo.working_dir,
+                        dest_branch,
+                    )
+                    return
                 if self.dryrun:
                     self._log_dry_push(repo, commit, dest_branch, relation)
                     return
@@ -559,9 +634,17 @@ class RepositoryHost:
                     repo.safe_url,
                 )
                 if force_merge_local_and_push_to_remote(
-                    repo, self.name, dest_branch, merge=merge, logger=self.logger
+                    repo,
+                    remote_name,
+                    dest_branch,
+                    default_branch,
+                    merge=merge,
+                    logger=self.logger,
+                    env=self.git_access(directory, remote_url)[1],
                 ):
-                    repo_info.update_branch(repo)
+                    repo_info.branches[default_branch] = repo.repo.heads[
+                        default_branch
+                    ].commit.hexsha
             except Exception:
                 self.logger.error(
                     f"Unexpected error updating upstream git for {repo_info.url}",
@@ -757,9 +840,20 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
         matched = False
         for repo in self.repos.values():
             if self.include_local_repo(repo):
+                branch = ""
                 # if we're looking at different local clones than the cloudmap's
                 if self.repos_root != directory.repos_root:
                     cloudmap_local_repo = directory.find_repo(repo.url, self.name)
+                    if cloudmap_local_repo:
+                        record = directory.context.get_repository(
+                            get_repository_url(repo.url)
+                        )
+                        branch = (
+                            (record.default_branch if record else "")
+                            or cloudmap_local_repo.default_branch
+                            or repo.default_branch
+                            or "main"
+                        )
                     if cloudmap_local_repo and self.dryrun:
                         self.logger.info(
                             "dry run: would have pulled %s into %s",
@@ -767,7 +861,7 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                             repo.working_dir,
                         )
                     elif cloudmap_local_repo and not self._pull_from_clone(
-                        repo, cloudmap_local_repo, directory
+                        repo, cloudmap_local_repo, branch
                     ):
                         continue
                 if self.dryrun:
@@ -777,25 +871,37 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                         sanitize_url(repo.url, True),
                     )
                 else:
-                    repo.push()
+                    try:
+                        if branch:
+                            repo.push(
+                                # a rejected push pulls into the checked out branch
+                                pull_on_rejected=repo.active_branch == branch,
+                                refspec=f"refs/heads/{branch}:refs/heads/{branch}",
+                            )
+                        else:
+                            repo.push()
+                    except Exception:
+                        self.logger.error(
+                            "pushing %s to %s failed",
+                            repo.working_dir,
+                            sanitize_url(repo.url, True),
+                            exc_info=True,
+                        )
+                        continue
                 matched = True
         return matched
 
-    def _pull_from_clone(
-        self, repo: GitRepo, source: GitRepo, directory: Directory
-    ) -> bool:
-        """Fast-forward ``repo`` to the default branch of the clone ``source``.
+    def _pull_from_clone(self, repo: GitRepo, source: GitRepo, branch: str) -> bool:
+        """Fast-forward ``branch`` in ``repo`` to ``branch`` in the clone ``source``.
 
         Returns whether the pull succeeded.
         """
-        record = directory.context.get_repository(get_repository_url(repo.url))
-        branch = (
-            (record.default_branch if record else "")
-            or source.default_branch
-            or repo.default_branch
-            or "main"
-        )
-        code, out, err = repo.run_cmd(["pull", source.working_dir, branch, "--ff-only"])
+        if repo.active_branch == branch:
+            cmd = ["pull", source.working_dir, branch, "--ff-only"]
+        else:
+            # without "+", only a fast-forward
+            cmd = ["fetch", source.working_dir, f"{branch}:{branch}"]
+        code, out, err = repo.run_cmd(cmd)
         if code:
             self.logger.warning(
                 "skipping push of %s: pulling %s from %s failed: %s %s",

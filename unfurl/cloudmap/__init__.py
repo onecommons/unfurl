@@ -492,6 +492,13 @@ class Directory(_LocalGitRepos):
             host_branch = f"{remote.name}/{default_branch}"
             if host_branch not in remote.repo.git.branch(r=True).split():
                 continue
+            # untracked files don't count, as in the import
+            if repo.is_dirty():
+                self.logger.warning(
+                    "%s has uncommitted changes, so it isn't fast-forwarded",
+                    repo.working_dir,
+                )
+                continue
             gitrepo = remote.repo
             if default_branch in gitrepo.heads and not gitrepo.is_ancestor(
                 gitrepo.heads[default_branch].commit, gitrepo.commit(host_branch)
@@ -551,7 +558,11 @@ class Directory(_LocalGitRepos):
         self._add_repo(located)
         return super().find_repo(url, hint)
 
-    def clone_repo(self, repo_info: Repository, url: str) -> GitRepo:
+    def clone_repo(
+        self, repo_info: Repository, url: str, env: Optional[Dict[str, str]] = None
+    ) -> GitRepo:
+        """Clone ``repo_info`` from ``url``, or its own url, with ``env``, or
+        :py:meth:`git_env`, added to git's environment."""
         if self.repo_locator:
             download_path = self._locate(repo_info.url, True)
         else:
@@ -564,7 +575,9 @@ class Directory(_LocalGitRepos):
         clone_url = url or repo_info.git_url()
         self.logger.verbose(f"cloning {sanitize_url(clone_url)} to {download_path}")
         repo = git.Repo.clone_from(
-            clone_url, download_path, env=self.git_env(clone_url)
+            clone_url,
+            download_path,
+            env=self.git_env(clone_url) if env is None else env,
         )
         gitrepo = GitRepo(repo)
         self._cloned.add(gitrepo.working_dir)
@@ -902,7 +915,8 @@ class CloudMapConfig(NamedTuple):
 class CloudMap:
     """
     Manages a cloudmap repository with a cloudmap.yaml file.
-    Sync operations create a separate branch for each repository host to reflect its remote state.
+    Sync operations with a host that has a ``canonical_url`` go through a
+    separate branch for that host, which reflects its remote state.
     """
 
     def __init__(
@@ -928,7 +942,9 @@ class CloudMap:
 
         Args:
             repo: Local git repository that contains the cloudmap file.
-            host_branch:  Working cloudmap branch (default to ``hosts/{host_name}``)
+            host_branch:  Working cloudmap branch, ``source_branch`` if empty. A host's
+                is ``hosts/{host_name}`` if it has a ``canonical_url``, otherwise
+                empty, unless its config sets ``host_branch``.
             source_branch: Source-of-truth cloudmap branch used for exporting to a host.
             localrepo_root: Root directory for local repository clones used by sync.
             path: Path to the cloudmap file, if relative, relative to the ``repo`` root or project root if ``repo`` is None.
@@ -2260,7 +2276,9 @@ class CloudMap:
         """
         Synchronize the cloudmap with the given the repository host.
 
-        First, update a branch named "hosts/{host.name}" with the latest from the repository host.
+        First, update the host branch with the latest from the repository host:
+        "hosts/{host.name}" for a host with a ``canonical_url``, otherwise the
+        default branch itself, unless the host config sets ``host_branch``.
         Then merge the host branch into the default branch (e.g., "main").
         If a conflict is detected, abort with a merge error in the cloudmap repository.
         For example, if a repository branch or tags was changed in both branches there will be a merge conflict.

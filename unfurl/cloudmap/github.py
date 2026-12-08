@@ -236,9 +236,11 @@ else:
             """Generate authenticated git URL for PyGithub Repository."""
             clone_url = repo.clone_url
             if self.token:
-                # Inject token into URL: https://{token}@github.com/org/repo.git
+                # GitHub documents x-access-token as the user with the token as
+                # the password for app installation tokens; for a personal
+                # access token the user is ignored
                 parsed = urlparse(clone_url)
-                return f"{parsed.scheme}://{self.token}@{parsed.hostname}{parsed.path}"
+                return f"{parsed.scheme}://x-access-token:{self.token}@{parsed.hostname}{parsed.path}"
             return clone_url
 
         def get_owner(
