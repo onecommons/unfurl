@@ -45,6 +45,7 @@ from typing import (
     NamedTuple,
     Optional,
     Set,
+    Tuple,
     Type,
     TypeVar,
     Union,
@@ -107,6 +108,7 @@ from .configurator import Configurator, ConfiguratorResult, TaskView
 import sys
 
 if TYPE_CHECKING:
+    from .manifest import Manifest
     from .yamlloader import ImportResolver, ImportResolver_Context
 
 logger = getLogger("unfurl")
@@ -385,6 +387,7 @@ def convert_to_yaml(
         f"converting Python to YAML: {path} {'in ' + repo_view.repository.name if repo_view and repo_view.repository else ''} (base: {base_dir})"
     )
     module_name = get_module_name(path, repo_view, base_dir)
+    record_module_root(import_resolver.manifest, module_name, base_dir)
     safe_mode = import_resolver.get_safe_mode()
     write_policy = WritePolicy[os.getenv("UNFURL_OVERWRITE_POLICY") or "auto"]
     tosca.loader.install(import_resolver, base_dir)
@@ -449,14 +452,85 @@ def find_template(template: EntitySpec) -> Optional[ToscaType]:
         )  # type: ignore
         if not obj:
             try:
-                import_module(module_name)
+                module = _import_template_module(module_name, template)
                 # try again, hopefully template was loaded
                 obj = global_state._all_templates.get(section, {}).get(
                     (module_name, template.name)
                 )  # type: ignore
-            except ImportError:
-                pass
+                if not obj and not getattr(module, "__file__", None):
+                    origin = module.__spec__ and module.__spec__.origin
+                    _warn_import_failed(
+                        module_name,
+                        template.base_dir,
+                        f"it resolved to a directory, not a file ({origin})",
+                    )
+            except ImportError as e:
+                _warn_import_failed(module_name, template.base_dir, str(e))
     return cast(Optional[ToscaType], obj)
+
+
+def load_template_module(template: EntitySpec) -> None:
+    """Import the module that defined ``template``, unless in safe mode."""
+    resolver = tosca.loader.import_resolver
+    if resolver.get_safe_mode() if resolver else tosca.safe_mode():
+        return
+    find_template(template)
+
+
+_warned_import_failed: Set[Tuple[str, str]] = set()
+
+
+def _warn_import_failed(module_name: str, source_dir: str, reason: str) -> None:
+    if (module_name, source_dir) not in _warned_import_failed:
+        _warned_import_failed.add((module_name, source_dir))
+        logger.warning(
+            "Can't load the TOSCA templates defined in module %s (from %s): %s",
+            module_name,
+            source_dir,
+            reason,
+        )
+
+
+def _template_module_root(module_name: str, source_dir: str) -> Optional[str]:
+    """The directory that ``service_template`` stood for when ``module_name`` was converted from a file in ``source_dir``."""
+    names = module_name.split(".")
+    if (
+        names[0] != "service_template"
+        or len(names) < 2
+        or not os.path.isdir(source_dir)
+    ):
+        return None
+    root = Path(source_dir)
+    for package in reversed(names[1:-1]):
+        if root.name != package:
+            return None
+        root = root.parent
+    origin = root.joinpath(*names[1:])
+    if not any(
+        origin.with_name(origin.name + ext).is_file() for ext in (".py", ".yaml")
+    ):
+        return None
+    return str(root)
+
+
+def record_module_root(manifest: "Manifest", module_name: str, root: str) -> None:
+    """Record the directory a converted ``service_template.*`` module was named relative to."""
+    if module_name.startswith("service_template."):
+        manifest.module_roots[module_name] = os.path.abspath(root)
+
+
+def _import_template_module(module_name: str, template: EntitySpec) -> types.ModuleType:
+    """Import the module a template was defined in, finding ``service_template.*`` modules where they were converted."""
+    resolver = template.spec and template.spec.import_resolver
+    manifest = resolver and resolver.manifest
+    # the file that set the template's module isn't always where the template came from
+    root = (manifest and manifest.module_roots.get(module_name)) or (
+        _template_module_root(module_name, template.base_dir)
+    )
+    if root is None:
+        return import_module(module_name)
+    with tosca.loader.service_template_root(root):
+        return import_module(module_name)
 
 
 def proxy_instance(

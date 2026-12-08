@@ -387,7 +387,7 @@ class RepositoryFinder(PathFinder):
                     # _NamespacePath missing __getitem__ on older Pythons
                     dir_path = path._path[0]  # type: ignore
             else:
-                dir_path = service_template_basedir
+                dir_path = _service_template_root or service_template_basedir
             if len(names) == 1:
                 return _get_dir_module_spec(fullname, dir_path, modules)
             else:
@@ -1402,6 +1402,8 @@ loader_details = ToscaYamlLoader, [".yaml", ".yml"]
 installed = False
 import_resolver: Optional[ImportResolver] = None
 service_template_basedir = ""
+# set by service_template_root()
+_service_template_root = ""
 
 # modules being converted or executed, innermost last
 _executing_modules: List[str] = []
@@ -1445,6 +1447,18 @@ def preserve_modules() -> Generator[None, None, None]:
         _clear_private_modules()
         sys.modules.update(modules)
         import_resolver, service_template_basedir = saved
+
+
+@contextmanager
+def service_template_root(base_dir: str) -> Generator[None, None, None]:
+    """Resolve ``service_template.*`` imports against ``base_dir`` without unloading the modules already imported."""
+    global _service_template_root
+    saved = _service_template_root
+    _service_template_root = base_dir
+    try:
+        yield
+    finally:
+        _service_template_root = saved
 
 
 def _is_shared_class(cls: type) -> bool:

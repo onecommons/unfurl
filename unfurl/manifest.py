@@ -202,6 +202,8 @@ class Manifest(AttributeManager):
         self.imports.manifest = self
         self.modules: Optional[Dict] = None
         self._patched_templates: Dict[Tuple[str, str], tosca.ToscaType] = {}
+        # service_template.* module name -> the directory it was named relative to
+        self.module_roots: Dict[str, str] = {}
         self.apiVersion = API_VERSION
         self._load_errors = False
 

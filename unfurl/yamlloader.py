@@ -1393,6 +1393,7 @@ class ImportResolver(toscaparser.imports.ImportResolver):
             dependencies_changed,
             maybe_reconvert,
             is_yaml_file_newer,
+            record_module_root,
         )
 
         yaml_path = ""
@@ -1406,6 +1407,9 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                         "Using previously generated yaml instead of converting python: %s",
                         path,
                     )
+                    if self.manifest:
+                        module_name = WritePolicy.generated_module_name(contents)
+                        record_module_root(self.manifest, module_name, base_dir)
                     return load_yaml(yaml, contents, path, self.readonly)
                 logger.debug(
                     "What %s was generated from changed after it, regenerating it",

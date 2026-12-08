@@ -395,6 +395,11 @@ class ConfigTask(TaskView, ConfigChange):
             ):
                 resolver = self.job.manifest.tosca.template.import_resolver
                 tosca.loader.install(resolver, self.job.manifest.project_base_path)
+            if self.target.template.metadata.get("module"):
+                from .dsl import load_template_module
+
+                # it can register eval functions and classes the operations use
+                load_template_module(self.target.template)
             self._configurator = self.configSpec.create()
         return self._configurator
 
