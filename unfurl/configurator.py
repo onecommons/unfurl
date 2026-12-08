@@ -51,6 +51,7 @@ from .support import (
     find_connection,
     set_context_vars,
     get_Self,
+    is_template,
     _validation_mode,
 )
 from .result import (
@@ -64,6 +65,7 @@ from .result import (
     get_digest,
     is_sensitive_schema,
     Result,
+    ResultsItem,
 )
 from .util import (
     ChainMap,
@@ -241,6 +243,14 @@ def redact_partly_sensitive(value: Result) -> Optional[object]:
     return redacted if sensitive.redacted_str in str(redacted) else None
 
 
+def _template_source(value: Result) -> Optional[str]:
+    """Return the template a value was rendered from, unless the template itself is sensitive."""
+    source = value.original if isinstance(value, ResultsItem) else None
+    if is_template(source) and not is_sensitive(source):
+        return source
+    return None
+
+
 class Configurator(metaclass=AutoRegisterClass):
     """
     Base class for implementing `Configurators`.
@@ -392,6 +402,15 @@ class Configurator(metaclass=AutoRegisterClass):
         """Return what to digest for an input or dependency with a sensitive value in it, or None to leave it out."""
         return None
 
+    def _digested_form(
+        self, task: "TaskView", key: str, value: Result
+    ) -> Optional[object]:
+        """Return what to digest in place of a sensitive value, or None to leave it out."""
+        redacted = self._redact_partly_sensitive(task, key, value)
+        if redacted is None and is_sensitive(value):
+            return _template_source(value)
+        return redacted
+
     def save_digest(self, task: "TaskView") -> Dict[str, str]:
         """
         Generate a compact, deterministic representation of the current configuration.
@@ -426,7 +445,7 @@ class Configurator(metaclass=AutoRegisterClass):
                     secret_keys.append(name)
                 continue
             value: Any = input_result
-            redacted = self._redact_partly_sensitive(task, name, input_result)
+            redacted = self._digested_form(task, name, input_result)
             if redacted is not None or is_sensitive(input_result.resolved):
                 # sensitive values are always redacted so no point in including them in the digest
                 # (for cleaner output and security-in-depth)
@@ -447,7 +466,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 changed.add(dep.expr)
             elif dep.expected:
                 result: Any = dep.expected
-                redacted = self._redact_partly_sensitive(task, dep.expr, dep.expected)
+                redacted = self._digested_form(task, dep.expr, dep.expected)
                 if redacted is not None or is_sensitive(result):
                     # without a vault password its sensitive values reload as "<<REDACTED>>",
                     # so a task that reads them isn't safe to rerun
@@ -537,20 +556,24 @@ class Configurator(metaclass=AutoRegisterClass):
         # inputs should be lazily resolved by the task, so we need to avoid resolving them all now
         # (we also won't know if there are new dependencies until the task runs)
         results: List[Result] = []
+        # results with a sensitive template's source in place of its value
+        compared: List[Result] = []
         ctx = task.inputs.context
         for key in old_keys:
             if "::" in key:
-                result = Ref(key).resolve(ctx, wantList="result")
+                found = Ref(key).resolve(ctx, wantList="result")
                 # resolve_one semantics but with a Result (in order to preserve external values)
-                if len(result) == 1:
-                    redacted = self._redact_partly_sensitive(task, key, result[0])
-                    results.append(result[0] if redacted is None else Result(redacted))
-                else:
-                    results.append(Result(result if result else None))
+                if len(found) != 1:
+                    results.append(Result(found if found else None))
+                    compared.append(results[-1])
+                    continue
+                result = found[0]
             else:
-                input_result = task.inputs._getresult(key)
-                redacted = self._redact_partly_sensitive(task, key, input_result)
-                results.append(input_result if redacted is None else Result(redacted))
+                result = task.inputs._getresult(key)
+            redacted = self._redact_partly_sensitive(task, key, result)
+            results.append(result if redacted is None else Result(redacted))
+            source = self._digested_form(task, key, result) if redacted is None else None
+            compared.append(results[-1] if source is None else Result(source))
         new_inputs = current_inputs.keys() - old_inputs
         resolved = task.inputs.get_resolved()
         if new_inputs and new_inputs.intersection(resolved):
@@ -573,7 +596,7 @@ class Configurator(metaclass=AutoRegisterClass):
                     inert=True,
                     reveal=reveal and isinstance(v.resolved, sensitive),
                 )
-                for v in results
+                for v in (results if reveal else compared)
             ]
             return digests, get_digest(digests) if len(digests) > 1 else digests[0]
 

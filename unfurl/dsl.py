@@ -77,7 +77,7 @@ from tosca._tosca import (
 )
 from .logs import getLogger, sensitive
 from .eval import RefContext, _map_value, set_eval_func, Ref
-from .result import ResultsItem, CollectionProxy
+from .result import Result, ResultsItem, ResultsMap, CollectionProxy
 from .runtime import (
     ArtifactInstance,
     CapabilityInstance,
@@ -1289,11 +1289,24 @@ class InstanceProxyBase(InstanceProxy, Generic[PT]):
         # otherwise try to get the value from the obj, if set, or from the cls
         # note that when accessing viva instance.attributes, any evaluation of expressions
         # will be done via the yaml generated from python using the instance's attribute manager context.
+        field = self._get_field(name)
         try:
-            return self._cache[name]
+            val = self._cache[name]
         except KeyError:
             pass
-        field = self._get_field(name)
+        else:
+            if isinstance(field, _Tosca_Field) and field.tosca_field_type in (
+                ToscaFieldType.property,
+                ToscaFieldType.attribute,
+            ):
+                attributes = self._instance.attributes
+                if (
+                    attributes.context.referenced.rendering
+                    and field.tosca_name in attributes
+                ):
+                    # record the read for the template, on the current attribute manager's tracker
+                    attributes._getresult(field.tosca_name)
+            return val
         if not field or not isinstance(field, _Tosca_Field):
             if name in ["_name", "_metadata", "_directives"]:
                 # XXX other special attributes
@@ -1405,7 +1418,11 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
         self._obj = obj
 
     def __str__(self):
-        return f"<{self._cls.__name__}({self._values})>"
+        values = self._values
+        if isinstance(values, ResultsMap) and values.context.referenced.rendering:
+            # a template rendering this reads every value it shows
+            values.context.referenced.add_result_reference(None, Result(values))
+        return f"<{self._cls.__name__}({values})>"
 
     if not TYPE_CHECKING:
 
@@ -1429,6 +1446,14 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
 
     def _getattr(self, name):
         if name in self._cache:
+            values = self._values
+            if (
+                isinstance(values, ResultsMap)
+                and values.context.referenced.rendering
+                and name in values
+            ):
+                # record the read for the template
+                values._getresult(name)
             return self._cache[name]
         field = self._cls.__dataclass_fields__.get(name)
         if isinstance(field, _Tosca_Field):

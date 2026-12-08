@@ -962,8 +962,15 @@ class Results(ABC, metaclass=ProxyableType):
                         # need to re-evaluate
                         result = self.resolve(key, val.original, validate, ctx)
                         val.set_resolved(result, self.change_count)
-                    elif val.last_computed == MAX_CHANGE_COUNT_SET:
-                        val.last_computed = MAX_CHANGE_COUNT
+                    else:
+                        if val.last_computed == MAX_CHANGE_COUNT_SET:
+                            val.last_computed = MAX_CHANGE_COUNT
+                        # resolve() records fresh reads; a rendering template's sensitivity
+                        # check needs cached ones too (recorded only while one renders).
+                        # Not maps or lists: reading an item records the item, and the
+                        # container would mark a template that reads only its other items
+                        if not isinstance(val.resolved, Results):
+                            (ctx or self.context).add_result_reference(key, val)
                 else:
                     assert not isinstance(val, Result), val
                     result = self.resolve(key, val, validate, ctx)

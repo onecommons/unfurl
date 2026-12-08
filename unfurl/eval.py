@@ -169,12 +169,17 @@ class _Tracker:
         self.count -= 1
         return self.count
 
+    @property
+    def rendering(self) -> bool:
+        """True while a template is rendering, the only time references are recorded."""
+        return self.count > 0
+
     def add_ref_reference(self, ref: "Ref", result: List[Result]):
-        if self.count > 0:
+        if self.rendering:
             self.referenced.append((ref, result))
 
     def add_result_reference(self, ref: Union[str, None], result: Result):
-        if self.count > 0:
+        if self.rendering:
             self.referenced.append((ref, [result]))
 
     def getReferencedResults(self, index=0) -> Iterator[Result]:
