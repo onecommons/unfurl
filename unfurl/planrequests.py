@@ -35,7 +35,6 @@ import tosca.loader
 from tosca import get_annotations
 
 if TYPE_CHECKING:
-    from .yamlmanifest import YamlManifest
     from .job import Job, ConfigTask, JobOptions
     from .configurator import Dependency, Configurator
     from .manifest import Manifest
@@ -995,6 +994,8 @@ def set_fulfilled_stragglers(
 
 # what should_run_task() returns for a task that doesn't need to be reconfigured
 NO_CHANGE = "no change detected"
+# what it returns for one with no earlier record to compare with
+NOT_CHECKED = "changes couldn't be checked"
 
 
 def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
@@ -1002,11 +1003,19 @@ def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
     req.unchanged_reads = {}
     req.required = False
     if msg == NO_CHANGE:
-        previous = cast("YamlManifest", req.task._manifest).find_last_operation(
-            req.target, req.configSpec.operation
-        )
+        previous = req.task.find_previous_changeset()
         if previous and previous.digestSecretKeys:
             req.not_compared = previous.digestSecretKeys.split(",")
+    elif msg == NOT_CHECKED:
+        # the name --instance finds it by
+        name = req.target.nested_name
+        msg = (
+            f"{NOT_CHECKED}: there's no earlier record of this operation to compare with."
+            f" If it should run, run it with --instance {name} --force"
+        )
+        logger.warning(
+            'Skipping "%s" on "%s": %s', req.configSpec.operation, name, msg
+        )
     reassigned = req.reassign_final_for_workflow()
     logger.debug(
         "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",

@@ -75,7 +75,7 @@ What the counts mean:
 - **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. If that isn't enough, read the console output on stderr. Then, as a last resort, the `.log` named on the `Done, full log written to` line and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
 - **blocked**: the task never ran because something it depends on failed or isn't ready. The console output says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the console output to tell them apart.
 - **waiting**: the task is waiting on a result from outside the job. Its dependents wait too. The job's status is `pending`.
-- **skipped**: there was nothing to do (for example, the instance is already up to date).
+- **skipped**: there was nothing to do (for example, the instance is already up to date). A skipped task whose reason starts with `changes couldn't be checked` had no earlier record to compare with, so Unfurl doesn't know whether it's up to date. Unfurl logs a warning for it. Tell the user; to run it, deploy with `--instance INSTANCE --force`.
 
 Unfurl renders a task before it runs it, and some of the values a task needs may not exist yet, so errors are expected then. While a task renders, Unfurl logs its warnings and errors at the verbose level, prefixed `Rendering task OPERATION for INSTANCE (errors expected):`. Those messages aren't failures. If a task is deferred or fails while rendering and the output doesn't say why, rerun with `-v` to see them.
 

@@ -553,7 +553,7 @@ Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
   :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. The event is repeated if that changes.
   :started: A task started. ``resumed`` means that a task continued after a wait.
   :finished: A task ended. ``task`` is its entry in the job's JSON summary. A blocked or waiting task has this event but no ``started``. If a command failed, ``stderr`` has the end of its error output.
-  :skipped: Unfurl didn't run a task. This can come before ``planned``. ``reason`` says why, and ``not_compared`` names the sensitive values it didn't compare.
+  :skipped: Unfurl didn't run a task. This can come before ``planned``. ``reason`` says why: "no change detected", or "changes couldn't be checked: ..." if there was no record to compare with. ``not_compared`` names the sensitive values it didn't compare.
   :job_finished: The last line. ``outcome`` is "finished", "declined" or "aborted". ``job`` is the ``job`` object of the JSON summary.
 
 Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
@@ -610,6 +610,8 @@ This indicates that the resource has intentionally diverged from its template an
 Setting the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` job option to "always" will ignore the "customized" field and potentially the configure operation will re-run and overwrite custom changes to the instance. Setting the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` job option to "skip" disables this check.
 
 Changes are detected by comparing a digest of the values of the inputs and properties accessed the last time a configuration operation was run with a digest of their current values. (This is saved in the `Config Change` record.)  Changes to referenced files, directories, and container images are also included in the digest (via Unfurl's `External values` API). Note that sensitive values are excluded from the digest, as are maps and lists that contain one. The exceptions are the ``definition`` of a Kubernetes resource and the Kompose configurator's inputs, such as ``container``: if the ensemble has a vault password, only their sensitive values are excluded. Unfurl warns when it can't compare one of those Kompose inputs. For resources created from a container, these include the value of every environment variable.
+
+If the ``configure`` operation hasn't run before, for example because the template renamed its ``create`` operation, Unfurl compares with the instance's last ``create`` or ``configure``, and an input that operation didn't have counts as a change. If there is no record to compare with, Unfurl doesn't run the operation. It logs a warning, and the ``skipped`` event's ``reason`` says that its changes couldn't be checked. To run it anyway, deploy with ``--instance INSTANCE --force``.
 
 If a configure operation `waits<Waiting for a result>`, Unfurl doesn't record that it applied the new configuration.
 The next job detects the change again and runs the operation again.

@@ -86,6 +86,7 @@ from .planrequests import (
     JobRequest,
     RenderRequests,
     NO_CHANGE,
+    NOT_CHECKED,
     do_render_requests,
     skip_request,
     get_render_requests,
@@ -116,12 +117,16 @@ from .reporting import JobReporter, usage_lines
 from time import perf_counter
 
 if TYPE_CHECKING:
+    from unfurl.manifest import ChangeRecordRecord
     from unfurl.yamlmanifest import YamlManifest
 
 
 logger = getLogger("unfurl")
 
 RESUME_POLL_INTERVAL = 0.2  # seconds between resume task polling cycles
+
+# a reconfigure with no earlier record of its operation compares with one of these
+CONFIGURE_OPERATIONS = ("create", "configure")
 
 
 class JobAborted(UnfurlError):
@@ -341,6 +346,8 @@ class ConfigTask(TaskView, ConfigChange):
         self.waiting: bool = False
         self._suspended: bool = False
         self._suspended_subtask_reqs: List[PlanRequest] = []
+        # has_inputs_changed() found no record to compare with
+        self.not_checked = False
 
         # set the attribute manager on the root resource
         self._attributeManager = AttributeManager(self._manifest.yaml, self)
@@ -704,24 +711,62 @@ class ConfigTask(TaskView, ConfigChange):
     #         previousId = previousChange.previousId
     #     return None
 
+    def find_previous_changeset(self) -> Optional["ChangeRecordRecord"]:
+        """The record to compare this task's inputs with, or None if there isn't one."""
+        manifest = cast("YamlManifest", self._manifest)
+        operation = self.configSpec.operation
+        changeset = manifest.find_last_operation(self.target, operation)
+        if changeset or operation not in CONFIGURE_OPERATIONS:
+            return changeset
+        # this operation hasn't run before (e.g. the template renamed create to configure)
+        last = self.target.last_config_change
+        previous = (
+            manifest.changeSets.get(last) if last and manifest.changeSets else None
+        )
+        if (
+            previous
+            and previous.target in (self.target.nested_key, self.target.key)
+            and previous.operation in CONFIGURE_OPERATIONS
+        ):
+            return previous
+        return None
+
     def has_inputs_changed(self) -> bool:
         """
         Evaluate configuration spec's inputs and compare with the current inputs' values
         """
-        changeset = cast("YamlManifest", self._manifest).find_last_operation(
-            self.target, self.configSpec.operation
-        )
+        self.not_checked = False
+        changeset = self.find_previous_changeset()
         if not changeset:
             # don't log message if target was discovered, discovered resources without a job request won't have a digest
             if isinstance(self.target.created, str):
+                self.not_checked = True
                 self.logger.debug(
                     'Can\'t check for changes: could not find previous "%s" operation for "%s" with last config change "%s"',
-                    self.target.key,
                     self.configSpec.operation,
+                    self.target.key,
                     self.target.last_config_change,
                 )
             return False
         self._changed_keys = []
+        if changeset.operation != self.configSpec.operation:
+            # check_digest only notices a new input if resolving the old ones reads it
+            old_keys = set(changeset.digestKeys.split(","))
+            added = sorted(
+                key
+                for key in self.inputs.keys()
+                if key not in old_keys
+                and self.configurator._exclude_input(key, self) is not True
+            )
+            if added:
+                self._changed_keys = added
+                self.logger.verbose(
+                    'Inputs that the last "%s" on %s didn\'t have: %s',
+                    changeset.operation,
+                    self.target.name,
+                    added,
+                )
+                return True
         return self.configurator.check_digest(self, changeset)
 
     def has_dependencies_changed(self):
@@ -1842,6 +1887,8 @@ class Job(ConfigChange):
         if task.reason == Reason.reconfigure and not self._has_reported_result(task):
             if task.has_inputs_changed() or task.has_dependencies_changed():
                 return True, "change detected"
+            elif task.not_checked:
+                return False, NOT_CHECKED
             else:
                 return False, NO_CHANGE
 
