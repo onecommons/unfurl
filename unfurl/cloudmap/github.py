@@ -369,34 +369,41 @@ else:
         def update_project_metadata(
             self, repo_info: Repository, dest: GithubRepository
         ) -> bool:
-            """Update GitHub repository metadata (description, topics, visibility)."""
-            changed = False
-
-            # Update description
-            if (
-                repo_info.metadata.description
-                and repo_info.metadata.description != dest.description
-            ):
-                dest.edit(description=repo_info.metadata.description)
-                self.logger.debug(f"Updated description for {dest.full_name}")
-                changed = True
-
-            # Update topics
-            if repo_info.metadata.topics:
+            """Update the repository's description, topics and visibility from
+            ``repo_info``. A dry run only logs what would change."""
+            changes: List[str] = []
+            description = repo_info.metadata.description
+            set_description = bool(description) and description != dest.description
+            if set_description:
+                changes.append("description")
+            topics = repo_info.metadata.topics
+            set_topics = False
+            if topics:
                 current_topics = dest.get_topics()
-                if set(repo_info.metadata.topics) != set(current_topics):
-                    dest.replace_topics(repo_info.metadata.topics)
-                    self.logger.debug(f"Updated topics for {dest.full_name}")
-                    changed = True
-
-            # Update visibility
-            if repo_info.private is not None:
-                if repo_info.private != dest.private:
-                    dest.edit(private=repo_info.private)
-                    self.logger.debug(f"Updated visibility for {dest.full_name}")
-                    changed = True
-
-            return changed
+                set_topics = set(topics) != set(current_topics)
+                if set_topics:
+                    changes.append(f"topics {sorted(current_topics)} → {sorted(topics)}")
+            # the visibility to set, if it changes
+            private = (
+                repo_info.private
+                if repo_info.private is not None and repo_info.private != dest.private
+                else None
+            )
+            if private is not None:
+                changes.append(
+                    "visibility "
+                    + ("private → public" if dest.private else "public → private")
+                )
+            self._report_project_update(repo_info.name, changes)
+            if self.dryrun:
+                return False
+            if set_description:
+                dest.edit(description=description)
+            if set_topics:
+                dest.replace_topics(topics)
+            if private is not None:
+                dest.edit(private=private)
+            return bool(changes)
 
         def to_host(self, directory: Directory, merge: bool, force: bool) -> bool:
             """
@@ -459,11 +466,7 @@ else:
                         raise
                 else:
                     # Update existing repo
-                    if self.dryrun:
-                        self.logger.info(
-                            "dry run: would have updated project %s", repo_info.name
-                        )
-                    elif self.update_project_metadata(repo_info, repo):
+                    if self.update_project_metadata(repo_info, repo):
                         changed = True
                 if directory.repos_root:
                     remote_url = self.git_url_with_auth(repo)

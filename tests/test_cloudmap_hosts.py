@@ -2542,3 +2542,130 @@ def test_a_clone_made_for_a_host_has_no_credentials(
     assert [(env.get("UNFURL_GIT_USERNAME"), env.get("UNFURL_GIT_PASSWORD")) for env in seen] == [
         ("user", secret)
     ]
+
+
+def _gitlab_manager(dryrun: bool) -> "GitlabManager":
+    with patch("unfurl.cloudmap.gitlab.gitlab.Gitlab"):
+        manager = GitlabManager(
+            "prod", {"type": "gitlab", "url": "https://gitlab.example.com/onecommons"}
+        )
+    manager.dryrun = dryrun
+    return manager
+
+
+def _metadata_repo(**metadata) -> Repository:
+    return Repository(
+        name="minecraft",
+        url="git://gitlab.example.com/onecommons/minecraft.git",
+        path="onecommons/minecraft",
+        metadata=RepositoryMetadata(**metadata),
+        private=False,
+    )
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_gitlab_update_reports_what_changes(dryrun, caplog):
+    """Updating a project logs each field that differs (CI variables by name
+    only); a dry run logs the same and changes nothing."""
+    manager = _gitlab_manager(dryrun)
+    manager.save_internal = True
+    dest_proj = Mock(description="old", topics=["games"], visibility="private")
+    manager.gitlab = Mock()
+    manager.gitlab.projects.get.return_value = dest_proj
+    repo_info = _metadata_repo(
+        description="new",
+        topics=["games", "docker"],
+        ci_variables={"API_TOKEN": {"key": "API_TOKEN", "value": "s3cret"}},
+    )
+    caplog.set_level("INFO", logger="unfurl")
+    with patch("unfurl.cloudmap.gitlab.yield_ci_variables", return_value=[]), patch(
+        "unfurl.cloudmap.gitlab.set_ci_variables"
+    ) as set_vars:
+        changed = manager.update_project_metadata(repo_info, Mock(id=1))
+    expected = (
+        "project minecraft: description; topics ['games'] → ['games', 'docker']; "
+        "visibility private → public; CI variables API_TOKEN"
+    )
+    assert expected in caplog.text
+    assert "s3cret" not in caplog.text
+    if dryrun:
+        assert "dry run: would have updated " + expected in caplog.text
+        assert not changed
+        dest_proj.save.assert_not_called()
+        set_vars.assert_not_called()
+        assert dest_proj.description == "old"
+    else:
+        assert "updated " + expected in caplog.text
+        assert changed
+        dest_proj.save.assert_called_once()
+        set_vars.assert_called_once()
+        assert (dest_proj.description, dest_proj.visibility) == ("new", "public")
+
+
+def test_a_dry_run_says_an_unchanged_gitlab_project_is_up_to_date(caplog):
+    manager = _gitlab_manager(True)
+    dest_proj = Mock(description="same", topics=["games"], visibility="public")
+    manager.gitlab = Mock()
+    manager.gitlab.projects.get.return_value = dest_proj
+    caplog.set_level("INFO", logger="unfurl")
+    manager.update_project_metadata(
+        _metadata_repo(description="same", topics=["games"]), Mock(id=1)
+    )
+    assert "dry run: project minecraft is up to date" in caplog.text
+    assert "would have updated" not in caplog.text
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_github_update_reports_what_changes(dryrun, caplog):
+    with patch("unfurl.cloudmap.github.Github"), patch("unfurl.cloudmap.github.Auth"):
+        manager = GithubManager(
+            "gh", {"type": "github", "url": "https://github.com", "password": "token"}
+        )
+    manager.dryrun = dryrun
+    dest = Mock(description="old", private=True)
+    dest.get_topics.return_value = ["games"]
+    caplog.set_level("INFO", logger="unfurl")
+    changed = manager.update_project_metadata(
+        _metadata_repo(description="new", topics=["games", "docker"]), dest
+    )
+    expected = (
+        "project minecraft: description; topics ['games'] → ['docker', 'games']; "
+        "visibility private → public"
+    )
+    assert expected in caplog.text
+    if dryrun:
+        assert not changed
+        dest.edit.assert_not_called()
+        dest.replace_topics.assert_not_called()
+    else:
+        assert changed
+        dest.replace_topics.assert_called_once_with(["games", "docker"])
+        assert dest.edit.call_count == 2
+
+
+def test_an_extra_gitlab_project_is_named_and_skipped(caplog):
+    """A project on the host that the cloud map doesn't list is logged by its
+    own path, and left alone."""
+    manager = _gitlab_manager(False)
+    listed = _metadata_repo()
+    extra = Mock(path_with_namespace="onecommons/blueprints/old-thing")
+
+    def projects_of(group, projects):
+        projects["onecommons/blueprints/old-thing"][0] = extra
+
+    directory = Mock()
+    directory.context.find_repositories.return_value = [listed]
+    caplog.set_level("INFO", logger="unfurl")
+    with patch.object(manager, "has_repository", return_value=True), patch.object(
+        manager, "ensure_group", return_value=Mock()
+    ), patch.object(manager, "_get_projects_from_group", side_effect=projects_of), patch.object(
+        manager, "_sync_project_to_host"
+    ) as sync:
+        manager.to_host(directory, False, False)
+    assert (
+        "onecommons/blueprints/old-thing is on prod but not in the cloud map; skipping"
+        in caplog.text
+    )
+    assert "would delete" not in caplog.text
+    sync.assert_called_once()
+    extra.delete.assert_not_called()

@@ -488,6 +488,18 @@ class RepositoryHost:
                 dest_remote.fetch()
         return repo, missing
 
+    def _report_project_update(self, name: str, changes: List[str]) -> None:
+        """Log the changes updating project ``name`` makes, or would make in a dry run."""
+        if self.dryrun:
+            if changes:
+                self.logger.info(
+                    "dry run: would have updated project %s: %s", name, "; ".join(changes)
+                )
+            else:
+                self.logger.info("dry run: project %s is up to date", name)
+        elif changes:
+            self.logger.info("updated project %s: %s", name, "; ".join(changes))
+
     def canonize(self, url: str) -> str:
         """Convert URL to use canonical url if canonical_url is set."""
         if self.canonical_url:

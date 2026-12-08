@@ -265,10 +265,7 @@ class GitlabManager(RepositoryHost):
             name = repo_info.name
             if dest:
                 # if both exist, update any changed metadata
-                if self.dryrun:
-                    self.logger.info("dry run: would have updated project %s", name)
-                else:
-                    self.update_project_metadata(repo_info, dest)
+                self.update_project_metadata(repo_info, dest)
             else:
                 if self.dryrun:
                     self.logger.info("dry run: would have created project %s", name)
@@ -332,12 +329,14 @@ class GitlabManager(RepositoryHost):
                     dest, repo_info, dest_group, directory, force
                 )
 
-            # delete any extra projects
-            # XXX: enable when ready
+            # XXX: delete extra projects when ready:
+            # self.gitlab.projects.get(dest.id).delete()
             if not repo_info and dest:
-                self.logger.info(f"would delete {dest_path}")
-                # full_proj = staging_gitlab.projects.get(staging.id)
-                # full_proj.delete()
+                self.logger.info(
+                    "%s is on %s but not in the cloud map; skipping",
+                    dest.path_with_namespace,
+                    self.name,
+                )
         return True
 
     def git_url_with_auth(self, project: Project) -> str:
@@ -434,24 +433,22 @@ class GitlabManager(RepositoryHost):
     def update_project_metadata(
         self, repo_info: Repository, dest: gitlab.base.RESTObject
     ) -> bool:
-        changed = False
+        """Update the project's description, topics and visibility, and with
+        ``save_internal`` its CI variables, from ``repo_info``. A dry run only
+        logs what would change."""
         dest_proj: Project = self.gitlab.projects.get(dest.id)
-        if dest_proj.description != repo_info.metadata.description:
-            dest_proj.description = repo_info.metadata.description
-            changed = True
-        if dest_proj.topics != repo_info.metadata.topics:
-            dest_proj.topics = repo_info.metadata.topics
-            changed = True
+        changes: List[str] = []
+        description = repo_info.metadata.description
+        topics = repo_info.metadata.topics
         visibility = "private" if repo_info.private else "public"
+        if dest_proj.description != description:
+            changes.append("description")
+        if dest_proj.topics != topics:
+            changes.append(f"topics {dest_proj.topics} → {topics}")
         if dest_proj.visibility != visibility:
-            dest_proj.visibility = visibility
-            changed = True
-        if changed:
-            try:
-                dest_proj.save()
-            except Exception:
-                self.logger.error("failed to save", dest_proj.path, exc_info=True)
-                changed = False
+            changes.append(f"visibility {dest_proj.visibility} → {visibility}")
+        attributes_changed = bool(changes)
+        local_vars = {}
         if repo_info.metadata.ci_variables and self.save_internal:
             # update or add ci vars recorded in the cloudmap
             local_vars = repo_info.metadata.ci_variables.copy()
@@ -462,8 +459,24 @@ class GitlabManager(RepositoryHost):
                     envvar.update(local_var)
                     local_vars[envvar["key"]] = envvar  # add it back
             if local_vars:
+                # names only: the values can be secrets
+                changes.append("CI variables " + ", ".join(sorted(local_vars)))
+        self._report_project_update(repo_info.name, changes)
+        if self.dryrun:
+            return False
+        changed = False
+        if attributes_changed:
+            dest_proj.description = description
+            dest_proj.topics = topics
+            dest_proj.visibility = visibility
+            try:
+                dest_proj.save()
                 changed = True
-                set_ci_variables(dest_proj, local_vars.values())
+            except Exception:
+                self.logger.error("failed to save %s", dest_proj.path, exc_info=True)
+        if local_vars:
+            changed = True
+            set_ci_variables(dest_proj, local_vars.values())
         return changed
 
     def gitlab_project_to_repository(self, project: Project) -> Repository:
