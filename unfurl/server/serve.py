@@ -2118,6 +2118,7 @@ def _export(
     latest_commit = request.args.get("latest_commit")
     if latest_commit == "undefined":
         latest_commit = None
+    requested_commit = latest_commit
     project_id = get_project_id_or_abort(request)
     if (
         not deployment_path
@@ -2240,15 +2241,15 @@ def _export(
                 # don't set caching if there were errors
                 if cache_entry.value:
                     response.headers["Etag"] = cache_entry.value.make_etag()
-                if latest_commit or stale_pull_age == -1:
-                    max_age = 86400  # one day
-                else:
-                    max_age = stale_pull_age
                 serve_stale = app.config["CACHE_CONTROL_SERVE_STALE"]
                 if serve_stale:
-                    response.headers["Cache-Control"] = (
-                        f"max-age={max_age}, stale-while-revalidate={serve_stale}"
-                    )
+                    # only a URL naming a commit can't change
+                    if requested_commit or stale_pull_age == -1:
+                        response.headers["Cache-Control"] = (
+                            f"max-age=86400, stale-while-revalidate={serve_stale}"
+                        )
+                    else:
+                        response.headers["Cache-Control"] = f"max-age={stale_pull_age}"
             return response
         else:
             if isinstance(err, FatalToscaImportError):

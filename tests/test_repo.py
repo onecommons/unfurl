@@ -2045,6 +2045,36 @@ def test_the_server_doesnt_fetch_an_ensemble_it_cant_import(
     assert requested == []
 
 
+def test_only_an_export_naming_its_commit_is_cached_for_a_day(
+    auth_git_server, tmp_path, monkeypatch
+):
+    """An export requested without latest_commit can change, so browsers keep it
+    only for the pull timeout, even though the response names its commit."""
+    serve, _ = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
+    monkeypatch.setitem(serve.app.config, "CACHE_CONTROL_SERVE_STALE", 2592000)
+    monkeypatch.setitem(serve.app.config, "CACHE_DEFAULT_PULL_TIMEOUT", 120)
+    auth_git_server.commit(
+        "a", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+    )
+    client = serve.app.test_client()
+    query = {"auth_project": "a", "format": "environments", "branch": "main"}
+
+    unpinned = client.get("/export", query_string=query, headers=_git_credentials_header())
+    assert unpinned.status_code == 200, unpinned.get_data(as_text=True)
+    assert unpinned.json["latest_commit"]
+    assert unpinned.headers["Cache-Control"] == "max-age=120"
+
+    pinned = client.get(
+        "/export",
+        query_string={**query, "latest_commit": unpinned.json["latest_commit"]},
+        headers=_git_credentials_header(),
+    )
+    assert pinned.status_code == 200, pinned.get_data(as_text=True)
+    assert pinned.headers["Cache-Control"] == (
+        "max-age=86400, stale-while-revalidate=2592000"
+    )
+
+
 def test_a_repository_credential_reaches_git_through_its_credential_helper(
     auth_git_server, tmp_path, monkeypatch, caplog
 ):
