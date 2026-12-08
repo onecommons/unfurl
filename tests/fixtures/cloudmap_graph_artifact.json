@@ -33,7 +33,7 @@
               ]
             },
             {
-              "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest",
+              "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
               "kind": "Artifact",
               "type_refs": [
                 {
@@ -106,9 +106,25 @@
           ]
         }
       },
-      "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest": {
+      "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18": {
         "kind": "Artifact",
-        "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"
+        "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
+        "rels": {
+          "instantiated_by": [
+            {
+              "url": "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685",
+              "kind": "Instantiation",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.InTotoAttestation"
+                },
+                {
+                  "type": "cloudmap.artifacts.SpdxDocument"
+                }
+              ]
+            }
+          ]
+        }
       },
       "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml": {
         "kind": "Artifact",
@@ -197,6 +213,31 @@
               "type_refs": [
                 {
                   "type": "cloudmap.artifacts.unfurl.Project"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "Instantiations": {
+      "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685": {
+        "kind": "Instantiation",
+        "url": "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685",
+        "rels": {
+          "source": [
+            {
+              "url": "https://github.com/odoo/docker.git#5e49be1d5df773e6d07df0b51eee54fde8091c56:18.0",
+              "missing": true
+            }
+          ],
+          "instantiated": [
+            {
+              "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.oci.Image"
                 }
               ]
             }

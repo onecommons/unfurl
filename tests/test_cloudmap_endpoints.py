@@ -322,12 +322,12 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
 
     key = "git://unfurl.cloud/onecommons/blueprints/odoo.git"
     resp = cloudmap_test_client.get(
-        f"/cloudmap?kind=repositories&key={quote(key)}&follow=10"
+        f"/cloudmap?kind=repositories&key={quote(key)}&follow=30"
     )
     assert resp.status_code == 200
     body = resp.get_json()
     followed = body["followed"]
-    assert followed, "follow=10 should reach at least one record"
+    assert followed, "follow should reach at least one record"
 
     # Collect every key across every section in the followed dict.
     keys = []
@@ -350,7 +350,8 @@ def test_cloudmap_endpoint_follow_walks_graph(cloudmap_test_client):
         "git://unfurl.cloud/onecommons/unfurl-types.git",
         "git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml",
         "git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml",
-        "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest",
+        "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685",
+        "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
         "unfurl.relationships.ConnectsTo.AWSAccount",
         "unfurl.relationships.ConnectsTo.GoogleCloudProject",
     ])

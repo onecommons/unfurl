@@ -253,7 +253,7 @@
               ]
             },
             {
-              "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest",
+              "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
               "kind": "Artifact",
               "type_refs": [
                 {
@@ -326,9 +326,25 @@
           ]
         }
       },
-      "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest": {
+      "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18": {
         "kind": "Artifact",
-        "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"
+        "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
+        "rels": {
+          "instantiated_by": [
+            {
+              "url": "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685",
+              "kind": "Instantiation",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.InTotoAttestation"
+                },
+                {
+                  "type": "cloudmap.artifacts.SpdxDocument"
+                }
+              ]
+            }
+          ]
+        }
       },
       "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml": {
         "kind": "Artifact",
@@ -408,6 +424,10 @@
             }
           ]
         }
+      },
+      "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest": {
+        "kind": "Artifact",
+        "url": "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"
       }
     },
     "Instantiations": {
@@ -465,6 +485,29 @@
             {
               "type": "unfurl.relationships.ConnectsTo.AWSAccount",
               "label": "implementation_requirements"
+            }
+          ]
+        }
+      },
+      "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685": {
+        "kind": "Instantiation",
+        "url": "https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685",
+        "rels": {
+          "source": [
+            {
+              "url": "https://github.com/odoo/docker.git#5e49be1d5df773e6d07df0b51eee54fde8091c56:18.0",
+              "missing": true
+            }
+          ],
+          "instantiated": [
+            {
+              "url": "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.oci.Image"
+                }
+              ]
             }
           ]
         }
@@ -1381,6 +1424,26 @@
           ]
         }
       },
+      "GenericComputeInstance@unfurl.cloud/onecommons/std:generic_types": {
+        "kind": "Type",
+        "url": "GenericComputeInstance@unfurl.cloud/onecommons/std:generic_types",
+        "rels": {
+          "extends": [
+            "Compute@unfurl.cloud/onecommons/std:generic_types"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
+          ]
+        }
+      },
       "GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources": {
         "kind": "Type",
         "url": "GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources",
@@ -2167,6 +2230,26 @@
         "rels": {
           "extends": [
             "K8sContainerHost@unfurl.cloud/onecommons/std:k8s"
+          ],
+          "source": [
+            {
+              "url": "git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml",
+              "kind": "Artifact",
+              "type_refs": [
+                {
+                  "type": "cloudmap.artifacts.tosca.TypeLibrary"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "RFC2136ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s": {
+        "kind": "Type",
+        "url": "RFC2136ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s",
+        "rels": {
+          "extends": [
+            "ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s"
           ],
           "source": [
             {

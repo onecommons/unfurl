@@ -710,7 +710,7 @@ def test_server_cloudmap(server_env):
             ref = "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"
             pointer = "/references/" + ref.replace("~", "~0").replace("/", "~1")
             with_ref = selected([("filter", json.dumps(pointer))])
-            assert len(with_ref) == 2, "two artifacts reference the image"
+            assert len(with_ref) == 1, "the ensemble references the image"
             assert {section for section, _ in with_ref} == {"artifacts"}, with_ref
             assert selected([("filter", "!" + json.dumps(pointer))]) == (
                 everything - with_ref

@@ -92,6 +92,7 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
                 ("artifacts", "git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml"),
                 ("artifacts", _ODOO_TEMPLATE),
                 ("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"),
+                ("artifacts", "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18"),
             ],
         ),
         (
@@ -108,7 +109,10 @@ def _search(tmp_path: Path, *args: str) -> Tuple[int, str]:
                 "cloudmap.artifacts.GitLabPipeline",
             ],
             [("artifacts", key) for key in _PIPELINES]
-            + [("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest")],
+            + [
+                ("artifacts", "pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest"),
+                ("artifacts", "pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18"),
+            ],
         ),
         (["--text", "no such text"], []),
         (

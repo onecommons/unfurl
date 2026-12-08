@@ -226,24 +226,49 @@ def runner():
             yield runner
 
 
-def _without_std_refs(cloudmap: str) -> str:
-    """The cloudmap without std's branches and tags, which change as std is developed."""
+# the namespace the test imports; the repositories outside it are developed
+# elsewhere (see PINNED_COMMITS)
+TEST_NAMESPACE = "git://unfurl.cloud/feb20a/"
+
+
+def _without_upstream_refs(cloudmap: str) -> str:
+    """The cloudmap without the branches and tags of repositories outside the
+    test's namespace, which change as those repositories are developed."""
     yaml = YAML()
     doc = yaml.load(cloudmap)
-    std = doc["repositories"]["git://unfurl.cloud/onecommons/std.git"]
-    del std["branches"], std["tags"]
+    for url, repository in doc["repositories"].items():
+        if not url.startswith(TEST_NAMESPACE):
+            repository.pop("branches", None)
+            repository.pop("tags", None)
     out = io.StringIO()
     yaml.dump(doc, out)
     return out.getvalue()
 
 
+# the commits the fixture's analyses of the repositories outside the test's
+# namespace read, so their later development doesn't change it
+PINNED_COMMITS = {
+    "git://unfurl.cloud/onecommons/blueprints/odoo.git": "8279fdbfc6add61bed98dfe7feff74f77d7ecea4",
+    "git://unfurl.cloud/onecommons/std.git": "62919a4ef1ff39b6b008472065f96c3792c39270",
+}
+
+
 @skip_integration
 def test_create(runner: CliRunner, caplog, monkeypatch):
-    from unfurl.cloudmap import provenance
+    from unfurl.cloudmap import Directory, provenance
 
     monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
     # the release built-in analyses record, whatever is installed
     monkeypatch.setattr(provenance, "_release", lambda: "1.3.0b5")
+    maybe_analyze = Directory.maybe_analyze
+
+    def analyze_pinned(self, repo_info, repo, previous_contains, paths=None):
+        commit = PINNED_COMMITS.get(repo_info.url)
+        if commit:
+            repo.repo.git.checkout(commit)
+        return maybe_analyze(self, repo_info, repo, previous_contains, paths)
+
+    monkeypatch.setattr(Directory, "maybe_analyze", analyze_pinned)
     run_cmd(
         runner,
         ["--home", ""]
@@ -253,7 +278,9 @@ def test_create(runner: CliRunner, caplog, monkeypatch):
     with change_cwd("cloudmap"):
         with open("cloudmap.yaml") as f:
             cloudmap = f.read()
-            assert _without_std_refs(cloudmap) == _without_std_refs(expected_cloudmap)
+            assert _without_upstream_refs(cloudmap) == _without_upstream_refs(
+                expected_cloudmap
+            )
         assert not os.system("git push origin main")
 
     assert "importing group feb20a" in caplog.text
@@ -405,8 +432,16 @@ CloudMap
 │   │       │   │       │   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
 │   │       │   │       │   │                   └── repository
 │   │       │   │       │   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
-│   │       │   │       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   │       │   │       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
 │   │       │   │       │       │        (cloudmap.artifacts.oci.Image)
+│   │       │   │       │       └── instantiated_by
+│   │       │   │       │           └── Instantiation https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685
+│   │       │   │       │               │             (cloudmap.artifacts.InTotoAttestation, cloudmap.artifacts.SpdxDocument)
+│   │       │   │       │               ├── source
+│   │       │   │       │               │   └── https://github.com/odoo/docker.git#5e49be1d5df773e6d07df0b51eee54fde8091c56:18.0 [missing]
+│   │       │   │       │               └── instantiated
+│   │       │   │       │                   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
+│   │       │   │       │                       │        (cloudmap.artifacts.oci.Image) [seen]
 │   │       │   │       ├── dependencies
 │   │       │   │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │   │       │   │       │   │   └── extends
@@ -449,7 +484,7 @@ CloudMap
 │   │       │   │               │   ├── Artifact git://unfurl.cloud/onecommons/std.git#v1.1.1:.
 │   │       │   │               │   │   │        (cloudmap.artifacts.unfurl.Package v1.1.1) [seen]
 │   │       │   │               │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-│   │       │   │               │       │        (cloudmap.artifacts.oci.Image) [seen]
+│   │       │   │               │       │        (cloudmap.artifacts.oci.Image)
 │   │       │   │               ├── dependencies
 │   │       │   │               │   ├── aws: unfurl.relationships.ConnectsTo.AWSAccount
 │   │       │   │               │   ├── gcp: unfurl.relationships.ConnectsTo.GoogleCloudProject
@@ -490,11 +525,15 @@ CloudMap
 │   │   │        (cloudmap.artifacts.GitLabPipeline) [seen]
 │   ├── Artifact git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml
 │   │   │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
-│   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   │   │        (cloudmap.artifacts.oci.Image) [seen]
+│   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
 │       │        (cloudmap.artifacts.oci.Image) [seen]
 ├── Instantiations
-│   └── Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
-│       │             (cloudmap.artifacts.unfurl.Ensemble) [seen]
+│   ├── Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
+│   │   │             (cloudmap.artifacts.unfurl.Ensemble) [seen]
+│   └── Instantiation https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685
+│       │             (cloudmap.artifacts.InTotoAttestation, cloudmap.artifacts.SpdxDocument) [seen]
 ├── Services
 │   └── Service https://example.com/oodo
 │       │       (Odoo@unfurl.cloud/onecommons/blueprints/odoo) [seen]
@@ -757,6 +796,12 @@ CloudMap
     │   └── source
     │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
+    ├── Type GenericComputeInstance@unfurl.cloud/onecommons/std:generic_types
+    │   ├── extends
+    │   │   └── Compute@unfurl.cloud/onecommons/std:generic_types
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
     ├── Type GenericContainerImageRepository@unfurl.cloud/onecommons/std:image_sources
     │   ├── extends
     │   │   └── ContainerImageRepository@unfurl.cloud/onecommons/std:generic_types
@@ -996,6 +1041,12 @@ CloudMap
     ├── Type PublicK8sContainerHost@unfurl.cloud/onecommons/std:k8s
     │   ├── extends
     │   │   └── K8sContainerHost@unfurl.cloud/onecommons/std:k8s
+    │   └── source
+    │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
+    │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
+    ├── Type RFC2136ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
+    │   ├── extends
+    │   │   └── ExternalDNSProvider@unfurl.cloud/onecommons/std:k8s
     │   └── source
     │       └── Artifact git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml
     │           │        (cloudmap.artifacts.tosca.TypeLibrary) [seen]
@@ -1321,8 +1372,16 @@ Artifact git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.ya
 │   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
 │   │                   └── repository
 │   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
-│   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
 │       │        (cloudmap.artifacts.oci.Image)
+│       └── instantiated_by
+│           └── Instantiation https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685
+│               │             (cloudmap.artifacts.InTotoAttestation, cloudmap.artifacts.SpdxDocument)
+│               ├── source
+│               │   └── https://github.com/odoo/docker.git#5e49be1d5df773e6d07df0b51eee54fde8091c56:18.0 [missing]
+│               └── instantiated
+│                   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
+│                       │        (cloudmap.artifacts.oci.Image) [seen]
 ├── dependencies
 │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │   │   └── extends
@@ -1377,8 +1436,16 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
 │       │   │                   │        (cloudmap.artifacts.tosca.TypeLibrary)
 │       │   │                   └── repository
 │       │   │                       └── Repository git://unfurl.cloud/onecommons/unfurl-types.git [seen]
-│       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
+│       │   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
 │       │       │        (cloudmap.artifacts.oci.Image)
+│       │       └── instantiated_by
+│       │           └── Instantiation https://registry-1.docker.io/v2/library/odoo/blobs/sha256:a0a7d0250d274084ba2850987f8a82eea9d9c36cfdf1bf8c8ba5fc3986abc685
+│       │               │             (cloudmap.artifacts.InTotoAttestation, cloudmap.artifacts.SpdxDocument)
+│       │               ├── source
+│       │               │   └── https://github.com/odoo/docker.git#5e49be1d5df773e6d07df0b51eee54fde8091c56:18.0 [missing]
+│       │               └── instantiated
+│       │                   └── Artifact pkg:oci/odoo?repository_url=docker.io/library/odoo&tag=18
+│       │                       │        (cloudmap.artifacts.oci.Image) [seen]
 │       ├── dependencies
 │       │   ├── Database: PostgresDB@unfurl.cloud/onecommons/unfurl-types
 │       │   │   └── extends
@@ -1436,7 +1503,7 @@ Instantiation git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommo
     │                   └── repository
     │                       └── Repository git://unfurl.cloud/onecommons/std.git [seen]
     ├── Artifact pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest
-    │   │        (cloudmap.artifacts.oci.Image) [seen]
+    │   │        (cloudmap.artifacts.oci.Image)
     └── implementation_requirements: unfurl.relationships.ConnectsTo.AWSAccount
 Artifact git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml
 │        Odoo (cloudmap.artifacts.unfurl.Ensemble v0.1)
