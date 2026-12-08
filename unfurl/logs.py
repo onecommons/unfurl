@@ -9,7 +9,7 @@ import re
 import tempfile
 import time
 import types
-from typing import Any, Hashable, Union, Set, List, Optional, cast
+from typing import Any, Hashable, Union, Set, List, Optional, Tuple, cast
 
 import rich
 from rich.console import Console
@@ -340,11 +340,21 @@ class SensitiveFilter(logging.Filter):
 
         With ``by_name``, also replace strings whose key in a dict looks like a secret's name.
         """
+        return SensitiveFilter._sanitize_value(value, by_name, ())
+
+    @staticmethod
+    def _sanitize_value(
+        value: object, by_name: bool, containers: Tuple[int, ...]
+    ) -> object:
         if isinstance(value, sensitive):
             return value
         if isinstance(value, str):
             sanitized = SensitiveFilter.sanitize_str(value)
             return value if sanitized == value else sanitized
+        if id(value) in containers:
+            # e.g. a py3.10 importlib.metadata.EntryPoint, a tuple that yields itself
+            return value
+        inside = containers + (id(value),)
         if isinstance(value, dict):
             copy = type(value)()
             for k, v in value.items():
@@ -356,7 +366,7 @@ class SensitiveFilter(logging.Filter):
                 ):
                     copy[k] = sensitive.redacted_str
                 else:
-                    copy[k] = SensitiveFilter.sanitize_value(v, by_name)
+                    copy[k] = SensitiveFilter._sanitize_value(v, by_name, inside)
             return copy
         if isinstance(value, (list, tuple)):
             items: List[object] = []
@@ -370,7 +380,7 @@ class SensitiveFilter(logging.Filter):
                 ):
                     items.append("XXXXX")
                 else:
-                    items.append(SensitiveFilter.sanitize_value(item, by_name))
+                    items.append(SensitiveFilter._sanitize_value(item, by_name, inside))
                 previous = item
             return items
         return value

@@ -789,6 +789,21 @@ def test_sanitize_value_keeps_the_rest() -> None:
     assert isinstance(sanitized, dict) and isinstance(sanitized["secret"], sensitive_str)
 
 
+class _SelfYieldingTuple(tuple):
+    """Like py3.10's ``importlib.metadata.EntryPoint``: iterating it yields itself."""
+
+    def __iter__(self):
+        return iter(("https://user:DUMMY-123@host/x", self))
+
+
+def test_a_tuple_that_contains_itself_is_logged() -> None:
+    value = _SelfYieldingTuple(("x",))
+    sanitized = SensitiveFilter.sanitize_value([value])
+    assert "DUMMY-123" not in str(sanitized)
+    record = logging.LogRecord("n", logging.DEBUG, "f", 1, "found %r", (value,), None)
+    assert SensitiveFilter().filter(record)
+
+
 def test_format_specifiers_survive_the_key_pattern() -> None:
     record = logging.LogRecord(
         "n", logging.INFO, "f", 1, "API_KEY=%s count=%d", ("DUMMY-123", 3), None
