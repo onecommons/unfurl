@@ -35,11 +35,11 @@ For example, this command will update the cloudmap with metadata from local clon
 
 where `../my-repos` is the path to a directory containing one or more git repositories.
 
-`import local` pulls each clone from its remote, then analyzes it. If a clone has uncommitted changes, import doesn't pull or analyze it, and logs a warning. The import counts as incomplete, so Unfurl keeps the records that earlier analyses of the repository wrote. Untracked files don't count as changes.
+`import local` pulls each clone from its remote, then analyzes it. If a clone has uncommitted changes, import doesn't pull or analyze it, and logs a warning. The records that earlier analyses of the repository wrote stay as they were. The repository's `contains` still lists the files they found, so `gc` keeps their records. Untracked files don't count as changes.
 
 If the repository host is GitLab or GitHub and you give ``--clone-root``, import also updates the local git clones in that directory. It clones a repository that has no local clone. It fetches the host's branches into each clone, then does one of the following:
 
-- If the clone has uncommitted changes, import leaves its branches and files alone and doesn't analyze it. It logs a warning. The import counts as incomplete, so Unfurl keeps the records that earlier analyses of the repository wrote. Untracked files don't count as changes.
+- If the clone has uncommitted changes, import leaves its branches and files alone and doesn't analyze it. It logs a warning. Import still updates the repository's record with what the host reports. The records that earlier analyses of the repository wrote stay as they were, and the repository's `contains` still lists the files they found. Untracked files don't count as changes.
 - If the clone's default branch is behind the host's or missing, import fast-forwards it to the host's branch and checks it out.
 - If the clone's default branch has commits the host doesn't have, import keeps the branch and checks out the host's commit as a detached HEAD. Unfurl analyzes only what is on the host. Run `git checkout main` in the clone (or the name of its default branch) to go back to your commits.
 
@@ -160,7 +160,7 @@ A record marked `dependent: namespace` stays while the repository its key derive
 
 `gc` removes every other dependent record, including dependent records that only own each other. Other values, such as `references` and `metadata.discovery.sources`, don't keep a record. With `--dryrun`, `gc` lists the records instead of removing them.
 
-The analyzer that creates a record decides its mark. Without one, Unfurl marks a record `namespace` if its key derives from a repository in the cloud map. Analysis never marks a record that's already in the cloud map without a mark, such as one you added. When you write a record, Unfurl removes its mark. Unfurl's own analyzers mark these records:
+The analyzer that creates a record decides its mark. If an analyzer marks a record `namespace` but the record's key derives from no repository, Unfurl doesn't mark it and logs a warning. Without a mark from the analyzer, Unfurl marks a record `namespace` if its key derives from a repository in the cloud map. Analysis never marks a record that's already in the cloud map without a mark, such as one you added. When you write a record, Unfurl removes its mark. Unfurl's own analyzers mark these records:
 
 - `owners`: the files a repository's `contains` lists, the types an artifact defines (each type's `source` names the artifact), and an ensemble's service.
 - `namespace`: an ensemble's instantiation, keyed by the ensemble's file, and a type from another package that no analysis of that package recorded.
@@ -308,7 +308,7 @@ The bulk of a cloud map file is in the `repositories` section, which consists of
 
 ### Repository Contents
 
-The `contains` section of a repository non-exhaustively lists that files and directories in the repository that are useful for characterizing the repository and integrating it with the other resources in the cloud map. Each entry maps a path within the repository (optionally followed by a `#<fragment>` to identify a sub-element of the file) to one or more type identifiers. Unfurl looks for files of interest when synchronizing repositories with the cloud map but entries can also be added manually. Typical examples are a `Dockerfile` used to build a container image or an `ensemble-template.yaml` that contains a cloud blueprint for deployment. Each entry in `contains` may reference an `artifact` (see below) whose URL is derived from the repository URL and the path (e.g.`ensemble-template.yaml#spec/service_template` becomes `git://.../mediawiki.git#:ensemble-template.yaml%23spec/service_template`).
+The `contains` section of a repository non-exhaustively lists that files and directories in the repository that are useful for characterizing the repository and integrating it with the other resources in the cloud map. Each entry maps a path within the repository (optionally followed by a `#<fragment>` to identify a sub-element of the file) to one or more type identifiers. Unfurl looks for files of interest when synchronizing repositories with the cloud map but entries can also be added manually. If an analyzer fails on a file, Unfurl logs the error and keeps the file's entries from the last analysis, so `gc` keeps the file's artifact. The next analysis that succeeds replaces them. Typical examples are a `Dockerfile` used to build a container image or an `ensemble-template.yaml` that contains a cloud blueprint for deployment. Each entry in `contains` may reference an `artifact` (see below) whose URL is derived from the repository URL and the path (e.g.`ensemble-template.yaml#spec/service_template` becomes `git://.../mediawiki.git#:ensemble-template.yaml%23spec/service_template`).
 
 ### Artifacts
 

@@ -1674,14 +1674,31 @@ class Repository(CloudMapRecord):
             branch = self.get_default_branch()
         self.branches[branch] = repo.revision
 
-    def add_notables(self, notables: List["RepositoryAnalyzer"]) -> None:
+    def add_notables(
+        self,
+        notables: List["RepositoryAnalyzer"],
+        failed: Sequence[str] = (),
+    ) -> None:
         """Replace the ``contains`` entries for the branch being analyzed with
-        those of ``notables``."""
+        those of ``notables``, keeping those at or under the ``failed`` paths,
+        where analyzers raised. Fragments are ignored."""
         contains = self._notable_entries(notables)
+        failed_paths = [path.partition("#")[0] for path in failed]
         for (_, key), type_refs in self.contains.items():
             if not self._in_revision(key):
                 contains[key] = type_refs
+            elif any(
+                _match_namespace(self._contains_path(key), path)
+                for path in failed_paths
+            ):
+                contains.setdefault(key, type_refs)
         self._set_contains(contains)
+
+    @staticmethod
+    def _contains_path(key: str) -> str:
+        """The file path of the ``contains`` key ``key``, without a fragment."""
+        path = key.partition(":")[2] if key.startswith("#") else key
+        return path.partition("#")[0]
 
     def update_notables(self, notables: List["RepositoryAnalyzer"]) -> None:
         """Add or update the ``contains`` entries of ``notables``."""
@@ -2291,6 +2308,8 @@ class CloudMapWriter(CloudMapView):
         - ``"namespace"`` keeps it while the repository its key derives from
           is kept: a file in the repository (``<repository>#<rev>:<path>``),
           or a type or component named in its package (``Name@<package>``).
+          A record whose key derives from no repository isn't marked, and a
+          warning is logged.
 
         On a record that exists, a mark replaces the one it has, but doesn't
         mark one that has none. Without ``dependent``, a record whose key

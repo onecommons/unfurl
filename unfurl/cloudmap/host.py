@@ -466,7 +466,6 @@ class RepositoryHost:
                     "%s has uncommitted changes, so its analysis is skipped",
                     repo.working_dir,
                 )
-                directory.context._mark_failed()
                 return
             if directory.may_update(repo) and remote_branch in repo.repo.references:
                 local = r.default_branch
@@ -488,7 +487,6 @@ class RepositoryHost:
                     repo.repo.git.checkout(remote_branch)
         except Exception:
             # the analysis this fetch was for can't run
-            directory.context._mark_failed()
             self.logger.error("Error retrieving content for %s", r.url, exc_info=True)
         else:
             directory.maybe_analyze(
@@ -667,7 +665,6 @@ class RepositoryHost:
                     facade, lent_repo, lent_run, obj, root_path
                 )
         except Exception:
-            directory.context._mark_failed(ref)
             self.logger.error(
                 "Pipeline run analyzer failed for %s", repo_info.url, exc_info=True
             )
@@ -748,9 +745,7 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                 if not previous:
                     directory.context.add_record(repository)
                 directory.note_fork(repository)
-                if dirty:
-                    directory.context._mark_failed()
-                else:
+                if not dirty:
                     directory.maybe_analyze(
                         repository, repo, dict(previous.contains) if previous else {}
                     )

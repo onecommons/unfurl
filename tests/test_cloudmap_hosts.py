@@ -1721,8 +1721,8 @@ def test_an_import_leaves_a_clone_with_uncommitted_changes_alone(
     tmp_path: Path, memory_store: MemoryStore, dirty: bool
 ):
     """A clone with uncommitted changes isn't checked out or analyzed, and
-    the import is incomplete; a clean clone ahead of the host is detached at
-    the host's commit and analyzed."""
+    its record keeps its ``contains``; a clean clone ahead of the host is
+    detached at the host's commit and analyzed."""
     from unfurl.cloudmap.host import RepositoryHost
     from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
 
@@ -1744,13 +1744,14 @@ def test_an_import_leaves_a_clone_with_uncommitted_changes_alone(
         path="g/p",
         protocols=["https"],
         default_branch="main",
+        contains={"old.yaml": None},
     )
     db.add_record(record)
     before = _git_state(clone)
     context = cloud_map.directory.context
     with patch.object(
         Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]
-    ), context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+    ), context._tracking_provenance("stub:outer", new_analysis=True):
         host._fetch_and_analyze_repo(record, cloud_map.directory, None, str(host_path))
     logger.error.assert_not_called()
     clone_repo = git.Repo(clone)
@@ -1758,13 +1759,14 @@ def test_an_import_leaves_a_clone_with_uncommitted_changes_alone(
     if dirty:
         assert _git_state(clone) == before
         assert db.get_type("product.Type") is None
-        assert provenance.errors
+        # what the last analysis found stays
+        assert [path for _, path in record.contains] == ["old.yaml"]
         assert "has uncommitted changes" in _logged(logger)
     else:
         assert clone_repo.head.is_detached
         assert clone_repo.head.commit == clone_repo.commit("h/main")
         assert db.get_type("product.Type")
-        assert not provenance.errors and not provenance.failed
+        assert [path for _, path in record.contains] == ["f.yaml"]
 
 
 @pytest.mark.parametrize("dirty", [False, True])
@@ -1775,8 +1777,7 @@ def test_a_local_import_leaves_a_clone_with_uncommitted_changes_alone(
     dirty: bool,
 ):
     """``import local`` doesn't pull or analyze a clone with uncommitted
-    changes, and the import is incomplete; a clean clone is pulled and
-    analyzed."""
+    changes; a clean clone is pulled and analyzed."""
     from unfurl.cloudmap.host import LocalRepositoryHost
     from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
 
@@ -1801,18 +1802,16 @@ def test_a_local_import_leaves_a_clone_with_uncommitted_changes_alone(
     context = cloud_map.directory.context
     with patch.object(
         Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]
-    ), context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+    ), context._tracking_provenance("stub:outer", new_analysis=True):
         assert host.from_host(cloud_map.directory) == 1
     logger.error.assert_not_called()
     if dirty:
         assert _git_state(clone) == before
         assert db.get_type("product.Type") is None
-        assert provenance.errors
         assert "has uncommitted changes" in _logged(logger)
     else:
         assert git.Repo(clone).head.commit == git.Repo(host_path).commit("main")
         assert db.get_type("product.Type")
-        assert not provenance.errors and not provenance.failed
 
 
 def _two_clone_roots(
@@ -2080,7 +2079,7 @@ class TestAddThroughACanonicalHost(_GitlabHostFixture):
 class TestAFailedFetchThroughAHost(_GitlabHostFixture):
     """A repository the host can't fetch isn't analyzed."""
 
-    def test_within_an_analyzer_it_fails_the_analyzer(self, tmp_path: Path) -> None:
+    def test_within_an_analyzer_it_is_logged(self, tmp_path: Path) -> None:
         from unfurl.cloudmap.provenance import AnalyzerRef
 
         db = self.memory_store({})
@@ -2093,10 +2092,11 @@ class TestAFailedFetchThroughAHost(_GitlabHostFixture):
         ), patch.object(
             GitlabManager, "fetch_repo", side_effect=git.GitCommandError("fetch", 128)
         ), patch.object(GitlabManager, "git_url_with_auth", return_value=self.SENT):
-            with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+            with context._tracking_provenance("stub:outer", new_analysis=True):
                 with context._tracking_analyzer(ref):
                     cloud_map.analyze_url(self.SENT, "yes")
-        assert ref.identity in provenance.failed
+        repository = db.get_repository(self.CANONICAL)
+        assert repository and not repository.contains
 
 
 class TestAnalyzeMetadata(_GitlabHostFixture):

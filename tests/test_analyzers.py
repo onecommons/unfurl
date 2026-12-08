@@ -15,7 +15,6 @@ from unfurl.cloudmap import (
     AnalyzerRegistry,
 )
 from unfurl.cloudmap.provenance import (
-    Provenance,
     ProvenanceTrackingContext,
     discovery_sources,
     record_identity,
@@ -2722,6 +2721,46 @@ def test_a_record_keyed_unlike_its_url_keeps_what_it_owns(
     assert [record.key for record in find_garbage(db)] == ["pkg:generic/product"]
 
 
+def test_a_namespace_mark_needs_a_key_that_derives_from_a_repository(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An analyzer's ``dependent="namespace"`` marks only a record whose key
+    derives from a repository: gc keeps no other through its namespace, so
+    any other stays unmarked, with a warning naming it."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    repo_url = "git://example.com/org/repo.git"
+    file_url = repo_url + "#:f.yaml"
+    service_url = "https://svc.example.com/api"
+    other_repo = "git://example.com/org/other.git"
+    cm = _stub_cloudmap(
+        tmp_path,
+        {
+            "stub:one": [
+                _art("pkg:generic/root"),
+                Service(url=service_url),
+                Repository(url=other_repo, path="org/other"),
+                _art(file_url),
+            ]
+        },
+        dependent="namespace",
+    )
+    db = cm.directory.store
+    db.add_record(Repository(url=repo_url, path="org/repo"))
+    with caplog.at_level(logging.WARNING):
+        cm.analyze_url("stub:one")
+
+    discovery = db.artifacts[file_url].metadata.discovery
+    assert discovery and discovery.dependent == "namespace"
+    assert not _dependent(db.get_service(service_url))
+    assert not _dependent(db.get_repository(other_repo))
+    assert find_garbage(db) == []
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    for key in (service_url, other_repo):
+        assert any(key in message for message in warned), key
+    assert not any(file_url in message for message in warned)
+
+
 def _analyze_an_image(
     tmp_path: Path, build_type: str = EntitySchema.InTotoAttestation
 ) -> Tuple[CloudMap, Artifact, Instantiation]:
@@ -2973,7 +3012,6 @@ def test_a_failed_url_analyzer_leaves_the_url_to_the_next(tmp_path: Path) -> Non
     cm.register_url_analyzer(_First)
     record = cm.analyze_url("stub:one")
     assert record is not None and record.key == "pkg:generic/a"
-    assert cm.analyzer_ref(_First).identity in cm.directory.context.provenance.failed
 
 
 def test_an_analyzer_that_fails_to_start_leaves_the_url_to_the_next(tmp_path: Path) -> None:
@@ -2988,39 +3026,148 @@ def test_an_analyzer_that_fails_to_start_leaves_the_url_to_the_next(tmp_path: Pa
     cm.register_url_analyzer(_BadStart)
     record = cm.analyze_url("stub:one")
     assert record is not None and record.key == "pkg:generic/a"
-    assert cm.analyzer_ref(_BadStart).identity in cm.directory.context.provenance.failed
 
 
-def test_analyzer_failure_marks_the_run_incomplete(tmp_path):
-    """A swallowed analyzer error has to mark the analyzer failed.
+class _OwnsAType(RepositoryAnalyzer):
+    """Produces its file's artifact and a type whose ``source`` is it, unless
+    its path is in ``raising``."""
 
-    `Directory.analyze` logs and continues when an analyzer raises, so without
-    this the analyzer looks like it produced nothing and `--add --analyze yes`
-    would retract its claims.
-    """
+    raising: Tuple[str, ...] = ()
 
-    class _Boom(RepositoryAnalyzer):
-        files = ("boom.yaml",)
-
-        def analyze(self, directory, repo_info, root_path):
+    def analyze(self, directory, repo_info, root_path):
+        if self.path in self.raising:
             raise RuntimeError("boom")
+        url = repo_info.artifact_url(self.path)
+        directory.add_record(
+            CloudType(name="T" + self.path.replace("/", "_"), kind="component", source=url),
+            dependent="owners",
+        )
+        return Artifact(url=url, type=TypeRefs({EntitySchema.GenericFile: None}))
 
-    cm = _stub_cloudmap(tmp_path, {})
-    repo_info = Repository(url="git://example.com/org/repo.git", path="org/repo")
-    mock_repo = MagicMock()
-    mock_repo.working_dir = str(tmp_path)
 
-    with patch.object(
-        type(cm.directory), "analyze_repo", return_value=[_Boom("", "boom.yaml")]
+class _WorkflowsThenRaises(GitHubWorkflowAnalyzer):
+    def analyze(self, context, repo_info, root_path):
+        super().analyze(context, repo_info, root_path)
+        raise RuntimeError("boom")
+
+
+def _import_files(cm, analyzers, raising=(), runs=1, working_dir="/nonexistent"):
+    """Analyze the repository with ``analyzers`` as an import does, ``runs``
+    times in one host sync, while ``_OwnsAType`` raises for ``raising``."""
+    context = cm.directory.context
+    repo = MagicMock()
+    repo.working_dir = working_dir
+    _OwnsAType.raising = tuple(raising)
+    repo_url = "git://example.com/org/repo.git"
+    with context._syncing_host(), patch.object(
+        type(cm.directory), "analyze_repo", return_value=analyzers
     ):
-        # `analyze_url` installs the tracking context for the analyzers it runs
-        with cm.directory.context._tracking_provenance("git://example.com/org/repo.git") as provenance:
-            cm.directory.analyze(repo_info, mock_repo)
+        for _ in range(runs):
+            repo_info = context.get_repository(repo_url)
+            assert repo_info
+            with context._tracking_provenance(repo_url, new_analysis=True):
+                cm.directory.maybe_analyze(repo_info, repo, dict(repo_info.contains))
+                context.add_record(repo_info)
+    repo_info = context.get_repository(repo_url)
+    assert repo_info
+    return [path for _, path in repo_info.contains]
 
-    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}, (
-        "the swallowed exception must be counted"
+
+def _files(*paths):
+    return [_OwnsAType(os.path.dirname(p), os.path.basename(p)) for p in paths]
+
+
+def _analyzing_cloudmap(tmp_path):
+    cm = _stub_cloudmap(tmp_path, {})
+    cm.directory.do_analysis = True
+    cm.directory.store.add_record(
+        Repository(url="git://example.com/org/repo.git", path="org/repo")
     )
-    assert provenance.errors == 0, "a failed analyzer doesn't stop the whole sweep"
+    return cm
+
+
+@pytest.mark.parametrize("runs", [1, 2])
+def test_a_file_whose_analyzer_raises_keeps_its_records(tmp_path, runs):
+    """A file whose analyzer raises keeps its ``contains`` entry, so gc keeps
+    its artifact and the types it defines, also when the host sync analyzes
+    the repository again; an analysis that no longer finds the file drops
+    them."""
+    from unfurl.cloudmap.gc import find_garbage
+
+    cm = _analyzing_cloudmap(tmp_path)
+    db = cm.directory.store
+    artifact_url = "git://example.com/org/repo.git#:b.yaml"
+
+    assert _import_files(cm, _files("a.yaml", "b.yaml")) == ["a.yaml", "b.yaml"]
+    assert db.get_type("Tb.yaml") and not find_garbage(db)
+
+    contained = _import_files(cm, _files("a.yaml", "b.yaml"), ["b.yaml"], runs)
+    assert contained == ["a.yaml", "b.yaml"]
+    assert db.get_artifact(artifact_url) and db.get_type("Tb.yaml")
+    assert not find_garbage(db)
+
+    assert _import_files(cm, _files("a.yaml")) == ["a.yaml"]
+    assert {record.key for record in find_garbage(db)} == {artifact_url, "Tb.yaml"}
+
+
+class _Resolves(RepositoryAnalyzer):
+    """Like ``UnfurlAnalyzer``: its own path is what it resolves the file it
+    matched to, with a fragment. Raises when ``raising``: before it
+    resolves, or after if ``late``."""
+
+    raising = False
+    late = False
+
+    def analyze(self, directory, repo_info, root_path):
+        if self.raising and not self.late:
+            raise RuntimeError("boom")
+        if self.file == "start.yaml":
+            self.folder, self.file = "sub", "real.yaml"
+        self.fragment = "spec/t"
+        if self.raising:
+            raise RuntimeError("boom")
+        return Artifact(
+            url=repo_info.artifact_url(self.path),
+            type=TypeRefs({EntitySchema.GenericFile: None}),
+        )
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_failed_analyzer_keeps_entries_it_named_with_a_fragment(tmp_path, late):
+    """A failed analyzer keeps the entries at its path, whatever their
+    fragments."""
+    cm = _analyzing_cloudmap(tmp_path)
+    matched = [_Resolves("", "c.yaml"), _Resolves("", "start.yaml")]
+    found = ["c.yaml#spec/t", "sub/real.yaml#spec/t"]
+    _Resolves.raising = False
+    assert _import_files(cm, matched) == found
+    _Resolves.raising, _Resolves.late = True, late
+    try:
+        matched = [_Resolves("", "c.yaml"), _Resolves("", "start.yaml")]
+        contained = _import_files(cm, matched)
+        assert contained == found if late else "c.yaml#spec/t" in contained
+    finally:
+        _Resolves.raising = _Resolves.late = False
+
+
+def test_a_failed_folder_analyzer_keeps_the_entries_under_its_folder(tmp_path):
+    """An analyzer of a folder that raises keeps the entries for the files
+    under it, and only those."""
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "a.yml").write_text("on: push")
+    (workflows / "b.yml").write_text("on: push")
+    found = [".github/workflows/a.yml", ".github/workflows/b.yml"]
+    cm = _analyzing_cloudmap(tmp_path)
+    root = str(tmp_path)
+
+    analyzers = [GitHubWorkflowAnalyzer(".github", ""), *_files(".github-x/c.yml")]
+    assert _import_files(cm, analyzers, working_dir=root) == [".github-x/c.yml", *found]
+    analyzers = [_WorkflowsThenRaises(".github", "")]
+    assert _import_files(cm, analyzers, working_dir=root) == found
+    (workflows / "b.yml").unlink()
+    analyzers = [GitHubWorkflowAnalyzer(".github", "")]
+    assert _import_files(cm, analyzers, working_dir=root) == found[:1]
 
 
 class _FileAnalyzer(RepositoryAnalyzer):
@@ -3146,8 +3293,9 @@ def test_forced_safe_mode_withholds_the_api_object_from_a_pipeline_analyzer(
     assert received == [None if forced else client]
 
 
-def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
-    """A pipeline analyzer that raises is swallowed, so it has to be counted."""
+def test_a_pipeline_run_analyzer_failure_keeps_the_run(tmp_path):
+    """A pipeline analyzer that raises is logged, and the run Unfurl wrote
+    before calling it stays."""
 
     class _Boom(PipelineRunAnalyzer):
         repositories = ("git://example.com/org/repo.git",)
@@ -3161,7 +3309,9 @@ def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
     host = RepositoryHost.__new__(RepositoryHost)
     host.logger = cm.logger
 
-    with cm.directory.context._tracking_provenance("git://example.com/org/repo.git") as provenance:
+    host.logger = MagicMock()
+
+    with cm.directory.context._tracking_provenance("git://example.com/org/repo.git"):
         host._run_pipeline_analyzer(
             cm.directory,
             repo_info,
@@ -3170,31 +3320,34 @@ def test_pipeline_run_analyzer_failure_marks_the_run_incomplete(tmp_path):
             ".github/workflows/ci.yml",
         )
 
-    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}, (
-        "the swallowed exception must be counted"
-    )
+    host.logger.error.assert_called_once()
+    assert cm.directory.store.get_instantiation("https://ci.example.com/runs/1")
 
 
 def test_a_before_analysis_analyzer_failure_fails_only_it(tmp_path):
-    """A before-analysis analyzer that raises is counted as failed, which
-    leaves the rest of the sweep to run."""
+    """A before-analysis analyzer that raises leaves the others to run."""
     from unfurl.cloudmap import LoadedAnalyzer
 
     class _Boom(RepositoryAnalyzer):
         def analyze(self, directory, repo_info, root_path):
             raise RuntimeError("boom")
 
+    class _Titles(RepositoryAnalyzer):
+        def analyze(self, directory, repo_info, root_path):
+            repo_info.metadata.title = "titled"
+
     cm = _stub_cloudmap(tmp_path, {})
-    cm.custom_analyzers = [_Boom]
-    cm.analyzer_config = {_Boom: LoadedAnalyzer(_Boom, "before-analysis", {})}
+    cm.custom_analyzers = [_Boom, _Titles]
+    cm.analyzer_config = {
+        cls: LoadedAnalyzer(cls, "before-analysis", {}) for cls in (_Boom, _Titles)
+    }
     repo_info = Repository(url="git://example.com/org/repo.git", path="org/repo")
     with cm.directory.context._tracking_provenance(
         "git://example.com/org/repo.git", new_analysis=True
-    ) as provenance:
+    ):
         cm.directory.before_analysis(repo_info)
 
-    assert provenance.failed == {cm.analyzer_ref(_Boom).identity}
-    assert provenance.errors == 0
+    assert repo_info.metadata.title == "titled"
 
 
 def test_flush_commits_a_local_cloudmap_left_uncommitted(tmp_path):
@@ -3393,7 +3546,7 @@ def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
 def test_analyzer_context_exposes_nothing_privileged() -> None:
     """The context an analyzer is given has exactly the ``AnalyzerContext``
     contract, keeps what it holds under names the sandbox denies, and nothing
-    reachable from it is the tracker, its ``Provenance``, a store, the
+    reachable from it is the tracker, a store, the
     ``CloudMap`` or a ``Logger``."""
     from tosca.loader import SafeToscaDslNodeTransformer
     from unfurl.cloudmap.db import CloudMapDB, CloudMapStore
@@ -3411,7 +3564,6 @@ def test_analyzer_context_exposes_nothing_privileged() -> None:
         assert all(not name_ok(None, name) for name in vars(facade))
         privileged = (
             ProvenanceTrackingContext,
-            Provenance,
             CloudMapStore,
             CloudMap,
             logging.Logger,
@@ -3460,14 +3612,10 @@ def _configured(cm: CloudMap, cls: type, file: Path, lifecycle: str = "analysis"
 _PRIVATE = (
     "_tracking_provenance",
     "_sources",
-    "_analysis_starts",
     "_bookkeeping",
-    "_mark_failed",
     "_tracking_analyzer",
     "_analyzers",
-    "_analyzed",
     "_claimant",
-    "provenance",
     "find_by_source",
     "analyzing",
     "_AnalyzerFacade__tracker",
@@ -3599,7 +3747,9 @@ def test_a_sandboxed_analyzer_can_t_use_the_runtime_context(
         peek.current_resource()
 
 
-def test_an_analyzer_reaches_nothing_private_at_any_call_site(tmp_path: Path) -> None:
+def test_an_analyzer_reaches_nothing_private_at_any_call_site(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """At each of the four places Unfurl calls an analyzer, a sandboxed one
     reaches none of the tracker's private members, its public members outside
     the contract, or what the facade holds."""
@@ -3624,7 +3774,7 @@ def test_an_analyzer_reaches_nothing_private_at_any_call_site(tmp_path: Path) ->
     cm.register_url_analyzer(url)
     host = RepositoryHost.__new__(RepositoryHost)
     host.logger = cm.logger
-    with tracker._tracking_provenance(repo_url, new_analysis=True) as provenance:
+    with tracker._tracking_provenance(repo_url, new_analysis=True):
         with patch.object(type(cm.directory), "analyze_repo", return_value=[notable("", "probe.txt")]):
             cm.directory.analyze(repo_info, repo)
         cm.directory.before_analysis(repo_info)
@@ -3637,7 +3787,7 @@ def test_an_analyzer_reaches_nothing_private_at_any_call_site(tmp_path: Path) ->
     assert dict(pipeline.found) == {
         name: "denied" for name in _PRIVATE if name != "_AnalyzerFacade__tracker"
     }
-    assert (provenance.errors, provenance.failed) == (0, set())
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 _STASH = """
@@ -4893,8 +5043,6 @@ def test_reanalyzing_a_type_library_removes_the_types_it_no_longer_defines(
 
     _type_library(tmp_path)
     _analyze_library(cm, lib)
-    provenance = cm.directory.context.provenance
-    assert not provenance.failed and not provenance.errors
     from unfurl import __version__
 
     built_in = {EntitySchema.CloudMapAnalyzer: {"version": __version__()}}

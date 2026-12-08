@@ -20,71 +20,14 @@ from unittest.mock import Mock, patch
 from unfurl.cloudmap.analyzers import ContainerBuilderAnalyzer, GitLabPipelineAnalyzer
 from unfurl.cloudmap.provenance import (
     UNFURL_REPOSITORY,
-    ProvenanceTrackingContext,
     _applied,
     analyzer_ref,
 )
-from unfurl.cloudmap import (
-    CloudMap,
-    CloudMapDB,
-)
+from unfurl.cloudmap import CloudMap
 
 from tests.cloudmap_utils import (
     MemoryStore,
 )
-
-
-def test_what_counts_as_analyzed() -> None:
-    """The urls an analysis analyzed, and its own url when it names the same
-    revision and file; a sweep runs for a url that is, or is within, one of
-    them."""
-    context = ProvenanceTrackingContext(
-        CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
-    )
-    repo, sent = "git://e.com/r.git", "git://sent.example.com/r.git"
-    with context._tracking_provenance(repo + "#feature", new_analysis=True) as provenance:
-        context._analyzed(repo)  # the default branch
-    assert provenance.analyzed == {repo}
-    with context._tracking_provenance(sent, new_analysis=True) as provenance:
-        context._analyzed(repo)  # a host's canonical url for it
-    assert provenance.analyzed == {repo, sent}
-    with context._tracking_provenance(repo, new_analysis=True) as provenance:
-        context._analyzed(repo + "#:a.txt")  # one file of it
-    assert provenance.analyzed == {repo + "#:a.txt"}
-    with context._tracking_provenance("pkg:generic/x", new_analysis=True) as provenance:
-        context._analyzed()
-    assert provenance.analyzed == {"pkg:generic/x"}
-
-
-def test_nested_analyses_fail_together():
-    """An analyzer running when a nested analysis's analyzer raises fails
-    with it."""
-    from unfurl.cloudmap.provenance import AnalyzerRef
-
-    context = ProvenanceTrackingContext(
-        CloudMapDB("", contents=CloudMapDB.make_empty_cloudmap())
-    )
-    outer = AnalyzerRef("git://e.com/a.git#v1:a.py#A")
-    nested = AnalyzerRef("git://e.com/n.git#v1:n.py#N")
-    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
-        with context._tracking_analyzer(outer):
-            with context._tracking_provenance("stub:nested", new_analysis=True):
-                with context._tracking_analyzer(nested):
-                    pass
-                context._mark_failed(nested)
-    assert provenance.failed == {outer.identity, nested.identity}
-    assert provenance.errors == 0
-
-    # a nested step with no analyzer of its own fails the outer analyzer only
-    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
-        with context._tracking_analyzer(outer):
-            with context._tracking_provenance("stub:nested", new_analysis=True):
-                context._mark_failed()
-    assert (provenance.failed, provenance.errors) == ({outer.identity}, 0)
-    # with no analyzer running, the whole analysis
-    with context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
-        context._mark_failed()
-    assert (provenance.failed, provenance.errors) == (set(), 1)
 
 
 def test_analyze_endpoint_url_guard():

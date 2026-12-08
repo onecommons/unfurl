@@ -623,7 +623,6 @@ class Directory(_LocalGitRepos):
             try:
                 return self.analyze(repo_info, repo, paths)
             except Exception:
-                self.context._mark_failed()
                 # restore previous
                 repo_info.contains = previous_contains
                 self.logger.error(
@@ -645,7 +644,6 @@ class Directory(_LocalGitRepos):
             if analyzer is None:
                 continue
             self.cloudmap.configure_analyzer(analyzer)
-            ref: Optional[AnalyzerRef] = None
             try:
                 ref = self.cloudmap.analyzer_ref(cls)
                 with self.context._tracking_analyzer(
@@ -653,7 +651,6 @@ class Directory(_LocalGitRepos):
                 ) as facade, self.context._lending(repo_info) as lent:
                     analyzer.analyze(facade, lent, "")
             except Exception:
-                self.context._mark_failed(ref)
                 self.logger.error(
                     "%s failed for %s", cls.__name__, repo_info.url, exc_info=True
                 )
@@ -748,7 +745,8 @@ class Directory(_LocalGitRepos):
 
         What each analyzer writes is recorded as its analysis, whether this
         runs as part of analyzing a url or as part of a repository host sync.
-        A file no analyzer matches is a generic file artifact.
+        A file no analyzer matches is a generic file artifact. A file whose
+        analyzer raises keeps its ``contains`` entries.
 
         ``keep_existing`` keeps an artifact already in the cloudmap (it has the
         git digest) instead of replacing it.
@@ -774,17 +772,17 @@ class Directory(_LocalGitRepos):
             done = self.context._repository_analyses.get(source)
             if done is not None:
                 self.logger.verbose("already analyzed %s", source)
-                notables = done
+                notables, failed = done
             else:
                 self.logger.verbose("analyzing %s", repo_info.url)
                 analyze_queue = self.analyze_repo(repo_info, repo)
                 with self.context._tracking_provenance(source):
-                    notables = self._analyze_notables(
+                    notables, failed = self._analyze_notables(
                         repo_info, repo, analyze_queue, keep_existing
                     )
-                self.context._repository_analyses[source] = notables
-            self.context._analyzed(source)
-            repo_info.add_notables(notables)
+                self.context._repository_analyses[source] = (notables, failed)
+            # a file whose analyzer raised keeps what an earlier analysis found
+            repo_info.add_notables(notables, failed)
             return notables
         analyze_queue = [
             notable
@@ -792,8 +790,9 @@ class Directory(_LocalGitRepos):
             for notable in self.analyzer.analyze_path(path, repo.working_dir)
             or [RepositoryAnalyzer(*os.path.split(path))]
         ]
-        notables = self._analyze_notables(repo_info, repo, analyze_queue, keep_existing)
-        self.context._analyzed(*(repo_info.artifact_url(path) for path in paths))
+        notables, _ = self._analyze_notables(
+            repo_info, repo, analyze_queue, keep_existing
+        )
         repo_info.update_notables(notables)
         return notables
 
@@ -803,11 +802,13 @@ class Directory(_LocalGitRepos):
         repo: GitRepo,
         analyze_queue: List[RepositoryAnalyzer],
         keep_existing: bool,
-    ) -> List[RepositoryAnalyzer]:
+    ) -> Tuple[List[RepositoryAnalyzer], List[str]]:
+        """Run the analyzer of each notable in ``analyze_queue``, returning
+        those that succeeded and the paths of those that raised."""
         notables: List[RepositoryAnalyzer] = []
+        failed: List[str] = []
         context = self.context
         for n in analyze_queue:
-            ref: Optional[AnalyzerRef] = None
             try:
                 ref = self.cloudmap.analyzer_ref(type(n))
                 self.cloudmap.configure_analyzer(n)
@@ -842,7 +843,7 @@ class Directory(_LocalGitRepos):
                         ):
                             self.cloudmap.analyze_url(url, "no")
             except Exception:
-                context._mark_failed(ref)
+                failed.append(n.path)
                 self.logger.error(
                     "Unexpected error analyzing notable %s in %s.",
                     n.path,
@@ -851,7 +852,7 @@ class Directory(_LocalGitRepos):
                 )
             else:
                 notables.append(n)
-        return notables
+        return notables, failed
 
 
 class CloudMapRepositoryConfig(TypedDict, total=False):
@@ -2012,7 +2013,6 @@ class CloudMap:
         # match_url_analyzer yields every matching analyzer in
         # longest-prefix-first order; we try each until one accepts
         # (init_from_url returning a non-None instance).
-        accepted = False
         raised = False
         for analyzer_cls in self.match_url_analyzer(url):
             ref = self.analyzer_ref(analyzer_cls)
@@ -2021,7 +2021,6 @@ class CloudMap:
                 analyzer = analyzer_cls.init_from_url(url, parts)
                 if analyzer is None:
                     continue
-                accepted = True
                 self.configure_analyzer(analyzer)
                 self.logger.trace(
                     "Analyzing %s with %s", sanitize_url(url), analyzer_cls.__name__
@@ -2032,9 +2031,8 @@ class CloudMap:
                     if record is not None:
                         context.add_record(record)
             except Exception:
-                # counted as failed; the next analyzer tries
+                # the next analyzer tries
                 raised = True
-                context._mark_failed(ref)
                 self.logger.error(
                     "%s failed for %s",
                     analyzer_cls.__name__,
@@ -2043,7 +2041,6 @@ class CloudMap:
                 )
                 continue
             if record is not None:
-                context._analyzed()
                 return record
 
         if self._is_git_url(url):
@@ -2059,9 +2056,6 @@ class CloudMap:
         # Everything else → Service record
         service = Service(url=url)
         context.add_record(service)
-        if not accepted:
-            # an analyzer that accepted the url and produced nothing may have failed
-            context._analyzed()
         return service
 
     def _add_repository_record(
@@ -2109,8 +2103,6 @@ class CloudMap:
                         "Cannot analyze %s because the repository is not cloned locally.",
                         repo_url,
                     )
-                    if analyze == "yes":
-                        context._mark_failed()
 
             else:
                 download = True
@@ -2155,8 +2147,6 @@ class CloudMap:
                             download=download,
                         )
                 except Exception as e:
-                    if analyze == "yes":
-                        context._mark_failed()
                     self.logger.error(
                         "Failed to import project URL %s",
                         sanitize_url(repo_url),
@@ -2212,7 +2202,6 @@ class CloudMap:
         if file_path and analyze == "yes":
             local_repo = self.directory.find_repo(repo_info.url, "")
             if not local_repo:
-                context._mark_failed()
                 self.logger.warning(
                     "Cannot analyze %s because the repository is not cloned locally.",
                     url,
@@ -2247,7 +2236,6 @@ class CloudMap:
                     ):
                         context.add_record(instantiation)
                 except Exception:
-                    context._mark_failed()
                     self.logger.error(
                         "Failed to fetch pipeline runs for %s",
                         sanitize_url(repo_url),

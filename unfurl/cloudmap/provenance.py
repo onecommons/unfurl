@@ -834,25 +834,6 @@ def _written_back(
     _transplant(record, _assemble(fields))
 
 
-class Provenance:
-    """What one analysis run did.
-
-    Attributes:
-        failed: The identities of the analyzers that raised, or were running
-            when another did.
-        analyzed: The urls the run analyzed.
-        errors: How many steps outside every analyzer raised.
-    """
-
-    def __init__(self) -> None:
-        self.failed: Set[str] = set()
-        self.analyzed: Set[str] = set()
-        self.errors: int = 0
-
-    def __repr__(self) -> str:
-        return f"Provenance(failed={len(self.failed)}, errors={self.errors})"
-
-
 class AnalyzerLogFacade(AnalyzerLogger):
     """The only logging surface analyzers get.
 
@@ -1092,8 +1073,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
         super().__init__()
         self.__context = context
         self._sources: List[str] = []
-        # one per tracker, shared by every nested block
-        self.provenance = Provenance()
         # Each record as it was when first read through this context. Callers
         # modify the records they read before adding them back, so the store
         # can't tell what a write changes -- this can.
@@ -1107,11 +1086,12 @@ class ProvenanceTrackingContext(AnalyzerContext):
         # what a nested analysis of each url produced, so a repeat request in
         # the same host sync or outermost analysis returns it
         self._nested_analyses: Dict[str, Optional[CloudMapRecord]] = {}
-        # likewise the notables of each repository analyzed whole, by the url
-        # it's analyzed at: a host sync analyzes a project a blueprint asked for
-        self._repository_analyses: Dict[str, List[RepositoryAnalyzer]] = {}
-        # where in `_sources` each analysis in progress starts
-        self._analysis_starts: List[int] = []
+        # likewise the notables of each repository analyzed whole, and the
+        # paths whose analyzers raised, by the url it's analyzed at: a host
+        # sync analyzes a project a blueprint asked for
+        self._repository_analyses: Dict[
+            str, Tuple[List[RepositoryAnalyzer], List[str]]
+        ] = {}
         # the analyzers running, innermost last; None where an analysis starts
         self._analyzers: List[Optional[AnalyzerRef]] = []
         # alongside them, the facade each was given, and the copies lent
@@ -1154,7 +1134,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
     @contextmanager
     def _tracking_provenance(
         self, source: str, new_analysis: bool = False
-    ) -> Generator[Provenance, None, None]:
+    ) -> Generator[None, None, None]:
         """Analyse ``source`` within this block: records added within are
         written as analysis writes.
 
@@ -1165,13 +1145,8 @@ class ProvenanceTrackingContext(AnalyzerContext):
             source: The URL being analyzed.
             new_analysis: ``source`` starts an analysis of its own rather than
                 one more step of the analysis in progress.
-
-        Yields:
-            The :py:class:`Provenance` for the analysis in progress, a fresh
-            one at the outermost block.
         """
         if not self._sources:
-            self.provenance = Provenance()
             self._before = {}
             self._writers = {}
             if not self._host_sync:
@@ -1179,17 +1154,15 @@ class ProvenanceTrackingContext(AnalyzerContext):
                 self._nested_analyses = {}
                 self._repository_analyses = {}
         if new_analysis:
-            self._analysis_starts.append(len(self._sources))
             self._analyzers.append(None)
             self._facades.append(None)
             self._lent.append({})
         self._sources.append(source)
         try:
-            yield self.provenance
+            yield
         finally:
             self._sources.pop()
             if new_analysis:
-                self._analysis_starts.pop()
                 self._analyzers.pop()
                 self._facades.pop()
                 self._lent.pop()
@@ -1319,17 +1292,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
         if not own.issuperset(field_pointers(before)):
             raise refused
 
-    def _analyzed(self, *urls: str) -> None:
-        """Note that the analysis in progress analyzed ``urls``, and its own
-        url if given none, or one with the same revision and file: a host may
-        key the repository under another url."""
-        self.provenance.analyzed.update(urls)
-        if self._analysis_starts:
-            source = self._sources[self._analysis_starts[-1]]
-            fragment = split_url_fragment(source)[1]
-            if not urls or any(split_url_fragment(u)[1] == fragment for u in urls):
-                self.provenance.analyzed.add(source)
-
     @property
     def _claimant(self) -> AnalyzerRef:
         """The analyzer whose analysis the writes now are: Unfurl, outside an
@@ -1347,19 +1309,6 @@ class ProvenanceTrackingContext(AnalyzerContext):
         whoever looked it up changes it."""
         if record is not None:
             self._snapshots.setdefault(record_identity(record), record.asdict())
-
-    def _mark_failed(self, ref: Optional[AnalyzerRef] = None) -> None:
-        """Note that the analyzer ``ref``, or a step with no analyzer of its
-        own, raised, failing the analyzers still running too, or, with none
-        running, the whole analysis.
-        """
-        running = {a.identity for a in self._analyzers if a}
-        if ref is None and not running:
-            self.provenance.errors += 1
-            return
-        if ref is not None:
-            running.add(ref.identity)
-        self.provenance.failed.update(running)
 
     @staticmethod
     def _analysed(
@@ -1508,9 +1457,19 @@ class ProvenanceTrackingContext(AnalyzerContext):
         if previous is not None and not _dependent(previous):
             # can't mark a record a person added
             return None
+        section = section_of(record)
+        if dependent == "namespace" and not derived_key(section, record.key):
+            # gc keeps a "namespace" record only through its key's repository
+            self.__context.logger.warning(
+                "not marking %s %s dependent on its namespace: its key doesn't "
+                "derive from a repository",
+                type(record).__name__,
+                record.key,
+            )
+            return None
         if dependent is not None:
             return dependent
-        if self._namespace_stored(section_of(record), record.key):
+        if self._namespace_stored(section, record.key):
             return "namespace"
         return None
 
