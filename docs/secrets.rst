@@ -59,6 +59,8 @@ Creating secrets
 
 When ``unfurl commit`` commits changes to a project, any files in directories named ``secrets`` will automatically be encrypted with the project's vault password and committed into a parallel directory named ``.secrets``. When Unfurl starts it will automatically decrypt those files and restore them to their ``secrets`` directory.
 
+With ``--skip-add``, ``unfurl commit`` still encrypts new and changed secret files, but it doesn't stage the files it writes to ``.secrets``. Add them with ``git add`` to commit them.
+
 To create secrets manually (for example, to use inline as shown in the example above), you can use the ``unfurl-vault-client`` script with the ``ansible-vault`` command. The ``unfurl-vault-client`` script outputs the vault password for the current project so you can encrypt secrets using the ``ansible-vault`` utility like this:
 
 .. code-block::

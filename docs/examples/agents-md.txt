@@ -3,13 +3,17 @@
 This project uses [Unfurl](https://docs.unfurl.run) to deploy services described in TOSCA.
 If you're running a prompt operation inside an Unfurl job, follow your prompt and ignore this file.
 
+## Before you run Unfurl
+
+Use the `unfurl` skill for every `unfurl` command. If your session doesn't list it, stop, ask the user to run `unfurl ai skill install`, and wait.
+
 ## Find your way around
 
 - `unfurl.yaml` lists this project's ensembles and environments.
 - An ensemble is an `ensemble.yaml` file: a deployment's blueprint and the status of what it deployed.
 - `unfurl status --output json` shows what's deployed. Run it instead of guessing.
+- The `cloudmaps` section of `unfurl.yaml` configures the project's cloud maps.
 - New ensembles start from `ensemble-template.yaml`, which imports the blueprint in `service_template.py`.
-- Jobs write an ensemble's `status` section and the `jobs` and `changes` folders beside it. Don't edit them by hand.
 
 ## Check your work
 
@@ -20,11 +24,17 @@ If you're running a prompt operation inside an Unfurl job, follow your prompt an
 
 - Run `unfurl plan` before `unfurl deploy`, and show the user the plan.
 - Ask the user before you run `unfurl deploy` or `unfurl teardown`.
-- Never print the contents of `local/`, `secrets/`, keys or other secrets.
+- Commit with `unfurl commit`, not plain git, when the user asks you to: it encrypts the files in `secrets/` for git. Before committing after a job, scan what will be committed for secrets.
+- Never edit what jobs write: an ensemble's `status` section, and the `jobs` and `changes` folders beside it. If it's wrong, ask.
 
-## How to run Unfurl
+## Secrets
 
-If the `unfurl` skill is installed, use it. Otherwise ask the user to run `unfurl ai skill install`.
+Never print secrets, even to check them. These can hold them in plain text:
+
+- `local/` and `secrets/` folders, here, in ensembles and in the Unfurl home project (`~/.unfurl_home` by default). Access tokens are in `secrets/secrets.yaml`. The vault password is in `local/unfurl.yaml`.
+- Job logs, and the rendered files in an ensemble's `planned/`, `active/` and `failed/` folders.
+
+Read one only with a script that prints the specific fields you need. Don't grep it or dump part of it: secrets are also inside URLs and nested values, so masking by key name misses them. To check a secret, print whether it's set or its length. If you print one anyway, tell the user at once which it was, so they can revoke it.
 
 ## Project notes
 

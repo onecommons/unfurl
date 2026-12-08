@@ -26,6 +26,9 @@ a job is created and run. Running a job entails these steps:
 4. If planned tasks require local dependencies to be installed, such as tool artifacts, install them by running an external job (in `the localhost ensemble`, if defined).
 5. For each operation a task is generated and `rendered<render>`. during which the operation's :std:ref:`inputs` are lazily evaluated
    and dependencies are tracked if referenced, including Unfurl expressions, TOSCA functions, and template strings.
+   Errors are expected while a task renders, because a value it needs may not exist yet.
+   So while a task renders, Unfurl logs its warnings and errors at the verbose level, prefixed
+   ``Rendering task <operation> for <instance> (errors expected):``. Run the command with ``-v`` to see them.
 6. The plan is updated to reflect any new dependencies detected and a plan summary is printed. Any operations whose rendering depended on live attributes will be deferred until those attributes are set when the task is executed. The job will exit now if there are unrecoverable errors or if you are running the :cli:`unfurl plan<unfurl-plan>` command.
 7. Execute the plan. You will be prompted to approve the plan summary unless the ``--approve`` flag was used. As it runs, it tracks dependencies and changes to resource attributes and status.
 8. Re-execute steps 5 and 6 to render and run any deferred operations if needed. Repeat until all operations complete.

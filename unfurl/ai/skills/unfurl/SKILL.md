@@ -9,6 +9,8 @@ Unfurl deploys the services a TOSCA blueprint describes and records what it did 
 
 Run `unfurl <command> --help` when you need an option not covered here. Options differ between commands; don't assume one command's option exists on another.
 
+For what this skill doesn't cover, read the user docs at https://docs.unfurl.run: `jobs.html` (how a job plans, renders and runs, and the files it writes), `ensembles.html`, `configurators.html`, `expressions.html`, `secrets.html` and `cloudmap.html`.
+
 If the project has an `AGENTS.md`, read it first: it says what's particular to the project. Update it when the user asks you to.
 
 ## Choose the command
@@ -23,9 +25,10 @@ If the project has an `AGENTS.md`, read it first: it says what's particular to t
 | Create or update the deployment | `unfurl deploy [ENSEMBLE] --output json` | Needs the user's approval (see below). |
 | Remove the deployment | `unfurl teardown [ENSEMBLE] --output json` | Runs the undeploy workflow. Needs approval. |
 | See which steps a job is waiting on | `unfurl steps [ENSEMBLE] --output json` | Read-only. |
+| Commit the project's or an ensemble's changes | `unfurl commit [PATH] -m MESSAGE` | Use this, not `git commit`: it also encrypts the files in `secrets/` folders into `.secrets/`, which is what git gets. Add `--skip-add` to commit only what's already staged. Needs the user's OK. Before you commit after a job, scan what will be committed for secrets with a scanner such as `gitleaks`, using its option to redact values; tell the user what it found, without the values, and don't commit until they decide. |
 | Find a type, artifact or service in a cloud map | `unfurl cloudmap search [--cloudmap NAME] --type NAME --output json` | Also `--kind`, `--text`, `--filter`, `--limit`. `--filter '$key^=PREFIX'` tests record keys. In a `--filter` path, a `*` segment matches any member or element, and `PREFIX*` the members whose key starts with PREFIX. |
 
-With `--output json`, stdout holds only the JSON document, so parse it whole. Job commands (`plan`, `check`, `discover`, `deploy`, `teardown`) print `Done, full log written to <path>` on stderr; keep that path. Avoid the global `-q`: it drops that line and also hides the warnings and error details this skill tells you to look for (for example, an invalid `--step-result` then prints only `Unable to create job`).
+With `--output json`, stdout holds only the JSON document, so parse it whole. Job commands (`plan`, `check`, `discover`, `deploy`, `teardown`) print `Done, full log written to <path>` on stderr; keep that path, and treat the log as a secret file (see "Read the job result"). Avoid the global `-q`: it drops that line and also hides the warnings and error details this skill tells you to look for (for example, an invalid `--step-result` then prints only `Unable to create job`).
 
 ## Identify the target
 
@@ -39,11 +42,18 @@ With `--output json`, stdout holds only the JSON document, so parse it whole. Jo
 
 `deploy` and `teardown` change real resources. Before running either:
 
-1. Run `unfurl plan` (with `--workflow undeploy` for a teardown) on the same target, with the same options.
+1. Run `unfurl plan --jobexitcode abort` (with `--workflow undeploy` for a teardown) on the same target, with the same options. Without `--jobexitcode`, a plan with errors exits 0. Exit 64, `Plan has errors:` on stderr, or a log under the ensemble's `failed/` folder means the plan failed, even if its JSON lists every task: don't deploy from it. Take what's planned from its JSON, not from log messages: "creating configuration for X" in a log doesn't mean X is in the plan. Compare it with what the user expects, because templates that nothing requires are left out without a warning.
 2. Show the user what it will do: which instances, which operations, and the reason given for each (`add`, `update`, `repair`, ...).
 3. Run the job only after the user agrees to that plan for that target.
 
 Pass `--approve` only for the target and plan the user approved. Without `--approve` and with no terminal attached, Unfurl prints `proceed with job? [yN] (no tty: assuming no; ...)`, declines, and **exits 0 without running anything**. Don't mistake that for success. Don't set `UNFURL_APPROVE` in the environment: it approves every later job too.
+
+When a value matters (an image tag, a domain, a setting that must be off), check it in the files `plan` rendered under the ensemble's `planned/` folder, not in the inputs you set: another environment or project can override an input. Rendered files hold secrets, so print only the keys you need.
+
+Two things in a plan need care:
+
+- A task skipped as unchanged can have `not_compared` in the JSON: the names of sensitive inputs and attributes that weren't compared, such as `["password"]`. It holds names, never values, and is absent if there are none. If one of them changed, the plan doesn't show it. The text plan ends with a line that counts them, and `-v` lists them.
+- The text plan can mark a task `(may run: no change yet, but it reads from a task that will run)`, and `may_run: true` in the JSON. It may turn out not to run, and the job's summary then counts it as skipped.
 
 `plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
 
@@ -62,14 +72,32 @@ With `--output json`, a job prints:
 
 What the counts mean:
 
-- **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. For more detail, read the `.log` named on the `Done, full log written to` line (on stderr in JSON mode), and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
-- **blocked**: the task never ran because something it depends on failed or isn't ready. The log says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the log to tell them apart.
+- **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. If that isn't enough, read the console output on stderr. Then, as a last resort, the `.log` named on the `Done, full log written to` line and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
+- **blocked**: the task never ran because something it depends on failed or isn't ready. The console output says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the console output to tell them apart.
 - **waiting**: the task is waiting on a result from outside the job. Its dependents wait too. The job's status is `pending`.
 - **skipped**: there was nothing to do (for example, the instance is already up to date).
 
+Unfurl renders a task before it runs it, and some of the values a task needs may not exist yet, so errors are expected then. While a task renders, Unfurl logs its warnings and errors at the verbose level, prefixed `Rendering task OPERATION for INSTANCE (errors expected):`. Those messages aren't failures. If a task is deferred or fails while rendering and the output doesn't say why, rerun with `-v` to see them.
+
+If an error mentions `ResultsList` or `ResultsMap`, such as `can only concatenate list (not "ResultsList") to list`, a filter was given one of Unfurl's own lists or maps. Pass it through the `map_value` filter first, for example `{{ x | map_value | subelements('items') }}` or `{{ (x | map_value) + y }}`. `combine`, `to_json`, `to_nice_json`, `to_yaml` and `to_nice_yaml` convert their input themselves and don't need it.
+
+**Logs and job records can hold secrets in plain text**, even values marked sensitive. Don't grep them into your output or copy them anywhere. Use a script that prints only the field or message you need. `outputs` in the JSON can hold secrets too, so print only `status`, `error` and similar fields unless the user asks for an output.
+
 A task's status is the operation's outcome, not the resource's. A successful `check` can find that a resource is missing. Run `unfurl status --output json` to see each instance's recorded `status` and `local_status`, and any `pending_steps` on it.
 
-**Exit codes.** By default (`--jobexitcode never`) a job exits 0 even when tasks fail. With `--jobexitcode error` (or `degraded`), the job exits 64 when it ends at that status or worse, and 65 when tasks are waiting and none failed. A job that fails before it starts, such as one given an invalid `--step-result`, exits nonzero as well. Read the JSON summary rather than relying on the exit code alone.
+**Follow a job while it runs.** `unfurl deploy --events FILE` (also `plan`, `undeploy` and `check`, or set `UNFURL_EVENTS`) writes one JSON object per line as things happen, so you don't have to parse the log. It starts the file over each time. Each line has an `event`:
+
+- `status`: the first line. Its `status` is the tree of nodes after the initial plan, nested, each with `name`, `type`, `status`, `pending_steps`, `local_status` if it differs, and `connections`: the node's relationships, with `name`, `type`, `status` and `target`. Use it to see which cluster or namespace a node is under. `unfurl status --output json` has the full tree, with a `target` on each relationship.
+- `planned`: the JSON plan. A task can have `changed_keys`, the names of the inputs and attributes that changed (no values, and only once the task has run with a version that records them), and `may_run: true`, and each has `rendered`, the paths when the plan was made: they can be gone after the job. `skipped` events can come before it.
+- `waiting`: a task that can't start yet, with `task_id`, `instance`, `operation` and `waits_for`, the names of what it needs from other tasks. It's repeated only if that changes. A command that's already running has none, such as Helm waiting for a pod.
+- `started`, `resumed`, `finished` and `skipped`: with `task_id`, `instance` and `operation`. `finished` also has `task`, and `stderr` (at most the last 500 characters, redacted) if a command failed. `skipped` has `reason`, and `not_compared` if there is any. A blocked or waiting task has a `finished` but no `started`.
+- `job_finished`: always last, with `job` and `outcome` (`finished`, `declined` or `aborted`). An interrupted job has none.
+
+Without `--events`, the same file is written next to the job's log, as `job....events.jsonl`, when the job ends. It can hold secrets that redaction missed, so treat it like a job log.
+
+**Exit codes.** By default (`--jobexitcode never`) a job exits 0 even when tasks fail. With `--jobexitcode error` (or `degraded`), the job exits 64 when it ends at that status or worse, and 65 when tasks are waiting and none failed. With `abort`, a failed task doesn't change the exit code: it exits 64 only if Unfurl couldn't create or render tasks, a critical task failed, or the job timed out. A job that fails before it starts, such as one given an invalid `--step-result`, exits nonzero as well. Read the JSON summary rather than relying on the exit code alone.
+
+After a job that changed resources, compare its report with what exists, using the provider's own read-only commands (such as `kubectl get`), and tell the user about any difference.
 
 If a create or delete may have acted before a failure, find out what exists (`unfurl check` on the same target, or look up the resource directly) before you retry. Tell the user what you couldn't verify.
 
@@ -130,7 +158,7 @@ Tasks that depend on a waiting task wait too, with no step of their own. They ru
 
 ## Running part of a job
 
-`unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. (`--interactive` asks before each task, but it needs a terminal, so it's for a person, not for you.) The tasks after it are paused: the job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
+`unfurl plan` shows each task's ID (`(task ma3kq2xd)`; `task_id` in `plan --output json`). Add `--run-until TASK_ID` to stop after that task, or `--step` to run one task at a time. (`--interactive` asks before each task, but it needs a terminal, so it's for a person, not for you.) The tasks listed after it in `plan --output json` are paused and don't run in that job, even if they're ready first; choose the ID from the JSON, because the text plan lists tasks in a different order. An ID that isn't in the plan is an error, and nothing runs. The job ends `pending` (exit 65 under `--jobexitcode`), and rerunning the same command continues. Don't rely on this alone to hold back a task that replaces or deletes data: take its template out of the ensemble until the user wants it to run. Paused tasks appear in `unfurl status`, not in `unfurl steps`, and need no result. Use this when the user wants to watch a deploy step by step; get approval for the whole plan first, as usual.
 
 A budget pauses tasks the same way. `--budget METER=AMOUNT` (repeatable, or `UNFURL_BUDGET="input_tokens=40000 cost_usd=2"`, or `budgets` in the environment in `unfurl.yaml`) caps what the job uses of a meter. Once the job's total reaches it, tasks whose operations report that meter pause; others keep running. The summary's `budgets_reached` says which budget did it, and `budgets_unreported` lists budgeted meters that some task didn't report, so the budget didn't limit it (an `api:` provider reports tokens but no `cost_usd`). A rerun starts its totals from zero, so it continues with a fresh budget: before you rerun, tell the user what the job used and ask whether to continue. In caller mode no budget pauses a prompt, and you can add `"usage": {"input_tokens": ..., "output_tokens": ...}` beside `outputs` or `error` in a `--step-result` to record what answering it cost.
 

@@ -160,6 +160,11 @@ Filters
   :eval: Evaluates the given `expression <eval expressions>` or function. Equivalent to `resolve_one`
          For example: ``{{ "::instance1::anAttribute" | eval }}``
   :map_value: Resolves any `eval expressions` or template strings embedded in the given map or list. Equivalent to :py:func:`unfurl.eval.map_value`.
+              The result is a plain map or list. Some filters from Ansible, such as ``subelements``, and the ``+`` operator need that
+              if their input is a property or attribute that is a map or a list.
+              For example: ``{{ (SELF.ports | map_value) + (SELF.extra_ports | map_value) }}``
+              ``combine``, ``to_json``, ``to_nice_json``, ``to_yaml`` and ``to_nice_yaml`` don't need it: they convert their input themselves.
+              If a property uses one of those on itself, the part that is still being evaluated is null.
   :which: Returns the full path to the given executable, like the ``which`` shell command.
 
   In addition, the following eval expression functions can be used as Jinja2 filters:

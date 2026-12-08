@@ -8,7 +8,11 @@ import pytest
 from click.testing import CliRunner
 
 # names in AGENTS.md that only exist once a job has run
-WRITTEN_BY_JOBS = {"status", "jobs", "changes"}
+WRITTEN_BY_JOBS = {"status", "jobs", "changes", "planned/", "active/", "failed/"}
+# folders that can hold secrets, which a project may not have
+SECRET_FOLDERS = {"local/", "secrets/", "~/.unfurl_home"}
+# settings in unfurl.yaml, not files
+SETTINGS = {"cloudmaps"}
 
 
 def _invoke(runner, args, env=None):
@@ -99,7 +103,7 @@ def test_every_name_in_agents_md_exists(args):
                 assert words[1] in commands, name
                 if words[1] == "ai":
                     assert _invoke(runner, [*words[1:3], "--help"]).exit_code == 0, name
-            elif name in WRITTEN_BY_JOBS:
+            elif name in WRITTEN_BY_JOBS | SECRET_FOLDERS | SETTINGS:
                 continue
             elif name == "unfurl":
                 import unfurl

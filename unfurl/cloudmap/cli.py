@@ -130,8 +130,7 @@ def _local_cloudmap_option(f: F) -> F:
         metavar="PATH",
         is_flag=False,
         flag_value="",
-        help="Record local clones with uncommitted changes or branches that differ "
-        "from their remotes' in the cloud map file at PATH.",
+        help="Record cloned local repositories with modifications in the cloud map file at PATH.",
     )(f)
 
 
@@ -604,10 +603,10 @@ def search(
 
 
 def validate_cloudmap(path: str, local_env: Optional[LocalEnv]) -> None:
-    """Load the cloud map at ``path`` as Unfurl would, with the ``backend`` of
+    """Load the cloudmap at ``path`` as Unfurl would, with the ``backend`` of
     the cloudmap configured for it in ``local_env``'s project, if there is one,
-    and its git-sync database in a temporary directory, whatever ``db_dir``
-    says, so nothing is left beside it."""
+    and its git-sync database in a temporary directory (ignoring ``db_dir``),
+    so nothing is left beside it."""
     from ..logs import getLogger
     from .db import CloudMapDB
     from .gitsync_db import Backend, GitSyncCloudMapDB, open_cloudmap_db

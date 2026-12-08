@@ -2210,6 +2210,7 @@ def validate(ctx, path, **options):
             )
     elif doc_type == "CloudMap":
         cloudmap_cli.validate_cloudmap(path, localEnv or _cloudmap_local_env(path, options, overrides))
+        click.echo(f"Validated cloudmap at {path}")
 
 
 def _cloudmap_local_env(path: str, options: dict, overrides: dict) -> Optional[LocalEnv]:
