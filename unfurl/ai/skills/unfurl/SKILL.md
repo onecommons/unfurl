@@ -1,5 +1,5 @@
 ---
-name: use-unfurl
+name: unfurl
 description: Run the Unfurl CLI for a user. Use it to check the status of a deployment, validate a TOSCA blueprint or ensemble, preview a plan, deploy, tear down, check or discover live resources, or search a cloud map. Also use it to carry out the pending steps a job hands back. Use this skill whenever the user mentions Unfurl, an ensemble, `unfurl.yaml`, a TOSCA deployment managed by Unfurl, a job that is "waiting" or exited 65, `unfurl steps`, `--step-result`, or a prompt operation, even if they don't name a command.
 ---
 

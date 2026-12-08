@@ -509,7 +509,7 @@ Older versions of Claude Code read only ``CLAUDE.md``.
 ``unfurl ai agents.md`` warns you when the project's ``CLAUDE.md`` doesn't import ``AGENTS.md``.
 
 ``unfurl ai agents.md --permissions CLIENT`` also adds the permission rules for running Unfurl to an agent's settings.
-The rules come from the use-unfurl skill's ``references/permissions.md``.
+The rules come from the unfurl skill's ``references/permissions.md``.
 The command adds the rules that are missing and removes none.
 
 :claude: Adds the rules to the project's ``.claude/settings.json``, and creates it if needed.

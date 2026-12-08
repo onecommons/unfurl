@@ -16,7 +16,7 @@ AGENTS_MD = "AGENTS.md"
 TEMPLATE = "AGENTS.md.j2"
 CLAUDE_MD = "CLAUDE.md"
 PERMISSIONS_REFERENCE = os.path.join(
-    os.path.dirname(__file__), "skills", "use-unfurl", "references", "permissions.md"
+    os.path.dirname(__file__), "skills", "unfurl", "references", "permissions.md"
 )
 
 Client = Literal["claude", "agy", "codex"]

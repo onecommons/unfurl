@@ -101,7 +101,7 @@ def test_every_name_in_agents_md_exists(args):
                     assert _invoke(runner, [*words[1:3], "--help"]).exit_code == 0, name
             elif name in WRITTEN_BY_JOBS:
                 continue
-            elif name == "use-unfurl":
+            elif name == "unfurl":
                 import unfurl
 
                 skill = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", name)

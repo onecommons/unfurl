@@ -24,7 +24,7 @@ If you're running a prompt operation inside an Unfurl job, follow your prompt an
 
 ## How to run Unfurl
 
-If the `use-unfurl` skill is installed, use it. Otherwise ask the user to run `unfurl ai skill install`.
+If the `unfurl` skill is installed, use it. Otherwise ask the user to run `unfurl ai skill install`.
 
 ## Project notes
 

@@ -653,22 +653,22 @@ def test_a_pipenv_exit_code_reaches_create_venv() -> None:
 def test_skill_install():
     import unfurl
 
-    source = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", "use-unfurl")
+    source = os.path.join(os.path.dirname(unfurl.__file__), "ai", "skills", "unfurl")
     with open(os.path.join(source, "SKILL.md")) as f:
         skill = f.read()
     runner = CliRunner()
     with runner.isolated_filesystem():
-        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/use-unfurl"])
+        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
         assert result.exit_code == 0, result.output
-        with open("skills/use-unfurl/SKILL.md") as f:
+        with open("skills/unfurl/SKILL.md") as f:
             assert f.read() == skill
-        assert os.path.exists("skills/use-unfurl/references/permissions.md")
+        assert os.path.exists("skills/unfurl/references/permissions.md")
 
-        with open("skills/use-unfurl/references/removed.md", "w") as f:
+        with open("skills/unfurl/references/removed.md", "w") as f:
             f.write("from an older version")
-        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/use-unfurl"])
+        result = runner.invoke(cli, ["ai", "skill", "install", "--target", "skills/unfurl"])
         assert result.exit_code == 0, result.output
-        assert not os.path.exists("skills/use-unfurl/references/removed.md")
+        assert not os.path.exists("skills/unfurl/references/removed.md")
 
         os.makedirs("empty")
         result = runner.invoke(cli, ["ai", "skill", "install", "--target", "empty"])
@@ -684,7 +684,7 @@ def test_skill_install():
 
         result = runner.invoke(cli, ["ai", "skill", "install", "--project"])
         assert result.exit_code == 0, result.output
-        assert os.path.exists(".claude/skills/use-unfurl/SKILL.md")
+        assert os.path.exists(".claude/skills/unfurl/SKILL.md")
 
         result = runner.invoke(cli, ["ai", "skill", "install", "--project", "--target", "x"])
         assert result.exit_code == 2
