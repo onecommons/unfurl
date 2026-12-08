@@ -405,6 +405,7 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 * **terraform:** improve check operation status heuristics
 * **terraform:** With ``stateLocation: artifacts``, resource attributes the provider schema marks sensitive (and attributes named like ``password`` or ``private_key``) are now encrypted in the saved state file when a vault password is configured; without one, the saved state is unchanged. Schema-based marking never ran before, so only outputs were encrypted.
 * **terraform:** Provider schemas are now cached per command, provider and version (e.g. ``providers-schema-terraform/registry.terraform.io_hashicorp_aws@5.1.0.json`` in the plugin cache directory). A schema is fetched only when a version in the lock file isn't cached, and isn't fetched or saved for the ``secrets`` and ``remote`` state locations. Previously one cache file was shared by every ensemble and provider version, was never refreshed, and could be saved empty.
+* **cloudmap:** `unfurl cloudmap export --dryrun` and `sync --dryrun` (and a job's dry-run export) no longer save, commit, merge or check out the cloud map, and no longer pull, merge, check out or push local clones. A dry run logs these changes instead. It still clones missing repositories and fetches from the host. A dry sync no longer needs `--commit`.
 * **tosca:** fix get_artifact function when a container image name contains its registry.
 * **job:**: When searching for connection properties to add as env vars only  evaluate properties when needed.
 * **job:**: remove empty digest heuristic in during the reconfigure digest check.
@@ -414,6 +415,7 @@ Enhancements to make connection more flexible and intuitive to use. See the [con
 ### Breaking Changes
 
 * Drop Python 3.8 support.
+* `unfurl cloudmap import` no longer accepts `--dryrun`: it never ran as a dry run. `unfurl cloudmap export` and `sync` refuse `--dryrun` with `--commit`.
 * The kompose configurator requires kompose 1.28.0 or later (tested with 1.38.0) and fails with an error on an older one. Converting with these versions changes the generated resources:
   - Named volumes in a ``docker-compose.yml`` supplied in ``files`` must be declared in its top-level ``volumes`` section, or the conversion fails.
   - A container's ``user`` and ``read_only`` settings now produce a ``securityContext``.

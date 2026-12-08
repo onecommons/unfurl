@@ -490,7 +490,16 @@ class Directory(_LocalGitRepos):
         for remote, repo, repo_info in self.find_local_repos_for_host(host):
             default_branch = repo_info.get_default_branch()
             host_branch = f"{remote.name}/{default_branch}"
-            if host_branch in remote.repo.git.branch(r=True).split():
+            if host_branch not in remote.repo.git.branch(r=True).split():
+                continue
+            if self.cloudmap.dryrun:
+                self.logger.info(
+                    "dry run: would have merged %s into %s in %s",
+                    host_branch,
+                    default_branch,
+                    repo.working_dir,
+                )
+            else:
                 remote.repo.git.checkout(default_branch, with_exceptions=True)
                 # should be a ff merge
                 remote.repo.git.merge(host_branch, ff_only=True, with_exceptions=True)
@@ -651,7 +660,11 @@ class Directory(_LocalGitRepos):
             repo_info = self.context.get_repository(url)
             if repo_info is not None:
                 self.compare_upstreams(repo_info)
-        if self.local_cloudmap:
+        if self.local_cloudmap and self.cloudmap.dryrun:
+            self.logger.info(
+                "dry run: would have saved local clones to %s", self.local_cloudmap
+            )
+        elif self.local_cloudmap:
             try:
                 self.save_local_repositories(self.local_cloudmap)
             except Exception:
@@ -896,6 +909,7 @@ class CloudMap:
         db_dir: Optional[str] = None,
         backend: "Backend" = "git-sync",
         shared: bool = False,
+        dryrun: bool = False,
     ):
         """Initialize a CloudMap bound to a local cloudmap git checkout.
 
@@ -922,8 +936,12 @@ class CloudMap:
                 no credentials from repository host configuration or analyzed
                 urls, only the request's, checking symlinks out as plain files,
                 and changing no checkout this cloud map didn't clone.
+            dryrun: Save, commit, merge and check out nothing, in the cloud
+                map's repository or in local clones; log what a sync or
+                export would have done instead.
         """
         self.logger = logger
+        self.dryrun = dryrun
         self.shared = shared
         self.host_branch = host_branch or source_branch
         self.source_branch = source_branch
@@ -1132,15 +1150,33 @@ class CloudMap:
         revision: str,
         host_branch: str,
         logger=logger,
+        dryrun: bool = False,
     ) -> Tuple[GitRepo, str]:
         """Clone or checkout the cloudmap repository locally.
 
         If host_branch is provided, checkout that branch. If the host branch does
         not exist yet on the remote, it is created from ``revision``.
+        With ``dryrun``, an existing clone is used on the branch it is on, and
+        a new clone gets no branch created.
 
         Returns:
             Tuple[GitRepo, str]: The checked out local repository and the host branch name, if set.
         """
+        if dryrun:
+            existing = local_env.find_repo(url)
+            if isinstance(existing, GitRepo):
+                branch = (
+                    "" if not host_branch or host_branch == revision else host_branch
+                )
+                wanted = branch or revision or existing.default_branch
+                if wanted and existing.active_branch != wanted:
+                    logger.info(
+                        "dry run: would have checked out %s in %s, reading the cloud map on %s instead",
+                        wanted,
+                        existing.working_dir,
+                        existing.active_branch or "a detached head",
+                    )
+                return existing, branch
         # XXX what if branch only exists locally?
         if not host_branch or host_branch == revision:
             branch = ""
@@ -1176,6 +1212,11 @@ class CloudMap:
         if branch_exists:  # branch exists
             # clone or checkout branch
             repo, _, _ = local_env.find_or_create_working_dir(url, branch or revision)
+        elif dryrun:
+            logger.info(
+                "dry run: would have created branch %s for the cloud map", branch
+            )
+            repo, _, _ = local_env.find_or_create_working_dir(url, revision)
         else:
             # clone or checkout main and create branch
             repo, _, _ = local_env.find_or_create_working_dir(
@@ -1302,6 +1343,7 @@ class CloudMap:
         logger=logger,
         use_server: bool = False,
         path: str = "",
+        dryrun: bool = False,
     ) -> "CloudMap":
         """Open the cloudmap named ``name``, its file at ``path`` instead of
         the configured one if given.
@@ -1311,6 +1353,7 @@ class CloudMap:
         cloned. It is off by default because syncing with a repository host
         needs a local clone -- :py:meth:`to_host` merges the host branch into
         the source branch and commits, which only a checkout can do.
+        ``dryrun`` opens it for a dry run: see :py:class:`CloudMap`.
         """
         if use_server:
             cloudmap = cls._get_server(
@@ -1336,7 +1379,7 @@ class CloudMap:
                 host_branch = ""
         else:
             repo, host_branch = cls._checkout_cloudmap(
-                local_env, url, revision, host_branch, logger
+                local_env, url, revision, host_branch, logger, dryrun=dryrun
             )
         if clone_root is None:
             local_repo_root = cls._configured_path(local_env, repository.get("clone_root"))
@@ -1357,6 +1400,7 @@ class CloudMap:
             local_env,
             db_dir=db_dir or None,
             backend=backend,
+            dryrun=dryrun,
         )
         cloud_map.directory.local_cloudmap = cls._configured_path(
             local_env, repository.get("local_cloudmap")
@@ -2234,6 +2278,9 @@ class CloudMap:
     def check_sync(self) -> None:
         """Raise :py:class:`UnfurlError` if importing then exporting would
         need to commit and this cloudmap doesn't."""
+        if self.dryrun:
+            # nothing is committed or checked out
+            return
         if self.host_branch != self.source_branch and not self.commit:
             # to_host checks out the source branch over what from_host saved
             raise UnfurlError(
@@ -2252,7 +2299,19 @@ class CloudMap:
         assert isinstance(db, CloudMapDB), (
             f"cannot {op_name} a cloudmap served by an upstream server"
         )
-        if self.host_branch != self.source_branch:
+        if self.host_branch != self.source_branch and self.dryrun:
+            self.logger.info(
+                "dry run: would have checked out %s in the cloud map repository",
+                self.source_branch,
+            )
+            if sync:
+                self.logger.info(
+                    "dry run: would have merged %s into %s",
+                    self.host_branch,
+                    self.source_branch,
+                )
+            self.directory.merge_from_host(host)
+        elif self.host_branch != self.source_branch:
             if self.repo:
                 # CloudMap.from_name() switches to host_branch but we want to sync the source branch (e.g. main)
                 self.repo.checkout(self.source_branch)
@@ -2282,7 +2341,20 @@ class CloudMap:
 
         # cloudmap might have changed
         changed = self.save(f"{op_name}ed to {host.name}")
-        if self.repo and self.commit and self.host_branch != self.source_branch:
+        # a dry sync has no --commit, which a real one through a host branch needs
+        moves_host_branch = (
+            self.repo is not None
+            and self.host_branch != self.source_branch
+            and (self.commit or (self.dryrun and sync))
+        )
+        if moves_host_branch and self.dryrun:
+            self.logger.info(
+                "dry run: would have moved %s to %s",
+                self.host_branch,
+                self.source_branch,
+            )
+        elif moves_host_branch:
+            assert self.repo
             # set host branch head to match to the source_branch (e.g. main) because we just synced main to the host
             self.repo.repo.git.branch(self.host_branch, f=True)
         return changed
@@ -2311,6 +2383,9 @@ class CloudMap:
         return False
 
     def save(self, msg: str) -> bool:
+        if self.dryrun:
+            self.logger.info('dry run: would have saved the cloud map: "%s"', msg)
+            return False
         db = self.directory.store
         if not isinstance(db, CloudMapDB):
             # a server-backed cloudmap: POST the buffered records; the server
@@ -2368,6 +2443,7 @@ class CloudMapConfigurator(Configurator):
             bool(inputs.get("skip_analysis")),
             bool(inputs.get("commit")),
             task.logger,
+            dryrun=host.dryrun,
         )
         # set this so we can track changes to the repo
         task.inputs["cloudmap_path"] = _getdir(task.inputs.context, cloudmap_name)

@@ -1189,6 +1189,320 @@ def test_a_host_branch_at_the_default_s_commit_is_checked_out(
     assert repo.active_branch == "hosts/other"
 
 
+@pytest.mark.parametrize("host_branch", ["", "hosts/h", "main"])
+def test_a_dry_run_reads_the_cloudmap_on_the_branch_its_clone_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_branch: str
+):
+    url, clone, local_env = _cloudmap_clone(tmp_path, monkeypatch)
+    repo, branch = CloudMap._checkout_cloudmap(
+        local_env, url, "", host_branch, dryrun=True
+    )
+    assert Path(repo.working_dir).resolve() == clone.resolve()
+    assert branch == host_branch
+    assert repo.active_branch == "hosts/other"
+    assert "hosts/h" not in repo.repo.heads
+
+
+def _git_state(path: Path) -> Dict[str, str]:
+    """What a dry run must leave as it was in the repository at ``path``:
+    HEAD, its branches and tags, and, unless bare, its working tree."""
+    from tests.test_ensemble_repository_versions import _git
+
+    state = {
+        "HEAD": _git(path, "rev-parse", "--symbolic-full-name", "HEAD")
+        + _git(path, "rev-parse", "HEAD"),
+        "refs": _git(
+            path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"
+        ),
+    }
+    if _git(path, "rev-parse", "--is-bare-repository").strip() == "false":
+        state["status"] = _git(path, "status", "--porcelain", "--untracked-files=all")
+    return state
+
+
+def _dry_run_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_ahead: bool
+) -> Dict[str, Path]:
+    """A project whose cloud map's clone is on "hosts/other", and a clone root
+    holding a clone of the bare repository "host.git" that is a commit behind
+    it if ``host_ahead``, otherwise a commit ahead of it."""
+    from tests.test_ensemble_repository_versions import PROJECT, _git
+
+    url, cloudmap, _ = _cloudmap_clone(tmp_path, monkeypatch)
+    (tmp_path / "project" / "unfurl.yaml").write_text(
+        PROJECT
+        + f"""environments:
+  defaults:
+    cloudmaps:
+      repositories:
+        cloudmap:
+          url: {url}
+      hosts:
+        h:
+          type: local
+          url: ""
+          canonical_url: https://unfurl.cloud
+"""
+    )
+    host = tmp_path / "host.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(host))
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(host), str(seed))
+    for name in ("base", "host") if host_ahead else ("base",):
+        (seed / name).write_text(name)
+        _git(seed, "add", name)
+        _git(seed, "commit", "-q", "-m", name)
+        if name == "base":
+            repos = tmp_path / "repos"
+            repos.mkdir()
+            _git(seed, "push", "-q", "origin", "main")
+            _git(repos, "clone", "-q", str(host), "app")
+    if host_ahead:
+        _git(seed, "push", "-q", "origin", "main")
+    else:
+        app = repos / "app"
+        (app / "local").write_text("local")
+        _git(app, "add", "local")
+        _git(app, "commit", "-q", "-m", "local")
+    return dict(cloudmap=cloudmap, app=repos / "app", host=host, repos=repos)
+
+
+@pytest.mark.parametrize(
+    "command, host_ahead",
+    [
+        (["export", "local"], False),
+        (["sync", "local"], True),
+        (["sync", "h"], True),
+    ],
+)
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_dry_run_changes_no_repository(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: List[str],
+    host_ahead: bool,
+    dryrun: bool,
+):
+    """A dry export or sync with a local host leaves every repository's
+    branches, tags and working tree as they were, where a real one changes
+    them; it still fetches from the host."""
+    paths = _dry_run_project(tmp_path, monkeypatch, host_ahead)
+    before = {name: _git_state(paths[name]) for name in ("cloudmap", "app", "host")}
+    # restored at teardown: the CLI sets it
+    monkeypatch.setenv("UNFURL_SKIP_UPSTREAM_CHECK", "")
+    args = ["--home", "", "--check-upstream", "cloudmap", *command]
+    args += ["--project", str(tmp_path / "project"), "--clone-root", str(paths["repos"])]
+    args += ["--analyze", "no"]
+    if dryrun:
+        args.append("--dryrun")
+    elif command == ["sync", "h"]:
+        args.append("--commit")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, (result.output, result.exception)
+    after = {name: _git_state(paths[name]) for name in ("cloudmap", "app", "host")}
+    if dryrun:
+        assert after == before
+        app = git.Repo(paths["app"])
+        assert app.commit("origin/main") == git.Repo(paths["host"]).commit("main")
+    else:
+        changed = {name for name in before if after[name] != before[name]}
+        assert changed == ({"cloudmap", "app"} if host_ahead else {"cloudmap", "host"})
+    if command[0] == "sync":
+        # nothing the import recorded outlives a dry run, in the file or the database
+        assert bool(_reopened_repositories(tmp_path, paths)) is not dryrun
+
+
+def _reopened_repositories(tmp_path: Path, paths: Dict[str, Path]) -> List[str]:
+    from unfurl.localenv import LocalEnv
+
+    local_env = LocalEnv(
+        str(tmp_path / "project" / "unfurl.yaml"), homePath="", can_be_empty=True
+    )
+    cloud_map = CloudMap.from_name(
+        local_env, "cloudmap", str(paths["repos"]), "", True, False, dryrun=True
+    )
+    try:
+        store = cloud_map.directory.store
+        assert isinstance(store, CloudMapDB)
+        return list(store.repositories)
+    finally:
+        cloud_map.close()
+
+
+def test_a_dry_run_clones_a_missing_cloudmap_without_a_host_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import shutil
+    from unfurl.localenv import LocalEnv
+
+    url, clone, _ = _cloudmap_clone(tmp_path, monkeypatch)
+    shutil.rmtree(clone)
+    local_env = LocalEnv(
+        str(tmp_path / "project" / "unfurl.yaml"), homePath="", can_be_empty=True
+    )
+    repo, branch = CloudMap._checkout_cloudmap(
+        local_env, url, "", "hosts/h", dryrun=True
+    )
+    assert branch == "hosts/h"
+    assert repo.active_branch == "main"
+    assert "hosts/h" not in repo.repo.heads
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_configurator_exports_as_a_dry_run_in_a_dry_run_job(dry_run: bool):
+    from unfurl.cloudmap import CloudMapConfigurator
+
+    class Inputs(dict):
+        context = None
+
+    task = Mock(dry_run=dry_run, inputs=Inputs(host={"url": "https://example.com"}))
+    with patch.object(CloudMap, "make_host", return_value=Mock()), patch.object(
+        CloudMap, "from_name"
+    ) as from_name, patch("unfurl.cloudmap._getdir"):
+        CloudMapConfigurator().render(task)
+    assert from_name.call_args.kwargs["dryrun"] is dry_run
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_dry_export_that_commits_changes_no_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dryrun: bool
+):
+    """As the configurator exports, with ``commit`` and through a host branch."""
+    from unfurl.localenv import LocalEnv
+
+    paths = _dry_run_project(tmp_path, monkeypatch, host_ahead=False)
+    before = {name: _git_state(paths[name]) for name in ("cloudmap", "app", "host")}
+    local_env = LocalEnv(
+        str(tmp_path / "project" / "unfurl.yaml"), homePath="", can_be_empty=True
+    )
+    repos = str(paths["repos"])
+    host = CloudMap.get_host(local_env, "h", "", repos)
+    host.dryrun = dryrun
+    cloud_map = CloudMap.from_name(
+        local_env, "cloudmap", repos, host.host_branch, True, True, dryrun=dryrun
+    )
+    try:
+        cloud_map.to_host(host, False, False, False)
+    finally:
+        cloud_map.close()
+    after = {name: _git_state(paths[name]) for name in ("cloudmap", "app", "host")}
+    if dryrun:
+        assert after == before
+    else:
+        assert {name for name in before if after[name] != before[name]} == {
+            "cloudmap",
+            "host",
+        }
+
+
+def _clone_of_host(tmp_path: Path, host_ahead: bool) -> Tuple[Path, Path, str]:
+    """A bare repository "host.git" and a clone of it under "repos" with
+    origin https://unfurl.example/g/p.git, the clone a commit behind the host
+    if ``host_ahead``, otherwise a commit ahead; and the commit both have."""
+    from tests.test_ensemble_repository_versions import _git
+
+    host = tmp_path / "host.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(host))
+    # a push to a host sends "-o ci.skip"
+    _git(host, "config", "receive.advertisePushOptions", "true")
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(host), str(seed))
+    (seed / "base").write_text("base")
+    _git(seed, "add", "base")
+    _git(seed, "commit", "-q", "-m", "base")
+    _git(seed, "push", "-q", "origin", "main")
+    base = _git(seed, "rev-parse", "HEAD").strip()
+    clone = tmp_path / "repos" / "g" / "p"
+    _git(tmp_path, "clone", "-q", str(host), str(clone))
+    _git(clone, "remote", "set-url", "origin", "https://unfurl.example/g/p.git")
+    ahead = seed if host_ahead else clone
+    (ahead / "new").write_text("new")
+    _git(ahead, "add", "new")
+    _git(ahead, "commit", "-q", "-m", "new")
+    if host_ahead:
+        _git(seed, "push", "-q", "origin", "main")
+    return host, clone, base
+
+
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_dry_push_to_a_host_changes_no_repository(
+    tmp_path: Path, memory_store: MemoryStore, detached: bool, dryrun: bool
+):
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+    from tests.test_ensemble_repository_versions import _git
+
+    host_path, clone, base = _clone_of_host(tmp_path, host_ahead=False)
+    if detached:
+        _git(clone, "checkout", "-q", "--detach")
+    local_commit = _git(clone, "rev-parse", "HEAD").strip()
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=memory_store({}))
+    host = RepositoryHost("h", "", "", getLogger("unfurl"))
+    host.dryrun = dryrun
+    repo_info = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        branches={"main": base},
+    )
+    before = (_git_state(clone), _git_state(host_path))
+    host._push_to_host(None, repo_info, cloud_map.directory, str(host_path), True, False)
+    if dryrun:
+        assert (_git_state(clone), _git_state(host_path)) == before
+        assert repo_info.branches == {"main": base}
+    else:
+        assert git.Repo(host_path).commit("main").hexsha == local_commit
+        assert repo_info.branches == {"main": local_commit}
+        assert git.Repo(clone).active_branch.name == "main"
+
+
+@pytest.mark.parametrize("dryrun", [True, False])
+def test_a_dry_fetch_from_a_host_checks_nothing_out(
+    tmp_path: Path, memory_store: MemoryStore, dryrun: bool
+):
+    from unfurl.cloudmap.host import RepositoryHost
+    from unfurl.logs import getLogger
+
+    host_path, clone, base = _clone_of_host(tmp_path, host_ahead=True)
+    cloud_map = CloudMap(
+        None,
+        "",
+        localrepo_root=str(tmp_path / "repos"),
+        skip_analysis=True,
+        db=memory_store({}),
+    )
+    host = RepositoryHost("h", "", "", getLogger("unfurl"))
+    host.dryrun = dryrun
+    record = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        protocols=["https"],
+        default_branch="main",
+    )
+    before = _git_state(clone)
+    host._fetch_and_analyze_repo(record, cloud_map.directory, None, str(host_path))
+    host_main = git.Repo(host_path).commit("main")
+    assert git.Repo(clone).commit("h/main") == host_main
+    if dryrun:
+        assert _git_state(clone) == before
+    else:
+        assert git.Repo(clone).head.commit == host_main
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["export", "local", "--dryrun", "--commit"], ["import", "local", "--dryrun"]],
+)
+def test_the_cli_refuses_a_dry_run_it_cant_do(tmp_path: Path, args: List[str]):
+    with patch.object(CloudMap, "get_host") as get_host:
+        result = CliRunner().invoke(
+            cli, ["--home", "", "cloudmap", *args, "--project", str(tmp_path)]
+        )
+    assert result.exit_code == 2, result.output
+    get_host.assert_not_called()
+
+
 def test_a_host_sync_stamps_only_what_it_changes(
     memory_store: MemoryStore, monkeypatch
 ):

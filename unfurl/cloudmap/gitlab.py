@@ -267,15 +267,13 @@ class GitlabManager(RepositoryHost):
             if dest:
                 # if both exist, update any changed metadata
                 if self.dryrun:
-                    self.logger.info(
-                        "dry run: skipping creating updating project %s", name
-                    )
+                    self.logger.info("dry run: would have updated project %s", name)
                 else:
                     self.update_project_metadata(repo_info, dest)
                 do_merge = not force and merge
             else:
                 if self.dryrun:
-                    self.logger.info("dry run: skipping creating project %s", name)
+                    self.logger.info("dry run: would have created project %s", name)
                     return
                 # create the project
                 dest = self.create_project(repo_info, dest_group)

@@ -445,7 +445,7 @@ else:
                             owner = dest_group
                         if self.dryrun:
                             self.logger.info(
-                                "dry run: skipping creating project %s", repo_info.name
+                                "dry run: would have created project %s", repo_info.name
                             )
                             continue
                         repo = self.create_project(repo_info, owner)
@@ -460,10 +460,8 @@ else:
                     # Update existing repo
                     if self.dryrun:
                         self.logger.info(
-                            "dry run: skipping creating updating project %s",
-                            repo_info.name,
+                            "dry run: would have updated project %s", repo_info.name
                         )
-                        continue
                     elif self.update_project_metadata(repo_info, repo):
                         changed = True
                 if directory.repos_root:

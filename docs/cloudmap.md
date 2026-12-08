@@ -67,6 +67,22 @@ The user is responsible for pushing any changes to the upstream cloud map reposi
 
 `cd cloudmap; git --push origin main`
 
+### Preview an export or sync
+
+Add `--dryrun` to `unfurl cloudmap export` or `unfurl cloudmap sync` to see what the command changes without changing it. The command logs each change it skips, for example "dry run: would have pushed commit ...". A dry run:
+
+- creates, updates and pushes nothing on the repository host.
+- doesn't save, commit or merge the cloud map, and doesn't check out a branch in its clone.
+- doesn't pull, merge or check out anything in your local clones, and doesn't save the local clones file (see "Track local clones" below).
+
+A dry run still clones repositories missing from the clone root. It fetches from the host into your local clones, and adds a remote named after the host where a clone has none.
+
+A dry sync doesn't need `--commit`, and you can't use `--dryrun` with `--commit`. `unfurl cloudmap import` has no `--dryrun`.
+
+A dry run reads the cloud map from the branch its clone is on. If a real run checks out another branch, the dry run's log doesn't match the real run's changes.
+
+A job that runs the cloud map's export operation with `--dryrun` previews the export the same way.
+
 ### Sync instances of the same host
 
 If you are self-hosting a repository host you may have multiple physical instances of the same logical repository host, for example, staging and production instances.

@@ -427,17 +427,30 @@ def test_save_local_repositories(work_clone, tmp_path):
     assert logged().startswith("removing local clone")
 
 
+def _compare_forks_directory(local_cloudmap: str, dryrun: bool = False) -> Mock:
+    return Mock(
+        _forks=set(), local_cloudmap=local_cloudmap, cloudmap=Mock(dryrun=dryrun)
+    )
+
+
 def test_compare_forks_saves_the_local_cloudmap():
-    directory = Mock(_forks=set(), local_cloudmap="local.yaml")
+    directory = _compare_forks_directory("local.yaml")
     Directory.compare_forks(directory)
     directory.save_local_repositories.assert_called_once_with("local.yaml")
-    directory = Mock(_forks=set(), local_cloudmap="")
+    directory = _compare_forks_directory("")
     Directory.compare_forks(directory)
     directory.save_local_repositories.assert_not_called()
 
 
+def test_a_dry_run_doesnt_save_the_local_cloudmap():
+    directory = _compare_forks_directory("local.yaml", dryrun=True)
+    Directory.compare_forks(directory)
+    directory.save_local_repositories.assert_not_called()
+    directory.logger.info.assert_called_once()
+
+
 def test_a_failure_saving_local_clones_doesnt_sink_the_import():
-    directory = Mock(_forks=set(), local_cloudmap="local.yaml")
+    directory = _compare_forks_directory("local.yaml")
     directory.save_local_repositories.side_effect = OSError("read-only")
     Directory.compare_forks(directory)
     directory.logger.warning.assert_called_once()
@@ -798,6 +811,25 @@ def test_the_cli_saves_local_clones_before_an_export(work_clone, tmp_path):
     assert result.exit_code == 0, result.output
     assert get_repository_url(clone.working_dir) in CloudMapDB(str(given)).repositories
     to_host.assert_called_once()
+
+
+def test_a_dry_export_doesnt_save_local_clones(work_clone, tmp_path):
+    from unfurl.cloudmap import CloudMap
+
+    project = _local_cloudmap_project(tmp_path, tmp_path / "configured.yaml")
+    given = tmp_path / "given.yaml"
+    with patch.object(CloudMap, "get_host", return_value=Mock(host_branch="")), patch.object(
+        CloudMap, "to_host", return_value=False
+    ):
+        result = CliRunner().invoke(
+            cli,
+            ["cloudmap", "export", "somehost", "--project", str(project)]
+            + ["--local-cloudmap", str(given), "--dryrun"],
+            catch_exceptions=False,
+        )
+    assert result.exit_code == 0, result.output
+    assert f"would have saved local clones to {given}" in result.output
+    assert not given.exists()
 
 
 def test_the_local_cloudmap_loads_through_git_sync(work_clone, tmp_path, monkeypatch):

@@ -195,6 +195,8 @@ def _sync_with_host(
     commit: bool,
     local_cloudmap: Optional[str],
 ) -> None:
+    if dryrun and commit:
+        raise click.UsageError("--dryrun and --commit can't be used together")
     local_env = _local_env(ctx, project)
     if local_cloudmap:
         # relative to where it's run, not the project
@@ -210,6 +212,7 @@ def _sync_with_host(
         host.host_branch,
         skip_analysis or analyze in ("no", "metadata"),
         commit,
+        dryrun=dryrun,
     )
     ctx.call_on_close(cloud_map.close)
     if local_cloudmap:
@@ -223,8 +226,11 @@ def _sync_with_host(
             raise click.UsageError(
                 "--local-cloudmap needs a PATH: no local_cloudmap is configured"
             )
-        cloud_map.directory.save_local_repositories(path)
-        click.echo(f"saved local clones to {path}")
+        if dryrun:
+            click.echo(f"dry run: would have saved local clones to {path}")
+        else:
+            cloud_map.directory.save_local_repositories(path)
+            click.echo(f"saved local clones to {path}")
     if mode == "sync":
         cloud_map.check_sync()
     changed = cloud_map.from_host(host) if mode != "export" else False
@@ -240,13 +246,17 @@ def _host_command(
     def declare(f: Callable[..., None]) -> click.Command:
         f = _local_cloudmap_option(f)
         f = _commit_option(f)
-        f = click.option(
-            "--dryrun",
-            default=False,
-            is_flag=True,
-            help="Do not modify the repository host, just do a dry run.",
-        )(f)
         if mode != "import":
+            f = click.option(
+                "--dryrun",
+                default=False,
+                is_flag=True,
+                help="Log the changes instead of making them. A dry run creates, "
+                "updates and pushes nothing on the repository host. It doesn't save, "
+                "commit, merge or check out the cloud map or the local clones. It "
+                "still clones missing repositories and fetches from the host into "
+                "local clones, adding a remote for the host. Can't be used with --commit.",
+            )(f)
             f = click.option(
                 "--force",
                 default=False,
@@ -266,7 +276,7 @@ def _host_command(
 @_host_command("import", "Update the cloud map from a repository host.")
 def cloudmap_import(ctx: Context, host_name: str, **options) -> None:
     """Update the cloud map with the repositories on HOST ("local", name, or url)."""
-    _sync_with_host(ctx, "import", host_name, force=False, **options)
+    _sync_with_host(ctx, "import", host_name, force=False, dryrun=False, **options)
 
 
 @_host_command("export", "Update a repository host from the cloud map.")

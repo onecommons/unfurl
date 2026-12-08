@@ -438,10 +438,18 @@ class RepositoryHost:
             remote_branch = f"{self.name or 'origin'}/{r.default_branch}"
             if directory.may_update(repo) and remote_branch in repo.repo.references:
                 local = r.default_branch
-                if local not in repo.repo.heads or repo.repo.is_ancestor(
+                fast_forward = local not in repo.repo.heads or repo.repo.is_ancestor(
                     repo.repo.heads[local].commit, repo.repo.commit(remote_branch)
-                ):
-                    # fast-forward
+                )
+                if self.dryrun:
+                    self.logger.info(
+                        "dry run: would have checked out %s in %s",
+                        f"{remote_branch} as {local}"
+                        if fast_forward
+                        else f"{remote_branch} detached",
+                        repo.working_dir,
+                    )
+                elif fast_forward:
                     repo.repo.git.checkout(local, remote_branch, B=True)
                 else:
                     # local has commits the remote doesn't: leave it, detach
@@ -472,10 +480,21 @@ class RepositoryHost:
                 # get the latest from the remote
                 repo, cloned = self.fetch_repo(remote_url, repo_info, directory)
                 assert repo
-                dest_branch = f"{self.name}/{repo_info.get_default_branch()}"
-                if not repo.active_branch:
-                    repo.checkout(repo_info.get_default_branch())
-                commit = repo.repo.head.commit
+                default_branch = repo_info.get_default_branch()
+                dest_branch = f"{self.name}/{default_branch}"
+                if repo.active_branch:
+                    commit = repo.repo.head.commit
+                elif self.dryrun and default_branch in repo.repo.heads:
+                    self.logger.info(
+                        "dry run: would have checked out %s in %s",
+                        default_branch,
+                        repo.working_dir,
+                    )
+                    commit = repo.repo.heads[default_branch].commit
+                else:
+                    if not self.dryrun:
+                        repo.checkout(default_branch)
+                    commit = repo.repo.head.commit
                 branch_exists = dest_branch in repo.repo.references
                 if (
                     not branch_exists
@@ -486,10 +505,7 @@ class RepositoryHost:
                         f"{force and '(force) ' or ' '}{do_merge and 'merging' or 'pushing'} local repository to {repo.safe_url}"
                     )
                     if self.dryrun:
-                        summary = cast(str, commit.summary)
-                        self.logger.info(
-                            f"dry run: would have pushed commit {commit.hexsha[:6]} {commit.committed_datetime} {summary}"
-                        )
+                        self._log_dry_push(repo, commit, dest_branch, branch_exists)
                     else:
                         # maybe merge and (maybe) force push the current branch into dest_branch
                         force_merge_local_and_push_to_remote(
@@ -500,9 +516,9 @@ class RepositoryHost:
                             force=force,
                             logger=self.logger,
                         )
-                    if do_merge:
-                        # we might have create a merge commit, update the directory
-                        repo_info.update_branch(repo)
+                        if do_merge:
+                            # we might have create a merge commit, update the directory
+                            repo_info.update_branch(repo)
                 else:
                     self.logger.debug(
                         f"skipping push: no change detected on branch {dest_branch} for {repo.safe_url}"
@@ -512,6 +528,21 @@ class RepositoryHost:
                     f"Unexpected error updating upstream git for {repo_info.url}",
                     exc_info=True,
                 )
+
+    def _log_dry_push(
+        self, repo: GitRepo, commit: git.Commit, dest_branch: str, branch_exists: bool
+    ) -> None:
+        """Log what pushing ``commit`` to ``dest_branch`` would have done."""
+        summary = cast(str, commit.summary)
+        behind = ""
+        if branch_exists and repo.repo.is_ancestor(
+            commit, repo.repo.references[dest_branch].commit
+        ):
+            # a sync's import fast-forwards it first, but a dry one doesn't
+            behind = f" ({repo.working_dir} is behind {dest_branch})"
+        self.logger.info(
+            f"dry run: would have pushed commit {commit.hexsha[:6]} {commit.committed_datetime} {summary}{behind}"
+        )
 
     def get_pipeline_runs(
         self,
@@ -643,7 +674,15 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                 if self.repo_filter and not self.match_repo_filter(remote.url):
                     continue
                 assert repo.repo.working_dir
-                if not os.getenv("UNFURL_SKIP_UPSTREAM_CHECK"):
+                skip_upstream = bool(os.getenv("UNFURL_SKIP_UPSTREAM_CHECK"))
+                if self.dryrun and not skip_upstream:
+                    self.logger.info(
+                        "dry run: would have pulled %s into %s, fetching it instead",
+                        remote.name,
+                        repo.working_dir,
+                    )
+                    repo.repo.git.fetch(remote.name, no_tags=True)
+                elif not skip_upstream:
                     repo.pull(remote.name)
                 repository = self.git_to_repository(remote, path)
                 repository.initial_revision = repo.get_initial_revision()
@@ -671,9 +710,22 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                 # if we're looking at different local clones than the cloudmap's
                 if self.repos_root != directory.repos_root:
                     cloudmap_local_repo = directory.find_repo(repo.url, self.name)
-                    if cloudmap_local_repo:
+                    if cloudmap_local_repo and self.dryrun:
+                        self.logger.info(
+                            "dry run: would have pulled %s into %s",
+                            cloudmap_local_repo.working_dir,
+                            repo.working_dir,
+                        )
+                    elif cloudmap_local_repo:
                         repo.pull(cloudmap_local_repo.working_dir)
-                repo.push()
+                if self.dryrun:
+                    self.logger.info(
+                        "dry run: would have pushed %s to %s",
+                        repo.working_dir,
+                        sanitize_url(repo.url, True),
+                    )
+                else:
+                    repo.push()
                 matched = True
         return matched
 
