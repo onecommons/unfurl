@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
@@ -46,6 +47,8 @@ from unfurl.tosca_plugins.cloudmap_defs import (
     TypeRefs,
     URLAnalyzer,
 )
+import tosca
+import tosca.loader
 from tosca import global_state
 UNFURL_TEST_UNFURL_GUI_TOKEN_URL = os.getenv("UNFURL_TEST_UNFURL_GUI_TOKEN_URL")
 UNFURL_TEST_GITHUB_KEY = os.getenv("UNFURL_TEST_GITHUB_KEY")
@@ -4907,6 +4910,170 @@ def test_a_blueprints_service_template_is_not_a_type_library(tmp_path, monkeypat
     db = cm.directory.store
     assert f"{_LIBRARY_URL}#:service_template.yaml" not in db.artifacts
     assert not [name for name in db.types if name.startswith("BareLeaf@")]
+
+
+_UNTRUSTED_INCLUDE = """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  +include: ../outside.yaml
+"""
+
+_OUTSIDE_TYPES = """SecretLeaf:
+  derived_from: tosca.nodes.Root
+  metadata: {title: read from outside the repository}
+  interfaces:
+    Standard:
+      operations:
+        configure: {implementation: {className: unfurl.configurators.TemplateConfigurator}}
+"""
+
+_UNTRUSTED_IMPORT = """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+imports:
+  - file: untrusted_lib_types.py
+"""
+
+_UNTRUSTED_PYTHON = """import os
+import tosca
+
+os.mkdir(%r)
+
+
+class PyLeaf(tosca.nodes.Root):
+    pass
+"""
+
+
+def _untrusted_library(tmp_path, template: str, **files: str):
+    """A bare service template type library with ``files`` beside it."""
+    import git
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "service_template.yaml").write_text(template)
+    for name, contents in files.items():
+        (lib / name).write_text(contents)
+    repo = git.Repo.init(lib)
+    repo.create_remote("origin", "https://example.com/org/lib.git")
+    repo.index.add(["service_template.yaml", *files])
+    repo.index.commit("library")
+    return lib
+
+
+@pytest.fixture
+def forget_untrusted_module():
+    yield
+    for name in list(sys.modules):
+        if "untrusted_lib_types" in name:
+            sys.modules.pop(name, None)
+
+
+def test_a_type_library_s_includes_stay_in_its_repository(
+    tmp_path, monkeypatch, caplog
+):
+    """An analyzed repository is untrusted: a type library can't include a
+    file outside its repository into the cloud map."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    (tmp_path / "outside.yaml").write_text(_OUTSIDE_TYPES)
+    lib = _untrusted_library(tmp_path, _UNTRUSTED_INCLUDE)
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_bare_library(cm, lib)
+    assert not [name for name in cm.directory.store.types if "SecretLeaf" in name]
+    assert "can not load document outside of" in caplog.text
+
+
+_OUTSIDE_PROJECT_CONFIG = """environments:
+  defaults:
+    repositories:
+      leaked:
+        url: https://example.com/outside/leaked.git
+"""
+
+
+def test_an_analyzed_project_s_includes_stay_in_its_repository(
+    tmp_path, monkeypatch, caplog
+):
+    """The project config an analyzed repository has beside its template is
+    as untrusted as the template."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    (tmp_path / "outside.yaml").write_text(_OUTSIDE_PROJECT_CONFIG)
+    lib = _untrusted_library(
+        tmp_path,
+        _BARE_LIBRARY,
+        **{
+            "unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+            "+include: ../outside.yaml\n"
+        },
+    )
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_bare_library(cm, lib)
+    store = cm.directory.store
+    assert not [url for url in store.repositories if "leaked" in url]
+    for artifact in store.artifacts.values():
+        assert not [ref for ref in artifact.references if "leaked" in ref[1]]
+    assert "can not load document outside of" in caplog.text
+
+
+def test_a_type_library_s_python_runs_in_the_sandbox(
+    tmp_path, monkeypatch, caplog, forget_untrusted_module
+):
+    """An analyzed type library's Python runs sandboxed, so can't import os."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
+    marker = tmp_path / "ran_unsandboxed"
+    lib = _untrusted_library(
+        tmp_path,
+        _UNTRUSTED_IMPORT,
+        **{"untrusted_lib_types.py": _UNTRUSTED_PYTHON % str(marker)},
+    )
+    cm = _stub_cloudmap(tmp_path, {})
+    safe_mode_before = tosca.global_state.safe_mode
+    _analyze_bare_library(cm, lib)
+    assert not marker.exists()
+    assert "Import of os" in caplog.text and "is not permitted" in caplog.text
+    assert tosca.global_state.safe_mode == safe_mode_before
+
+
+def test_a_type_library_s_sandboxed_python_defines_its_types(
+    tmp_path, monkeypatch, forget_untrusted_module
+):
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
+    python = (
+        "import tosca\n\n\nclass PyLeaf(tosca.nodes.Root):\n"
+        "    @staticmethod\n    def configure(**kw):\n        return tosca.Eval('done')\n"
+    )
+    lib = _untrusted_library(
+        tmp_path, _UNTRUSTED_IMPORT, **{"untrusted_lib_types.py": python}
+    )
+    cm = _stub_cloudmap(tmp_path, {})
+    _analyze_bare_library(cm, lib)
+    assert "PyLeaf@example.com/org/lib:untrusted_lib_types" in cm.directory.store.types
+
+
+def test_a_service_template_exported_in_safe_mode_runs_its_python_in_the_sandbox(
+    tmp_path, monkeypatch, caplog, forget_untrusted_module
+):
+    """``to_service_template`` loads in the sandbox when its environment is in
+    safe mode, as the server's export of a repository is."""
+    from toscaparser.common.exception import FatalToscaImportError
+    from unfurl.to_json import to_service_template
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
+    marker = tmp_path / "ran_unsandboxed"
+    lib = _untrusted_library(
+        tmp_path,
+        _UNTRUSTED_IMPORT,
+        **{"untrusted_lib_types.py": _UNTRUSTED_PYTHON % str(marker)},
+    )
+    localenv = LocalEnv(
+        str(lib / "service_template.yaml"),
+        can_be_empty=True,
+        overrides=dict(safe_mode=True),
+    )
+    with pytest.raises(FatalToscaImportError, match="untrusted_lib_types.py"):
+        to_service_template(localenv)
+    assert not marker.exists()
+    assert "Import of os" in caplog.text and "is not permitted" in caplog.text
 
 
 def _load_library(lib):

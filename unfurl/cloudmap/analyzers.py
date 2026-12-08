@@ -150,10 +150,14 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         logger = context.logger
         path = os.path.join(root_path, self.folder, self.file)
         logger.verbose("analyzing %s", path)
+        overrides = dict(self.local_env.overrides) if self.local_env else {}
+        # the repository is untrusted
+        overrides["safe_mode"] = True
         localenv = LocalEnv(
             path,
             can_be_empty=True,
             parent=self.local_env,
+            overrides=overrides,
         )
         artifact: Optional[Artifact] = None
         analyze: Literal["yes", "no"] = "yes" if context.do_analysis else "no"
@@ -170,7 +174,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
                     # the blueprint's, which its ensemble-template.yaml includes
                     return None
                 # not an ensemble: loaded as `unfurl export --format service_template` does
-                manifest = load_service_template(localenv)
+                manifest = load_service_template(localenv, safe_mode=True)
             else:
                 if self.artifact_type != EntitySchema.Ensemble:
                     localenv.overrides["format"] = "blueprint"

@@ -1659,18 +1659,27 @@ def to_blueprint(
 
 
 # NB! to_deployment is the default export format used by __main__.export (but you won't find that via grep)
-def load_service_template(localEnv: LocalEnv) -> Manifest:
+def load_service_template(
+    localEnv: LocalEnv, safe_mode: Optional[bool] = None
+) -> Manifest:
     """A manifest for the bare TOSCA service template at ``localEnv.manifestPath``
     (a type library), loaded as `unfurl validate` loads one: the template is
-    the document, so its imports resolve from its own directory."""
+    the document, so its imports resolve from its own directory.
+
+    In safe mode (by default, ``localEnv``'s), its includes are confined to its
+    directory and its Python runs in the sandbox."""
     from .yamlloader import YamlConfig
 
     path = localEnv.manifestPath
     assert path
+    if safe_mode is None:
+        safe_mode = localEnv.safe_mode
     doc = YamlConfig(
-        path=path, validate=False, readonly=True, safe_mode=localEnv.safe_mode
+        path=path, validate=False, readonly=True, safe_mode=safe_mode
     ).expanded
     manifest = Manifest(path, localEnv=localEnv)
+    # the import resolver reads this, as it does a YamlManifest's
+    manifest.safe_mode = safe_mode
     # the built-in repositories ("unfurl" and the rest), which a YamlManifest
     # adds as it loads: std imports some of unfurl's own templates
     manifest._update_repositories({})
