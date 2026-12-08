@@ -492,6 +492,18 @@ class Directory(_LocalGitRepos):
             host_branch = f"{remote.name}/{default_branch}"
             if host_branch not in remote.repo.git.branch(r=True).split():
                 continue
+            gitrepo = remote.repo
+            if default_branch in gitrepo.heads and not gitrepo.is_ancestor(
+                gitrepo.heads[default_branch].commit, gitrepo.commit(host_branch)
+            ):
+                # the push rule decides what to do with it
+                self.logger.warning(
+                    "%s in %s has diverged from %s, so it isn't fast-forwarded",
+                    default_branch,
+                    repo.working_dir,
+                    host_branch,
+                )
+                continue
             if self.cloudmap.dryrun:
                 self.logger.info(
                     "dry run: would have merged %s into %s in %s",

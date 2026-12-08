@@ -35,6 +35,8 @@ For example, this command will update the cloudmap with metadata from local clon
 
 where `../my-repos` is the path to a directory containing one or more git repositories.
 
+`import local` pulls each clone from its remote, then analyzes it. If a clone has uncommitted changes, import doesn't pull or analyze it, and logs a warning. The import counts as incomplete, so Unfurl keeps the records that earlier analyses of the repository wrote. Untracked files don't count as changes.
+
 If the repository host is GitLab or GitHub and you give ``--clone-root``, import also updates the local git clones in that directory. It clones a repository that has no local clone. It fetches the host's branches into each clone, then does one of the following:
 
 - If the clone has uncommitted changes, import leaves its branches and files alone and doesn't analyze it. It logs a warning. The import counts as incomplete, so Unfurl keeps the records that earlier analyses of the repository wrote. Untracked files don't count as changes.
@@ -70,7 +72,7 @@ The {cli}`unfurl cloudmap sync<unfurl-cloudmap-sync>` command synchronizes the c
 
 1. Update the host branch with the latest from the repository host. A host with `canonical_url` set uses a branch named "hosts/{host_name}". Other hosts use "main" itself, unless you set the host's `host_branch`.
 
-2. Merge the host branch into "main".  If a conflict is detected, the command abort with a merge error in the cloud map repository.
+2. Merge the host branch into "main".  If a conflict is detected, the command abort with a merge error in the cloud map repository. Then, if the host branch isn't "main", Unfurl fast-forwards each local clone's default branch to the host's. If a clone has diverged from the host, Unfurl logs a warning and leaves the clone's branch as it is. Step 3 then pushes that clone only with `--force`.
 
 For example, if a repository branch or tags was changed in both branches there will be a merge conflict. If so, manually merge the changes in the local git clones (they will be recorded on the remote branch), sync them with the cloud map, then re-run this command.
 

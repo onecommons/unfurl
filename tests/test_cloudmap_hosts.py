@@ -1602,17 +1602,36 @@ def test_a_dry_push_logs_how_it_would_push(
     assert git.Repo(clone).head.commit == clone_head
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_the_cli_export_pushes_a_diverged_clone_only_with_force(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool
-):
-    """``cloudmap export --force`` reaches the push rule of a GitLab host."""
+def _run_gitlab_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: List[str]
+) -> Tuple[Mock, Path, git.Commit, git.Commit]:
+    """Run ``cloudmap`` ``command`` against a GitLab host "h" whose API calls
+    are stubbed, with real git underneath: its one project g/p is the bare
+    repository a clone in "repos" has diverged from. With ``sync``, the cloud
+    map goes through the branch "hosts/h". Returns the host's logger, the
+    host's path and its head and the clone's before the run."""
     from tests.test_ensemble_repository_versions import PROJECT, _git
 
     url, cloudmap_clone, _ = _cloudmap_clone(tmp_path, monkeypatch)
+    host_path, clone = _clone_and_host(tmp_path, "diverged")
+    host_head = git.Repo(host_path).commit("main")
+    clone_head = git.Repo(clone).head.commit
+    # as with a real host, the url of the remote "h" is the record's
+    host_url = "https://unfurl.example/g/p.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", f"url.{host_path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", host_url)
+    record = Repository(
+        url="git://unfurl.example/g/p.git",
+        path="g/p",
+        name="p",
+        protocols=["https"],
+        default_branch="main",
+        branches={"main": host_head.hexsha},
+    )
     _git(cloudmap_clone, "checkout", "-q", "main")
     (cloudmap_clone / "cloudmap.yaml").write_text(
-        """apiVersion: unfurl/v1.0.0
+        f"""apiVersion: unfurl/v1.0.0
 kind: CloudMap
 repositories:
   git://unfurl.example/g/p.git:
@@ -1621,6 +1640,8 @@ repositories:
     protocols:
     - https
     default_branch: main
+    branches:
+      main: {host_head.hexsha}
 """
     )
     _git(cloudmap_clone, "commit", "-q", "-am", "add g/p")
@@ -1634,43 +1655,65 @@ repositories:
           url: {url}
 """
     )
-    host_path, clone = _clone_and_host(tmp_path, "diverged")
-    host_head = git.Repo(host_path).commit("main")
-    clone_head = git.Repo(clone).head.commit
 
     manager = GitlabManager.__new__(GitlabManager)
     manager.name = "h"
     manager.path = ""
     manager.hostname = "unfurl.example"
     manager.canonical_url = ""
-    manager.host_branch = ""
+    manager.host_branch = "hosts/h" if command[0] == "sync" else ""
+    manager.visibility = None
     manager.logger = Mock()
-    project = Mock(http_url_to_repo="https://unfurl.example/g/p.git")
+    project = Mock(http_url_to_repo="https://unfurl.example/g/p.git", default_branch="main")
+    manager.gitlab = Mock()
+    manager.gitlab.projects.list.return_value = [project]
+    manager.gitlab.projects.get.return_value = project
 
     def projects_in_group(group, projects) -> None:
         projects["g/p"][0] = project
 
-    args = ["--home", "", "cloudmap", "export", "h", "--project", str(tmp_path / "project")]
+    args = ["--home", "", "cloudmap", *command, "h", "--project", str(tmp_path / "project")]
     args += ["--clone-root", str(tmp_path / "repos"), "--analyze", "no"]
-    if force:
-        args.append("--force")
     with patch.object(CloudMap, "get_host", return_value=manager), patch.object(
         GitlabManager, "ensure_group", return_value=Mock()
     ), patch.object(
         GitlabManager, "_get_projects_from_group", side_effect=projects_in_group
     ), patch.object(GitlabManager, "update_project_metadata"), patch.object(
-        GitlabManager, "git_url_with_auth", return_value=str(host_path)
+        GitlabManager, "gitlab_project_fields", return_value=_reported(record)
+    ), patch.object(
+        GitlabManager, "git_url_with_auth", return_value=host_url
     ):
         result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, (result.output, result.exception)
     manager.logger.error.assert_not_called()
+    return manager.logger, host_path, host_head, clone_head
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("command", [["export"], ["sync", "--commit"]])
+def test_the_cli_pushes_a_diverged_clone_only_with_force(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    command: List[str],
+    force: bool,
+):
+    """``cloudmap export --force`` and ``sync --force`` reach the push rule
+    of a GitLab host; a sync through a host branch doesn't stop at the clone
+    it can't fast-forward."""
+    caplog.set_level("WARNING", logger="unfurl")
+    logger, host_path, host_head, clone_head = _run_gitlab_cli(
+        tmp_path, monkeypatch, command + (["--force"] if force else [])
+    )
     new_head = git.Repo(host_path).commit("main")
     if force:
         assert new_head.tree == clone_head.tree
         assert set(new_head.parents) == {clone_head, host_head}
     else:
         assert new_head == host_head
-        assert "merge first" in _logged(manager.logger)
+        assert "merge first" in _logged(logger)
+    if command[0] == "sync":
+        assert "has diverged from h/main, so it isn't fast-forwarded" in caplog.text
 
 
 @pytest.mark.parametrize("dirty", [False, True])
@@ -1720,6 +1763,54 @@ def test_an_import_leaves_a_clone_with_uncommitted_changes_alone(
     else:
         assert clone_repo.head.is_detached
         assert clone_repo.head.commit == clone_repo.commit("h/main")
+        assert db.get_type("product.Type")
+        assert not provenance.errors and not provenance.failed
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_local_import_leaves_a_clone_with_uncommitted_changes_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_store: MemoryStore,
+    dirty: bool,
+):
+    """``import local`` doesn't pull or analyze a clone with uncommitted
+    changes, and the import is incomplete; a clean clone is pulled and
+    analyzed."""
+    from unfurl.cloudmap.host import LocalRepositoryHost
+    from unfurl.tosca_plugins.cloudmap_defs import CloudType, RepositoryAnalyzer
+
+    class _Produces(RepositoryAnalyzer):
+        def analyze(self, directory, repo_info, root_path):
+            directory.add_record(CloudType(name="product.Type", kind="component"))
+            return None
+
+    host_path, clone, _ = _clone_of_host(tmp_path, host_ahead=True)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{host_path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://unfurl.example/g/p.git")
+    monkeypatch.delenv("UNFURL_SKIP_UPSTREAM_CHECK", raising=False)
+    (clone / "untracked").write_text("untracked")
+    if dirty:
+        (clone / "base").write_text("changed")
+    db = memory_store({})
+    cloud_map = CloudMap(None, "", localrepo_root=str(tmp_path / "repos"), db=db)
+    logger = Mock()
+    host = LocalRepositoryHost("local", str(tmp_path / "repos"), logger=logger)
+    before = _git_state(clone)
+    context = cloud_map.directory.context
+    with patch.object(
+        Directory, "analyze_repo", return_value=[_Produces("", "f.yaml")]
+    ), context._tracking_provenance("stub:outer", new_analysis=True) as provenance:
+        assert host.from_host(cloud_map.directory) == 1
+    logger.error.assert_not_called()
+    if dirty:
+        assert _git_state(clone) == before
+        assert db.get_type("product.Type") is None
+        assert provenance.errors
+        assert "has uncommitted changes" in _logged(logger)
+    else:
+        assert git.Repo(clone).head.commit == git.Repo(host_path).commit("main")
         assert db.get_type("product.Type")
         assert not provenance.errors and not provenance.failed
 

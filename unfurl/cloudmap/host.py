@@ -720,7 +720,14 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                     continue
                 assert repo.repo.working_dir
                 skip_upstream = bool(os.getenv("UNFURL_SKIP_UPSTREAM_CHECK"))
-                if self.dryrun and not skip_upstream:
+                # untracked files don't count, as in _fetch_and_analyze_repo
+                dirty = repo.is_dirty()
+                if dirty:
+                    self.logger.warning(
+                        "%s has uncommitted changes, so it isn't pulled or analyzed",
+                        repo.working_dir,
+                    )
+                elif self.dryrun and not skip_upstream:
                     self.logger.info(
                         "dry run: would have pulled %s into %s, fetching it instead",
                         remote.name,
@@ -741,9 +748,12 @@ class LocalRepositoryHost(RepositoryHost, _LocalGitRepos):
                 if not previous:
                     directory.context.add_record(repository)
                 directory.note_fork(repository)
-                directory.maybe_analyze(
-                    repository, repo, dict(previous.contains) if previous else {}
-                )
+                if dirty:
+                    directory.context._mark_failed()
+                else:
+                    directory.maybe_analyze(
+                        repository, repo, dict(previous.contains) if previous else {}
+                    )
                 count += 1
         return count
 
