@@ -788,9 +788,9 @@ class CloudMapStore(CloudMapWriter):
 def drop_old_discovery(document: object) -> None:
     """Drop from each record of the cloud map ``document``, and its versions,
     the ``metadata.discovery`` an older form wrote: a top-level ``applied``,
-    and the analyzer claims of the typed URLs ``sources`` were before it was
-    keyed by analyzer. A ``dependent: true`` becomes ``"owners"``, and
-    ``false`` is dropped.
+    the analyzer claims of the typed URLs ``sources`` were before it was
+    keyed by analyzer, and the ``version`` of a ``sources`` entry. A
+    ``dependent: true`` becomes ``"owners"``, and ``false`` is dropped.
 
     Must match ``drop_old_discovery`` in ``rust/git-sync/src/formats/cloudmap.rs``.
     """
@@ -818,6 +818,9 @@ def _drop_old_record_discovery(record: object) -> None:
         if isinstance(sources, dict):
             for key in [k for k, v in sources.items() if is_old_claim(v)]:
                 del sources[key]
+            for entry in sources.values():
+                if isinstance(entry, dict):
+                    entry.pop("version", None)
     versions = record.get("versions")
     if isinstance(versions, dict):
         for version in versions.values():

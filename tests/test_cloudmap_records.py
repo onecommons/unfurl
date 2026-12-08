@@ -225,7 +225,9 @@ artifacts:
             last_changed: "2023-09-24T15:30:00Z"
           git://example.com/analyzers.git#:a.py#A:
             applied: []
-            version: "1"
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: "1"
             scopes:
               cloudmap.analyzers.ContainerImage:
     versions:
@@ -576,7 +578,7 @@ PLAIN_SOURCES: Dict[str, object] = {
     "https://github.com/o/r/pull/12": {
         "last_changed": "2025-01-01T00:00:00Z",
         "description": "renamed the title",
-        "version": 2,
+        "type": {"org.example.Tracker": None},
         "org.example.ticket": "T-1",
     },
     "https://api.example.com/x": None,
@@ -879,8 +881,8 @@ class TestRetraction:
         assert record.metadata.description == ""
 
     def test_the_same_analyzer_s_newer_run_replaces_its_analysis(self):
-        older = AnalyzerRef(A.url, "1")
-        newer = AnalyzerRef(A.url, "2")
+        older = AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "1"))
+        newer = AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "2"))
         context = self._context({})
         _analyze(context, older, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="1")))
         assert _applied(self._record(context).asdict()) == {A.key: ["metadata/title"]}
@@ -892,12 +894,93 @@ class TestRetraction:
         sources = record.asdict()["metadata"]["discovery"]["sources"]
         assert list(sources) == [A.key]
         assert sources[A.key]["applied"] == ["metadata/description"]
-        assert sources[A.key]["version"] == "2"
+        assert sources[A.key]["type"] == {EntitySchema.CloudMapAnalyzer: {"version": "2"}}
+
+    def test_an_analysis_records_its_analyzer_s_type(self):
+        """The type an analyzer declares, with its version, or the default
+        type with none."""
+        custom = AnalyzerRef(A.url, ("example.analyzers.Custom", "2.1"))
+        context = self._context({})
+        _analyze(context, custom, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A")))
+        _analyze(context, B, Artifact(url=self.KEY, metadata=ArtifactMetadata(vendor="B")))
+        sources = self._sources(context)
+        assert sources[A.key]["type"] == {"example.analyzers.Custom": {"version": "2.1"}}
+        assert sources[B.key]["type"] == {EntitySchema.CloudMapAnalyzer: None}
+
+    def test_an_analysis_records_its_type_only_when_it_changes_the_record(self):
+        """A newer analyzer's analysis that changes nothing keeps the type
+        and ``last_changed`` the record has; one that changes it records its
+        own."""
+        context = self._context({})
+        title = ArtifactMetadata(title="A")
+        _analyze(context, AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "1")), Artifact(url=self.KEY, metadata=title))
+        first = self._sources(context)[A.key]
+        assert first["type"] == {EntitySchema.CloudMapAnalyzer: {"version": "1"}}
+
+        newer = AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "2"))
+        _analyze(context, newer, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A")))
+        assert self._sources(context)[A.key] == first
+
+        _analyze(context, newer, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A2")))
+        assert self._sources(context)[A.key]["type"] == {
+            EntitySchema.CloudMapAnalyzer: {"version": "2"}
+        }
+
+    def test_a_write_that_changes_nothing_keeps_the_type_within_an_analysis(self):
+        """In one analysis, a newer analyzer that writes what the record
+        already says after another changed it, or that changes the record
+        and changes it back, keeps the type the record had."""
+        old = AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "1"))
+        newer = AnalyzerRef(A.url, (EntitySchema.CloudMapAnalyzer, "2"))
+        context = self._context({})
+        _analyze(context, old, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A")))
+        first = self._sources(context)[A.key]
+
+        def write(ref: AnalyzerRef, **metadata: str) -> None:
+            with context._tracking_analyzer(ref):
+                context.add_record(Artifact(url=self.KEY, metadata=ArtifactMetadata(**metadata)))
+
+        with context._tracking_provenance("stub:s", new_analysis=True):
+            write(B, vendor="B")
+            write(newer, title="A")
+        assert self._sources(context)[A.key] == first
+
+        with context._tracking_provenance("stub:s", new_analysis=True):
+            write(newer, title="A2")
+            write(newer, title="A")
+        assert self._sources(context)[A.key] == first
+
+    def test_a_replaced_analysis_loses_its_type(self):
+        """An analysis that replaces another analyzer's removes its ``type``
+        with the rest of what it applied, keeping what a person wrote."""
+        note = {"description": "a person's note"}
+        context = self._context(
+            {
+                "metadata": {
+                    "title": "A's",
+                    "discovery": {
+                        "sources": {
+                            A.key: {
+                                **note,
+                                "applied": ["metadata/title"],
+                                "type": {EntitySchema.CloudMapAnalyzer: {"version": "1"}},
+                                "scopes": {"s.Scope": None},
+                            }
+                        }
+                    },
+                }
+            }
+        )
+        sharing = AnalyzerRef(B.url, scopes=("s.Scope",))
+        _analyze(context, sharing, Artifact(url=self.KEY, metadata=ArtifactMetadata(vendor="B")))
+        sources = self._sources(context)
+        assert sources[A.key] == note
+        assert sources[B.key]["type"] == {EntitySchema.CloudMapAnalyzer: None}
 
     def test_a_shared_scope_replaces_another_analyzer_s_analysis(self):
-        scoped = AnalyzerRef(A.url, "", ("s.Scope",))
-        sharing = AnalyzerRef(B.url, "", ("s.Scope",))
-        elsewhere = AnalyzerRef("git://e.com/c.git#:c.py#C", "", ("t.Scope",))
+        scoped = AnalyzerRef(A.url, scopes=("s.Scope",))
+        sharing = AnalyzerRef(B.url, scopes=("s.Scope",))
+        elsewhere = AnalyzerRef("git://e.com/c.git#:c.py#C", scopes=("t.Scope",))
         idle = AnalyzerRef("git://e.com/d.git#:d.py#D")
         context = self._context({})
         _analyze(context, scoped, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="A")))
@@ -923,6 +1006,7 @@ class TestRetraction:
         assert sources[sharing.key] == {
             "applied": ["metadata/version"],
             "last_changed": sources[sharing.key]["last_changed"],
+            "type": {EntitySchema.CloudMapAnalyzer: None},
             "scopes": {"s.Scope": None},
         }
 
@@ -1068,7 +1152,12 @@ class TestRetraction:
         context = self._context({"metadata": {"discovery": {"sources": {A.key: note}}}})
         _analyze(context, A, Artifact(url=self.KEY, metadata=ArtifactMetadata(title="T")))
         entry = self._sources(context)[A.key]
-        assert entry == {**note, "applied": ["metadata/title"], "last_changed": entry["last_changed"]}
+        assert entry == {
+            **note,
+            "applied": ["metadata/title"],
+            "last_changed": entry["last_changed"],
+            "type": {EntitySchema.CloudMapAnalyzer: None},
+        }
         # retracting the title leaves what a person wrote there
         _analyze(context, A, Artifact(url=self.KEY))
         assert self._record(context).metadata.title == ""
@@ -1084,7 +1173,7 @@ class TestRetraction:
                             A.key: {
                                 "applied": ["metadata/title"],
                                 "last_changed": "2026-01-01T00:00:00Z",
-                                "version": "1",
+                                "type": {EntitySchema.CloudMapAnalyzer: {"version": "1"}},
                                 "scopes": {"s.Scope": None},
                             },
                             "https://api.example.com/x": None,
@@ -1164,13 +1253,13 @@ class TestRetraction:
 
 def test_analyses_round_trip(memory_store: MemoryStore) -> None:
     """Each analysis, keyed by its analyzer, loads and saves with its
-    ``applied``, bare and with the old values, ``last_changed``, ``version``
+    ``applied``, bare and with the old values, ``last_changed``, ``type``
     and ``scopes``; an entry without ``applied`` with what it has, or nothing."""
     sources = {
         A.key: {
             "applied": ["metadata/title", {"metadata/description": "old"}, {"type/x.T": None}],
             "last_changed": "2026-01-01T00:00:00Z",
-            "version": "1",
+            "type": {EntitySchema.CloudMapAnalyzer: {"version": "1"}},
             "scopes": {"s.Scope": None},
         },
         # a person took over everything B applied
@@ -1201,8 +1290,8 @@ def test_an_old_shape_record_loads_without_its_provenance(
     tmp_path: Path, open_store: OpenStore
 ) -> None:
     """A cloud map written before ``sources`` was keyed by analyzer loads
-    with its analyzer claims and top-level ``applied`` dropped, keeping its
-    plain URLs and any analysis beside them."""
+    with its analyzer claims, top-level ``applied`` and analyzer ``version``
+    dropped, keeping its plain URLs and any analysis beside them."""
     claim = {
         EntitySchema.CloudMapAnalyzer: {
             "instantiated_by": {"git://github.com/onecommons/unfurl.git#v1:a.py#A": None}
@@ -1219,7 +1308,7 @@ def test_an_old_shape_record_loads_without_its_provenance(
                         "sources": {
                             "git://h/r.git": claim,
                             "https://api.example.com/x": None,
-                            A.key: {"applied": ["type/x"]},
+                            A.key: {"applied": ["type/x"], "version": "1"},
                         },
                         "applied": {"git://h/r.git": ["type/x"]},
                         "dependent": True,

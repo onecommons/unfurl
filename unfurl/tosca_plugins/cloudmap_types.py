@@ -30,7 +30,7 @@ class cloudmap_artifacts_Attestation(cloudmap_artifacts_Root):
 
 class cloudmap_artifacts_CloudMapAnalyzer(cloudmap_artifacts_Root):
     """
-    A source of a cloud map record, as the analyzers that produced the record from it: each is the git URL of its class in ``instantiated_by``.
+    An analyzer, as the ``type`` of its analysis in a record's ``metadata.discovery.sources`` names it, with the analyzer's version as the ``version`` constraint. An analyzer that doesn't declare a type has this one.
     """
 
     _type_name = "cloudmap.artifacts.CloudMapAnalyzer"

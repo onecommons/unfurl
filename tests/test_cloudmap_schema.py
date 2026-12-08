@@ -126,8 +126,8 @@ def test_metadata_takes_only_its_own_kinds_keys(
 _SOURCES = [
     # a discovery.sources entry, and whether the schema accepts it
     (None, True),
-    ({"description": "renamed it", "org.example.ticket": "T-1", "version": 2}, True),
-    ({"applied": [], "version": "1.0"}, True),
+    ({"description": "renamed it", "org.example.ticket": "T-1", "type": {"org.example.Tracker": None}}, True),
+    ({"applied": [], "type": {"cloudmap.artifacts.CloudMapAnalyzer": {"version": "1.0"}}}, True),
     ({"ticket": "T-1"}, False),
 ]
 

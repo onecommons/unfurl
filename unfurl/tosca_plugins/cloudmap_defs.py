@@ -940,8 +940,9 @@ class Source(Extensible):
     RFC 3339"""
     description: str = ""
     """Explains the source, e.g. what a linked PR changed."""
-    version: Union[str, int, float] = ""
-    """The analyzer's version, if it has one."""
+    type: Optional[TypeRefJson] = None
+    """The analyzer's type, with its version as the constraint, as of the
+    analysis's last change to the record."""
     scopes: Dict[str, None] = field(default_factory=dict)
     """The scopes the analyzer analyses in: another analyzer's analysis in
     one of them replaces this one."""
@@ -997,7 +998,8 @@ class Discovery:
             validate_url(url, "Discovery.sources"): (
                 entry
                 if entry is None or isinstance(entry, Source)
-                else Source(**entry)
+                # without an older form's analyzer version
+                else Source(**{k: v for k, v in entry.items() if k != "version"})
             )
             for url, entry in (self.sources or {}).items()
             if not is_old_claim(entry)
@@ -2337,9 +2339,15 @@ class Analyzer:
     record without versions. See :py:meth:`CloudMapWriter.delete_record`.
     """
 
+    type: str = ""
+    """The type of this analyzer, recorded in the ``type`` of each analysis
+    that changes a record. ``cloudmap.artifacts.CloudMapAnalyzer`` if not
+    set."""
+
     version: str = ""
-    """This analyzer's version, recorded with what it produces if it isn't
-    built into Unfurl."""
+    """This analyzer's version, recorded as the version constraint of its
+    ``type`` if it isn't built into Unfurl. A built-in analyzer has Unfurl's
+    release version."""
 
     scopes: Sequence[str] = ()
     """Type names of the scopes this analyzer analyses in: its analysis of a

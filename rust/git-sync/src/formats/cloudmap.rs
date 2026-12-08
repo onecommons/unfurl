@@ -644,9 +644,9 @@ impl DataFormat for CloudMapFormat {
         validate_record(path.trim_start_matches('/'), json)
     }
 
-    /// Drops the analyzer claims among the `metadata.discovery.sources` and
-    /// the top-level `metadata.discovery.applied` of a cloud map written
-    /// before sources were keyed by analyzer.
+    /// Drops the analyzer claims among the `metadata.discovery.sources`, the
+    /// top-level `metadata.discovery.applied` of a cloud map written before
+    /// sources were keyed by analyzer, and each source's `version`.
     fn prepare_read(&self, json: &mut serde_json::Value) {
         drop_old_discovery(json);
     }
@@ -1301,7 +1301,8 @@ fn is_old_claim(entry: &serde_json::Value) -> bool {
 
 /// Drops from each record of the cloud map `document`, and its versions,
 /// the `metadata.discovery` an older form of the format wrote: a top-level
-/// `applied` and the analyzer claims among the `sources`. A `dependent:
+/// `applied`, the analyzer claims among the `sources` and the `version` of a
+/// `sources` entry. A `dependent:
 /// true` becomes `"owners"`, and `false` is dropped. Must match
 /// `drop_old_discovery` in `unfurl/cloudmap/db.py`.
 fn drop_old_discovery(document: &mut serde_json::Value) {
@@ -1340,6 +1341,11 @@ fn drop_old_record_discovery(record: &mut serde_json::Value) {
             .and_then(serde_json::Value::as_object_mut)
         {
             sources.retain(|_, entry| !is_old_claim(entry));
+            for entry in sources.values_mut() {
+                if let Some(entry) = entry.as_object_mut() {
+                    entry.remove("version");
+                }
+            }
         }
     }
     if let Some(versions) = record
@@ -1952,8 +1958,8 @@ mod tests {
         };
         for entry in [
             json!(null),
-            json!({"description": "d", "version": 2, "org.example.ticket": "T-1"}),
-            json!({"applied": [], "version": "1"}),
+            json!({"description": "d", "type": {"org.example.Tracker": null}, "org.example.ticket": "T-1"}),
+            json!({"applied": [], "type": {"cloudmap.artifacts.CloudMapAnalyzer": {"version": "1"}}}),
         ] {
             assert!(
                 validate_record("repositories", &record(entry.clone())).is_none(),
@@ -2028,6 +2034,27 @@ mod tests {
             document["artifacts"]["pkg:generic/c"]["versions"]["v1"]["metadata"]["discovery"]
                 ["dependent"],
             json!("owners")
+        );
+    }
+
+    #[test]
+    fn reading_drops_a_source_s_version() {
+        let mut document = json!({
+            "kind": "CloudMap",
+            "artifacts": {
+                "pkg:generic/a": {"metadata": {"discovery": {"sources": {
+                    "git://x/a.git#:a.py#A": {"applied": ["metadata/title"], "version": "1"},
+                    "https://api.example.com/x": null,
+                }}}},
+            },
+        });
+        CloudMapFormat.prepare_read(&mut document);
+        assert_eq!(
+            document["artifacts"]["pkg:generic/a"]["metadata"]["discovery"]["sources"],
+            json!({
+                "git://x/a.git#:a.py#A": {"applied": ["metadata/title"]},
+                "https://api.example.com/x": null,
+            })
         );
     }
 

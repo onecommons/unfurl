@@ -29,8 +29,10 @@ artifact_types:
   cloudmap.artifacts.CloudMapAnalyzer:
     derived_from: cloudmap.artifacts.Root
     description: >
-      A source of a cloud map record, as the analyzers that produced the
-      record from it: each is the git URL of its class in ``instantiated_by``.
+      An analyzer, as the ``type`` of its analysis in a record's
+      ``metadata.discovery.sources`` names it, with the analyzer's version as
+      the ``version`` constraint. An analyzer that doesn't declare a type has
+      this one.
 
   cloudmap.artifacts.Pipeline:
     derived_from: cloudmap.artifacts.Root

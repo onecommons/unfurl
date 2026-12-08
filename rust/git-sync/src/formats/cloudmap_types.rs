@@ -4016,14 +4016,14 @@ impl ::std::convert::From<f64> for SharedMetadataVersion {
         Self::Number(value)
     }
 }
-#[doc = "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``."]
+#[doc = "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied`` and ``scopes`` into its analyzer's entry, and ``last_changed`` and ``type`` when it changes the record. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``."]
 #[doc = r""]
 #[doc = r" <details><summary>JSON schema</summary>"]
 #[doc = r""]
 #[doc = r" ```json"]
 #[doc = "{"]
 #[doc = "  \"title\": \"Source\","]
-#[doc = "  \"description\": \"A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.\","]
+#[doc = "  \"description\": \"A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied`` and ``scopes`` into its analyzer's entry, and ``last_changed`` and ``type`` when it changes the record. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.\","]
 #[doc = "  \"type\": \"object\","]
 #[doc = "  \"properties\": {"]
 #[doc = "    \"applied\": {"]
@@ -4058,16 +4058,9 @@ impl ::std::convert::From<f64> for SharedMetadataVersion {
 #[doc = "        \"type\": \"null\""]
 #[doc = "      }"]
 #[doc = "    },"]
-#[doc = "    \"version\": {"]
-#[doc = "      \"description\": \"The analyzer's version, if it has one.\","]
-#[doc = "      \"anyOf\": ["]
-#[doc = "        {"]
-#[doc = "          \"type\": \"string\""]
-#[doc = "        },"]
-#[doc = "        {"]
-#[doc = "          \"type\": \"number\""]
-#[doc = "        }"]
-#[doc = "      ]"]
+#[doc = "    \"type\": {"]
+#[doc = "      \"description\": \"The analyzer's type, ``cloudmap.artifacts.CloudMapAnalyzer`` unless the analyzer declares another, with the analyzer's version, if it has one, as the type's ``version`` constraint. Set when the analysis last changed the record.\","]
+#[doc = "      \"$ref\": \"#/definitions/typeRef\""]
 #[doc = "    }"]
 #[doc = "  },"]
 #[doc = "  \"additionalProperties\": true,"]
@@ -4092,9 +4085,13 @@ pub struct Source {
         skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
     )]
     pub scopes: ::std::collections::HashMap<::std::string::String, ()>,
-    #[doc = "The analyzer's version, if it has one."]
-    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
-    pub version: ::std::option::Option<SourceVersion>,
+    #[doc = "The analyzer's type, ``cloudmap.artifacts.CloudMapAnalyzer`` unless the analyzer declares another, with the analyzer's version, if it has one, as the type's ``version`` constraint. Set when the analysis last changed the record."]
+    #[serde(
+        rename = "type",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub type_: ::std::option::Option<TypeRef>,
 }
 impl ::std::default::Default for Source {
     fn default() -> Self {
@@ -4103,7 +4100,7 @@ impl ::std::default::Default for Source {
             description: Default::default(),
             last_changed: Default::default(),
             scopes: Default::default(),
-            version: Default::default(),
+            type_: Default::default(),
         }
     }
 }
@@ -4137,43 +4134,6 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
 {
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self::Object(value)
-    }
-}
-#[doc = "The analyzer's version, if it has one."]
-#[doc = r""]
-#[doc = r" <details><summary>JSON schema</summary>"]
-#[doc = r""]
-#[doc = r" ```json"]
-#[doc = "{"]
-#[doc = "  \"description\": \"The analyzer's version, if it has one.\","]
-#[doc = "  \"anyOf\": ["]
-#[doc = "    {"]
-#[doc = "      \"type\": \"string\""]
-#[doc = "    },"]
-#[doc = "    {"]
-#[doc = "      \"type\": \"number\""]
-#[doc = "    }"]
-#[doc = "  ]"]
-#[doc = "}"]
-#[doc = r" ```"]
-#[doc = r" </details>"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum SourceVersion {
-    String(::std::string::String),
-    Number(f64),
-}
-impl ::std::fmt::Display for SourceVersion {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            Self::String(x) => x.fmt(f),
-            Self::Number(x) => x.fmt(f),
-        }
-    }
-}
-impl ::std::convert::From<f64> for SourceVersion {
-    fn from(value: f64) -> Self {
-        Self::Number(value)
     }
 }
 #[doc = "`Type`"]

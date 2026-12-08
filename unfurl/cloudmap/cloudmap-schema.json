@@ -43,7 +43,7 @@
       }
     },
     "source": {
-      "description": "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.",
+      "description": "A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied`` and ``scopes`` into its analyzer's entry, and ``last_changed`` and ``type`` when it changes the record. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.",
       "title": "Source",
       "$$target": "#/definitions/source",
       "type": "object",
@@ -77,16 +77,9 @@
           "type": "string",
           "description": "Explains the source, e.g. what a linked PR changed."
         },
-        "version": {
-          "description": "The analyzer's version, if it has one.",
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "number"
-            }
-          ]
+        "type": {
+          "$ref": "#/definitions/typeRef",
+          "description": "The analyzer's type, ``cloudmap.artifacts.CloudMapAnalyzer`` unless the analyzer declares another, with the analyzer's version, if it has one, as the type's ``version`` constraint. Set when the analysis last changed the record."
         },
         "scopes": {
           "type": "object",

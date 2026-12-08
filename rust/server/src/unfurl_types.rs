@@ -863,7 +863,7 @@ pub enum CloudmapSharedMetadataVersion {
     String(String),
     Number(f64),
 }
-/// A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied``, ``last_changed``, ``version`` and ``scopes`` into its analyzer's entry. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.
+/// A source of a record's metadata, such as a PR explaining a manual edit, or an analyzer, whose ``applied`` records what its analysis applied. An analysis merges ``applied`` and ``scopes`` into its analyzer's entry, and ``last_changed`` and ``type`` when it changes the record. It replaces its analyzer's earlier analysis, and that of any analyzer that shares one of its ``scopes``: it undoes what their ``applied`` lists that it doesn't apply (a key they added is removed and a key they replaced or deleted gets its old value back) and removes those four fields from their entries, removing an entry only when nothing is left in it. A write outside analysis removes the keys it changes from every entry's ``applied``.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
 pub struct CloudmapSource {
@@ -875,19 +875,12 @@ pub struct CloudmapSource {
     pub last_changed: Option<chrono::DateTime<chrono::Utc>>,
     /// Type names of the scopes the analyzer analyses in: an analysis by another analyzer that shares one replaces this one.
     pub scopes: Option<std::collections::HashMap<String, Option<()>>>,
-    /// The analyzer's version, if it has one.
-    pub version: Option<CloudmapSourceVersion>,
+    /// Type references with optional constraints. Keys are type names, values are either null or objects with constraint properties such as version. The key "metadata" isn't a type name: it holds metadata about the URL these types are given for, such as when it last changed the record (``last_changed``).
+    #[serde(rename = "type")]
+    pub r#type: Option<Box<CloudmapTypeRef>>,
     /// Additional properties not defined in the schema.
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
-}
-/// The analyzer's version, if it has one.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
-#[serde(untagged)]
-pub enum CloudmapSourceVersion {
-    #[default]
-    String(String),
-    Number(f64),
 }
 #[serde_with::skip_serializing_none]
 #[derive(

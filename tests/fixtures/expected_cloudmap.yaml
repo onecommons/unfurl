@@ -56,6 +56,9 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
       issues_url: https://unfurl.cloud/onecommons/blueprints/odoo/-/issues
     default_branch: main
     branches:
@@ -103,6 +106,9 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
       issues_url: https://unfurl.cloud/onecommons/std/-/issues
     default_branch: main
     branches:
@@ -153,6 +159,9 @@ repositories:
             - protocols
             - tags
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
       issues_url: https://unfurl.cloud/onecommons/unfurl-types/-/issues
     default_branch: main
     branches:
@@ -205,6 +214,9 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/feb20a/dashboard.git#:ensemble/ensemble.yaml:
     type:
@@ -224,6 +236,9 @@ artifacts:
             - references/git:~1~1unfurl.cloud~1onecommons~1std.git#v1.1.1:./cloudmap.artifacts.unfurl.Package/version
             - type/cloudmap.artifacts.unfurl.Ensemble
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
     type:
@@ -264,6 +279,9 @@ artifacts:
             - references/pkg:oci~1odoo?repository_url=docker.io~1bitnami~1odoo&tag=latest
             - type/cloudmap.artifacts.unfurl.Ensemble/version
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/blueprints/odoo.git#:.gitlab-ci.yml:
     type:
@@ -276,6 +294,9 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/blueprints/odoo.git#:ensemble-template.yaml%23spec/service_template:
     type:
@@ -316,6 +337,9 @@ artifacts:
             - references/pkg:oci~1odoo?repository_url=docker.io~1bitnami~1odoo&tag=latest
             - type/cloudmap.artifacts.tosca.ServiceTemplate/version
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/std.git#:.devcontainer/Containerfile:
     type:
@@ -328,6 +352,9 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.Containerfile
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/std.git#:.gitlab-ci.yml:
     type:
@@ -340,6 +367,9 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/std.git#:dummy-ensemble.yaml:
     type:
@@ -354,6 +384,9 @@ artifacts:
             - digest
             - type/cloudmap.artifacts.tosca.TypeLibrary
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/unfurl-types.git#:.gitlab-ci.yml:
     type:
@@ -366,6 +399,9 @@ artifacts:
             applied:
             - type/cloudmap.artifacts.GitLabPipeline
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   git://unfurl.cloud/onecommons/unfurl-types.git#:dummy-ensemble.yaml:
     type:
@@ -380,6 +416,9 @@ artifacts:
             - digest
             - type/cloudmap.artifacts.tosca.TypeLibrary
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
   pkg:oci/odoo?repository_url=docker.io/bitnami/odoo&tag=latest:
     type:
@@ -393,6 +432,9 @@ artifacts:
             - metadata/description
             - type/cloudmap.artifacts.oci.Image
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
 services:
   https://example.com/oodo:
     type:
@@ -406,6 +448,9 @@ services:
             - instantiated_by/git:~1~1unfurl.cloud~1feb20a~1dashboard.git#:environments~1aws~1onecommons~1blueprints~1odoo~1odoo-aws-1~1ensemble.yaml
             - type/Odoo@unfurl.cloud~1onecommons~1blueprints~1odoo
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     instantiated_by:
       git://unfurl.cloud/feb20a/dashboard.git#:environments/aws/onecommons/blueprints/odoo/odoo-aws-1/ensemble.yaml:
@@ -443,6 +488,9 @@ instantiations:
             - source_revision
             - type/cloudmap.artifacts.unfurl.Ensemble
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: namespace
 types:
   AMIBootImage@unfurl.cloud/onecommons/std:aws/compute:
@@ -474,6 +522,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -512,6 +563,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -543,6 +597,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -590,6 +647,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -638,6 +698,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -676,6 +739,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -711,6 +777,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -742,6 +811,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -777,6 +849,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -812,6 +887,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -860,6 +938,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -910,6 +991,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -962,6 +1046,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1012,6 +1099,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1064,6 +1154,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1114,6 +1207,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1163,6 +1259,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1197,6 +1296,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1239,6 +1341,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1280,6 +1385,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1325,6 +1433,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1364,6 +1475,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1400,6 +1514,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1443,6 +1560,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1482,6 +1602,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1516,6 +1639,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1550,6 +1676,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -1580,6 +1709,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -1613,6 +1745,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -1643,6 +1778,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -1677,6 +1815,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -1715,6 +1856,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1759,6 +1903,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1798,6 +1945,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -1849,6 +1999,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1886,6 +2039,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1932,6 +2088,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -1971,6 +2130,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2008,6 +2170,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2047,6 +2212,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2082,6 +2250,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2125,6 +2296,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2163,6 +2337,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2205,6 +2382,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2235,6 +2415,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2267,6 +2450,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2297,6 +2483,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2335,6 +2524,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2370,6 +2562,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2407,6 +2602,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2441,6 +2639,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2484,6 +2685,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2518,6 +2722,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2557,6 +2764,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2596,6 +2806,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2631,6 +2844,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -2678,6 +2894,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2715,6 +2934,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2767,6 +2989,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2815,6 +3040,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2867,6 +3095,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2917,6 +3148,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -2969,6 +3203,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3019,6 +3256,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3068,6 +3308,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3102,6 +3345,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3145,6 +3391,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3179,6 +3428,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3207,6 +3459,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3241,6 +3496,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3282,6 +3540,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3315,6 +3576,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3356,6 +3620,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3394,6 +3661,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3428,6 +3698,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3460,6 +3733,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3496,6 +3772,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -3526,6 +3805,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
     unfurl.tosca.metadata:
       deployable: true
       implementations:
@@ -3551,6 +3833,9 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: namespace
   PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types:
     name: PostgresDBInstance@unfurl.cloud/onecommons/std:generic_types
@@ -3587,6 +3872,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3625,6 +3913,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3660,6 +3951,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3698,6 +3992,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3737,6 +4034,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3775,6 +4075,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -3817,6 +4120,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3856,6 +4162,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3899,6 +4208,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3936,6 +4248,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -3974,6 +4289,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4013,6 +4331,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4053,6 +4374,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -4090,6 +4414,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4124,6 +4451,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4164,6 +4494,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4203,6 +4536,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4238,6 +4574,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4284,6 +4623,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4318,6 +4660,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4350,6 +4695,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4382,6 +4730,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4423,6 +4774,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4456,6 +4810,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -4487,6 +4844,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4523,6 +4883,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -4552,6 +4915,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4587,6 +4953,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4626,6 +4995,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4663,6 +5035,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4704,6 +5079,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4741,6 +5119,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -4778,6 +5159,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4815,6 +5199,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4852,6 +5239,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4885,6 +5275,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4926,6 +5319,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4962,6 +5358,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -4997,6 +5396,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5029,6 +5431,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5058,6 +5463,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5091,6 +5499,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5124,6 +5535,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5155,6 +5569,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5188,6 +5605,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5221,6 +5641,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5255,6 +5678,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5294,6 +5720,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -5326,6 +5755,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     dependencies:
       implementation_requirements:
@@ -5364,6 +5796,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -5396,6 +5831,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5427,6 +5865,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5458,6 +5899,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -5483,6 +5927,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false
@@ -5508,6 +5955,9 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
   unfurl.relationships.ConnectsTo.GoogleCloudProject:
     name: unfurl.relationships.ConnectsTo.GoogleCloudProject
     kind: component
@@ -5528,6 +5978,9 @@ types:
             - metadata/title
             - name
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
   unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types:
     name: unfurl.relationships.ConnectsTo.K8sCluster@unfurl.cloud/onecommons/unfurl-types
     kind: component
@@ -5550,6 +6003,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: true
@@ -5576,6 +6032,9 @@ types:
             - unfurl.tosca.metadata/deployable
             - unfurl.tosca.metadata/implementations
             last_changed: '2026-01-01T00:00:00Z'
+            type:
+              cloudmap.artifacts.CloudMapAnalyzer:
+                version: 1.3.0b5
         dependent: owners
     unfurl.tosca.metadata:
       deployable: false

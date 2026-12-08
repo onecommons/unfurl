@@ -330,12 +330,6 @@ pub const METADATA_FIELDS: &[(&str, &[&str], &str)] = &[
 /// The keys a `metadata.discovery.sources` entry declares and the
 /// pattern any other key must match.
 pub const SOURCE_FIELDS: (&[&str], &str) = (
-    &[
-        "applied",
-        "last_changed",
-        "description",
-        "version",
-        "scopes",
-    ],
+    &["applied", "last_changed", "description", "type", "scopes"],
     "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){2,}$",
 );

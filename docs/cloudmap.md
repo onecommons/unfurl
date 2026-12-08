@@ -279,6 +279,8 @@ This artifact for an ensemble file is from an analysis of its repository. Unfurl
 :language: yaml
 ```
 
+The entry's `type` names the analyzer's type, `cloudmap.artifacts.CloudMapAnalyzer` unless the analyzer declares another. Its `version` is the analyzer's version: for an analyzer built into Unfurl, the Unfurl release. Unfurl sets `last_changed` and `type` only when the analysis changes the record, so analyzing an unchanged record with a newer analyzer leaves them as they were.
+
 An entry without `applied` is a plain source: a URL that explains the record, such as the pull request behind a manual edit. Its value can be `null`, or have a `description`. Unfurl doesn't change plain sources.
 
 When an analyzer analyzes a record again, its new analysis replaces its earlier one. Unfurl undoes what the earlier analysis applied and the new one doesn't:

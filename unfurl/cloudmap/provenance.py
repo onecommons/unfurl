@@ -43,6 +43,8 @@ from ..logs import UnfurlLogger
 from ..tosca_plugins.cloudmap_defs import (
     AnalyzerContext,
     AnalyzerLogger,
+    EntitySchema,
+    TypeRefJson,
     AppliedKey,
     Artifact,
     CloudMapRecord,
@@ -66,6 +68,7 @@ from ..tosca_plugins.cloudmap_defs import (
 )
 import git
 
+from .. import __version__
 from ..localenv import LocalEnv
 from .db import CloudMapStore
 from ..repo import GitRepo, normalize_git_url, split_git_url_with_commit
@@ -83,13 +86,19 @@ UNFURL_REPOSITORY = "git://github.com/onecommons/unfurl.git"
 @dataclasses.dataclass(frozen=True)
 class AnalyzerRef:
     """An analyzer: the git url of its class, without a revision, or "" if
-    its file is in no git repository, and then its Python name; for an
-    analyzer that isn't built in, its version; and its scopes."""
+    its file is in no git repository, and then its Python name; its type and
+    that type's version, "" if none; and its scopes."""
 
     url: str
-    version: str = ""
+    type: Tuple[str, str] = (EntitySchema.CloudMapAnalyzer, "")
     scopes: Tuple[str, ...] = ()
     name: str = ""
+
+    @property
+    def type_ref(self) -> TypeRefJson:
+        """``type`` as a source entry's ``type``."""
+        name, version = self.type
+        return {name: {"version": version} if version else None}
 
     @property
     def identity(self) -> str:
@@ -113,7 +122,19 @@ def _identity(url: str) -> str:
 
 def unfurl_ref() -> AnalyzerRef:
     """What makes the writes no analyzer makes: Unfurl itself."""
-    return AnalyzerRef(UNFURL_REPOSITORY)
+    return AnalyzerRef(UNFURL_REPOSITORY, _builtin_type(None))
+
+
+def _builtin_type(cls: Optional[type]) -> Tuple[str, str]:
+    """The type of the built-in analyzer ``cls``, or of Unfurl, at Unfurl's
+    release version."""
+    return (getattr(cls, "type", "") or EntitySchema.CloudMapAnalyzer, _release())
+
+
+@functools.lru_cache(maxsize=None)
+def _release() -> str:
+    """Unfurl's release version, without a development or local part."""
+    return __version__()
 
 
 def _repository_url(repo: git.Repo) -> str:
@@ -173,12 +194,16 @@ def analyzer_ref(cls: type, file: str = "") -> AnalyzerRef:
     if file and is_relative_to(file, package):
         path = os.path.relpath(file, os.path.dirname(package))
         return AnalyzerRef(
-            f"{UNFURL_REPOSITORY}#:{path}#{cls.__name__}", "", scopes, name
+            f"{UNFURL_REPOSITORY}#:{path}#{cls.__name__}",
+            _builtin_type(cls),
+            scopes,
+            name,
         )
+    type_name = str(getattr(cls, "type", "") or EntitySchema.CloudMapAnalyzer)
     version = str(getattr(cls, "version", "") or "")
     repository, path = _located(file) if file else ("", "")
     url = f"{repository}#:{path}#{cls.__name__}" if repository else ""
-    return AnalyzerRef(url, version, scopes, name)
+    return AnalyzerRef(url, (type_name, version), scopes, name)
 
 
 def record_identity(record: "CloudMapRecord") -> Tuple[str, str]:
@@ -330,7 +355,7 @@ def _applied(record: Dict[str, Any]) -> Dict[str, List[AppliedKey]]:
 
 
 # the fields of a `discovery.sources` entry that an analysis sets
-ANALYSIS_FIELDS = ("applied", "last_changed", "version", "scopes")
+ANALYSIS_FIELDS = ("applied", "last_changed", "type", "scopes")
 
 
 def _without_analysis(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -673,9 +698,10 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _set_last_changed(record: "CloudMapRecord", analyzer: str) -> None:
+def _set_last_changed(record: "CloudMapRecord", ref: AnalyzerRef) -> None:
     """Set ``metadata.discovery.last_changed`` to now, and the
-    ``last_changed`` of ``analyzer``'s entry, if it has an ``applied``."""
+    ``last_changed`` and ``type`` of ``ref``'s entry, if it has an
+    ``applied``."""
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
@@ -683,14 +709,16 @@ def _set_last_changed(record: "CloudMapRecord", analyzer: str) -> None:
         metadata.discovery = Discovery()
     now = _now()
     metadata.discovery.last_changed = now
-    entry = metadata.discovery.sources.get(analyzer)
+    entry = metadata.discovery.sources.get(ref.key)
     if entry is not None and entry.applied is not None:
         entry.last_changed = now
+        entry.type = ref.type_ref
 
 
 def _restore_last_changed(record: "CloudMapRecord", original: Dict[str, Any]) -> None:
     """Give ``record`` the ``last_changed`` stamps of the serialized
-    ``original``, the record and each of its entries."""
+    ``original``, the record and each of its entries, and the entries'
+    ``type``."""
     metadata = getattr(record, "metadata", None)
     if not isinstance(metadata, CommonMetadata):
         return
@@ -706,6 +734,7 @@ def _restore_last_changed(record: "CloudMapRecord", original: Dict[str, Any]) ->
     for url, entry in discovery.sources.items():
         if entry is not None:
             entry.last_changed = (stamped.get(url) or {}).get("last_changed", "")
+            entry.type = (stamped.get(url) or {}).get("type")
 
 
 def _own_discovery(
@@ -1378,12 +1407,11 @@ class ProvenanceTrackingContext(AnalyzerContext):
         others.update({url: e for url, e in own.items() if e is not None})
         if items or keep_empty:
             analysis: Dict[str, Any] = {"applied": items}
-            # its last change, until a change now
-            before = (kept.get(ref.key) or {}).get("last_changed")
-            if before:
-                analysis["last_changed"] = before
-            if ref.version:
-                analysis["version"] = ref.version
+            # its last change and type then, until a change now
+            for field in ("last_changed", "type"):
+                before = (kept.get(ref.key) or {}).get(field)
+                if before:
+                    analysis[field] = before
             if ref.scopes:
                 analysis["scopes"] = {scope: None for scope in ref.scopes}
             others[ref.key] = {**(others.get(ref.key) or {}), **analysis}
@@ -1454,7 +1482,7 @@ class ProvenanceTrackingContext(AnalyzerContext):
             content = field_pointers(record.asdict())
             if original is None or field_pointers(original) != content:
                 if previous is None or field_pointers(previous) != content:
-                    _set_last_changed(record, ref.key)
+                    _set_last_changed(record, ref)
             else:
                 _restore_last_changed(record, original)
         _set_dependent(record, self._mark(record, previous, dependent))

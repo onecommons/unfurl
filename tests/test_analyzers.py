@@ -1350,7 +1350,9 @@ class TestAnalyzeUrlPipelineRuns:
         assert set(sources) == {"git://github.com/onecommons/unfurl.git", enricher}
         # along with the fields it wrote as Unfurl had
         assert "metadata/description" in sources[enricher]["applied"]
-        assert sources[enricher]["version"] == "2.0"
+        assert sources[enricher]["type"] == {
+            EntitySchema.CloudMapAnalyzer: {"version": "2.0"}
+        }
 
     def test_a_failed_analyzer_isn_t_listed(self, tmp_path):
         """A run whose analyzer raised is Unfurl's analysis alone."""
@@ -2191,6 +2193,7 @@ kind: Project
                     _built_in("ContainerBuilderAnalyzer"): {
                         "applied": ["type/cloudmap.artifacts.Containerfile"],
                         "last_changed": _NOW,
+                        "type": _built_in_type(),
                     },
                 },
                 dependent="owners",
@@ -2255,6 +2258,7 @@ kind: Project
             _built_in("OCIArtifactAnalyzer"): {
                 "applied": sorted(field_pointers(expected_instantiation.asdict())),
                 "last_changed": _NOW,
+                "type": _built_in_type(),
             }
         },
         last_changed=_NOW,
@@ -2304,6 +2308,13 @@ def frozen_now(monkeypatch):
     monkeypatch.setattr(provenance, "_now", lambda: _NOW)
 
 
+def _built_in_type() -> dict:
+    """The ``type`` a built-in analyzer's analysis records."""
+    from unfurl import __version__
+
+    return {EntitySchema.CloudMapAnalyzer: {"version": __version__()}}
+
+
 def _analyzed(record, analyzer: str = _UNFURL_CLAIM):
     """``record`` as ``analyzer``'s analysis of its own url leaves it: owning
     its fields, and stamped by :func:`frozen_now`."""
@@ -2313,7 +2324,9 @@ def _analyzed(record, analyzer: str = _UNFURL_CLAIM):
     discovery = record.metadata.discovery or Discovery()
     applied = sorted(field_pointers(record.asdict()))
     if applied:
-        discovery.sources[analyzer] = Source(applied=applied, last_changed=_NOW)
+        discovery.sources[analyzer] = Source(
+            applied=applied, last_changed=_NOW, type=_built_in_type()
+        )
     discovery.last_changed = _NOW
     record.metadata.discovery = discovery
     return record
@@ -3281,15 +3294,25 @@ def test_analyze_url_records_a_canonical_source(tmp_path):
 
 def test_a_built_in_analyzer_is_named_without_unfurl_s_revision() -> None:
     """A release, a development install and one with no metadata name a
-    built-in analyzer, and Unfurl's own claim, the same way."""
+    built-in analyzer, and Unfurl's own claim, the same way; its type has
+    Unfurl's release version, without a development or local part."""
     from unfurl.cloudmap import provenance
 
     url = "git://github.com/onecommons/unfurl.git#:unfurl/cloudmap/analyzers.py#UnfurlAnalyzer"
-    for version in ("1.4.0", "1.4.1.dev5", "0.0.0"):
-        with patch("unfurl.__version__", return_value=version):
+    for version, release in (
+        ("1.4.0", "1.4.0"),
+        ("1.3.0b5.dev12+g0123abc", "1.3.0b5"),
+        ("0.0.0", "0.0.0"),
+    ):
+        provenance._release.cache_clear()
+        with patch("unfurl._dist_version", return_value=version):
             ref = provenance.analyzer_ref(UnfurlAnalyzer)
-            assert (ref.url, ref.version, ref.key) == (url, "", url)
-            assert provenance.unfurl_ref().key == provenance.UNFURL_REPOSITORY
+            assert (ref.url, ref.key) == (url, url)
+            assert ref.type_ref == {EntitySchema.CloudMapAnalyzer: {"version": release}}
+            unfurl = provenance.unfurl_ref()
+            assert unfurl.key == provenance.UNFURL_REPOSITORY
+            assert unfurl.type == (EntitySchema.CloudMapAnalyzer, release)
+    provenance._release.cache_clear()
 
 
 def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
@@ -3301,6 +3324,7 @@ def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
     from unfurl.cloudmap.provenance import AnalyzerRef, _located, analyzer_ref
 
     class MyAnalyzer(URLAnalyzer):
+        type = "example.analyzers.Custom"
         version = "2.10"
 
     repo = git.Repo.init(tmp_path / "project")
@@ -3317,7 +3341,7 @@ def test_a_custom_analyzer_is_named_by_its_repository(tmp_path: Path) -> None:
 
     local = f"git-local://{initial}#:analyzers/custom.py#MyAnalyzer"
     ref = analyzer_ref(MyAnalyzer, file)
-    assert (ref.url, ref.version) == (local, "2.10")
+    assert (ref.url, ref.type_ref) == (local, {"example.analyzers.Custom": {"version": "2.10"}})
     # a clone's origin is a local path, which names no repository
     assert analyzer_ref(MyAnalyzer, str(tmp_path / "clone" / "analyzers" / "custom.py")).url == local
 
@@ -4871,6 +4895,10 @@ def test_reanalyzing_a_type_library_removes_the_types_it_no_longer_defines(
     _analyze_library(cm, lib)
     provenance = cm.directory.context.provenance
     assert not provenance.failed and not provenance.errors
+    from unfurl import __version__
+
+    built_in = {EntitySchema.CloudMapAnalyzer: {"version": __version__()}}
+    assert leaf.asdict()["metadata"]["discovery"]["sources"][analyzer]["type"] == built_in
     assert extra not in db.types
     assert shared in db.types
     assert "Edited@example.com/org/lib" in db.types
