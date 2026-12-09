@@ -405,6 +405,58 @@ def test_merge_lists_keeps_the_sensitive_copy() -> None:
     assert isinstance(merged["l"][0], sensitive)
 
 
+OUTPUTS_TEMPLATE = """
+import unfurl
+import tosca
+from tosca import Property
+from unfurl.tosca_plugins import expr
+
+
+class Gl(tosca.nodes.Root):
+    plain: str
+    outputsTemplate: str = Property(
+        default=tosca.Eval("{%- set m = stdout | trim -%}EDIT{{ {'tok': m} }}"),
+        options=expr.sensitive,
+    )
+
+    def configure(self):
+        return unfurl.artifacts.ShellExecutable(
+            file="",
+            command="echo t0k",
+            shell=True,
+            input=tosca.Eval("{{ SELF.plain }}"),
+            outputsTemplate=self.outputsTemplate,
+        )
+
+
+gl = Gl(plain=PLAIN)
+"""
+
+
+@pytest.mark.parametrize(
+    "change,reruns",
+    [("nothing", False), ("input", True), ("outputsTemplate", True)],
+)
+def test_sensitive_outputs_template_isnt_rendered_to_check_digest(
+    change: str, reruns: bool, project: Path
+) -> None:
+    (project / "unfurl.yaml").write_text(PROJECT)
+    (project / "ensemble.yaml").write_text(ENSEMBLE)
+    template = project / "service_template.py"
+    template.write_text(OUTPUTS_TEMPLATE.replace("PLAIN", "'v1'").replace("EDIT", ""))
+    assert "gl" in deploy(project)
+    if change == "input":
+        template.write_text(
+            OUTPUTS_TEMPLATE.replace("PLAIN", "'v2'").replace("EDIT", "")
+        )
+    elif change == "outputsTemplate":
+        template.write_text(
+            OUTPUTS_TEMPLATE.replace("PLAIN", "'v1'").replace("EDIT", "{# edited #}")
+        )
+    # rendering the outputsTemplate before the task runs fails: stdout is undefined
+    assert ("gl" in deploy(project)) == reruns
+
+
 class Creds(tosca.DataEntity):
     pw: str = tosca.Property(options=expr.sensitive)
     user: str = "visible"

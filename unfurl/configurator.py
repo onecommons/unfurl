@@ -402,6 +402,26 @@ class Configurator(metaclass=AutoRegisterClass):
         """Return what to digest for an input or dependency with a sensitive value in it, or None to leave it out."""
         return None
 
+    def _redacts(self, task: "TaskView", key: str) -> bool:
+        """Does ``_redact_partly_sensitive`` handle this input or dependency?"""
+        return False
+
+    def _recorded_source(self, task: "TaskView", key: str) -> Optional[str]:
+        """Return the unevaluated template of an input or dependency, if it is one, without rendering it."""
+        if self._redacts(task, key):
+            return None
+        if "::" in key:
+            path, _, name = key.rpartition("::")
+            found = Ref(path).resolve(task.inputs.context, wantList="instance")
+            if len(found) != 1 or not isinstance(found[0], EntityInstance):
+                return None
+            original = found[0].attributes.get_original(name)
+        else:
+            original = task.inputs.get_original(key)
+        if is_template(original) and not is_sensitive(original):
+            return original
+        return None
+
     def _digested_form(
         self, task: "TaskView", key: str, value: Result
     ) -> Optional[object]:
@@ -559,7 +579,16 @@ class Configurator(metaclass=AutoRegisterClass):
         # results with a sensitive template's source in place of its value
         compared: List[Result] = []
         ctx = task.inputs.context
+        # inputs and dependencies saved in a redacted form or by their template's source
+        secret_keys = set(changeset.digestSecretKeys.split(","))
         for key in old_keys:
+            recorded = self._recorded_source(task, key) if key in secret_keys else None
+            if recorded is not None:
+                # compare the template's text: rendering it now could fail (e.g. an
+                # outputsTemplate that reads the task's stdout)
+                results.append(Result(recorded))
+                compared.append(results[-1])
+                continue
             if "::" in key:
                 found = Ref(key).resolve(ctx, wantList="result")
                 # resolve_one semantics but with a Result (in order to preserve external values)

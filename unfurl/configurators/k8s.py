@@ -547,11 +547,14 @@ class ResourceConfigurator(AnsibleConfigurator):
         "dryrun_resource",  # only affects dry runs
     )
 
+    def _redacts(self, task: TaskView, key: str) -> bool:
+        return key == f"{task.target.nested_key}::definition"
+
     def _redact_partly_sensitive(
         self, task: TaskView, key: str, value: Result
     ) -> Optional[object]:
         """Compare the rest of the target's definition when part of it is sensitive."""
-        if key != f"{task.target.nested_key}::definition":
+        if not self._redacts(task, key):
             return None
         redacted = redact_partly_sensitive(value)
         return None if redacted is None else _without_kompose_command(redacted)

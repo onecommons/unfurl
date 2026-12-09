@@ -261,11 +261,14 @@ class KomposeConfigurator(ShellConfigurator):
                 kw["dependencies"].append(artifact)
         return kw
 
+    def _redacts(self, task: TaskView, key: str) -> bool:
+        return key in self._compared_inputs
+
     def _redact_partly_sensitive(
         self, task: TaskView, key: str, value: Result
     ) -> Optional[object]:
         """Compare the rest of these inputs when part of one is sensitive."""
-        return redact_partly_sensitive(value) if key in self._compared_inputs else None
+        return redact_partly_sensitive(value) if self._redacts(task, key) else None
 
     def check_digest(self, task: TaskView, changeset: "ChangeRecordRecord") -> bool:
         if super().check_digest(task, changeset):
