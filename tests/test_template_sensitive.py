@@ -10,10 +10,12 @@ from unfurl.configurator import Configurator
 from unfurl.eval import Ref, RefContext, _Tracker
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
-from unfurl.logs import is_sensitive
+from unfurl.logs import is_sensitive, sensitive
+from unfurl.merge import patch_dict
 from unfurl.projectpaths import Folders
 from unfurl.testing import runtime_test
 from unfurl.tosca_plugins import expr
+from unfurl.util import sensitive_str
 from unfurl.yamlloader import make_vault_lib, make_yaml
 
 if TYPE_CHECKING:
@@ -123,13 +125,13 @@ def write_project(
     )
 
 
-def deploy(project: Path) -> Dict[str, "ConfigTask"]:
+def deploy(project: Path, **options: object) -> Dict[str, "ConfigTask"]:
     manifest = LocalEnv(
         str(project / "ensemble.yaml"),
         homePath="",
         overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
     ).get_manifest()
-    job = Runner(manifest).run(JobOptions(skip_local_install=True))
+    job = Runner(manifest).run(JobOptions(skip_local_install=True, **options))
     assert job and not job.unexpectedAbort, job and job.unexpectedAbort
     tasks = {task.target.name: task for task in job.workDone.values()}
     for task in tasks.values():
@@ -224,6 +226,33 @@ def test_record_from_an_earlier_release_doesnt_rerun(
             m.setattr(_Tracker, "rendering", property(lambda self: False))
         assert "gl" in deploy(project)
     assert "gl" not in deploy(project)
+
+
+@pytest.mark.parametrize("variant", list(VARIANTS))
+def test_status_saved_in_plain_text_is_vaulted_when_rerun(
+    variant: str, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_project(project, *VARIANTS[variant])
+    with monkeypatch.context() as m:
+        # a release before a template reading a cached secret was sensitive
+        m.setattr(_Tracker, "rendering", property(lambda self: False))
+        deploy(project)
+    assert "gl" in deploy(project, force=True, instance="gl")
+    assert FAKE not in (project / "ensemble.yaml").read_text()
+
+
+def test_patch_dict_replaces_a_value_that_became_sensitive() -> None:
+    old = {"a": {"b": "secret", "c": ["secret", "x"]}, "d": "same"}
+    new = {
+        "a": {"b": sensitive_str("secret"), "c": [sensitive_str("secret"), "x"]},
+        "d": "same",
+    }
+    patched = patch_dict(old, new)
+    assert isinstance(patched["a"]["b"], sensitive)
+    assert isinstance(patched["a"]["c"][0], sensitive)
+    # a value loaded from the vault stays vaulted
+    old = {"a": sensitive_str("secret")}
+    assert isinstance(patch_dict(old, {"a": "secret"})["a"], sensitive)
 
 
 class Creds(tosca.DataEntity):

@@ -9,6 +9,7 @@ from collections.abc import Mapping, MutableSequence, Sequence
 from ruamel.yaml.comments import CommentedMap, CommentedBase
 from ansible.parsing.yaml.objects import AnsibleMapping
 
+from .logs import sensitive
 from .util import UnfurlError
 
 
@@ -716,6 +717,20 @@ def diff_dicts(
     return diff
 
 
+def _became_sensitive(old: object, new: object) -> bool:
+    """True if ``new`` is sensitive somewhere ``old``, an equal value, isn't."""
+    if isinstance(new, sensitive):
+        return not isinstance(old, sensitive)
+    if isinstance(new, Mapping) and isinstance(old, Mapping):
+        return any(
+            key in old and _became_sensitive(old[key], value)
+            for key, value in new.items()
+        )
+    if isinstance(new, MutableSequence) and isinstance(old, MutableSequence):
+        return any(_became_sensitive(o, n) for o, n in zip(old, new))
+    return False
+
+
 # XXX rename function, confusing name
 def patch_dict(old: MutableMapping, new: Mapping, preserve=False) -> MutableMapping:
     """
@@ -727,7 +742,7 @@ def patch_dict(old: MutableMapping, new: Mapping, preserve=False) -> MutableMapp
     for key, val in list(old.items()):
         if key in new:
             newval = new[key]
-            if val != newval:
+            if val != newval or _became_sensitive(val, newval):
                 if isinstance(val, MutableMapping) and isinstance(newval, Mapping):
                     old[key] = patch_dict(val, newval, preserve)
                 elif isinstance(val, MutableSequence) and isinstance(
@@ -739,7 +754,12 @@ def patch_dict(old: MutableMapping, new: Mapping, preserve=False) -> MutableMapp
                     else:
                         # preserve old item in list if they are equal to the new item
                         old[key] = [
-                            (val[val.index(item)] if item in val else item)
+                            (
+                                val[val.index(item)]
+                                if item in val
+                                and not _became_sensitive(val[val.index(item)], item)
+                                else item
+                            )
                             for item in newval
                         ]
                 else:
@@ -762,7 +782,7 @@ def intersect_dict(old: MutableMapping, new: Mapping, cls=dict):
     for key, val in list(old.items()):
         if key in new:
             newval = new[key]
-            if val != newval:
+            if val != newval or _became_sensitive(val, newval):
                 if isinstance(val, MutableMapping) and isinstance(newval, Mapping):
                     old[key] = intersect_dict(val, newval, cls)
                 else:
