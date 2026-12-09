@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import os.path
@@ -16,6 +17,9 @@ from unfurl.__main__ import cli
 from unfurl.job import JobOptions, Runner
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.localenv import LocalEnv
+from unfurl.manifest import ChangeRecordRecord
+from unfurl.runtime import EntityInstance
+from typing import Tuple
 from .utils import init_project
 
 # http://localhost:8000/fixtures/helmrepo
@@ -429,3 +433,159 @@ def test_upgrade_uses_the_new_charts_defaults(tmp_path, monkeypatch, reset):
         assert values == expected
     finally:
         run("undeploy")
+
+
+FAKE_HELM = r"""#!/usr/bin/env python3
+# Like real helm, every upgrade makes a new revision.
+# The chart's default image and its Secret's value are read from chart.json beside this script.
+import base64, json, os, sys
+
+args = sys.argv[1:]
+if args[:1] == ["version"]:
+    print("v3.22.1+gfake")
+    sys.exit(0)
+here = os.path.dirname(os.path.abspath(__file__))
+if args[0] != "upgrade":
+    sys.exit(1)
+chart = json.load(open(os.path.join(here, "chart.json")))
+state_path = os.path.join(here, "revisions.json")
+revisions = json.load(open(state_path)) if os.path.exists(state_path) else {}
+name = args[2]
+revision = revisions.get(name, 0) + 1
+if "--dry-run" not in args:
+    revisions[name] = revision
+    json.dump(revisions, open(state_path, "w"))
+values = open(args[args.index("--values") + 1]).read()
+secret = chart["secret"]
+encoded = base64.b64encode(secret.encode()).decode()
+docs = [
+    dict(
+        apiVersion="v1",
+        kind="Secret",
+        metadata=dict(name=name, namespace="fake-ns"),
+        data=dict(password=encoded),
+        stringData=dict(password=secret),
+    ),
+    dict(
+        apiVersion="v1",
+        kind="ConfigMap",
+        metadata=dict(name=name, namespace="fake-ns"),
+        data=dict(values=values),
+    ),
+    dict(
+        apiVersion="apps/v1",
+        kind="Deployment",
+        metadata=dict(name=name, namespace="fake-ns"),
+        spec=dict(template=dict(spec=dict(containers=[dict(name="app", image=chart["image"])]))),
+    ),
+]
+release = dict(
+    name=name,
+    version=revision,
+    info=dict(status="deployed"),
+    chart=dict(metadata=dict(name="demo", version="1.0.0")),
+    manifest="".join("---\n" + json.dumps(doc) + "\n" for doc in docs),
+)
+print(json.dumps(release))
+"""
+
+FAKE_HELM_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/helm.yaml
+    topology_template:
+      node_templates:
+        release:
+          type: unfurl.nodes.HelmRelease
+          properties:
+            chart: fake/chart
+            release_name: fake-release
+            record_resources: %s
+            chart_values: {tag: %s}
+"""
+
+
+@pytest.mark.parametrize("record_resources", [True, False])
+def test_configure_is_changed_if_the_deployed_manifest_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_resources: bool
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    helm = bin_dir / "helm"
+    helm.write_text(FAKE_HELM.replace("/usr/bin/env python3", sys.executable))
+    helm.chmod(0o755)
+    chart = bin_dir / "chart.json"
+    secrets = ["first-plaintext-secret", "second-plaintext-secret"]
+
+    def set_chart(image: str, secret: str) -> None:
+        chart.write_text(json.dumps(dict(image=image, secret=secret)))
+
+    set_chart("app:1", secrets[0])
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    # keep the project's asdf paths, which can hold a real helm, off PATH
+    monkeypatch.setenv("ASDF_DATA_DIR", str(tmp_path / "asdf"))
+    monkeypatch.setenv("HELM_KUBECONTEXT", "fake")
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text(FAKE_HELM_ENSEMBLE % (record_resources, "a"))
+
+    def deploy(*options: str) -> Tuple[EntityInstance, ChangeRecordRecord]:
+        args = ["deploy", "--approve", "--dirty=ok", "--jobexitcode=error", "--skip-local-install"]
+        result = CliRunner().invoke(cli, [*args, *options, "ensemble.yaml"])
+        assert result.exit_code == 0, result.output
+        manifest = YamlManifest(path=str(ensemble))
+        release = manifest.rootResource.find_resource("release")
+        assert release
+        change = manifest.find_last_operation(release, "configure")
+        assert change
+        return release, change
+
+    def rerun() -> Tuple[EntityInstance, ChangeRecordRecord]:
+        return deploy("--force", "--instance=release")
+
+    def assert_no_plaintext_secrets() -> None:
+        for path in [ensemble, tmp_path / "jobs.tsv", *(tmp_path / "changes").iterdir()]:
+            text = path.read_text()
+            for secret in secrets:
+                assert secret not in text, path
+                assert base64.b64encode(secret.encode()).decode() not in text, path
+
+    release, first = deploy()
+    assert str(first.changed) == "True"
+    assert_no_plaintext_secrets()
+
+    ensemble.write_text(ensemble.read_text().replace("{tag: a}", "{tag: b}"))
+    release, upgrade = deploy()
+    assert upgrade.changeId != first.changeId
+    assert release.last_config_change == upgrade.changeId
+    assert str(upgrade.changed) == "True"
+    digest = release.attributes["manifest_digest"]
+
+    release, same = rerun()
+    assert same.changeId != upgrade.changeId
+    assert json.loads((bin_dir / "revisions.json").read_text())["fake-release"] == 3
+    assert str(same.changed) == "False"
+    assert release.attributes["manifest_digest"] == digest
+
+    # Secrets' data isn't digested
+    set_chart("app:1", secrets[1])
+    release, same = rerun()
+    assert str(same.changed) == "False"
+    assert release.attributes["manifest_digest"] == digest
+
+    # the chart's default changed, the user's values didn't
+    set_chart("app:2", secrets[1])
+    release, image = rerun()
+    assert release.last_config_change == image.changeId
+    assert str(image.changed) == "True"
+    assert release.attributes["manifest_digest"] != digest
+
+    assert_no_plaintext_secrets()

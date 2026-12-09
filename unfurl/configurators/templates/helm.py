@@ -3,7 +3,7 @@
 import unfurl
 from typing import List, Dict, Any, Tuple, Union, Sequence
 import tosca
-from tosca import Eval, Interface, Node, max_length, operation
+from tosca import Attribute, Eval, Interface, Node, max_length, operation
 import typing_extensions
 import unfurl.configurators.shell
 from unfurl.tosca_plugins.artifacts import *
@@ -106,6 +106,9 @@ class unfurl_nodes_HelmRelease(unfurl.nodes.Installation, unfurl_interfaces_Helm
     namespace: Union[str, None] = Eval(
         {"eval": ".::.requirements::[.name=host]::.target::name"}
     )
+
+    manifest_digest: Union[str, None] = Attribute(default=None)
+    """Digest of the chart and the manifest Helm deployed, without Secrets' data."""
 
     host: Union[
         Union["tosca.relationships.HostedOn", "unfurl_nodes_K8sNamespace"], None
@@ -321,8 +324,9 @@ helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
             echo=False,
             resultTemplate=Eval(
                 r"""\
-{%if returncode == 0 and SELF.record_resources %}
+{%if returncode == 0 %}
 {% set json = stdout | from_json %}
+{%if SELF.record_resources %}
 {%for doc in json.manifest | from_yaml_all %}
   {%if doc.kind is defined and doc.kind != 'Secret' %}
   {# the namespace's template in this topology, or the outer one if it was replaced by it #}
@@ -355,8 +359,23 @@ helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
                 {%- else %}ok{%- endif%}
   {%endif%}
 {% endfor %}
+{% endif %}
   - name: SELF
     readyState: ok
+    {%if json.manifest is defined %}
+    {# Helm makes a new revision on every upgrade, so this is what tells if the release changed #}
+    {% set digested = namespace(text='') %}
+    {%if json.chart is defined and json.chart.metadata is defined %}
+    {% set digested.text = json.chart.metadata.name ~ ':' ~ json.chart.metadata.version %}
+    {%endif%}
+    {%for doc in json.manifest | from_yaml_all %}
+    {%if doc %}
+    {% set digested.text = digested.text ~ (((doc | combine({'data': None, 'stringData': None})) if doc.kind is defined and doc.kind == 'Secret' else doc) | to_json(sort_keys=True)) %}
+    {%endif%}
+    {%endfor%}
+    attributes:
+      manifest_digest: {{ digested.text | hash('sha1') }}
+    {% endif %}
 {% endif %}
 """
             ),
