@@ -7,9 +7,12 @@ from typing import Any, Callable, Dict
 import pytest
 
 from unfurl.configurator import Configurator, TaskView
+from unfurl.eval import RefContext, set_eval_func
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
+from unfurl.result import ResultsMap, quoted_dict
 from unfurl.support import AttributeManager, Status
+from unfurl.util import sensitive_dict, sensitive_list
 from unfurl.yamlloader import make_yaml
 from unfurl.yamlmanifest import YamlManifest
 
@@ -161,3 +164,50 @@ def test_a_changed_or_removed_key_reaches_the_task(deploy: Callable[[Any], Any])
     used = deploy({"group": {"add": ["nofollow"]}})
     assert used == {"base": 1, "group": {"size": 1, "add": ["nofollow"]}}
     assert deploy({"group": {"other": 1}}) == {"base": 1, "group": {"size": 1, "other": 1}}
+
+
+set_eval_func("test_results_copy_value", lambda args, ctx: ctx.vars["value"])
+# a function's sensitive map or list isn't wrapped in a Results
+FUNCTION = {"eval": {"test_results_copy_value": None}}
+TWO = "'{' ~ '{ 1 + 1 }' ~ '}'"  # a template's text, not one it renders
+
+
+@pytest.mark.parametrize(
+    "expr, value, copied_type, expected",
+    [
+        ("{{ {'a': {'b': ['x']}} }}", None, quoted_dict, {"a": {"b": ["x"]}}),
+        ("{{ [{'a': 'x'}, %s] }}" % TWO, None, list, [{"a": "x"}, "{{ 1 + 1 }}"]),
+        (FUNCTION, sensitive_dict(a={"b": "{{ 1 + 1 }}"}), sensitive_dict, {"a": {"b": "{{ 1 + 1 }}"}}),
+        (FUNCTION, sensitive_list([{"a": "{{ 1 + 1 }}"}]), sensitive_list, [{"a": "{{ 1 + 1 }}"}]),
+    ],
+    ids=["quoted_dict", "list", "sensitive_dict", "sensitive_list"],
+)
+def test_get_copy_of_an_expressions_map_or_list(
+    attributes: Any, expr: Any, value: Any, copied_type: type, expected: Any
+) -> None:
+    context = RefContext(attributes.context.currentResource, vars=dict(value=value))
+    inputs = ResultsMap({"value": expr}, context)
+    original = inputs._get("value")
+    assert type(original) is copied_type
+    copied = inputs.get_copy("value")
+    assert type(copied) is copied_type
+    # not evaluated again
+    assert copied == expected
+    nested = copied["a"] if isinstance(copied, dict) else copied[0]
+    nested.clear()
+    copied.clear()
+    assert inputs._get("value") is original
+    assert original == expected
+
+
+def test_get_copy_evaluates_a_results_in_an_expressions_map(attributes: Any) -> None:
+    expr = "{{ {'map': SELF['values'], 'list': [SELF.names]} }}"
+    inputs = ResultsMap({"value": expr}, attributes.context)
+    copied = inputs.get_copy("value")
+    assert copied == {"map": {"store": {"size": 1}, "name": "n"}, "list": [["a", "b"]]}
+    assert type(copied["map"]) is dict and type(copied["list"][0]) is list
+    copied["map"]["store"]["size"] = 2
+    copied["list"][0].append("c")
+    assert attributes["values"]["store"]["size"] == 1
+    assert attributes["names"] == ["a", "b"]
+    assert not attributes["values"].has_diff() and not attributes["names"].has_diff()

@@ -1,5 +1,7 @@
 """Change detection for a Kubernetes definition that holds sensitive values among others."""
 
+import os
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pytest
@@ -305,6 +307,100 @@ def test_a_container_that_cant_be_compared_warns(
     caplog.clear()
     assert deploy(saved, "pw")[1] == []
     assert "Can't tell if" not in caplog.text
+
+
+class RendersKomposeConfigurator(KomposeConfigurator):
+    """Renders as Kompose does, without deploying what it rendered."""
+
+    def run(self, task: TaskView):
+        yield task.done(True, True)
+
+
+@pytest.fixture
+def kompose_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put a ``kompose`` that converts nothing first on PATH."""
+    stub = tmp_path / "bin" / "kompose"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/sh\nif [ "$1" = version ]; then echo 1.38.0; fi\n')
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+# templates that evaluate to a new map, not one of the template's maps
+RENDERED_INPUTS = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+metadata:
+  uri: https://example.com/test.git#:ensemble.yaml
+spec:
+  service_template:
+    node_types:
+      Host:
+        derived_from: tosca:Root
+        properties:
+          labels:
+            type: map
+            default: {my.label: value, kompose.service.healthcheck.liveness.tcp_port: null}
+          overlays: {type: map, default: {Deployment: {metadata: {labels: {a: b}}}}}
+          compose:
+            type: map
+            default:
+              services:
+                app: {image: "wordpress:6", ports: ["80:80"], pull_policy: missing}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: RendersKompose
+                inputs:
+                  labels: "{{ SELF.labels | combine({}) }}"
+                  overlays: "{{ SELF.overlays | combine({}) }}"
+                  ingress_extras: "{{ {'metadata': {'labels': {'c': 'd'}}} }}"
+                  expose: true
+%s
+    topology_template:
+      node_templates:
+        host: {type: Host}
+"""
+
+CONTAINER_INPUT = """
+                  container: "{{ SELF.compose.services.app | combine({}) }}"
+"""
+
+FILES_INPUT = """
+                  files: "{{ {'docker-compose.yml': SELF.compose | combine({}, recursive=True)} }}"
+"""
+
+# a template's map that holds one of the template's maps
+NESTED_FILES_INPUT = """
+                  files: "{{ {'docker-compose.yml': SELF.compose} }}"
+"""
+
+FILES_MAP_INPUT = """
+                  files:
+                    docker-compose.yml:
+                      services:
+                        app: {image: "wordpress:6", ports: ["80:80"], pull_policy: missing}
+"""
+
+
+@pytest.mark.parametrize(
+    "compose_input",
+    [CONTAINER_INPUT, FILES_INPUT, NESTED_FILES_INPUT, FILES_MAP_INPUT],
+    ids=["container", "files", "nested-files", "files-map"],
+)
+def test_kompose_doesnt_change_its_inputs(kompose_stub: None, compose_input: str) -> None:
+    saved, ran = deploy(RENDERED_INPUTS % compose_input, None)
+    assert ran == ["host"]
+    inputs = make_yaml(make_vault(None)).load(saved)["changes"][0]["inputs"]
+    assert inputs["labels"] == {"my.label": "value", "kompose.service.healthcheck.liveness.tcp_port": None}
+    assert inputs["overlays"] == {"Deployment": {"metadata": {"labels": {"a": "b"}}}}
+    service = {"image": "wordpress:6", "ports": ["80:80"], "pull_policy": "missing"}
+    if "container" in inputs:
+        assert inputs["container"] == service
+    else:
+        assert inputs["files"] == {"docker-compose.yml": {"services": {"app": service}}}
+    assert deploy(saved, None)[1] == []
 
 
 APPLIES = """

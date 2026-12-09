@@ -116,3 +116,39 @@ def test_to_yaml_keeps_the_style_strings_were_loaded_with() -> None:
     # a template's multi-line string, as Unfurl's own to_yaml wrote it
     built = {"command": "echo one\necho two\n", "a": "yes"}
     assert to_yaml(built) == 'command: "echo one\\necho two\\n"\na: \'yes\'\n'
+
+
+def marked_values() -> Any:
+    from toscaparser.elements.portspectype import PortSpec
+    from unfurl.result import quoted_dict
+
+    return dict(
+        quoted=quoted_dict(k="q"),
+        port=PortSpec(source=80, target=8080),
+        pair=("a", 1),
+    )
+
+
+@pytest.mark.parametrize("name", ["to_json", "to_nice_json", "to_yaml", "to_nice_yaml"])
+def test_marked_maps_and_tuples_in_filters(name: str) -> None:
+    result = str(render(f"SELF.v | {name}", v=marked_values()))
+    for text in ("q", "8080", "a"):
+        assert text in result
+
+
+def test_marked_maps_and_tuples_in_combine() -> None:
+    result = render("SELF.v | combine({'extra': 1})", v=marked_values())
+    assert result["quoted"] == {"k": "q"}
+    assert result["port"] == {"source": 80, "target": 8080}
+    assert list(result["pair"]) == ["a", 1]
+
+
+def test_to_plain_keeps_marked_maps_and_tuples() -> None:
+    from toscaparser.elements.portspectype import PortSpec
+    from unfurl.result import quoted_dict
+
+    value = to_plain(marked_values())
+    assert type(value["quoted"]) is quoted_dict
+    assert type(value["port"]) is PortSpec
+    assert type(value["pair"]) is tuple
+

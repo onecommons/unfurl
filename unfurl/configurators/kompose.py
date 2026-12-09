@@ -317,8 +317,9 @@ class KomposeConfigurator(ShellConfigurator):
         2. Render the kubernetes resources using kompose
         3. create docker-registry pull secret
         """
-        if task.inputs.get("files") and task.inputs["files"].get("docker-compose.yml"):
-            compose = task.inputs["files"]["docker-compose.yml"]
+        files = task.inputs.get_copy("files")
+        if files and files.get("docker-compose.yml"):
+            compose = files["docker-compose.yml"]
             if isinstance(compose, str):
                 compose = yaml.load(compose)
             assert isinstance(compose, dict)

@@ -846,8 +846,8 @@ class Results(ABC, metaclass=ProxyableType):
         except (KeyError, IndexError):
             return default
         if isinstance(val, Results):
-            val = map_value(val, self.context)
-        return val
+            return map_value(val, self.context)
+        return to_plain(val)
 
     def map_all(self):
         from .eval import map_value
@@ -1214,7 +1214,12 @@ def to_plain(value: Any, keep_sensitive: bool = True) -> Any:
     # includes ruamel's maps and lists, which Ansible's yaml filters can't dump
     if isinstance(value, Mapping):
         items = {k: to_plain(v, keep_sensitive) for k, v in value.items()}
-        return sensitive_dict(items) if marked else items
+        if marked:
+            return sensitive_dict(items)
+        cls: type = type(value)
+        if cls in (quoted_dict, PortSpec):
+            return cls(items)
+        return items
     if isinstance(value, (ResultsList, list)):
         values = [to_plain(v, keep_sensitive) for v in value]
         return sensitive_list(values) if marked else values

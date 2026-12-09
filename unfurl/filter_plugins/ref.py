@@ -12,7 +12,8 @@ from unfurl.tosca_plugins.functions import (
     to_label,
 )
 from unfurl.util import which, wrap_sensitive_value, to_text, to_native, escape_chars
-from unfurl.result import InertValue, to_plain
+from unfurl.result import InertValue, quoted_dict, to_plain
+from toscaparser.elements.portspectype import PortSpec
 from jinja2 import pass_context
 from unfurl.yamlloader import cleartext_yaml
 from ansible.errors import AnsibleFilterError
@@ -121,6 +122,9 @@ for _cls, _style in (
     (FoldedScalarString, ">"),
 ):
     _YamlDumper.add_representer(_cls, _string_style(_style))
+
+for _cls in (quoted_dict, PortSpec):
+    _YamlDumper.add_representer(_cls, AnsibleDumper.represent_dict)
 
 
 def _dump_yaml(name: str, a: Any, **kw: Any) -> str:
