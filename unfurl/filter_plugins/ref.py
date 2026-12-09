@@ -1,7 +1,7 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
 import io
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict
 from unfurl.eval import Ref, map_value
 from unfurl.projectpaths import _abspath, _getdir
 from unfurl.tosca_plugins.functions import (
@@ -12,21 +12,11 @@ from unfurl.tosca_plugins.functions import (
     to_label,
 )
 from unfurl.util import which, wrap_sensitive_value, to_text, to_native, escape_chars
-from unfurl.result import InertValue, quoted_dict, to_plain
-from toscaparser.elements.portspectype import PortSpec
+from unfurl.result import InertValue, to_plain
 from jinja2 import pass_context
-from unfurl.yamlloader import cleartext_yaml
+from unfurl.yamlloader import cleartext_yaml, TemplateYamlDumper
 from ansible.errors import AnsibleFilterError
-from ansible.parsing.yaml.dumper import AnsibleDumper
 from ansible.plugins.filter import core
-from ansible.utils.unsafe_proxy import AnsibleUnsafeText
-from ruamel.yaml.scalarstring import (
-    DoubleQuotedScalarString,
-    FoldedScalarString,
-    LiteralScalarString,
-    PlainScalarString,
-    SingleQuotedScalarString,
-)
 import yaml
 
 
@@ -99,39 +89,11 @@ def to_nice_json(a, *args, **kw):
     return core.to_nice_json(to_plain(a), *args, **kw)
 
 
-class _YamlDumper(AnsibleDumper):
-    """Writes ruamel's strings in the style they were loaded with, and other multi-line strings double-quoted."""
-
-
-def _string_style(style: Optional[str]) -> Callable[[_YamlDumper, str], yaml.ScalarNode]:
-    def represent(dumper: _YamlDumper, data: str) -> yaml.ScalarNode:
-        chosen = style if style is not None or "\n" not in data else '"'
-        # libyaml's emitter only takes an exact str
-        return dumper.represent_scalar("tag:yaml.org,2002:str", str.__str__(data), style=chosen)
-
-    return represent
-
-
-for _cls, _style in (
-    (str, None),
-    (AnsibleUnsafeText, None),
-    (PlainScalarString, None),
-    (DoubleQuotedScalarString, '"'),
-    (SingleQuotedScalarString, "'"),
-    (LiteralScalarString, "|"),
-    (FoldedScalarString, ">"),
-):
-    _YamlDumper.add_representer(_cls, _string_style(_style))
-
-for _cls in (quoted_dict, PortSpec):
-    _YamlDumper.add_representer(_cls, AnsibleDumper.represent_dict)
-
-
 def _dump_yaml(name: str, a: Any, **kw: Any) -> str:
-    # AnsibleDumper can't represent a sensitive map or list
+    # the dumper can't represent a sensitive map or list
     try:
         return to_text(
-            yaml.dump(to_plain(a, keep_sensitive=False), Dumper=_YamlDumper, allow_unicode=True, **kw)
+            yaml.dump(to_plain(a, keep_sensitive=False), Dumper=TemplateYamlDumper, allow_unicode=True, **kw)
         )
     except Exception as e:
         raise AnsibleFilterError(f"{name} - {to_native(e)}", orig_exc=e)

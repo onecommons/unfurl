@@ -13,6 +13,7 @@ from types import ModuleType
 from typing import (
     Any,
     Mapping,
+    Callable,
     Optional,
     Sequence,
     TextIO,
@@ -99,6 +100,17 @@ from toscaparser.elements.interfaces import OperationDef
 from ansible.parsing.vault import VaultLib, VaultSecret
 from ansible.parsing.yaml.objects import AnsibleMapping, AnsibleUnicode, AnsibleSequence
 from ansible.parsing.yaml.loader import AnsibleLoader, AnsibleConstructor
+from ansible.parsing.yaml.dumper import AnsibleDumper
+from ruamel.yaml.scalarstring import (
+    DoubleQuotedScalarString,
+    FoldedScalarString,
+    LiteralScalarString,
+    PlainScalarString,
+    SingleQuotedScalarString,
+)
+from toscaparser.elements.portspectype import PortSpec
+import yaml as pyyaml
+from .result import quoted_dict
 from ansible.utils.unsafe_proxy import AnsibleUnsafeText, AnsibleUnsafeBytes
 from time import perf_counter
 from jinja2.runtime import DebugUndefined
@@ -268,6 +280,38 @@ def construct_vaultbinary(constructor, node):
 AnsibleConstructor.add_constructor("!vault", construct_vault)
 AnsibleConstructor.add_constructor("!vault-json", construct_vaultjson)
 AnsibleConstructor.add_constructor("!vault-binary", construct_vaultbinary)
+
+
+def _represent_string(style: Optional[str]) -> Callable[[AnsibleDumper, str], pyyaml.ScalarNode]:
+    """Write a string in ``style``, or a multi-line one double-quoted."""
+
+    def represent(dumper: AnsibleDumper, data: str) -> pyyaml.ScalarNode:
+        chosen = style if style is not None or "\n" not in data else '"'
+        # libyaml's emitter only takes an exact str
+        return dumper.represent_scalar("tag:yaml.org,2002:str", str.__str__(data), style=chosen)
+
+    return represent
+
+
+# Ansible's dumper can't represent these, so registering them only replaces an error
+for _scalar_cls, _style in (
+    (PlainScalarString, None),
+    (DoubleQuotedScalarString, '"'),
+    (SingleQuotedScalarString, "'"),
+    (LiteralScalarString, "|"),
+    (FoldedScalarString, ">"),
+):
+    AnsibleDumper.add_representer(_scalar_cls, _represent_string(_style))
+for _map_cls in (quoted_dict, PortSpec):
+    AnsibleDumper.add_representer(_map_cls, AnsibleDumper.represent_dict)
+
+
+class TemplateYamlDumper(AnsibleDumper):
+    """The dumper for templates' yaml filters: multi-line strings double-quoted."""
+
+
+for _str_cls in (str, AnsibleUnsafeText):
+    TemplateYamlDumper.add_representer(_str_cls, _represent_string(None))
 
 
 class _ReusableYAML(YAML):

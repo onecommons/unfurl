@@ -152,3 +152,17 @@ def test_to_plain_keeps_marked_maps_and_tuples() -> None:
     assert type(value["port"]) is PortSpec
     assert type(value["pair"]) is tuple
 
+
+def test_ansibles_own_yaml_filter() -> None:
+    from ansible.errors import AnsibleFilterError
+    from ansible.plugins.filter import core
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+    values = marked_values()
+    values["s"] = DoubleQuotedScalarString("v")
+    text = core.to_yaml(values)
+    assert "k: q" in text and "target: 8080" in text and 's: "v"' in text
+    assert "pair: [a, 1]" in text
+    # a secret isn't written where a template didn't ask for it
+    with pytest.raises(AnsibleFilterError):
+        core.to_yaml({"pw": sensitive_dict(k="hush")})
