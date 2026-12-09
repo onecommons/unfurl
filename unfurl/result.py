@@ -1206,14 +1206,14 @@ class Results(ABC, metaclass=ProxyableType):
         return "Results(%r)" % self._attributes
 
 
-def to_plain(value: Any, keep_sensitive: bool = True) -> Any:
+def to_plain(value: Any) -> Any:
     """Copy ``value`` with any Results in it as plain maps and lists, without evaluating strings again."""
     if isinstance(value, CollectionProxy):
         value = value._values
-    marked = keep_sensitive and isinstance(value, sensitive)
+    marked = isinstance(value, sensitive)
     # includes ruamel's maps and lists, which Ansible's yaml filters can't dump
     if isinstance(value, Mapping):
-        items = {k: to_plain(v, keep_sensitive) for k, v in value.items()}
+        items = {k: to_plain(v) for k, v in value.items()}
         if marked:
             return sensitive_dict(items)
         cls: type = type(value)
@@ -1221,12 +1221,10 @@ def to_plain(value: Any, keep_sensitive: bool = True) -> Any:
             return cls(items)
         return items
     if isinstance(value, (ResultsList, list)):
-        values = [to_plain(v, keep_sensitive) for v in value]
+        values = [to_plain(v) for v in value]
         return sensitive_list(values) if marked else values
     if type(value) is tuple:
-        return tuple(to_plain(v, keep_sensitive) for v in value)
-    if isinstance(value, sensitive) and not keep_sensitive and isinstance(value, str):
-        return AnsibleUnsafeText(value)  # unmarked, still not evaluated again
+        return tuple(to_plain(v) for v in value)
     return value
 
 

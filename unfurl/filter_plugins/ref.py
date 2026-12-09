@@ -11,7 +11,7 @@ from unfurl.tosca_plugins.functions import (
     to_kubernetes_label,
     to_label,
 )
-from unfurl.util import which, wrap_sensitive_value, to_text, to_native, escape_chars
+from unfurl.util import which, wrap_sensitive_value, to_text, to_native, escape_chars, is_sensitive
 from unfurl.result import InertValue, to_plain
 from jinja2 import pass_context
 from unfurl.yamlloader import cleartext_yaml, TemplateYamlDumper
@@ -81,22 +81,27 @@ def combine(*terms, **kw):
     return core.combine(*to_plain(terms), **kw)
 
 
+def _keep_mark(plain: Any, text: str) -> str:
+    return wrap_sensitive_value(text) if is_sensitive(plain) else text
+
+
 def to_json(a, *args, **kw):
-    return core.to_json(to_plain(a), *args, **kw)
+    plain = to_plain(a)
+    return _keep_mark(plain, core.to_json(plain, *args, **kw))
 
 
 def to_nice_json(a, *args, **kw):
-    return core.to_nice_json(to_plain(a), *args, **kw)
+    plain = to_plain(a)
+    return _keep_mark(plain, core.to_nice_json(plain, *args, **kw))
 
 
 def _dump_yaml(name: str, a: Any, **kw: Any) -> str:
-    # the dumper can't represent a sensitive map or list
+    plain = to_plain(a)
     try:
-        return to_text(
-            yaml.dump(to_plain(a, keep_sensitive=False), Dumper=TemplateYamlDumper, allow_unicode=True, **kw)
-        )
+        text = to_text(yaml.dump(plain, Dumper=TemplateYamlDumper, allow_unicode=True, **kw))
     except Exception as e:
         raise AnsibleFilterError(f"{name} - {to_native(e)}", orig_exc=e)
+    return _keep_mark(plain, text)
 
 
 def to_yaml(a, *args, **kw):

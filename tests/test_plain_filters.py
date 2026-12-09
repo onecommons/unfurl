@@ -153,6 +153,18 @@ def test_to_plain_keeps_marked_maps_and_tuples() -> None:
     assert type(value["pair"]) is tuple
 
 
+@pytest.mark.parametrize("name", ["to_json", "to_nice_json", "to_yaml", "to_nice_yaml"])
+def test_a_filters_output_is_sensitive_if_its_input_was(name: str) -> None:
+    from unfurl.filter_plugins import ref
+    from unfurl.util import sensitive_str
+
+    convert = getattr(ref, name)
+    for secret in (sensitive_dict(pw="hush"), sensitive_list(["hush"]), {"pw": sensitive_str("hush")}):
+        text = convert({"outer": secret})
+        assert "hush" in text and is_sensitive(text)
+    assert not is_sensitive(convert({"pw": "plain"}))
+
+
 def test_ansibles_own_yaml_filter() -> None:
     from ansible.errors import AnsibleFilterError
     from ansible.plugins.filter import core

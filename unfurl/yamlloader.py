@@ -307,11 +307,13 @@ for _map_cls in (quoted_dict, PortSpec):
 
 
 class TemplateYamlDumper(AnsibleDumper):
-    """The dumper for templates' yaml filters: multi-line strings double-quoted."""
+    """The dumper for templates' yaml filters: multi-line strings double-quoted, sensitive values in clear text."""
 
 
-for _str_cls in (str, AnsibleUnsafeText):
+for _str_cls in (str, AnsibleUnsafeText, sensitive_str):
     TemplateYamlDumper.add_representer(_str_cls, _represent_string(None))
+TemplateYamlDumper.add_representer(sensitive_dict, AnsibleDumper.represent_dict)
+TemplateYamlDumper.add_representer(sensitive_list, AnsibleDumper.represent_list)
 
 
 class _ReusableYAML(YAML):
