@@ -83,8 +83,8 @@ def test_cloudmap_facets_group_by_topics(facet_test_client):
         "subtypes": False,  # no type column, so no rollup was applied
         "missing": False,
     }
-    # 11 fixture artifacts + 4 seeded
-    assert body["total"] == 15
+    # 12 fixture artifacts + 4 seeded
+    assert body["total"] == 16
     # a2's duplicate "db" counts once; no `facets` key without facet columns
     assert body["groups"] == {"db": {"count": 2}, "web": {"count": 2}}
 
@@ -213,7 +213,8 @@ def test_cloudmap_facets_non_ascii_canonical_keys():
             )
             assert resp.status_code == 200, resp.get_json()
             body = resp.get_json()
-            assert body["groups"] == {'{"os":"linux","variant":"café"}': {"count": 1}}
+            # the fixture's own records add other platforms
+            assert body["groups"]['{"os":"linux","variant":"café"}'] == {"count": 1}
 
 
 def test_cloudmap_facets_missing_group_path(facet_test_client):
