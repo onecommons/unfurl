@@ -103,7 +103,7 @@ from .util import (
     env_var_value,
     escape_chars,
 )
-from .merge import intersect_dict, merge_dicts
+from .merge import intersect_dict, merge_dicts, set_item
 
 # None without the extension
 regex_match_exact: Optional[Callable[["Constraint", str], bool]] = None
@@ -2353,7 +2353,7 @@ class AttributeManager:
                         accessed,
                     )
                     if not isLive:
-                        resource._properties[key] = savedValue
+                        set_item(resource._properties, key, savedValue)
                         assert not changed  # changed implies isLive
                         continue  # it hasn't changed and it is part of the spec so don't save it as an attribute
 

@@ -1,22 +1,26 @@
 """A template that reads a sensitive value renders a sensitive result."""
 
+import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List
 
 import pytest
 import tosca
+from ruamel.yaml.comments import CommentedMap
 
 from unfurl.configurator import Configurator
 from unfurl.eval import Ref, RefContext, _Tracker
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
 from unfurl.logs import is_sensitive, sensitive
-from unfurl.merge import patch_dict
+from unfurl.merge import diff_dicts, merge_dicts, patch_dict, restore_includes
 from unfurl.projectpaths import Folders
+from unfurl.result import ResultsItem, ResultsMap
+from unfurl.runtime import NodeInstance
 from unfurl.testing import runtime_test
 from unfurl.tosca_plugins import expr
 from unfurl.util import sensitive_str
-from unfurl.yamlloader import make_vault_lib, make_yaml
+from unfurl.yamlloader import YamlConfig, make_vault_lib, make_yaml
 
 if TYPE_CHECKING:
     from unfurl.job import ConfigTask
@@ -103,6 +107,11 @@ VARIANTS = {
     "input template": (
         "''",
         "tosca.Eval(\"x = '{{ Self.root_password }}'\")",
+    ),
+    # saved as a literal block, which reloads as a ruamel ScalarString
+    "multi-line": (
+        "a = 1\n{% if Self.root_password %}\nx = '{{ Self.root_password }}'\n{% endif %}\n",
+        "self.script",
     ),
 }
 
@@ -228,15 +237,18 @@ def test_record_from_an_earlier_release_doesnt_rerun(
     assert "gl" not in deploy(project)
 
 
+@pytest.mark.parametrize("rotated", [False, True], ids=["same", "rotated"])
 @pytest.mark.parametrize("variant", list(VARIANTS))
 def test_status_saved_in_plain_text_is_vaulted_when_rerun(
-    variant: str, project: Path, monkeypatch: pytest.MonkeyPatch
+    variant: str, rotated: bool, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_project(project, *VARIANTS[variant])
     with monkeypatch.context() as m:
         # a release before a template reading a cached secret was sensitive
         m.setattr(_Tracker, "rendering", property(lambda self: False))
         deploy(project)
+    if rotated:
+        monkeypatch.setenv("TEST_FAKE_PW", "rotated" + FAKE)
     assert "gl" in deploy(project, force=True, instance="gl")
     assert FAKE not in (project / "ensemble.yaml").read_text()
 
@@ -253,6 +265,144 @@ def test_patch_dict_replaces_a_value_that_became_sensitive() -> None:
     # a value loaded from the vault stays vaulted
     old = {"a": sensitive_str("secret")}
     assert isinstance(patch_dict(old, {"a": "secret"})["a"], sensitive)
+
+
+SETTER_TEMPLATE = """
+import unfurl
+import tosca
+from unfurl.tosca_plugins import expr
+
+
+class Setter(tosca.nodes.Root):
+    pw: str = tosca.Attribute(OPTIONS)
+
+    def configure(self):
+        return unfurl.artifacts.ShellExecutable(
+            file="",
+            command="printenv TEST_FAKE_PW",
+            shell=True,
+            resultTemplate=RESULT,
+        )
+
+
+setter = Setter()
+"""
+
+
+@pytest.mark.parametrize("how", ["schema", "quoted", "filter"])
+def test_attribute_saved_in_plain_text_is_vaulted_when_set_again(
+    how: str, project: Path
+) -> None:
+    (project / "unfurl.yaml").write_text(PROJECT)
+    (project / "ensemble.yaml").write_text(ENSEMBLE)
+    template = project / "service_template.py"
+    options, filter = (
+        ("", "| sensitive") if how == "filter" else ("options=expr.sensitive", "")
+    )
+    # a template string's output is parsed as YAML, so a quoted value loads as a ruamel ScalarString
+    result = (
+        """'attributes:\\n  pw: "{{ stdout | trim }}"'"""
+        if how == "quoted"
+        else """{"attributes": {"pw": "{{ stdout | trim FILTER }}"}}"""
+    )
+    setter = SETTER_TEMPLATE.replace("RESULT", result)
+    if how != "filter":
+        # a release before the attribute was sensitive saves it in plain text
+        template.write_text(setter.replace("OPTIONS", "").replace("FILTER", ""))
+        assert "setter" in deploy(project)
+    else:
+        template.write_text(setter.replace("OPTIONS", "").replace("FILTER", filter))
+        assert "setter" in deploy(project)
+        # as a release that dropped the filter's mark would have saved it
+        yaml = make_yaml(make_vault_lib("pw"))
+        doc = yaml.load((project / "ensemble.yaml").read_text())
+        doc["status"]["instances"]["setter"]["attributes"]["pw"] = FAKE
+        with open(project / "ensemble.yaml", "w") as f:
+            yaml.dump(doc, f)
+    earlier = set(committed_files(project))
+    template.write_text(setter.replace("OPTIONS", options).replace("FILTER", filter))
+    assert "setter" in deploy(project, force=True, instance="setter")
+    found = [
+        str(p)
+        for p in committed_files(project)
+        if (p not in earlier or p.name == "ensemble.yaml") and FAKE in p.read_text()
+    ]
+    assert not found
+
+
+def test_patch_dict_keeps_sensitive_over_a_quoted_scalar() -> None:
+    doc = make_yaml().load(
+        "a: 'secret'\nb: |\n  multi\n  line\nc: |\n  old\n  secret\nd:\n  e: \"x\"\n"
+    )
+    patch_dict(
+        doc,
+        {
+            "a": sensitive_str("secret"),
+            "b": sensitive_str("multi\nline\n"),
+            "c": sensitive_str("rotated\nsecret\n"),
+            "d": {"e": sensitive_str("y")},
+        },
+    )
+    assert all(isinstance(doc[key], sensitive) for key in "abc")
+    assert isinstance(doc["d"]["e"], sensitive)
+    assert list(doc) == ["a", "b", "c", "d"]
+
+
+def test_results_item_that_became_sensitive_has_a_diff() -> None:
+    results = ResultsMap({"k": "secret", "same": "x"}, RefContext(NodeInstance("n")))
+    results["k"] = sensitive_str("secret")
+    results["same"] = "x"
+    assert results._attributes["k"].has_diff()
+    assert not results._attributes["same"].has_diff()
+    # read as sensitive (e.g. its schema is), not set: not a change
+    assert not ResultsItem(sensitive_str("secret"), "secret").has_diff()
+    # reloaded as plain text or redacted: not a change
+    assert not ResultsItem("secret", sensitive_str("secret")).has_diff()
+    diff = ResultsItem({"k": sensitive_str("secret")}, {"k": "secret"}).get_diff()
+    assert isinstance(diff["k"], sensitive)
+    assert ResultsItem({"k": "secret"}, {"k": sensitive_str("secret")}).get_diff() == {}
+
+
+def test_setting_an_equal_sensitive_value_replaces_it() -> None:
+    results = ResultsMap({"k": "secret"}, RefContext(NodeInstance("n")))
+    results["k"]
+    results["k"] = sensitive_str("secret")
+    assert isinstance(results["k"], sensitive)
+    results["k"] = "secret"
+    assert isinstance(results["k"], sensitive)
+
+
+def test_diff_dicts_includes_a_value_that_became_sensitive() -> None:
+    old = {"a": {"b": "secret"}, "c": "x"}
+    new = {"a": {"b": sensitive_str("secret")}, "c": "x"}
+    assert diff_dicts(old, new) == {}  # the default, which restore_includes uses
+    diff = diff_dicts(old, new, became_sensitive=True)
+    assert isinstance(diff["a"]["b"], sensitive)
+    assert diff_dicts(new, old, became_sensitive=True) == {}
+
+
+def test_restore_includes_doesnt_override_an_included_value_that_became_sensitive(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.yaml").write_text(
+        "templates:\n  base:\n    password: secret\n    other: x\n"
+        "config:\n  +/templates/base:\n  extra: 1\n"
+    )
+    config = YamlConfig(path=str(tmp_path / "main.yaml"))
+    changed = copy.deepcopy(config.expanded)
+    assert changed["config"]["password"] == "secret"
+    changed["config"]["password"] = sensitive_str("secret")
+    restore_includes(config.includes, config.config, changed, cls=CommentedMap)
+    # the value still comes from the template, so an edit to the template isn't shadowed
+    assert changed["config"] == {"extra": 1, "+/templates/base": None}
+
+
+def test_merge_lists_keeps_the_sensitive_copy() -> None:
+    merged = merge_dicts({"l": ["secret", "x"]}, {"l": [sensitive_str("secret")]})
+    assert merged["l"] == ["secret", "x"]
+    assert isinstance(merged["l"][0], sensitive)
+    merged = merge_dicts({"l": [sensitive_str("secret")]}, {"l": ["secret"]})
+    assert isinstance(merged["l"][0], sensitive)
 
 
 class Creds(tosca.DataEntity):

@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from .runtime import EntityInstance
     from .eval import RefContext
 
-from .merge import diff_dicts
+from .merge import _became_sensitive, diff_dicts
 from .util import (
     ChainMap,
     UnfurlError,
@@ -712,7 +712,12 @@ class ResultsItem(Result):
             ) or self.resolved.has_diff()
         elif not self.is_computed():
             # value was set, see if original changed
-            return self.original != self.resolved
+            # setting an equal but sensitive value is a change; reading a value
+            # that the schema marks sensitive isn't
+            return self.original != self.resolved or (
+                not self.get_before_set()
+                and _became_sensitive(self.original, self.resolved)
+            )
         return False
 
     def get_diff(self):
@@ -724,7 +729,7 @@ class ResultsItem(Result):
                 self.original, Mapping
             ):
                 old = serialize_value(self.original)
-                return diff_dicts(old, new)
+                return diff_dicts(old, new, became_sensitive=True)
             return new
 
 
@@ -997,7 +1002,10 @@ class Results(ABC, metaclass=ProxyableType):
         else:
             old_val = self._attributes[key]
             if isinstance(old_val, ResultsItem):
-                if old_val.resolved != value:  # only set if values are different
+                # only set if values are different
+                if old_val.resolved != value or _became_sensitive(
+                    old_val.resolved, value
+                ):
                     if self.validate:
                         self._validate(key, value)
                     self.bump_change_count()

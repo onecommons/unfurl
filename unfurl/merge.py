@@ -7,6 +7,7 @@ from collections import namedtuple
 from collections.abc import Mapping, MutableSequence, Sequence
 
 from ruamel.yaml.comments import CommentedMap, CommentedBase
+from ruamel.yaml.scalarstring import ScalarString
 from ansible.parsing.yaml.objects import AnsibleMapping
 
 from .logs import sensitive
@@ -210,8 +211,7 @@ def _merge_lists(
                 if item.get(mergeStrategyKey) == "append":
                     # not merged with an item that has the same single key
                     item = _without_directive(item, mergeStrategyKey)
-                    if item not in bval:
-                        bval.append(item)
+                    _append_unique(bval, item)
                     continue
                 if item.get(mergeStrategyKey) == "merge":
                     if i >= len(bval):
@@ -246,8 +246,7 @@ def _merge_lists(
                             mergeStrategyKey=mergeStrategyKey
                         )
                         continue
-            if item not in bval:
-                bval.append(item)
+            _append_unique(bval, item)
     #   elif mergelists == 'all' or key in mergelists:
     #       newlist = []
     #       for ai, bi in zip(val, bval):
@@ -257,6 +256,16 @@ def _merge_lists(
     #           newlist.append(a1)
     #       return newlist
     return bval
+
+
+def _append_unique(items: MutableSequence, item: object) -> None:
+    """Append ``item`` unless an equal item is there, replacing that one if ``item`` became sensitive."""
+    if item not in items:
+        items.append(item)
+    else:
+        index = items.index(item)
+        if _became_sensitive(items[index], item):
+            items[index] = item
 
 
 def _without_directive(item: Mapping, mergeStrategyKey: str) -> Mapping:
@@ -681,10 +690,17 @@ def expand_list(
 
 
 def diff_dicts(
-    old, new, cls=dict, skipkeys=(), mergeStrategyKey: str = mergeStrategyKey
+    old,
+    new,
+    cls=dict,
+    skipkeys=(),
+    mergeStrategyKey: str = mergeStrategyKey,
+    became_sensitive: bool = False,
 ):
     """
     given old, new return diff where merge_dicts(old, diff) == new
+
+    If ``became_sensitive`` is True, a value that's equal to the old one but now sensitive is included.
     """
     diff = cls()
     # start with old to preserve original order
@@ -693,10 +709,19 @@ def diff_dicts(
             continue
         if key in new:
             newval = new[key]
-            if oldval != newval:
+            if oldval != newval or (
+                became_sensitive and _became_sensitive(oldval, newval)
+            ):
                 if isinstance(oldval, Mapping):
                     if isinstance(newval, Mapping):
-                        _diff = diff_dicts(oldval, newval, cls, skipkeys, mergeStrategyKey)
+                        _diff = diff_dicts(
+                            oldval,
+                            newval,
+                            cls,
+                            skipkeys,
+                            mergeStrategyKey,
+                            became_sensitive,
+                        )
                         if not skipkeys or _diff:
                             diff[key] = _diff
                     elif newval is None:
@@ -731,6 +756,21 @@ def _became_sensitive(old: object, new: object) -> bool:
     return False
 
 
+def set_item(mapping: MutableMapping, key: object, value: object) -> None:
+    """``mapping[key] = value``, but a sensitive value replacing a ruamel ScalarString stays sensitive."""
+    if (
+        isinstance(mapping, CommentedMap)
+        and isinstance(value, sensitive)
+        and isinstance(mapping.get(key), ScalarString)
+    ):
+        # CommentedMap would convert it to the old value's type
+        index = list(mapping).index(key)
+        del mapping[key]
+        mapping.insert(index, key, value)
+    else:
+        mapping[key] = value
+
+
 # XXX rename function, confusing name
 def patch_dict(old: MutableMapping, new: Mapping, preserve=False) -> MutableMapping:
     """
@@ -763,7 +803,7 @@ def patch_dict(old: MutableMapping, new: Mapping, preserve=False) -> MutableMapp
                             for item in newval
                         ]
                 else:
-                    old[key] = newval
+                    set_item(old, key, newval)
         elif not preserve:
             del old[key]
 
