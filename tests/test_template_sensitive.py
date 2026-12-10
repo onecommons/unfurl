@@ -649,3 +649,55 @@ def test_run_query_of_a_transformed_secret_is_sensitive(project: Path) -> None:
     assert is_sensitive(encoded)
     plain = job.run_query(f"pre-{{{{ {gl}.plain }}}}")
     assert plain == "pre-visible" and not is_sensitive(plain)
+
+
+def test_results_map_is_sensitive_if_a_set_key_is_by_schema() -> None:
+    topology = runtime_test(CachedSecretTopology)
+    gl = expr.get_instance(topology.gl)
+    defs = gl.attributes["creds"].defs
+    ctx = RefContext(gl)
+    creds = ResultsMap({"pw": FAKE, "user": "x"}, ctx, defs=defs)
+    assert is_sensitive(creds)
+    assert not creds.get_resolved()
+    assert not is_sensitive(ResultsMap({"user": "x"}, ctx, defs=defs))
+    assert not is_sensitive(ResultsMap({"pw": FAKE}, ctx, defs={}))
+    # nothing to reveal
+    assert not is_sensitive(ResultsMap({"pw": "", "user": "x"}, ctx, defs=defs))
+    assert not is_sensitive(ResultsMap({"pw": None, "user": "x"}, ctx, defs=defs))
+
+
+@pytest.mark.parametrize(
+    "template,secret",
+    [
+        ("pre-{{ SELF.plain }}", False),
+        ("pre-{{ SELF.root_password }}", True),
+        ("pre-{{ SELF.creds.pw }}", True),
+        ("pre-{{ SELF.creds }}", True),
+        ("pre-{{ SELF }}", True),
+    ],
+)
+def test_template_is_marked_only_by_what_it_reads(
+    project: Path, template: str, secret: bool
+) -> None:
+    write_project(project, "x = '{{ Self.plain }}'")
+    st = project / "service_template.py"
+    st.write_text(
+        st.read_text().replace(
+            "    pw: str = Property(options=expr.sensitive)\n",
+            "    pw: str = Property(options=expr.sensitive)\n    user: str = 'visible'\n",
+        )
+    )
+    deploy(project)
+    # a fresh load, so no attribute has been read yet
+    manifest = LocalEnv(
+        str(project / "ensemble.yaml"),
+        homePath="",
+        overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
+    ).get_manifest()
+    gl = manifest.rootResource.find_instance("gl")
+    assert gl and not gl.attributes.get_resolved()
+    # as a task's inputs see it
+    value = apply_template(template, RefContext(gl, vars=dict(SELF=gl.attributes)))
+    assert is_sensitive(value) == secret, value
+    if not secret:
+        assert FAKE not in value

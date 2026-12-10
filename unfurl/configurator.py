@@ -623,7 +623,7 @@ class Configurator(metaclass=AutoRegisterClass):
                     manifest=task._manifest,
                     redact=False,
                     inert=True,
-                    reveal=reveal and isinstance(v.resolved, sensitive),
+                    reveal=reveal,
                 )
                 for v in (results if reveal else compared)
             ]

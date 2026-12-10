@@ -543,3 +543,72 @@ def test_a_value_that_is_only_sensitive_when_checked(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG):
         assert deploy(saved)[1] == ["release"]
     assert "made-up-secret" not in caplog.text
+
+
+PROJECTED_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Zone:
+        derived_from: tosca:Root
+        properties:
+          provider:
+            type: map
+            metadata: {sensitive: true}
+      Prov:
+        derived_from: tosca:Root
+        properties:
+          stanza: {type: map}
+      Release:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: Template
+                inputs:
+                  run: "{{ '::prov::stanza' | eval | to_json }}"
+    topology_template:
+      node_templates:
+        zone:
+          type: Zone
+          properties:
+            provider: {project: {get_env: TEST_PROJECT}, credentials_file: /made/up.json}
+        prov:
+          type: Prov
+          properties:
+            stanza:
+              project: {eval: "::zone::provider::project"}
+              name: made-up-name
+        release: {type: Release}
+"""
+
+
+def test_a_record_saved_before_a_projected_key_was_sensitive(monkeypatch):
+    """A key read from a sensitive map is now sensitive; a map holding it was digested in plain text."""
+
+    def deploy(ensemble):
+        job = Runner(YamlManifest(ensemble)).run(JobOptions())
+        assert not job.unexpectedAbort, job.unexpectedAbort
+        assert job.status == Status.ok, job.summary()
+        return job.out.getvalue(), [t.target.name for t in job.workDone.values() if t.result]
+
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    saved, ran = deploy(PROJECTED_ENSEMBLE)
+    assert ran == ["release"]
+    assert "digestSecretKeys: run,:::prov::stanza,:::zone::provider" in saved
+    plain = get_digest({"project": "one", "name": "made-up-name"})
+    saved = (
+        saved.replace("digestKeys: ''", "digestKeys: :::prov::stanza")
+        .replace("digestValue: ''", f"digestValue: {plain}")
+        .replace(
+            "digestSecretKeys: run,:::prov::stanza,:::zone::provider",
+            "digestSecretKeys: run,:::zone::provider",
+        )
+    )
+    assert deploy(saved)[1] == []
+
+    monkeypatch.setenv("TEST_PROJECT", "two")
+    assert deploy(saved)[1] == ["release"]

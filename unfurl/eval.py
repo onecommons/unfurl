@@ -29,7 +29,7 @@ from collections.abc import Mapping, MutableSequence
 from ruamel.yaml.comments import CommentedMap
 from toscaparser.common.exception import ExceptionCollector
 from toscaparser.elements.statefulentitytype import StatefulEntityType
-from unfurl.logs import UnfurlLogger, sensitive
+from unfurl.logs import UnfurlLogger, is_sensitive, sensitive
 from tosca import global_state
 
 from .util import (
@@ -316,8 +316,11 @@ class RefContext:
     def trace(self, *msg: Any) -> None:
         if self._trace:
             log = logger.info if self._trace >= 2 else logger.trace
+            text = " ".join(
+                sensitive.redacted_str if is_sensitive(a) else str(a) for a in msg
+            )
             log(
-                f"{' '.join(str(a) for a in msg)} (ctx: {self._lastResource} {self.tosca_type and self.tosca_type.type or ''})"
+                f"{text} (ctx: {self._lastResource} {self.tosca_type and self.tosca_type.type or ''})"
             )  # type: ignore
 
     def add_external_reference(self, external: ExternalValue) -> Result:
@@ -350,7 +353,10 @@ class RefContext:
         self, key: str
     ) -> Union[Results, ResultsList, List[Result], ResultsMap]:
         val = self._resolve_var(key)
-        self.add_result_reference(key, val)
+        # a map or list records the items read from it, and recording it too would mark
+        # a template that reads only its other items
+        if not isinstance(val.resolved, Results):
+            self.add_result_reference(key, val)
         assert not isinstance(val.resolved, Result)
         return val.resolved
 
@@ -1254,7 +1260,7 @@ def recursive_eval(
         if _treat_as_singular(result, exp[0]):
             rest = exp[1:]
             context._rest = rest
-            context.trace(f"evaluating item {item} with key {exp[0].key}")
+            context.trace("evaluating item", item, f"with key {exp[0].key}")
             iv = eval_item(
                 result, exp[0], context
             )  # returns a generator that yields up to one result

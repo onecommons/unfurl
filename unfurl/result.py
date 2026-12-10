@@ -565,6 +565,8 @@ class Result(ChangeAware):
                 raise KeyError(key)
             result = _result
         else:
+            if isinstance(self.resolved, sensitive):
+                value = wrap_sensitive_value(value)
             result = Result(value)
         if self.external:
             # if value is an ExternalValue this will overwrite it
@@ -932,7 +934,18 @@ class Results(ABC, metaclass=ProxyableType):
             else:
                 return val
 
-    def __sensitive__(self):
+    def __sensitive__(self) -> bool:
+        if self.defs and isinstance(self._attributes, Mapping):
+            # a key the schema marks sensitive holds a secret even before it's read
+            if any(
+                self._attributes.get(key) not in (None, "")  # else nothing to reveal
+                for key in self.defs
+                if is_sensitive_schema(self.defs, key)
+            ):
+                return True
+        return self._has_sensitive_values()
+
+    def _has_sensitive_values(self) -> bool:
         # only check resolved values
         return any(isinstance(x, Result) and is_sensitive(x) for x in self._values())
 
@@ -1260,7 +1273,7 @@ class ResultsMap(Results, MutableMapping[str, Any]):
             _attributes = self._attributes
         return {key: v for key, v in _attributes.items() if isinstance(v, ResultsItem)}
 
-    def __sensitive__(self):
+    def _has_sensitive_values(self) -> bool:
         # only check resolved values
         return any(is_sensitive(x) for x in self.get_resolved().values())
 

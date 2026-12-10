@@ -819,7 +819,6 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
                 ctx.trace(value)
         else:
             if value != oldvalue:
-                ctx.trace("successfully processed template:", value)
                 external_results: List[Result] = []
                 referenced = (
                     result
@@ -833,9 +832,12 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
                         # don't know how the referenced sensitive results were transformed by the template
                         ctx.trace("setting template result as sensitive")
                         # mark the template result as sensitive
-                        return wrap_sensitive_value(value)
+                        value = wrap_sensitive_value(value)
+                        ctx.trace("successfully processed template:", value)
+                        return value
                     if result.external:
                         external_results.append(result)
+                ctx.trace("successfully processed template:", value)
                 if want_result and external_results:
                     return _handle_external(external_results, value)
             else:
