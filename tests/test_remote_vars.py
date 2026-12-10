@@ -65,6 +65,7 @@ def test_clone(caplog):
                 "dashboard",
                 "--query",
                 "{{ {'get_env': 'UNFURL_VAULT_DEFAULT_PASSWORD'} | eval }}",
+                "--dangerously-show-secrets",
             ],
         )
         assert not result.exception, "\n".join(

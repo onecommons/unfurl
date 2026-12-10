@@ -2,6 +2,8 @@
 
 Allow the commands that only read, and have the client ask before the commands that change resources.
 
+Ask before any command with `--dangerously-show-secrets`, whatever the command, because it prints secrets. Claude Code's rule below catches the option anywhere in the command. The `agy` and Codex rules match only a command's leading words, so they can't catch it; there the agent asks because the skill tells it to.
+
 ## Claude Code
 
 Add to `.claude/settings.json` (shared with the project) or `.claude/settings.local.json` (yours only):
@@ -22,7 +24,8 @@ Add to `.claude/settings.json` (shared with the project) or `.claude/settings.lo
       "Bash(unfurl deploy *)",
       "Bash(unfurl teardown *)",
       "Bash(unfurl * deploy *)",
-      "Bash(unfurl * teardown *)"
+      "Bash(unfurl * teardown *)",
+      "Bash(unfurl *--dangerously-show-secrets*)"
     ]
   }
 }

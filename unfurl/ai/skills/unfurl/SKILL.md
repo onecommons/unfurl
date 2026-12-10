@@ -68,6 +68,7 @@ With `--output json`, a job prints:
 - `outputs`: the blueprint's outputs.
 - `pending_steps`: present when tasks handed out steps (next section).
 - `usage`: present when tasks reported usage. `totals` maps each meter (`input_tokens`, `cached_input_tokens`, `output_tokens`, `cost_usd`, ...) to the job's total, and `by_configurator` breaks it down.
+- `query` and `result`: present with `--query EXPRESSION`. Sensitive values in `result` show as `<<REDACTED>>`. `--dangerously-show-secrets` shows them: use it only when the user explicitly asks to see that specific value, and never repeat the value in a summary.
 - `budgets_reached`: present when a budget paused tasks (see "Running part of a job"). Each entry has `meter`, `budget`, `used` and `paused`.
 
 What the counts mean:
@@ -168,4 +169,4 @@ If Unfurl started you to answer a prompt operation (the prompt says you're runni
 
 ## Permissions
 
-For clients with permission rules, ask before the commands that change resources. [references/permissions.md](references/permissions.md) has the rules for Claude Code, Antigravity (`agy`) and Codex.
+For clients with permission rules, ask before the commands that change resources. Ask before any `unfurl` command with `--dangerously-show-secrets`, whatever the command. [references/permissions.md](references/permissions.md) has the rules for Claude Code, Antigravity (`agy`) and Codex.

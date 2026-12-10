@@ -1,13 +1,17 @@
 """A template that reads a sensitive value renders a sensitive result."""
 
 import copy
+import json
+import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List
 
 import pytest
 import tosca
+from click.testing import CliRunner
 from ruamel.yaml.comments import CommentedMap
 
+from unfurl.__main__ import cli
 from unfurl.configurator import Configurator
 from unfurl.eval import Ref, RefContext, SafeRefContext, _Tracker, map_value
 from unfurl.job import JobOptions, Runner
@@ -649,6 +653,99 @@ def test_run_query_of_a_transformed_secret_is_sensitive(project: Path) -> None:
     assert is_sensitive(encoded)
     plain = job.run_query(f"pre-{{{{ {gl}.plain }}}}")
     assert plain == "pre-visible" and not is_sensitive(plain)
+
+
+GL_ATTRIBUTES = "('::gl' | eval).attributes"
+SECRET_QUERIES = {
+    "::gl::root_password": sensitive.redacted_str,
+    f"pre-{{{{ {GL_ATTRIBUTES}.root_password }}}}": sensitive.redacted_str,
+    "::gl::secret_map": sensitive.redacted_str,
+    "::gl::secret_map::k": sensitive.redacted_str,
+    "::*::root_password": [sensitive.redacted_str] * 2,
+    "::gl::creds": {"pw": sensitive.redacted_str},
+}
+LITERAL = "zq7literalpw4"
+
+
+def run_cli(*args: str) -> str:
+    result = CliRunner(mix_stderr=False).invoke(cli, ["--home", "", *args])
+    assert not result.exception, "".join(
+        traceback.format_exception(result.exception)
+    )
+    assert result.exit_code == 0, result.stderr
+    if "--dangerously-show-secrets" not in args:
+        assert FAKE not in result.stderr
+    return result.stdout
+
+
+def files_with_secret(project: Path, secret: str = FAKE) -> List[str]:
+    return [
+        str(p)
+        for p in project.rglob("*")
+        if p.is_file()
+        and p.name != "service_template.py"
+        and "__pycache__" not in p.parts
+        and secret in p.read_text(errors="replace")
+    ]
+
+
+def test_cli_query_redacts_secrets(project: Path) -> None:
+    write_project(project, "x = '{{ Self.plain }}'")
+    run_cli("deploy", "--skip-local-install", "--approve")
+    assert not files_with_secret(project)
+    for query, redacted in SECRET_QUERIES.items():
+        for command in ("deploy", "status"):
+            output = run_cli(command, "--query", query)
+            assert FAKE not in output and sensitive.redacted_str in output, query
+        output = run_cli("deploy", "--output", "json", "--query", query)
+        assert json.loads(output)["result"] == redacted, query
+
+        for command in ("deploy", "status"):
+            output = run_cli(command, "--query", query, "--dangerously-show-secrets")
+            assert FAKE in output, query
+        output = run_cli(
+            "deploy", "--output", "json", "--query", query, "--dangerously-show-secrets"
+        )
+        assert FAKE in json.dumps(json.loads(output)["result"]), query
+    # the job logs hold the redacted summary
+    assert not files_with_secret(project)
+
+    query = f"pre-{{{{ {GL_ATTRIBUTES}.plain }}}}"
+    assert "Result:\npre-visible\n" in run_cli("deploy", "--query", query)
+    output = run_cli("deploy", "--output", "json", "--query", query)
+    assert json.loads(output)["result"] == "pre-visible"
+
+
+@pytest.mark.parametrize("command", ["deploy", "status"])
+def test_cli_query_trace_redacts_secrets(project: Path, command: str) -> None:
+    write_project(project, "x = '{{ Self.plain }}'")
+    run_cli("deploy", "--skip-local-install", "--approve")
+    log = project / "query.log"
+    for query in SECRET_QUERIES:
+        output = run_cli("--logfile", str(log), command, "--query", query, "--trace", "2")
+        assert FAKE not in output, query
+    assert not files_with_secret(project)
+    run_cli("--logfile", str(log), command, "--query", "::gl::plain", "--trace", "2")
+    assert "recursive result Result('visible'" in log.read_text()
+
+
+def test_cli_status_query_redacts_a_literal_secret_in_a_datatype(
+    project: Path,
+) -> None:
+    write_project(project, "x = '{{ Self.plain }}'")
+    template = project / "service_template.py"
+    template.write_text(
+        template.read_text().replace("Creds(pw=pw)", f"Creds(pw={LITERAL!r})")
+    )
+    run_cli("deploy", "--skip-local-install", "--approve")
+    log = str(project / "query.log")
+    for query in ("::gl::creds", "::gl::.attributes"):
+        output = run_cli("--logfile", log, "status", "--query", query, "--trace", "2")
+        assert f"{{'pw': '{sensitive.redacted_str}'}}" in output, query
+        assert LITERAL not in output
+    assert not files_with_secret(project, LITERAL)
+    output = run_cli("status", "--query", "::gl::creds", "--dangerously-show-secrets")
+    assert f"{{'pw': '{LITERAL}'}}" in output
 
 
 def test_results_map_is_sensitive_if_a_set_key_is_by_schema() -> None:

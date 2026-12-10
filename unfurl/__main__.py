@@ -59,7 +59,8 @@ from .projectpaths import Folders
 from .localenv import LocalEnv, Project
 from .ai import cli as ai_cli
 from .cloudmap import cli as cloudmap_cli
-from .logs import Levels
+from .logs import Levels, is_sensitive
+from .result import serialize_value, to_plain
 from .support import Status
 from .util import (
     UnfurlBadDocumentError,
@@ -514,9 +515,19 @@ allButRunJobOptions = option_group(
     ),
     rich_group=job_filter_group_label,
 )
+dangerouslyShowSecretsOption = click.option(
+    "--dangerously-show-secrets",
+    default=False,
+    is_flag=True,
+    help="Don't redact sensitive values in the query's result.",
+)
 commonOutputOptions = option_group(
-    click.option("--query", help="Run the given expression upon job completion"),
+    click.option(
+        "--query",
+        help="Run the given expression upon job completion; sensitive values in the result are redacted",
+    ),
     click.option("--trace", default=0, help="Set the query's trace level"),
+    dangerouslyShowSecretsOption,
     click.option(
         "--output",
         type=click.Choice(["text", "json", "none"]),
@@ -906,13 +917,22 @@ def _run_remote(runtime, options, ensemble):
         sys.exit(rv)
 
 
-def _print_query(query, result):
+def _redact_query_result(result: object) -> object:
+    """Copy a plain ``result`` with its sensitive values replaced by the redacted marker."""
+    if not is_sensitive(result):
+        return result
+    return serialize_value(result, redact=True)
+
+
+def _print_query(query: str, result: object, show_secrets: bool) -> None:
     click.echo("Query: " + query)
     if result is None:
         click.echo("No results found")
     else:
         click.echo("Result:")
-        click.echo(result)
+        # resolving the result marks the values its schema declares sensitive
+        result = to_plain(result)
+        click.echo(result if show_secrets else _redact_query_result(result))
 
 
 def _print_summary(job: "Job", options) -> str:
@@ -928,16 +948,23 @@ def _print_summary(job: "Job", options) -> str:
             jsonSummary = job.json_summary()
 
     query = options.get("query")
+    show_secrets = bool(options.get("dangerously_show_secrets"))
+    result: object = None
     if query:
         result = job.run_query(query, options.get("trace"))
         if summary == "json":
+            result = to_plain(result)
             jsonSummary["query"] = query
-            jsonSummary["result"] = result
+            jsonSummary["result"] = _redact_query_result(result)
         else:
-            _print_query(query, result)
+            _print_query(query, result, show_secrets)
     if jsonSummary:
+        # the returned text is saved in the job's log, so it stays redacted
         text = json.dumps(jsonSummary, indent=2)
-        click.echo(text)
+        if query and show_secrets:
+            click.echo(json.dumps(dict(jsonSummary, result=result), indent=2))
+        else:
+            click.echo(text)
     return text
 
 
@@ -2019,8 +2046,12 @@ def export(ctx, path: str, format, file, overwrite, python_target, **options):
 @info_cli.command()
 @click.pass_context
 @click.argument("ensemble", default=".", type=click.Path(exists=False))
-@click.option("--query", help="Run the given expression")
+@click.option(
+    "--query",
+    help="Run the given expression; sensitive values in the result are redacted",
+)
 @click.option("--trace", default=0, help="Set the query's trace level")
+@dangerouslyShowSecretsOption
 @click.option(
     "--use-environment",
     default=None,
@@ -2061,7 +2092,7 @@ def status(ctx, ensemble, output="text", **options):
         trace = options.get("trace")
         assert manifest.rootResource
         result = manifest.rootResource.query(query, trace=trace)
-        _print_query(query, result)
+        _print_query(query, result, bool(options.get("dangerously_show_secrets")))
 
 
 @info_cli.command()
