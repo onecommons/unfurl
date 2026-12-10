@@ -2406,7 +2406,12 @@ class Job(ConfigChange):
             task._suspended = False
         else:
             errors: Optional[str] = None
-            ok, errors = self.can_run_task(task, not_ready)
+            # the inputs it evaluates are cached, so evaluate them in the task's environment
+            task.set_envvars()
+            try:
+                ok, errors = self.can_run_task(task, not_ready)
+            finally:
+                task.restore_envvars()
             if not ok:
                 waiting = task.blocked and self._waits_only_for_waiting(task, not_ready)
                 return task.finished(

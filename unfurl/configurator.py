@@ -935,6 +935,7 @@ class TaskView:
         """
         Update os.environ with the task's environment variables and save the current one so it can be restored by `restore_envvars`.
         """
+        self.inputs  # until they exist, `environ` is the target's
         self.target.apex.set_envvars(self.environ, self)
 
     def restore_envvars(self) -> None:

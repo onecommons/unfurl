@@ -399,3 +399,33 @@ def test_an_inert_flag_doesnt_change_the_digest(
     else:
         expected = ("skipped", "configure", "no change detected")
     assert deploy(project, verbose=verbose) == [expected]
+
+
+ENVIRONMENT_TEMPLATE = """
+node_types:
+  Shell:
+    derived_from: tosca:Root
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation:
+              className: unfurl.configurators.shell.ShellConfigurator
+              environment:
+                TEST_FLAG: "on"
+            inputs:
+              command:
+                eval:
+                  template: "echo flag={{ lookup('env', 'TEST_FLAG') }}"
+              shell: true
+topology_template:
+  node_templates:
+    n: {type: Shell}
+"""
+
+
+def test_the_record_has_the_command_the_task_ran(project: Path) -> None:
+    """An input that reads the task's environment is recorded as the task evaluated it."""
+    (project / "service_template.yaml").write_text(ENVIRONMENT_TEMPLATE)
+    assert deploy(project) == [("finished", "configure", "add")]
+    assert deploy(project) == [("skipped", "configure", "no change detected")]
