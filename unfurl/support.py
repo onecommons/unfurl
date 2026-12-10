@@ -729,8 +729,13 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
         vars["__python_executable"] = sys.executable
     from .runtime import EntityInstance
 
+    # SELF's reads record on its attribute manager's tracker, which may not be ctx's
+    attributes_tracker: Optional[_Tracker] = None
     if isinstance(ctx.currentResource, EntityInstance):
-        vars["SELF"] = ctx.currentResource.attributes
+        attributes = ctx.currentResource.attributes
+        vars["SELF"] = attributes
+        if attributes.context.referenced is not ctx.referenced:
+            attributes_tracker = attributes.context.referenced
         if "Self" not in ctx.vars:
             # dsl registers the computed and validate functions as it loads
             importlib.import_module(".dsl", __package__)
@@ -758,10 +763,13 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
     oldvalue = value
     ctx.trace("evaluating template", value)
     index = ctx.referenced.start()
+    windows: List[Tuple[_Tracker, int]] = [(ctx.referenced, index)]
     # set referenced to track references (set by Ref.resolve)
     # need a way to turn on and off
     saved_context = global_state.context
     try:
+        if attributes_tracker is not None:
+            windows.append((attributes_tracker, attributes_tracker.start()))
         global_state.context = ctx
 
         # strip whitespace so jinija native types resolve even with extra whitespace
@@ -813,7 +821,12 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
             if value != oldvalue:
                 ctx.trace("successfully processed template:", value)
                 external_results: List[Result] = []
-                for result in ctx.referenced.getReferencedResults(index):
+                referenced = (
+                    result
+                    for tracker, start in windows
+                    for result in tracker.getReferencedResults(start)
+                )
+                for result in referenced:
                     if is_sensitive(result):
                         # note: even if the template rendered a list or dict
                         # we still need to wrap the entire result as sensitive because we
@@ -828,7 +841,8 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
             else:
                 ctx.trace("no modification after processing template:", value)
     finally:
-        ctx.referenced.stop()
+        for tracker, _ in windows:
+            tracker.stop()
         global_state.context = saved_context
         if overrides:
             # restore original values

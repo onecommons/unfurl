@@ -9,7 +9,7 @@ import tosca
 from ruamel.yaml.comments import CommentedMap
 
 from unfurl.configurator import Configurator
-from unfurl.eval import Ref, RefContext, _Tracker
+from unfurl.eval import Ref, RefContext, SafeRefContext, _Tracker, map_value
 from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
 from unfurl.logs import is_sensitive, sensitive
@@ -19,7 +19,8 @@ from unfurl.result import ResultsItem, ResultsMap
 from unfurl.runtime import NodeInstance
 from unfurl.testing import runtime_test
 from unfurl.tosca_plugins import expr
-from unfurl.util import sensitive_str
+from unfurl.support import apply_template
+from unfurl.util import UnfurlError, sensitive_str
 from unfurl.yamlloader import YamlConfig, make_vault_lib, make_yaml
 
 if TYPE_CHECKING:
@@ -535,3 +536,116 @@ def test_template_reading_resolved_sensitive_value_is_sensitive(
     value = Ref(f".::{name}").resolve_one(RefContext(gl))
     assert (FAKE in value) == secret
     assert is_sensitive(value) == secret
+
+
+def fresh_context_node() -> NodeInstance:
+    return NodeInstance(
+        "t",
+        attributes=dict(
+            s=sensitive_str(FAKE), smap={"a": sensitive_str(FAKE)}, plain="visible"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "pre-{{ SELF.s }}",
+        "{{ SELF.s | b64encode }}",
+        "{{ SELF.smap | to_json }}",
+        "{{ SELF.smap | to_yaml }}",
+        "{{ SELF.s }}",
+    ],
+)
+def test_template_with_a_fresh_context_is_sensitive(template: str) -> None:
+    node = fresh_context_node()
+    ctx = RefContext(node)
+    # SELF's reads record on the attributes' tracker, not this context's
+    assert ctx.referenced is not node.attributes.context.referenced
+    assert is_sensitive(map_value(template, ctx))
+    assert is_sensitive(apply_template(template, RefContext(node)))
+    # the window covers only one render
+    plain = apply_template("pre-{{ SELF.plain }}", ctx)
+    assert plain == "pre-visible" and not is_sensitive(plain)
+
+
+def test_datatype_field_via_Self_with_a_fresh_context_is_sensitive() -> None:
+    topology = runtime_test(CachedSecretTopology)
+    gl = expr.get_instance(topology.gl)
+    value = apply_template("pre-{{ Self.creds.pw }}", RefContext(gl))
+    assert value == f"pre-{FAKE}" and is_sensitive(value)
+    plain = apply_template("pre-{{ Self.creds.user }}", RefContext(gl))
+    assert plain == "pre-visible" and not is_sensitive(plain)
+
+
+def test_template_with_a_fresh_safe_context_is_sensitive() -> None:
+    node = fresh_context_node()
+    assert is_sensitive(apply_template("pre-{{ SELF.s }}", SafeRefContext(node)))
+    plain = apply_template("pre-{{ SELF.plain }}", SafeRefContext(node))
+    assert plain == "pre-visible" and not is_sensitive(plain)
+
+
+@pytest.mark.parametrize("path", ["sensitive", "plain", "error", "nested"])
+def test_fresh_context_render_stops_the_attributes_tracker(path: str) -> None:
+    node = fresh_context_node()
+    tracker = node.attributes.context.referenced
+    ctx = RefContext(node, vars=dict(inner="pre-{{ SELF.s }}"))
+    if path == "sensitive":
+        assert is_sensitive(apply_template("pre-{{ SELF.s }}", ctx))
+    elif path == "plain":
+        assert apply_template("pre-{{ SELF.plain }}", ctx) == "pre-visible"
+    elif path == "error":
+        with pytest.raises(UnfurlError):
+            apply_template("{{ SELF.s | no_such_filter }}", ctx)
+    else:
+        # renders "inner" inside the outer render
+        assert is_sensitive(apply_template("{{ inner | eval }}-x", ctx))
+    assert not tracker.rendering
+    count = len(tracker.referenced)
+    assert node.attributes["s"] == FAKE
+    assert len(tracker.referenced) == count
+
+
+def test_attributes_context_starts_its_tracker_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = fresh_context_node()
+    ctx = node.attributes.context
+    tracker = ctx.referenced
+    starts: List[int] = []
+    start = tracker.start
+
+    def counting_start() -> int:
+        starts.append(1)
+        return start()
+
+    monkeypatch.setattr(tracker, "start", counting_start)
+    assert is_sensitive(apply_template("pre-{{ SELF.s }}", ctx))
+    assert starts == [1]
+    assert not tracker.rendering
+
+
+def test_template_without_an_instance_renders() -> None:
+    topology = runtime_test(CachedSecretTopology)
+    gl = expr.get_instance(topology.gl)
+    ctx = RefContext(gl.template, vars=dict(x="visible"))
+    assert apply_template("pre-{{ x }}", ctx) == "pre-visible"
+
+
+def test_run_query_of_a_transformed_secret_is_sensitive(project: Path) -> None:
+    write_project(project, "x = '{{ Self.plain }}'")
+    deploy(project)
+    manifest = LocalEnv(
+        str(project / "ensemble.yaml"),
+        homePath="",
+        overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
+    ).get_manifest()
+    job = Runner(manifest).run(JobOptions(skip_local_install=True))
+    assert job
+    gl = "('::gl' | eval).attributes"
+    value = job.run_query(f"pre-{{{{ {gl}.root_password }}}}")
+    assert value == f"pre-{FAKE}" and is_sensitive(value)
+    encoded = job.run_query(f"{{{{ {gl}.root_password | b64encode }}}}")
+    assert is_sensitive(encoded)
+    plain = job.run_query(f"pre-{{{{ {gl}.plain }}}}")
+    assert plain == "pre-visible" and not is_sensitive(plain)
