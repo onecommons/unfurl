@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 
 import pytest
@@ -614,3 +615,12 @@ def test_set_refuses_a_nested_secret_in_client_args(fake_any_llm, no_asdf, insta
     message = plain(result.stderr)
     assert "client_args.default_headers.Authorization looks like a credential" in message
     assert SECRET not in result.stdout + result.stderr
+
+
+def test_the_ai_commands_import_after_an_ensemble_is_loaded() -> None:
+    """Loading an ensemble leaves tosca in runtime mode, where a DSL class's Eval default is a plain dict."""
+    code = "import unfurl, tosca; tosca.global_state.mode = 'runtime'; import unfurl.ai.check"
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

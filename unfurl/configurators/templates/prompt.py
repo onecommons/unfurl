@@ -8,7 +8,6 @@ asked to satisfy, and the provider's response becomes the operation's outputs.
 """
 
 import json
-import shlex
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 import tosca
@@ -21,6 +20,7 @@ from unfurl.ai.providers import (
     access_flags,
     CAP_VARIABLE,
     CliSettings,
+    command_words,
     DEFAULT_PROVIDERS,
     DEFAULT_MAX_TOKENS,
     effective_access,
@@ -50,15 +50,6 @@ DEFAULT_RESPONSE_FORMATS: Dict[str, str] = {
     "agy": "envelope",
     "codex": "last_message",
 }
-
-
-def command_words(command: Union[str, List[Any], None]) -> List[str]:
-    """A provider's evaluated command template as a list of arguments."""
-    if isinstance(command, str):
-        return shlex.split(command)
-    if isinstance(command, list):
-        return [str(part) for part in command]
-    return []
 
 
 def _task(obj) -> TaskView:

@@ -28,6 +28,7 @@ from .providers import (
     AiSettings,
     api_status,
     check_executor,
+    command_words,
     known_providers,
     choose_executor,
     is_api_provider,
@@ -35,7 +36,6 @@ from .providers import (
     packages_for,
     program_path,
 )
-from ..configurators.templates.prompt import command_words
 
 ProviderKind = Literal["agent CLI", "API"]
 

@@ -69,6 +69,15 @@ _SIMPLE_TYPES = {
 }
 
 
+def command_words(command: Union[str, List[Any], None]) -> List[str]:
+    """A provider's evaluated command template as a list of arguments."""
+    if isinstance(command, str):
+        return shlex.split(command)
+    if isinstance(command, list):
+        return [str(part) for part in command]
+    return []
+
+
 def _base_type(tosca_type: str, custom_defs: Optional[Namespace]) -> str:
     """The built-in value type a data type is based on, or ``tosca_type`` if it's complex."""
     if tosca_type in VALUE_TYPES:
