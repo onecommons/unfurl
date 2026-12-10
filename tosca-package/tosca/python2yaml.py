@@ -12,6 +12,8 @@ import types
 from typing import (
     Any,
     Dict,
+    Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -59,11 +61,43 @@ from .loader import (
     get_allowed_modules,
 )
 from . import PATCH, WritePolicy, Repository, yaml_path_for
-from ._yaml_visitor import YamlVisitor
+from ._yaml_visitor import YamlVisitor, requirement_node_name
 
 logger = logging.getLogger("tosca")
 
 GLOBAL_ARTIFACTS_TEMPLATE_NAME = "__global_artifacts"
+
+
+def _is_private_global(name: str) -> bool:
+    return name.startswith("_") and name != "__root__"
+
+
+def _requirement_nodes(node: Node) -> Iterator[Tuple[_Tosca_Field, int, Node]]:
+    """Yield (field, index, target) for each node that ``node``'s requirements were set to."""
+    for field, value in node.get_instance_field_values().values():
+        if field.tosca_field_type != ToscaFieldType.requirement:
+            continue
+        items = value if isinstance(value, (list, tuple)) else [value]
+        for index, target in enumerate(items):
+            if isinstance(target, Relationship):
+                target = target._target
+            if isinstance(target, CapabilityType):
+                target = target._node
+            if isinstance(target, Node):
+                yield field, index, target
+
+
+def _requirement_targets(nodes: Iterable[Node]) -> Set[int]:
+    """The ids of the nodes that the requirements of ``nodes``, or of the nodes they target, were set to."""
+    targets: Set[int] = set()
+    pending = list(nodes)
+    while pending:
+        for _, _, target in _requirement_nodes(pending.pop()):
+            if id(target) not in targets:
+                targets.add(id(target))
+                pending.append(target)
+    return targets
+
 
 class PythonToYaml(YamlVisitor):
     def __init__(
@@ -100,6 +134,8 @@ class PythonToYaml(YamlVisitor):
         self.templates: List[ToscaType] = []
         self.current_module = None
         self._global_artifacts: Dict[int, ArtifactEntity] = {}
+        # ids of the private globals named after the requirement that targets them
+        self._requirement_named: Set[int] = set()
 
     def find_yaml_import(
         self, module_name: str
@@ -262,7 +298,11 @@ class PythonToYaml(YamlVisitor):
             obj = ToscaType.register_template(obj, module_name, name)
         section[name] = obj  # placeholder to prevent circular references
         section[name] = self.template_yaml(obj)
-        if referenced and not obj._name and isinstance(obj, Node):
+        if (
+            referenced
+            and isinstance(obj, Node)
+            and (not obj._name or id(obj) in self._requirement_named)
+        ):
             # add "dependent" directive to anonymous, inline templates
             directives = section[name].setdefault("directives", [])
             if "dependent" not in directives:
@@ -402,6 +442,7 @@ class PythonToYaml(YamlVisitor):
             namespace = {name: getattr(namespace, name) for name in names}
 
         seen: Set[int] = set()
+        private_templates: Dict[str, ToscaType] = {}
         for name, obj in namespace.items():
             if isinstance(obj, (ModuleType, InstanceProxy)):
                 continue
@@ -409,7 +450,11 @@ class PythonToYaml(YamlVisitor):
                 isinstance(obj, (Node, Group, Policy, Repository, ArtifactEntity))
                 and not obj._name
             ):
-                obj._name = name
+                if isinstance(obj, Node) and _is_private_global(name):
+                    # e.g. a loop variable: the template keeps the name a requirement gives it
+                    private_templates[name] = obj
+                else:
+                    obj._name = name
             if isinstance(obj, ArtifactEntity):
                 self._global_artifacts[id(obj)] = obj
             if isinstance(obj, type) and issubclass(obj, (ToscaInputs, ToscaOutputs)):
@@ -418,6 +463,8 @@ class PythonToYaml(YamlVisitor):
                 _docstrings = self.docstrings.get(name)
                 if isinstance(_docstrings, dict):
                     obj._docstrings = _docstrings
+        if private_templates:
+            self._name_private_templates(namespace, private_templates)
         for name, obj in namespace.items():
             if isinstance(obj, ModuleType):
                 continue
@@ -466,6 +513,8 @@ class PythonToYaml(YamlVisitor):
                                 obj._type_section,
                             )
                         continue
+                    if id(obj) in self._requirement_named:
+                        continue  # the requirement that targets it adds it
                     self._set_globals(obj.__class__)
                     self.add_template(obj, name, False)
                     if name == "__root__":
@@ -512,6 +561,37 @@ class PythonToYaml(YamlVisitor):
                             and obj._type_section == "topology_template"
                         ):
                             self._type2yaml(obj.__class__.__name__, obj.__class__, seen)
+
+    def _name_private_templates(
+        self, namespace: dict, private_templates: Dict[str, ToscaType]
+    ) -> None:
+        """Name the ``_``-prefixed template globals: after the first requirement that targets them, otherwise after the global."""
+        owners = [
+            obj
+            for obj in namespace.values()
+            if isinstance(obj, Node)
+            and not isinstance(obj, InstanceProxy)
+            and not obj.is_patch
+        ]
+        targets = _requirement_targets(owners)
+        for name, obj in private_templates.items():
+            if id(obj) not in targets and not obj._name:
+                obj._name = name
+        unnamed = {id(obj) for obj in private_templates.values() if not obj._name}
+        visited: Set[int] = set()
+        pending = [owner for owner in reversed(owners) if owner._name]
+        while pending:
+            owner = pending.pop()
+            if id(owner) in visited:
+                continue
+            visited.add(id(owner))
+            children = []
+            for field, index, target in _requirement_nodes(owner):
+                if id(target) in unnamed and not target._name:
+                    target._name = requirement_node_name(owner, field, index)
+                    self._requirement_named.add(id(target))
+                children.append(target)
+            pending.extend(reversed(children))
 
     def _add_global_artifacts(self) -> None:
         if not self._global_artifacts:

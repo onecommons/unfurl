@@ -1588,6 +1588,104 @@ def test_template_init() -> None:
     )
 
 
+def test_private_global_template_names() -> None:
+    src = """
+import tosca
+from tosca import Attribute
+
+class Config(tosca.nodes.Root):
+    setting: str = ""
+    url: str = Attribute()
+
+class App(tosca.nodes.Root):
+    app_config: Config | tosca.relationships.ConnectsTo
+    backup_config: Config
+    other: str = ""
+
+class Wrapper(tosca.nodes.Root):
+    inner: App
+
+_early = Config(setting="early")
+app = App("app", app_config=_early, backup_config=Config(setting="b"))
+for _config in (app.app_config, app.backup_config):
+    _config.setting = "changed"
+_hidden = Config(setting="private")
+_refd = Config()
+_app2_app_config = Config(setting="private")
+app2 = App("app2", app_config=Config(setting="inline"), backup_config=Config(), other=_refd.url)
+_explicit = Config("explicit")
+__root__ = Config(setting="root")
+app3 = App("app3", app_config=__root__, backup_config=Config())
+_nested = Config(setting="nested")
+w = Wrapper("w", inner=App(app_config=_nested, backup_config=Config()))
+_via_rel = Config(setting="via relationship")
+r = App("r", app_config=tosca.relationships.ConnectsTo(_target=_via_rel), backup_config=Config())
+_db = Config(setting="db")
+first = App("first", app_config=Config(), backup_config=Config(), other=_db.url)
+second = App("second", app_config=_db, backup_config=Config())
+"""
+    tpl = python_src_to_yaml_obj(src)
+    node_templates = tpl["topology_template"]["node_templates"]
+    nested = [
+        name
+        for name, node_template in node_templates.items()
+        if node_template.get("properties") == {"setting": "nested"}
+    ]
+    assert len(nested) == 1 and nested[0] != "_nested"
+    assert node_templates["r_app_config"]["properties"] == {
+        "setting": "via relationship"
+    }
+    for name in nested + ["w", "w_inner", "_backup_config", "r", "r_backup_config"]:
+        del node_templates[name]
+    assert sorted(node_templates) == sorted(
+        [
+            "__root__",
+            "app3",
+            "app3_backup_config",
+            "r_app_config",
+            "first",
+            "first_app_config",
+            "first_backup_config",
+            "second",
+            "second_app_config",
+            "second_backup_config",
+            "app",
+            "app_app_config",
+            "app_backup_config",
+            "app2",
+            "app2_app_config",
+            "app2_backup_config",
+            "explicit",
+            "_hidden",
+            "_refd",
+            "_app2_app_config",
+        ]
+    )
+    assert node_templates["app"]["requirements"] == [
+        {"app_config": "app_app_config"},
+        {"backup_config": "app_backup_config"},
+    ]
+    assert node_templates["app_app_config"]["properties"] == {"setting": "changed"}
+    assert node_templates["app_backup_config"]["properties"] == {"setting": "changed"}
+    assert node_templates["_hidden"]["properties"] == {"setting": "private"}
+    assert node_templates["app2"]["properties"] == {
+        "other": {"eval": "::_refd::url"}
+    }
+    assert node_templates["app2"]["requirements"][0] == {
+        "app_config": "app2_app_config"
+    }
+    assert node_templates["app2_app_config"]["properties"] == {"setting": "inline"}
+    assert node_templates["_app2_app_config"]["properties"] == {"setting": "private"}
+    assert node_templates["app3"]["requirements"][0] == {"app_config": "__root__"}
+    # named before "first" renders the expression
+    assert node_templates["first"]["properties"] == {
+        "other": {"eval": "::second_app_config::url"}
+    }
+    assert node_templates["second_app_config"]["properties"] == {"setting": "db"}
+    assert node_templates["second_app_config"]["directives"] == ["dependent"]
+    assert tpl["topology_template"]["substitution_mappings"]["node"] == "__root__"
+
+
 PATCH = tosca.PATCH
 
 test_patching_yaml = """

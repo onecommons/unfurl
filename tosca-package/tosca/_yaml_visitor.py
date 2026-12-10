@@ -53,6 +53,13 @@ from ._tosca import (
 )
 
 
+def requirement_node_name(owner: ToscaType, field: _Tosca_Field, index: int = 0) -> str:
+    """The template name of an unnamed node that ``owner``'s requirement ``field`` is set to."""
+    if field.name in owner._instance_fields:
+        return field.name
+    return owner._name + "_" + field.name + (str(index) if index else "")
+
+
 class YamlVisitor:
     """Writes the TOSCA YAML for DSL types, templates, namespaces and fields.
 
@@ -157,7 +164,12 @@ class YamlVisitor:
                 )
             ):
                 # XXX handle when value is a sequence
-                self.set_requirement_value(req_def, field, value, field.name)
+                self.set_requirement_value(
+                    req_def,
+                    field,
+                    value,
+                    requirement_node_name(template, field) if template else field.name,
+                )
         field._add_requirement_occurrences(req_def)
         return req_def
 
@@ -344,7 +356,7 @@ class YamlVisitor:
                             req,
                             field,
                             item,
-                            obj._name + "_" + field.name + (str(i) if i else ""),
+                            requirement_node_name(obj, field, i),
                         )
                         if shorthand or req:
                             body.setdefault("requirements", []).append(
