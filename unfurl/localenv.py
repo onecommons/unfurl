@@ -1316,6 +1316,8 @@ class LocalEnv:
 
     project: Optional[Project] = None
     parent: Optional["LocalEnv"] = None
+    # True if the ensemble is loaded as another ensemble's external import
+    external: bool = False
 
     def __init__(
         self,
@@ -1687,6 +1689,7 @@ class LocalEnv:
     ) -> Optional["YamlManifest"]:
         localEnv = self._get_external_localenv(location)
         if localEnv:
+            localEnv.external = True
             return localEnv.get_manifest(
                 skip_validation=skip_validation, safe_mode=safe_mode
             )

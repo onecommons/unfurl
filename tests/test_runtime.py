@@ -984,6 +984,204 @@ spec:
         assert "can't find 'other.yaml' in repository 'nosuch'" in caplog.text
 
 
+orphaned_instances_ensemble = """
+apiVersion: %s
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        app:
+          type: tosca.nodes.Root
+        newapp:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              create: Simple
+status:
+  instances:
+    app:
+      template: app
+      readyState:
+        local: ok
+        state: started
+      instances:
+        orphan_child:
+          template: removed_child
+          readyState:
+            local: ok
+            state: started
+    gone:
+      template: removed
+      readyState:
+        local: ok
+        state: started
+      attributes:
+        url: http://gone
+      instances:
+        gone_child:
+          template: removed_grandchild
+          readyState:
+            local: ok
+            state: started
+"""
+
+
+def test_orphaned_instance_status_is_kept(caplog):
+    """An instance whose template was removed keeps its status when a job saves the ensemble."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        with open("ensemble.yaml", "w") as f:
+            f.write(orphaned_instances_ensemble % API_VERSION)
+        # the second job loads the ensemble from the manifest cache, the third from ensemble.yaml
+        for round, env in enumerate(
+            [None, None, {"UNFURL_SEARCH_ROOT": ".", "UNFURL_USE_CACHE": "noload"}],
+            start=1,
+        ):
+            caplog.clear()
+            args = ["-vvv", "deploy"] + (["--force"] if round > 1 else [])
+            result, job, summary = run_job_cmd(runner, args, starttime=round, env=env)
+            assert summary["job"]["ok"] == 1, summary
+            with open("ensemble.yaml") as f:
+                status = YamlConfig(f.read()).config["status"]
+            instances = status["instances"]
+            assert instances["newapp"]["readyState"]["local"] == "ok"
+            assert instances["app"]["instances"]["orphan_child"] == {
+                "template": "removed_child",
+                "readyState": {"local": "ok", "state": "started"},
+            }
+            assert instances["gone"]["template"] == "removed"
+            assert instances["gone"]["attributes"] == {"url": "http://gone"}
+            assert instances["gone"]["instances"]["gone_child"]["template"] == (
+                "removed_grandchild"
+            )
+            if round == 2:
+                assert "Loaded manifest from cache" in caplog.text
+                continue
+            warnings = [
+                r.getMessage()
+                for r in caplog.records
+                if "missing template definition" in r.getMessage()
+            ]
+            assert all(
+                r.levelno == logging.WARNING
+                for r in caplog.records
+                if "missing template definition" in r.getMessage()
+            )
+            assert (
+                "missing template definition for 'removed' while instantiating instance 'gone': "
+                "keeping its status until it's torn down or removed by hand"
+            ) in warnings
+            assert any("'orphan_child'" in w for w in warnings)
+
+
+def test_orphaned_instance_warns_when_loaded_under_a_parent(caplog):
+    """The server loads ensembles under a parent LocalEnv: that isn't an external import."""
+    with CliRunner().isolated_filesystem():
+        with open("ensemble.yaml", "w") as f:
+            f.write(orphaned_instances_ensemble % API_VERSION)
+        parent = LocalEnv("ensemble.yaml")
+        LocalEnv("ensemble.yaml", parent=parent).get_manifest()
+    assert [
+        r.levelno
+        for r in caplog.records
+        if "missing template definition" in r.getMessage()
+    ] == [logging.WARNING, logging.WARNING]
+
+
+def test_spec_instance_with_a_missing_template_isnt_kept(caplog):
+    """Only instances loaded from the ensemble's status are kept."""
+    ensemble = orphaned_instances_ensemble.replace(
+        """status:
+""",
+        """  instances:
+    unknown:
+      template: nosuch
+      parent: root
+status:
+""",
+    )
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        with open("ensemble.yaml", "w") as f:
+            f.write(ensemble % API_VERSION)
+        run_job_cmd(runner)
+        with open("ensemble.yaml") as f:
+            status = YamlConfig(f.read()).config["status"]
+        assert "gone" in status["instances"]
+        assert "unknown" not in status["instances"]
+    assert any(
+        r.levelno == logging.ERROR
+        and "missing template definition for 'nosuch'" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_orphaned_instance_fails_a_strict_load(monkeypatch):
+    with CliRunner().isolated_filesystem():
+        with open("ensemble.yaml", "w") as f:
+            f.write(orphaned_instances_ensemble % API_VERSION)
+        monkeypatch.setenv("UNFURL_VALIDATION_MODE", "strict_load")
+        with pytest.raises(UnfurlValidationError):
+            YamlManifest(localEnv=LocalEnv("ensemble.yaml"))
+
+
+def test_orphaned_instance_in_an_external_ensemble_isnt_an_error(caplog):
+    foreign = """
+apiVersion: %s
+kind: Ensemble
+spec:
+  instances:
+    foreign:
+      attributes:
+        prop1: ok
+status:
+  instances:
+    stale:
+      template: removed
+      readyState:
+        local: ok
+"""
+    importer = """
+apiVersion: %s
+kind: Ensemble
+environment:
+  external:
+    test:
+      manifest:
+        file: foreignmanifest.yaml
+      instance: foreign
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        importer:
+          type: tosca.nodes.Root
+          properties:
+            mapped1:
+              eval:
+                external: test
+              select: prop1
+  instances:
+    importer:
+      template: importer
+"""
+    caplog.set_level(logging.DEBUG)
+    with CliRunner().isolated_filesystem():
+        with open("foreignmanifest.yaml", "w") as f:
+            f.write(foreign % API_VERSION)
+        with open("ensemble.yaml", "w") as f:
+            f.write(importer % API_VERSION)
+        manifest = LocalEnv("ensemble.yaml").get_manifest()
+        importer_resource = manifest.get_root_resource().find_resource("importer")
+        assert importer_resource.attributes["mapped1"] == "ok"
+    records = [
+        r for r in caplog.records if "missing template definition" in r.getMessage()
+    ]
+    assert records
+    assert all(r.levelno < logging.INFO for r in records), records
+
+
 @pytest.mark.parametrize("include_paths, exclude_paths, target_path, expected", [
     (["/path/to/include"], [], "/path/to/include/subdir", True),
     (["/path/to"], ["/path/to/exclude"], "/path/to/exclude/subdir", False),

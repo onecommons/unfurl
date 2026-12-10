@@ -475,7 +475,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 5
+    CACHE_VERSION = 6
 
     def __init__(
         self,
@@ -568,8 +568,12 @@ class YamlManifest(ReadOnlyManifest):
                 self.imports.add_import(name.rstrip("s"), instance, local_spec)
 
         rootResource = self.create_topology_instance(status)
-        for key, val in status.get("instances", {}).items():
-            self.create_node_instance(key, val, rootResource)
+        self._loading_status = True
+        try:
+            for key, val in status.get("instances", {}).items():
+                self.create_node_instance(key, val, rootResource)
+        finally:
+            self._loading_status = False
         # create an new instances declared in the spec:
         for name, instance_tpl in spec.get("instances", {}).items():
             if not rootResource.find_resource(name):
@@ -861,6 +865,7 @@ class YamlManifest(ReadOnlyManifest):
                 # don't import self (might happen when context is shared)
                 return []
             logger.verbose("loading external ensemble at %s", localEnv.manifestPath)
+            localEnv.external = True
             importedManifest = localEnv.get_manifest(
                 skip_validation=not self.validate, safe_mode=self.safe_mode
             )
@@ -1171,7 +1176,8 @@ class YamlManifest(ReadOnlyManifest):
                 cast(TopologyInstance, resource.shadow.root), discovered
             )
 
-        if resource.instances:
+        orphans = self._orphaned_status(resource)
+        if resource.instances or orphans:
             status["instances"] = CommentedMap(
                 filter(
                     None,
@@ -1181,7 +1187,15 @@ class YamlManifest(ReadOnlyManifest):
                     ),
                 )
             )
+            self._add_orphaned_status(status["instances"], orphans)
         return (name, status)
+
+    @staticmethod
+    def _add_orphaned_status(
+        instances: CommentedMap, orphans: Dict[str, Dict[str, Any]]
+    ) -> None:
+        for orphan_name, orphan_status in orphans.items():
+            instances.setdefault(orphan_name, orphan_status)
 
     def save_root_resource(
         self, root: TopologyInstance, discovered: Dict[str, Any]
@@ -1201,6 +1215,7 @@ class YamlManifest(ReadOnlyManifest):
                 ),
             )
         )
+        self._add_orphaned_status(status["instances"], self._orphaned_status(root))
         return status
 
     def save_job_record(self, job: "Job") -> CommentedMap:

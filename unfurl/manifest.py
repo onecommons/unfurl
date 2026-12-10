@@ -206,6 +206,10 @@ class Manifest(AttributeManager):
         self.module_roots: Dict[str, str] = {}
         self.apiVersion = API_VERSION
         self._load_errors = False
+        # set while instances are created from the ensemble's status
+        self._loading_status = False
+        # (parent, name, status) of each instance in the status whose template is missing
+        self._orphaned_instances: List[Tuple[EntityInstance, str, Dict[str, Any]]] = []
 
     def __getstate__(self):
         state = super().__getstate__()
@@ -381,6 +385,34 @@ class Manifest(AttributeManager):
         self._load_errors = True
         logger.error(msg, exc_info=exc_info)
 
+    def _keep_orphaned_instance(
+        self,
+        parent: EntityInstance,
+        name: str,
+        template_name: str,
+        status: Dict[str, Any],
+    ) -> None:
+        """Record the status of a node instance whose template is missing so saving the ensemble keeps it."""
+        self._load_errors = True
+        self._orphaned_instances.append((parent, name, status))
+        msg = (
+            "missing template definition for '%s' while instantiating instance '%s': "
+            "keeping its status until it's torn down or removed by hand"
+        )
+        if self.localEnv and self.localEnv.external:
+            # the importer can't fix it
+            logger.verbose(msg, template_name, name)
+        else:
+            logger.warning(msg, template_name, name)
+
+    def _orphaned_status(self, parent: EntityInstance) -> Dict[str, Dict[str, Any]]:
+        """The status of ``parent``'s child instances whose templates are missing."""
+        return {
+            name: status
+            for orphan_parent, name, status in self._orphaned_instances
+            if orphan_parent is parent
+        }
+
     def load_template(
         self, name: str, parent: Optional[EntityInstance], lastChange=None
     ) -> Optional[EntitySpec]:
@@ -551,10 +583,7 @@ class Manifest(AttributeManager):
         templateName = resourceSpec.get("template", rname)
         template = cast(Optional[NodeSpec], self.load_template(templateName, parent))
         if template is None:
-            self.load_error(
-                f"missing template definition for '{templateName}' while instantiating instance '{rname}'"
-            )
-            return None
+            return None  # _create_entity_instance() reports the missing template
         substitution = template.substitution
         if substitution is None:
             self.load_error(
@@ -688,9 +717,16 @@ class Manifest(AttributeManager):
                 # XXX not implemented yet
                 template = self.load_template(templateName, parent, changerecord)
         if not template:
-            self.load_error(
-                f"missing template definition for '{templateName}' while instantiating instance '{name}'"
-            )
+            if (
+                self._loading_status
+                and ctor is NodeInstance
+                and isinstance(templateName, str)
+            ):
+                self._keep_orphaned_instance(parent, name, templateName, status)
+            else:
+                self.load_error(
+                    f"missing template definition for '{templateName}' while instantiating instance '{name}'"
+                )
             return None
         # logger.debug("creating instance for template %s: %s", templateName, template)
 
