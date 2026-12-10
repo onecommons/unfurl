@@ -143,25 +143,22 @@ def _is_remote_for(remote: git.Remote, url: str, dest: Repository) -> bool:
     return normalize_git_url_hard(remote.url) in same
 
 
-def force_merge_local_and_push_to_remote(
+def merge_and_push_to_remote(
     repo: GitRepo,
     remote_name: str,
     dest_branch: str,
     branch: str,
     merge=False,
-    force=False,
     logger=logger,
     env: Optional[Dict[str, str]] = None,
 ) -> bool:
     """Push ``branch`` to the branch of the same name on ``remote_name``, after
     merging ``dest_branch`` into it with the "ours" strategy if ``merge`` (it
-    must be checked out), or force pushing if ``force``. ``env`` is added to
-    the push's environment.
+    must be checked out). ``env`` is added to the push's environment.
 
     Returns whether the push succeeded.
     """
     if merge:
-        assert not force  # why do you want to do both?
         assert repo.active_branch == branch
         # The merge commit keeps the current branch's tree and has dest_branch
         # as a parent, so the push replaces its content without rewriting
@@ -175,7 +172,6 @@ def force_merge_local_and_push_to_remote(
             f"refs/heads/{branch}:refs/heads/{branch}",
             o="ci.skip",
             follow_tags=True,
-            force=force,
         )
     pushinfo = pushinfolist[0]
     if pushinfolist.error:
@@ -657,7 +653,7 @@ class RepositoryHost:
                     f"merging {dest_branch} (ours) and pushing" if merge else "pushing",
                     repo.safe_url,
                 )
-                if force_merge_local_and_push_to_remote(
+                if merge_and_push_to_remote(
                     repo,
                     remote_name,
                     dest_branch,
