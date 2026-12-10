@@ -21,6 +21,7 @@ from typing import (
 )
 from typing import Mapping as MappingType
 from typing_extensions import Literal
+from contextlib import ExitStack, contextmanager
 import re
 import operator
 import sys
@@ -174,6 +175,15 @@ class _Tracker:
         """True while a template is rendering, the only time references are recorded."""
         return self.count > 0
 
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Don't record the references made inside this block."""
+        count, self.count = self.count, 0
+        try:
+            yield
+        finally:
+            self.count = count
+
     def add_ref_reference(self, ref: "Ref", result: List[Result]):
         if self.rendering:
             self.referenced.append((ref, result))
@@ -316,9 +326,19 @@ class RefContext:
     def trace(self, *msg: Any) -> None:
         if self._trace:
             log = logger.info if self._trace >= 2 else logger.trace
-            text = " ".join(
-                sensitive.redacted_str if is_sensitive(a) else str(a) for a in msg
-            )
+            # formatting a map to trace it isn't a rendering template's read
+            trackers = {id(self.referenced): self.referenced}
+            for arg in msg:
+                # a DSL proxy's map can record on its own attribute manager's tracker
+                values = getattr(arg, "_values", arg)
+                if isinstance(values, Results):
+                    trackers[id(values.context.referenced)] = values.context.referenced
+            with ExitStack() as stack:
+                for tracker in trackers.values():
+                    stack.enter_context(tracker.paused())
+                text = " ".join(
+                    sensitive.redacted_str if is_sensitive(a) else str(a) for a in msg
+                )
             log(
                 f"{text} (ctx: {self._lastResource} {self.tosca_type and self.tosca_type.type or ''})"
             )  # type: ignore

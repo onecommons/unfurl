@@ -1084,7 +1084,9 @@ class Results(ABC, metaclass=ProxyableType):
                 result.resolved = resolved
 
         assert not isinstance(result.resolved, Result)
-        ctx.referenced.add_result_reference(key, result)
+        # as in _getresult: a map or list records the items read from it
+        if not isinstance(result.resolved, Results):
+            ctx.referenced.add_result_reference(key, result)
         return result
 
     def get_datatype_defs(self, key: str) -> Optional[Dict[str, Property]]:
@@ -1159,13 +1161,15 @@ class Results(ABC, metaclass=ProxyableType):
                     msg = f'Property "{key}" on "{resource.template.name}" cannot be null.'
                     raise ValidationError(message=msg)
             else:
-                propDef._validate(value)
-                validate_expr = self._get_prop_metadata_key(propDef, "validation")
-                if validate_expr:
-                    if not Ref(
-                        validate_expr, vars=dict(property=key, value=value)
-                    ).resolve_one(self.context):
-                        raise UnfurlError(f"validation failed for {validate_expr}")
+                # what validation reads isn't what a rendering template reads
+                with self.context.referenced.paused():
+                    propDef._validate(value)
+                    validate_expr = self._get_prop_metadata_key(propDef, "validation")
+                    if validate_expr:
+                        if not Ref(
+                            validate_expr, vars=dict(property=key, value=value)
+                        ).resolve_one(self.context):
+                            raise UnfurlError(f"validation failed for {validate_expr}")
             self.context.trace(f'Validated "{key}" on "{resource.name}')
         except Exception as err:
             msg = f'Validation failure while evaluating "{key}" on "{resource.name}": {err}'
@@ -1213,6 +1217,9 @@ class Results(ABC, metaclass=ProxyableType):
             return self._attributes == other
 
     def __str__(self):
+        if self.context.referenced.rendering:
+            # a template rendering this as text shows its values without reading them
+            self.context.referenced.add_result_reference(None, Result(self))
         return str(self._attributes)
 
     def __repr__(self):

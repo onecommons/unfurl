@@ -77,7 +77,7 @@ from tosca._tosca import (
 )
 from .logs import getLogger, sensitive
 from .eval import RefContext, _map_value, set_eval_func, Ref
-from .result import Result, ResultsItem, ResultsMap, CollectionProxy
+from .result import Result, Results, ResultsItem, ResultsMap, CollectionProxy
 from .runtime import (
     ArtifactInstance,
     CapabilityInstance,
@@ -921,6 +921,26 @@ def _to_yaml_value(val: Any) -> Any:
     return val
 
 
+def _record_read(values: object, key: Any) -> None:
+    """Record a rendering template's read of ``values[key]`` on that template's tracker."""
+    if not isinstance(values, Results):
+        return
+    # a cached proxy's values can be from an earlier render, with that render's tracker
+    ctx = global_state.context
+    if isinstance(ctx, RefContext) and ctx.referenced.rendering:
+        tracker = ctx.referenced
+    elif values.context.referenced.rendering:
+        tracker = values.context.referenced
+    else:
+        return
+    item = values._attributes[key]
+    if not isinstance(item, Result):
+        # not read yet, so record the map rather than miss the read
+        tracker.add_result_reference(None, Result(values))
+    elif not isinstance(item.resolved, Results):  # a map or list records its own items
+        tracker.add_result_reference(str(key), item)
+
+
 class ProxyCollection(CollectionProxy):
     """
     For proxying lists and maps set on a ToscaType template to a value usable by the runtime.
@@ -936,6 +956,7 @@ class ProxyCollection(CollectionProxy):
         if key in self._cache:
             return self._cache[key]
         val = self._values[key]
+        _record_read(self._values, key)
         prop_type = self._type_info.type
         if issubclass(prop_type, tosca.DataEntity):
             proxy = get_proxy_class(prop_type, DataTypeProxyBase)(val)
@@ -1454,14 +1475,7 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
 
     def _getattr(self, name):
         if name in self._cache:
-            values = self._values
-            if (
-                isinstance(values, ResultsMap)
-                and values.context.referenced.rendering
-                and name in values
-            ):
-                # record the read for the template
-                values._getresult(name)
+            _record_read(self._values, name)
             return self._cache[name]
         field = self._cls.__dataclass_fields__.get(name)
         if isinstance(field, _Tosca_Field):
@@ -1476,11 +1490,13 @@ class DataTypeProxyBase(InstanceProxy, Generic[DT]):
                 # store it so that changes made to it are kept
                 self._values[name] = default
             proxy = _proxy_prop(field.get_type_info(), self._values[name])
+            _record_read(self._values, name)
             self._cache[name] = proxy
             return proxy
         elif hasattr(self._obj or self._cls, name):
             # XXX if val is method, proxy and set context
             return super()._getattr(name)
         elif name in self._values:  # untyped properties
+            _record_read(self._values, name)
             return self._values[name]
         raise AttributeError(name)

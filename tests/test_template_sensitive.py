@@ -767,15 +767,29 @@ def test_results_map_is_sensitive_if_a_set_key_is_by_schema() -> None:
     "template,secret",
     [
         ("pre-{{ SELF.plain }}", False),
+        # reading creds validates it, which reads pw too
+        ("pre-{{ SELF.creds.user }}", False),
         ("pre-{{ SELF.root_password }}", True),
         ("pre-{{ SELF.creds.pw }}", True),
         ("pre-{{ SELF.creds }}", True),
+        ("pre-{{ SELF.creds | string }}", True),
+        ("{{ 'pre-' ~ SELF.creds }}", True),
+        ("{{ 'pre-%s' % SELF.creds }}", True),
         ("pre-{{ SELF }}", True),
+        # text made from the map for a trace line, not the output
+        ("pre-{{ trace(SELF.creds) }}{{ SELF.creds.user }}", False),
+        ("pre-{{ trace(Self.creds) }}{{ Self.creds.user }}", False),
+        ("pre-{{ Self.creds.user }}", False),
+        ("pre-{{ Self.creds.pw }}", True),
+        ("pre-{{ Self.creds }}", True),
     ],
 )
+@pytest.mark.parametrize("safe", [False, True])
 def test_template_is_marked_only_by_what_it_reads(
-    project: Path, template: str, secret: bool
+    project: Path, template: str, secret: bool, safe: bool
 ) -> None:
+    if safe and "Self" in template:
+        pytest.skip("Self isn't available in safe mode")
     write_project(project, "x = '{{ Self.plain }}'")
     st = project / "service_template.py"
     st.write_text(
@@ -793,8 +807,16 @@ def test_template_is_marked_only_by_what_it_reads(
     ).get_manifest()
     gl = manifest.rootResource.find_instance("gl")
     assert gl and not gl.attributes.get_resolved()
-    # as a task's inputs see it
-    value = apply_template(template, RefContext(gl, vars=dict(SELF=gl.attributes)))
-    assert is_sensitive(value) == secret, value
-    if not secret:
-        assert FAKE not in value
+    context = SafeRefContext if safe else RefContext
+
+    def trace(value: object) -> str:
+        ctx.trace("traced", value)
+        return ""
+
+    for _ in range(2):  # the second render reads what the first cached
+        # as a task's inputs see it
+        ctx = context(gl, vars=dict(SELF=gl.attributes, trace=trace), trace=2)
+        value = apply_template(template, ctx)
+        assert is_sensitive(value) == secret, value
+        if not secret:
+            assert FAKE not in value
