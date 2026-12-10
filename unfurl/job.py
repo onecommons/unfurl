@@ -738,6 +738,7 @@ class ConfigTask(TaskView, ConfigChange):
             previous
             and previous.target in (self.target.nested_key, self.target.key)
             and previous.operation in CONFIGURE_OPERATIONS
+            and previous.applied
         ):
             return previous
         return None

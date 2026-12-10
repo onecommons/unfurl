@@ -156,6 +156,18 @@ class ChangeRecordRecord(ChangeRecord, OperationalInstance):
     def is_digest_key(key: str) -> bool:
         return key.startswith("digest") and key != "digest"
 
+    @property
+    def applied(self) -> bool:
+        """Whether the task ran without failing, so its inputs are what was deployed."""
+        status = self.local_status
+        if status is None:
+            # parsed from the jobs log: "local" is there when "status" is the effective one
+            text = self.__dict__.get("local") or self.__dict__.get("status")
+            if not text:
+                return False  # skipped
+            status = to_enum(Status, text)
+        return status != Status.error
+
 
 def _declares_revision(tpl: Any) -> bool:
     """Whether a repository declaration names a revision, as ``revision`` or in its url's fragment."""

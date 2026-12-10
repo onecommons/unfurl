@@ -1,6 +1,8 @@
 """Change detection compares a task with the target's earlier record, and says when there's none."""
 
+import io
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -10,6 +12,9 @@ from click.testing import CliRunner
 
 import unfurl.configurators
 from unfurl.__main__ import cli
+from unfurl.configurator import Configurator, TaskView
+from unfurl.job import JobOptions, Runner
+from unfurl.yamlmanifest import YamlManifest
 
 ENSEMBLE = """
 apiVersion: unfurl/v1alpha1
@@ -429,3 +434,101 @@ def test_the_record_has_the_command_the_task_ran(project: Path) -> None:
     (project / "service_template.yaml").write_text(ENVIRONMENT_TEMPLATE)
     assert deploy(project) == [("finished", "configure", "add")]
     assert deploy(project) == [("skipped", "configure", "no change detected")]
+
+
+class FailsWhenToldConfigurator(Configurator):
+    def run(self, task: TaskView):
+        task.inputs["version"]
+        fail = os.environ.get("TEST_FAIL")
+        if fail:
+            yield task.done(False, modified=fail == "modified")
+        else:
+            yield task.done(True, True)
+
+
+class RecordsVersionConfigurator(Configurator):
+    def run(self, task: TaskView):
+        task.inputs["version"]
+        yield task.done(True, True)
+
+
+FAILING_TEMPLATE = """
+node_types:
+  Dependency:
+    derived_from: tosca:Root
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation: {className: tests.test_change_detection.FailsWhenToldConfigurator}
+            inputs: {version: {get_env: TEST_VERSION}}
+  Dependent:
+    derived_from: tosca:Root
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation: {className: tests.test_change_detection.RecordsVersionConfigurator}
+            inputs: {version: {get_env: TEST_VERSION}}
+topology_template:
+  node_templates:
+    config: {type: Dependency}
+    container:
+      type: Dependent
+      requirements:
+        - dependency: config
+"""
+
+
+def _deploy_inline(manifest: str) -> Tuple[str, Dict[str, str]]:
+    """Deploy an ensemble that keeps its change records inline; return it and each task's status."""
+    job = Runner(YamlManifest(manifest)).run(JobOptions(out=io.StringIO()))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    statuses = {t["target"]: t["status"] for t in job.json_summary()["tasks"]}
+    return job.out.getvalue(), statuses
+
+
+@pytest.mark.parametrize("modified", ["unmodified", "modified"])
+def test_a_failed_or_blocked_task_runs_again(
+    modified: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setenv("TEST_VERSION", "1")
+    monkeypatch.delenv("TEST_FAIL", raising=False)
+    ensemble = ENSEMBLE.replace(
+        "    +include: service_template.yaml",
+        "\n".join("    " + line for line in FAILING_TEMPLATE.splitlines()),
+    )
+    ensemble, statuses = _deploy_inline(ensemble)
+    assert statuses == dict(config="ok", container="ok")
+
+    monkeypatch.setenv("TEST_VERSION", "2")
+    monkeypatch.setenv("TEST_FAIL", modified)
+    ensemble, statuses = _deploy_inline(ensemble)
+    assert statuses["config"] == "error"
+    unfinished = [name for name, status in statuses.items() if status != "ok"]
+
+    monkeypatch.delenv("TEST_FAIL")
+    ensemble, statuses = _deploy_inline(ensemble)
+    assert statuses == {name: "ok" for name in unfinished}
+
+    ensemble, statuses = _deploy_inline(ensemble)
+    assert statuses == {}
+
+
+def test_a_failed_reconfigure_isnt_compared_with(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure that changed its target is in the jobs log, but the next job compares with the last success."""
+    (project / "service_template.yaml").write_text(FAILING_TEMPLATE)
+    monkeypatch.setenv("TEST_VERSION", "1")
+    assert deploy(project) == [
+        ("finished", "configure", "add"),
+        ("finished", "configure", "add"),
+    ]
+    monkeypatch.setenv("TEST_VERSION", "2")
+    monkeypatch.setenv("TEST_FAIL", "modified")
+    deploy(project)
+    monkeypatch.delenv("TEST_FAIL")
+    # without repairs, only change detection runs it again
+    assert deploy(project, "--repair", "none")[0] == ("finished", "configure", "reconfigure")

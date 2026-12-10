@@ -1049,7 +1049,7 @@ class YamlManifest(ReadOnlyManifest):
             operationIndex: Dict[Tuple[str, str], str] = {}
             if self.changeSets:
                 for change in reversed(self.changeSets.values()):
-                    if not change.target or not change.operation:
+                    if not change.target or not change.operation or not change.applied:
                         continue
                     key = (change.target, change.operation)
                     last = operationIndex.setdefault(key, change.changeId)
@@ -1768,9 +1768,8 @@ class YamlManifest(ReadOnlyManifest):
             f.write(job.log(attrs))
 
             for change in changes:
-                status = change["readyState"].get("effective") or change[
-                    "readyState"
-                ].get("local")
+                readyState = change["readyState"]
+                status = readyState.get("effective") or readyState.get("local")
                 attrs = dict(
                     previousId=change.get("previousId", ""),
                     status=status,
@@ -1778,6 +1777,8 @@ class YamlManifest(ReadOnlyManifest):
                     operation=change["implementation"]["operation"],
                     changed=change["changed"],
                 )
+                if readyState.get("effective") and readyState.get("local"):
+                    attrs["local"] = readyState["local"]
                 for key in change.keys():
                     if ChangeRecordRecord.is_digest_key(key):
                         attrs[key] = change[key]
