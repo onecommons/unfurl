@@ -776,6 +776,59 @@ def test_each_batched_write_is_committed_as_its_author():
                 _terminate_process(p)
 
 
+def test_batch_patch_refuses_an_endpoint_it_cant_apply():
+    """A batched request this server doesn't handle fails the batch.
+
+    It used to count as applied: the batch committed the rest and the proxy
+    told every client its write had committed, including the one that never
+    ran -- e.g. a newer client's endpoint drained by an older server.
+    """
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner, deployment.format("initial"), name="batch-unknown"
+            )
+            base = f"http://{HOST}:{port}"
+            res = requests.post(
+                f"{base}/batch_patch?auth_project=remote",
+                json={
+                    "branch": "main",
+                    "latest_commit": last_commit,
+                    "requests": [
+                        {
+                            "endpoint": "update_environment",
+                            "patch": [
+                                {"name": "staging", "__typename": "DeploymentEnvironment"}
+                            ],
+                            "latest_commit": last_commit,
+                            "branch": "main",
+                        },
+                        {
+                            "endpoint": "not_an_endpoint",
+                            "latest_commit": last_commit,
+                            "branch": "main",
+                        },
+                    ],
+                },
+            )
+            assert res.status_code == 400, res.text
+            assert "not_an_endpoint" in res.json()["message"], res.text
+            assert res.json().get("rolled_back") is True, res.text
+            assert res.json()["failed_request"]["endpoint"] == "not_an_endpoint"
+
+            res = requests.get(
+                f"{base}/export?format=environments&auth_project=remote&branch=main"
+            )
+            assert res.status_code == 200, res.text
+            assert "staging" not in res.json()["DeploymentEnvironment"], res.text
+        finally:
+            _dump_server_logs(p, "batch-unknown")
+            if p:
+                _terminate_process(p)
+
+
 def test_batch_patch_rolls_back_a_mid_batch_failure():
     """A batch that fails part way through leaves nothing behind.
 

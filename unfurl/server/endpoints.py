@@ -892,6 +892,18 @@ def _annotate_failed_request(
     return result
 
 
+_BATCHED_ENDPOINTS = frozenset(
+    (
+        "create_provider",
+        "update_environment",
+        "delete_environment",
+        "delete_deployment",
+        "create_ensemble",
+        "update_ensemble",
+    )
+)
+
+
 def _apply_one_batch_request(
     req_body: dict,
     project_id: str,
@@ -904,6 +916,11 @@ def _apply_one_batch_request(
     `create_provider` patches an environment and an ensemble, so both
     branches can run for one request.
     """
+    if endpoint not in _BATCHED_ENDPOINTS:
+        # counting it as applied would report a write committed that never ran
+        return create_error_response(
+            "BAD_REQUEST", f"This server can't apply a batched {endpoint!r} request"
+        )
     result: ResponseReturnValue = {}
     if endpoint in (
         "create_provider",
