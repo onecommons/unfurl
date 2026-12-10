@@ -1961,7 +1961,7 @@ class Job(ConfigChange):
     def _reads_a_waiting_instance(self, task: ConfigTask) -> bool:
         """Whether ``task`` read an attribute of an instance with a task waiting in this job."""
         return any(
-            dep.target is not None and dep.target.key in self._waiting_targets
+            dep.target is not None and dep.target.owner.key in self._waiting_targets
             for dep in task.get_operational_dependencies()
             if isinstance(dep, Dependency)
         )

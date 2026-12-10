@@ -2348,6 +2348,7 @@ class AttributeManager:
         return changed, live, value.get_before_set()
 
     def find_live_dependencies(self) -> Dict["InstanceKey", List["Dependency"]]:
+        """The live values read, keyed by the node that owns the instance read from."""
         from .configurator import Dependency, DeployDependency
 
         dependencies: Dict[InstanceKey, List["Dependency"]] = {}
@@ -2363,10 +2364,10 @@ class AttributeManager:
                         dep = Dependency(
                             resource.key + "::" + key, expected=value, target=resource
                         )
-                        dependencies.setdefault(resource.key, []).append(dep)
+                        dependencies.setdefault(resource.owner.key, []).append(dep)
         for (key, name), instance in self.live_reads.items():
             dep = DeployDependency(instance.key + "::" + name, target=instance)
-            dependencies.setdefault(instance.key, []).append(dep)
+            dependencies.setdefault(instance.owner.key, []).append(dep)
         return dependencies
 
     def commit_changes(self) -> Tuple[AttributesChanges, _Dependencies]:

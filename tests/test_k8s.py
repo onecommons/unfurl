@@ -25,6 +25,7 @@ from unfurl.yamlmanifest import YamlManifest
 import ansible.template
 from unfurl.configurators.k8s import (
     ResourceConfigurator,
+    _get_connection,
     _get_connection_config,
     get_kubectl_args,
 )
@@ -550,6 +551,92 @@ def test_a_resource_waits_for_the_connection_of_its_new_cluster(
     assert job.status == (Status.error if error else Status.ok), job.summary()
     assert error in caplog.text
     assert "using kubectl's current context." not in caplog.text
+
+
+class RenewsConnectionConfigurator(Configurator):
+    def run(self, task: TaskView):
+        assert isinstance(task.target, NodeInstance)
+        (connection,) = task.target.get_requirements("default_connection")
+        connection.attributes["context"] = task.inputs["context"]
+        yield task.done(True, True)
+
+
+class RendersWithConnectionConfigurator(Configurator):
+    def render(self, task: TaskView):
+        task.inputs.get("changed")
+        return dict(
+            context=_get_connection(task.inputs.context).get("context"),
+            command=task.inputs["command"],
+        )
+
+    def run(self, task: TaskView):
+        task.target.attributes["rendered_with"] = task.rendered
+        yield task.done(True, True)
+
+
+RENEWED_CONNECTION = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      node_templates:
+        cluster:
+          type: unfurl.nodes.K8sCluster
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: RenewsConnection
+                  inputs:
+                    context: {get_env: TEST_CONTEXT}
+        a_config_map:
+          type: unfurl.nodes.K8sRawResource
+          requirements:
+            - host: cluster
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: RendersWithConnection
+                  inputs:
+                    command: {eval: {kubectl: [get, pods]}}
+                    %s
+"""
+
+
+@pytest.mark.parametrize("own_change", ["changed: {get_env: TEST_CONTEXT}", ""])
+def test_a_resource_renders_with_the_connection_its_cluster_renewed(
+    own_change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    ensemble = RENEWED_CONNECTION % own_change
+    for context in ("old-context", "new-context"):
+        monkeypatch.setenv("TEST_CONTEXT", context)
+        job = Runner(YamlManifest(ensemble)).run(JobOptions(startTime=1))
+        assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+        assert job.status == Status.ok, job.summary()
+        assert [task.target.name for task in job.workDone.values()] == [
+            "cluster",
+            "a_config_map",
+        ]
+        instance = job.rootResource.find_instance("a_config_map")
+        assert instance
+        rendered = instance.attributes["rendered_with"]
+        assert rendered["context"] == context
+        command = list(rendered["command"])
+        assert command[command.index("--context") + 1] == context
+        ensemble = job.out.getvalue()
 
 
 EXTERNAL_CLUSTER = """
