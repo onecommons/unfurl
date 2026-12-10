@@ -564,7 +564,7 @@ External ensembles
 
 Ensembles from external Unfurl projects can be imported into an Unfurl environment, allowing ensembles in that environment to access external resources.
 
-The `external` section of an environment lets you declare instances that are imported from external manifests. Instances listed here can be accessed in two ways:
+The ``external`` section of an environment lets you declare instances that are imported from external manifests. Instances listed here can be accessed in two ways:
 either through the `external <external_func>` expression function or by declaring a node template with a `"select" node template directive<tosca.NodeTemplateDirective.select>`. If that node template declares a ``node_filter`` on the body of the template the filter is used to select a matching external instance. Otherwise the name of the template will be used to match the external instance.
 
 A external ensemble declaration can have the following fields:

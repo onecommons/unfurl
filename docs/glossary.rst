@@ -182,7 +182,7 @@ External values
 External instances
 ++++++++++++++++++
 
-  External instances are instances that are part of a separate ensemble. They are only accessible through the `external` expression function unless the service template has corresponding node template with a ``select`` or ``substitute`` directive.
+  External instances are instances that are part of a separate ensemble. They are only accessible through the :ref:`external` expression function unless the service template has corresponding node template with a ``select`` or ``substitute`` directive.
 
 Analyzer
 ++++++++
