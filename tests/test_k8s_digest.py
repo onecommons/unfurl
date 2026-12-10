@@ -163,10 +163,11 @@ def digests(saved: str, password: Optional[str]) -> Dict[str, Tuple[str, str]]:
 @pytest.mark.parametrize(
     "name, value, dependents",
     [
-        ("TEST_IMAGE", "v2", ["app"]),
-        ("TEST_REF", "key2", ["app"]),
-        ("TEST_ANNOTATION", "two", ["app"]),
-        ("TEST_KOMPOSE", "kompose convert -o /two", []),
+        ("TEST_IMAGE", "v2", ["app", "other"]),
+        ("TEST_REF", "key2", ["app", "other"]),
+        ("TEST_ANNOTATION", "two", ["app", "other"]),
+        # only a Kubernetes resource leaves out the kompose command
+        ("TEST_KOMPOSE", "kompose convert -o /two", ["other"]),
         ("TEST_SECRET", "second-secret", []),
     ],
 )
@@ -180,7 +181,7 @@ def test_a_change_to_a_partly_sensitive_definition(
     monkeypatch.setenv(name, value)
     saved, ran = deploy(saved, "pw")
     # a changed secret isn't detected; the app is checked again after its host runs
-    assert ran == ([] if name == "TEST_SECRET" else ["host"] + dependents)
+    assert sorted(ran) == ([] if name == "TEST_SECRET" else sorted(["host"] + dependents))
     for _ in range(2):
         saved, ran = deploy(saved, "pw")
         assert ran == []
@@ -193,7 +194,8 @@ def test_only_the_definition_of_a_kubernetes_resource_is_digested(
     assert {name: keys for name, (keys, _) in first.items()} == {
         "host": "image,ref,kompose,annotation",
         "app": ":::app::definition",
-        "other": "",
+        # another configurator compares the rest of a partly sensitive value too
+        "other": "settings,:::other::definition,:::host::definitions",
     }
     monkeypatch.setenv("TEST_SECRET", "second-secret")
     assert digests(deploy(ENSEMBLE, "pw")[0], "pw") == first

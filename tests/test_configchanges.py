@@ -1,16 +1,20 @@
 import unittest
+import pytest
 import logging
 import os
 import json
+import re
 import traceback
 from click.testing import CliRunner
 from unfurl.__main__ import cli, _latestJobs
+from unfurl import configurator
 from unfurl.configurator import Configurator, TaskView
 from unfurl.job import JobOptions, Runner
 from unfurl.plan import DeployPlan
 from unfurl.result import get_digest
 from unfurl.support import Status
 from unfurl.yamlmanifest import YamlManifest
+from .test_k8s_digest import make_vault
 from .utils import init_project, run_job_cmd
 
 
@@ -581,34 +585,156 @@ spec:
           properties:
             stanza:
               project: {eval: "::zone::provider::project"}
-              name: made-up-name
+              name: {get_env: TEST_NAME}
         release: {type: Release}
 """
+PASSWORD = "made-up-password"
 
 
-def test_a_record_saved_before_a_projected_key_was_sensitive(monkeypatch):
-    """A key read from a sensitive map is now sensitive; a map holding it was digested in plain text."""
+def deploy_projected(ensemble, password=PASSWORD):
+    job = Runner(YamlManifest(ensemble, vault=make_vault(password))).run(JobOptions())
+    assert not job.unexpectedAbort, job.unexpectedAbort
+    assert job.status == Status.ok, job.summary()
+    return job.out.getvalue(), [t.target.name for t in job.workDone.values() if t.result]
 
-    def deploy(ensemble):
-        job = Runner(YamlManifest(ensemble)).run(JobOptions())
-        assert not job.unexpectedAbort, job.unexpectedAbort
-        assert job.status == Status.ok, job.summary()
-        return job.out.getvalue(), [t.target.name for t in job.workDone.values() if t.result]
 
+def test_a_partly_sensitive_map_is_compared_redacted(monkeypatch):
+    """A map holding a key read from a sensitive map is digested with that key redacted."""
     monkeypatch.setenv("TEST_PROJECT", "one")
-    saved, ran = deploy(PROJECTED_ENSEMBLE)
+    monkeypatch.setenv("TEST_NAME", "first")
+    saved, ran = deploy_projected(PROJECTED_ENSEMBLE)
     assert ran == ["release"]
+    assert "digestKeys: run,:::prov::stanza" in saved
+    # still named as not compared: its secret isn't
     assert "digestSecretKeys: run,:::prov::stanza,:::zone::provider" in saved
-    plain = get_digest({"project": "one", "name": "made-up-name"})
-    saved = (
-        saved.replace("digestKeys: ''", "digestKeys: :::prov::stanza")
-        .replace("digestValue: ''", f"digestValue: {plain}")
-        .replace(
-            "digestSecretKeys: run,:::prov::stanza,:::zone::provider",
-            "digestSecretKeys: run,:::zone::provider",
-        )
+    assert deploy_projected(saved)[1] == []
+
+    # a rotated secret isn't a change to the task's configuration
+    monkeypatch.setenv("TEST_PROJECT", "two")
+    assert deploy_projected(saved)[1] == []
+
+    monkeypatch.setenv("TEST_NAME", "second")
+    assert deploy_projected(saved)[1] == ["release"]
+
+
+def test_without_a_vault_password_a_partly_sensitive_map_is_left_out(monkeypatch):
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    saved, ran = deploy_projected(PROJECTED_ENSEMBLE, None)
+    assert "digestKeys: ''" in saved
+    assert "digestSecretKeys: run,:::prov::stanza,:::zone::provider" in saved
+
+
+def test_a_record_that_left_out_a_partly_sensitive_map(monkeypatch):
+    """Records saved before partly sensitive maps were compared don't rerun the task."""
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    with monkeypatch.context() as m:
+        m.setattr(configurator, "redact_partly_sensitive", lambda value: None)
+        saved, ran = deploy_projected(PROJECTED_ENSEMBLE)
+    assert "digestKeys: run\n" in saved
+    assert deploy_projected(saved)[1] == []
+
+
+@pytest.mark.parametrize("password", [PASSWORD, None])
+def test_a_record_saved_before_a_projected_key_was_sensitive(monkeypatch, password):
+    """A key read from a sensitive map is now sensitive; a map holding it was digested in plain text."""
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    saved, ran = deploy_projected(PROJECTED_ENSEMBLE, password)
+    assert ran == ["release"]
+    plain = get_digest({"project": "one", "name": "first"})
+    old = "\n".join(
+        line
+        for line in saved.splitlines()
+        if not line.lstrip().startswith(("digestKeys:", "digestValue:", "digestParts:", "digestSecretKeys:"))
+    ).replace(
+        "  digestPut:",
+        f"  digestKeys: :::prov::stanza\n  digestValue: {plain}\n"
+        "  digestSecretKeys: run,:::zone::provider\n  digestPut:",
     )
-    assert deploy(saved)[1] == []
+    assert f"digestValue: {plain}" in old
+    assert deploy_projected(old, password)[1] == []
 
     monkeypatch.setenv("TEST_PROJECT", "two")
-    assert deploy(saved)[1] == ["release"]
+    assert deploy_projected(old, password)[1] == ["release"]
+
+
+def test_a_template_that_renders_a_partly_sensitive_map(monkeypatch):
+    """Its result is sensitive as a whole, so it's compared by its source."""
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    ensemble = PROJECTED_ENSEMBLE.replace(" | to_json }}", " }}")
+    saved, ran = deploy_projected(ensemble)
+    assert ran == ["release"]
+    assert "run: !vault-json" in saved
+    assert "digestKeys: run" in saved
+    assert deploy_projected(saved)[1] == []
+
+
+TWO_PROJECTED_ENSEMBLE = PROJECTED_ENSEMBLE.replace(
+    "run: \"{{ '::prov::stanza' | eval | to_json }}\"",
+    "run: \"{{ '::prov::stanza' | eval | to_json }}{{ '::prov2::stanza' | eval | to_json }}\"",
+).replace(
+    "        release: {type: Release}",
+    """        prov2:
+          type: Prov
+          properties:
+            stanza:
+              project: {eval: "::zone::provider::project"}
+              name: {get_env: TEST_NAME2}
+        release: {type: Release}""",
+)
+
+
+def _rewrite_digests(saved: str, replace: dict) -> str:
+    """Replace some keys' digests in the last change record, as an older version saved them."""
+    keys = re.search(r"^  digestKeys: (.*)$", saved, re.M).group(1).split(",")
+    values_line = re.search(r"^    values: (.*)$", saved, re.M)
+    values = values_line.group(1).split(",")
+    for key, digest in replace.items():
+        values[keys.index(key)] = digest
+    saved = saved.replace(values_line.group(0), "    values: " + ",".join(values))
+    saved = re.sub(
+        r"^  digestValue: .*$", f"  digestValue: {get_digest(values)}", saved, flags=re.M
+    )
+    parts = ",".join(configurator._short_digest(d) for d in values)
+    return re.sub(r"^  digestParts: .*$", f"  digestParts: {parts}", saved, flags=re.M)
+
+
+def _ran_and_changed(ensemble):
+    job = Runner(YamlManifest(ensemble, vault=make_vault(PASSWORD))).run(JobOptions())
+    assert job.status == Status.ok, job.summary()
+    return {
+        t.target.name: getattr(t, "_changed_keys", None)
+        for t in job.workDone.values()
+        if t.result
+    }
+
+
+def test_a_record_with_keys_saved_by_different_versions(monkeypatch):
+    """One key was digested in plain text, before its value was sensitive; another redacted."""
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    monkeypatch.setenv("TEST_NAME2", "other")
+    saved, ran = deploy_projected(TWO_PROJECTED_ENSEMBLE)
+    assert "digestKeys: run,:::prov::stanza,:::prov2::stanza" in saved
+    plain = get_digest({"project": "one", "name": "first"})
+    old = _rewrite_digests(saved, {":::prov::stanza": plain})
+    assert old != saved
+    assert _ran_and_changed(old) == {}
+
+    monkeypatch.setenv("TEST_NAME2", "changed")
+    assert _ran_and_changed(old) == {"release": [":::prov2::stanza"]}
+
+
+def test_a_record_whose_parts_match_but_its_digest_doesnt(monkeypatch):
+    """The parts are short, so a match on each part is confirmed with the full digest."""
+    monkeypatch.setenv("TEST_PROJECT", "one")
+    monkeypatch.setenv("TEST_NAME", "first")
+    monkeypatch.setenv("TEST_NAME2", "other")
+    saved, ran = deploy_projected(TWO_PROJECTED_ENSEMBLE)
+    plain = get_digest({"project": "one", "name": "first"})
+    old = _rewrite_digests(saved, {":::prov::stanza": plain})
+    old = re.sub(r"^  digestValue: .*$", f"  digestValue: {get_digest('x')}", old, flags=re.M)
+    assert _ran_and_changed(old) == {"release": []}

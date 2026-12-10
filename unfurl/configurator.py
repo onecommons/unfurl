@@ -243,6 +243,27 @@ def redact_partly_sensitive(value: Result) -> Optional[object]:
     return redacted if sensitive.redacted_str in str(redacted) else None
 
 
+def _combine_digests(digests: List[str]) -> str:
+    return get_digest(digests) if len(digests) > 1 else digests[0]
+
+
+def _matches_record(changeset: "ChangeRecordRecord", forms: List[List[str]]) -> bool:
+    """Does the record's digest match its keys' digests, each key in any of these forms?"""
+    if any(changeset.digestValue == _combine_digests(form) for form in forms):
+        return True
+    parts = changeset.digestParts.split(",") if changeset.digestParts else []
+    if len(parts) != len(forms[0]):
+        return False
+    chosen = []
+    for i, part in enumerate(parts):
+        found = next((form[i] for form in forms if _short_digest(form[i]) == part), None)
+        if found is None:
+            return False
+        chosen.append(found)
+    # the parts are short: confirm with the full digest
+    return changeset.digestValue == _combine_digests(chosen)
+
+
 def _template_source(value: Result) -> Optional[str]:
     """Return the template a value was rendered from, unless the template itself is sensitive."""
     source = value.original if isinstance(value, ResultsItem) else None
@@ -400,7 +421,7 @@ class Configurator(metaclass=AutoRegisterClass):
         self, task: "TaskView", key: str, value: Result
     ) -> Optional[object]:
         """Return what to digest for an input or dependency with a sensitive value in it, or None to leave it out."""
-        return None
+        return redact_partly_sensitive(value)
 
     def _redacts(self, task: "TaskView", key: str) -> bool:
         """Does ``_redact_partly_sensitive`` handle this input or dependency?"""
@@ -578,6 +599,8 @@ class Configurator(metaclass=AutoRegisterClass):
         results: List[Result] = []
         # results with a sensitive template's source in place of its value
         compared: List[Result] = []
+        # results with nothing redacted, for the second comparison
+        revealable: List[Result] = []
         ctx = task.inputs.context
         # inputs and dependencies saved in a redacted form or by their template's source
         secret_keys = set(changeset.digestSecretKeys.split(","))
@@ -588,6 +611,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 # outputsTemplate that reads the task's stdout)
                 results.append(Result(recorded))
                 compared.append(results[-1])
+                revealable.append(results[-1])
                 continue
             if "::" in key:
                 found = Ref(key).resolve(ctx, wantList="result")
@@ -595,6 +619,7 @@ class Configurator(metaclass=AutoRegisterClass):
                 if len(found) != 1:
                     results.append(Result(found if found else None))
                     compared.append(results[-1])
+                    revealable.append(results[-1])
                     continue
                 result = found[0]
             else:
@@ -603,6 +628,7 @@ class Configurator(metaclass=AutoRegisterClass):
             results.append(result if redacted is None else Result(redacted))
             source = self._digested_form(task, key, result) if redacted is None else None
             compared.append(results[-1] if source is None else Result(source))
+            revealable.append(result)
         new_inputs = current_inputs.keys() - old_inputs
         resolved = task.inputs.get_resolved()
         if new_inputs and new_inputs.intersection(resolved):
@@ -616,29 +642,27 @@ class Configurator(metaclass=AutoRegisterClass):
             )
             return True
 
-        def digest_all(reveal: bool) -> Tuple[List[str], str]:
-            digests = [
+        def digest_each(values: List[Result], reveal: bool) -> List[str]:
+            return [
                 get_digest(
-                    v,
-                    manifest=task._manifest,
-                    redact=False,
-                    inert=True,
-                    reveal=reveal,
+                    v, manifest=task._manifest, redact=False, inert=True, reveal=reveal
                 )
-                for v in (results if reveal else compared)
+                for v in values
             ]
-            return digests, get_digest(digests) if len(digests) > 1 else digests[0]
 
-        digests, newDigest = digest_all(False)
+        digests = digest_each(compared, False)
+        newDigest = _combine_digests(digests)
         # note: digestValue attribute is set in Manifest.load_config_change
         mismatch = changeset.digestValue != newDigest
-        revealed: List[str] = []
+        # each key's digests, in each form a record can have saved it in
+        forms = [digests]
         if mismatch:
             # A recorded value wasn't sensitive when the task ran, but it can be now: a template's
-            # result is, if a map it reads has a sensitive value that was already evaluated.
-            # Compare its text too. Don't log or save that digest, the text can have a secret in it.
-            revealed, revealed_digest = digest_all(True)
-            mismatch = changeset.digestValue != revealed_digest
+            # result is, if a map it reads has a sensitive value that was already evaluated,
+            # and so is a key read from a sensitive map. Compare its text too.
+            # Don't log or save these digests, the text can have a secret in it.
+            forms.append(digest_each(revealable, True))
+            mismatch = not _matches_record(changeset, forms)
         values_mismatch = None
         if mismatch and "use_changelog" in _validation_mode:
             values_mismatch = self._check_values(task, changeset, old_keys, results)
@@ -651,8 +675,8 @@ class Configurator(metaclass=AutoRegisterClass):
             if len(parts) == len(old_keys):  # records from before it was added don't have it
                 task._changed_keys = [
                     key
-                    for key, part, *current in zip(old_keys, parts, digests, revealed)
-                    if part not in map(_short_digest, current)
+                    for i, (key, part) in enumerate(zip(old_keys, parts))
+                    if part not in (_short_digest(form[i]) for form in forms)
                 ]
             task.logger.verbose(
                 "Digests didn't match for %s: old %s, new %s",
