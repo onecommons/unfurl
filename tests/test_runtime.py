@@ -1242,7 +1242,9 @@ def test_job_timeout():
     runner = Runner(YamlManifest(ENSEMBLE_JOB_TIMEOUT))
     start = time.time()
 
-    job = runner.run(JobOptions(timeout=0.2, startTime=1))
+    # long enough for first_node to finish on a slow CI runner, so the
+    # deadline falls during slow_node's sleep
+    job = runner.run(JobOptions(timeout=3, startTime=1))
 
     elapsed = time.time() - start
     # Should abort around the timeout, not wait for the full sleep
