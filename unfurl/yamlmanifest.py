@@ -689,8 +689,12 @@ class YamlManifest(ReadOnlyManifest):
         try:
             # Apply manifest rules first so get_env() during map_value() don't use os.environ
             root._environ = filter_env(rules, os.environ)
+            # a load from YAML runs this before the node templates' inline connections exist,
+            # so leave them out when a restored manifest already has them
+            inline = cast(TopologySpec, root.template)._default_relationships
             for rel in root.default_relationships:
-                rules.update(rel.merge_props(find_env_vars, True))
+                if rel.template not in inline:
+                    rules.update(rel.merge_props(find_env_vars, True))
             rules = cast(
                 dict, serialize_value(map_value(rules, root), resolveExternal=True)
             )

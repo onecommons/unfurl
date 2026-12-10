@@ -3,14 +3,15 @@
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import pytest
 import tosca
 from click.testing import CliRunner
 
-from unfurl.job import JobOptions, Runner
+from unfurl.job import JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
+from unfurl.planrequests import TaskRequest, create_task_request
 from unfurl.testing import init_project
 from unfurl.yamlmanifest import YamlManifest
 
@@ -286,3 +287,79 @@ def test_a_restored_manifest_runs_python_in_runtime_mode(
     assert manifest.rootResource
     shared = manifest.rootResource.find_instance("shared")
     assert shared and shared.attributes["mode"] == "runtime"
+
+
+
+# the namespace's tasks connect to "used"; "unused" is another cluster's connection
+INLINE_CONNECTION_ENSEMBLE = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      node_templates:
+        used:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {api_server: "https://used.example", token: fake-used-token}
+        unused:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {api_server: "https://unused.example", token: fake-unused-token, insecure: true}
+        ns:
+          type: unfurl.nodes.K8sNamespace
+          requirements: [{host: used}]
+          properties: {name: ns}
+"""
+
+
+def _environs(manifest: YamlManifest) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """The Kubernetes variables in the root's environment and that of a task on the namespace."""
+    assert manifest.rootResource
+    ns = manifest.rootResource.find_instance("ns")
+    assert ns
+    job = create_job(manifest, JobOptions(skip_save=True, skip_local_install=True))
+    request = create_task_request(job.jobOptions, "Standard.configure", ns, "test")
+    assert isinstance(request, TaskRequest)
+    task = job.create_task(request.configSpec, ns)
+    def kube(env: Dict[str, str]) -> Dict[str, str]:
+        return {name: value for name, value in env.items() if name.startswith(("KUBE", "HELM_"))}
+
+    return kube(manifest.rootResource.environ), kube(task.get_environment(False))
+
+
+def test_a_restored_manifest_has_the_environment_of_a_load(
+    project: Path,
+    restored: List[Optional[YamlManifest]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A node template's inline connection sets environment variables only for the tasks it's available to."""
+    for name in list(os.environ):
+        if name.startswith(("KUBE", "HELM_")):
+            monkeypatch.delenv(name)
+    project.write_text(INLINE_CONNECTION_ENSEMBLE)
+    first = _load(project)
+    # instantiate the templates, then save the cache as a deploy does
+    assert Runner(first).run(JobOptions(planOnly=True, skip_save=True))
+    root_env, task_env = _environs(first)
+    assert not root_env
+    assert task_env["KUBE_HOST"] == "https://used.example"
+    assert "KUBE_INSECURE" not in task_env
+    first._save_cache()
+
+    manifest = _load(project)
+    assert manifest is restored[-1]
+    assert _environs(manifest) == (root_env, task_env)
