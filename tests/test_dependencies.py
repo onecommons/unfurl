@@ -1291,3 +1291,92 @@ def test_resume_subtask_with_pause():
     summary = job.json_summary()
     assert summary["job"]["status"] == "ok", summary
     assert elapsed >= 0.2, f"Expected >= 0.2s, got {elapsed:.3f}s"
+
+
+class FailsWhenToldConfigurator(Configurator):
+    def run(self, task):
+        task.inputs["version"]
+        fail = os.environ.get("TEST_FAIL")
+        if fail:
+            yield task.done(False, modified=fail == "modified")
+        else:
+            yield task.done(True, True)
+
+
+class RecordsVersionConfigurator(Configurator):
+    def run(self, task):
+        task.inputs["version"]
+        yield task.done(True, True)
+
+
+failed_dependency_manifest = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Dependency:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: FailsWhenTold
+                inputs: {version: {get_env: TEST_VERSION}}
+      Dependent:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: RecordsVersion
+                inputs: {version: {get_env: TEST_VERSION}}
+    topology_template:
+      node_templates:
+        config:
+          type: Dependency
+        container:
+          type: Dependent
+          requirements:
+            - dependency: config
+"""
+
+
+def _deploy_failed_dependency(manifest: str):
+    job = Runner(YamlManifest(manifest)).run(JobOptions(out=io.StringIO()))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    tasks = [(t["target"], t["status"]) for t in job.json_summary()["tasks"]]
+    statuses = {
+        name: job.rootResource.find_instance(name).local_status.name
+        for name in ("config", "container")
+    }
+    return job, tasks, statuses
+
+
+@pytest.mark.parametrize("modified", ["", "modified"])
+def test_a_failed_reconfigure_blocks_its_dependents(
+    modified: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_VERSION", "1")
+    monkeypatch.delenv("TEST_FAIL", raising=False)
+    job, tasks, statuses = _deploy_failed_dependency(failed_dependency_manifest)
+    assert tasks == [("config", "ok"), ("container", "ok")]
+
+    monkeypatch.setenv("TEST_VERSION", "2")
+    monkeypatch.setenv("TEST_FAIL", modified or "unmodified")
+    job, tasks, statuses = _deploy_failed_dependency(job.out.getvalue())
+    assert tasks == [("config", "error"), ("container", "error")]
+    blocked = job.workDone[list(job.workDone)[-1]].result.result
+    assert blocked == "could not run: required dependencies not ready: " + (
+        "config is error" if modified else "config's operation failed"
+    )
+    # a failure that changed nothing leaves the dependency as it was
+    assert statuses == dict(config="error" if modified else "ok", container="ok")
+
+
+def test_a_failed_create_blocks_its_dependents(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEST_VERSION", "1")
+    monkeypatch.setenv("TEST_FAIL", "unmodified")
+    job, tasks, statuses = _deploy_failed_dependency(failed_dependency_manifest)
+    assert tasks == [("config", "error"), ("container", "error")]
+    assert statuses == dict(config="pending", container="pending")

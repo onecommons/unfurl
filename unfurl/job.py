@@ -14,6 +14,7 @@ import os
 import json
 import time
 from typing import (
+    AbstractSet,
     FrozenSet,
     Any,
     Generator,
@@ -592,6 +593,9 @@ class ConfigTask(TaskView, ConfigChange):
                 self._record_pause()
         else:
             self.local_status = Status.ok if result.success else Status.error
+            operation = self.configSpec.operation
+            if not result.success and operation not in ("check", "discover"):
+                self.job._failed_targets.add(self.target.key)
             pending = self.target.pending_steps
             key = self.configSpec.step_key
             if pending and key in pending and (
@@ -802,7 +806,10 @@ class ConfigTask(TaskView, ConfigChange):
             if not missing:
                 # XXX revisit entry_state, applying it only to dependencies is confusing
                 missing, reason = _dependency_check(
-                    self.target, self.configSpec.entry_state, not_ready=not_ready
+                    self.target,
+                    self.configSpec.entry_state,
+                    not_ready=not_ready,
+                    failed=self.job._failed_targets if self.job else frozenset(),
                 )
         return missing, reason
 
@@ -939,11 +946,16 @@ def _is_waiting_for(
     return False
 
 
+def _has_failed(dep: Operational, failed: AbstractSet[str]) -> bool:
+    return isinstance(dep, EntityInstance) and dep.key in failed
+
+
 def _dependency_check(
     instance: Operational,
     state: Optional[NodeState] = None,
     operational=False,
     not_ready: Sequence[PlanRequest] = (),
+    failed: AbstractSet[str] = frozenset(),
 ) -> Tuple[List[Operational], str]:
     missing = []
     for dep in instance.get_operational_dependencies():
@@ -952,7 +964,7 @@ def _dependency_check(
                 continue
             dep = dep.target
         if dep.required:
-            if dep.local_status == Status.error:
+            if dep.local_status == Status.error or _has_failed(dep, failed):
                 missing.append(dep)
             elif state:
                 if not dep.has_state(state):
@@ -974,6 +986,8 @@ def _dependency_check(
     if missing:
 
         def dep_message(dep):
+            if _has_failed(dep, failed) and dep.operational:
+                return f"{dep.name}'s operation failed"
             if dep.status == Status.pending:
                 return f"{dep.name} is not {'set' if isinstance(dep, Dependency) else 'created'} yet"
             else:
@@ -1132,6 +1146,8 @@ class Job(ConfigChange):
         self._deadline: float = 0.0  # monotonic timestamp; 0 means no deadline
         # keys of instances with a task waiting for a result from outside the job
         self._waiting_targets: Set[str] = set()
+        # keys of instances whose operation failed in this job
+        self._failed_targets: Set[str] = set()
         # results reported for pending steps, by step ID, and the IDs a task used
         self.step_results: Dict[str, Dict[str, Any]] = {}
         self.applied_steps: Set[str] = set()
