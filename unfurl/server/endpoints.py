@@ -933,14 +933,22 @@ def _apply_batch_requests(
     this doesn't have to unwind what it already committed.
     """
     last_body = body  # track last body for credentials
-    latest_commits = set()
+    # each base commit's highest queueid: the proxy partitions a batch by
+    # branch only, and each commit's queue key counts its own writes
+    latest_commits: Dict[str, Optional[int]] = {}
     # Requests that committed before any failure. Appended after both
     # patch calls below, because `create_provider` runs an environment
     # patch *and* an ensemble one and is one request either way.
     applied: List[Dict[str, object]] = []
     for index, req in enumerate(batch_requests):
         endpoint = req.get("endpoint", "")
-        latest_commits.add(req.get("latest_commit", ""))
+        req_commit = req.get("latest_commit", "")
+        req_queueid = req.get("queueid")
+        prior = latest_commits.get(req_commit)
+        if isinstance(req_queueid, int) and (prior is None or req_queueid > prior):
+            latest_commits[req_commit] = req_queueid
+        else:
+            latest_commits.setdefault(req_commit, prior)
         # The request body is the req dict itself (endpoint + original body fields).
         # Credentials reach us once, on the outer request's X-Git-Credentials
         # header; the queued sub-requests were serialized before that header
@@ -1008,10 +1016,14 @@ def _apply_batch_requests(
     batch_queueid = body.get("queueid")
     if batch_queueid is not None and repo:
         new_commit = repo.revision
-        for lc in latest_commits:
+        for lc, lc_queueid in latest_commits.items():
             if lc:  # skip empty latest_commit values
                 _update_queue_key(
-                    project_id, body["branch"], lc, new_commit, batch_queueid
+                    project_id,
+                    body["branch"],
+                    lc,
+                    new_commit,
+                    batch_queueid if lc_queueid is None else lc_queueid,
                 )
     return _patch_response(repo)
 

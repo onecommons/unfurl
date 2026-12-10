@@ -374,6 +374,21 @@ def test_noop_batch_records_the_unchanged_commit():
             assert res.json()["commit"] == second_commit, res.text
             assert queue_value(second_commit) == f"{second_commit},3"
             assert queue_value(first_commit) == f"{second_commit},3"
+
+            # Each commit's key gets its own writes' highest queueid, not the
+            # batch's (its last request's): a reader holding 4 on the first
+            # commit would otherwise read 1 and poll to its deadline.
+            res = batch(
+                [
+                    dict(env_request("staging", first_commit), queueid=4),
+                    dict(env_request("staging", second_commit), queueid=1),
+                ],
+                second_commit,
+                1,
+            )
+            assert res.status_code == 200, res.text
+            assert queue_value(first_commit) == f"{second_commit},4"
+            assert queue_value(second_commit) == f"{second_commit},1"
         finally:
             _dump_server_logs(p, "noop-q")
             if p:
