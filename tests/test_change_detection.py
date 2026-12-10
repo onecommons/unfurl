@@ -390,9 +390,15 @@ INERT_FLAG = _helm_debug_flag()
 @pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("legacy", [False, True], ids=["record", "legacy record"])
 def test_an_inert_flag_doesnt_change_the_digest(
-    project: Path, recorded_verbose: bool, verbose: bool, legacy: bool
+    project: Path,
+    recorded_verbose: bool,
+    verbose: bool,
+    legacy: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A part of a template's result marked inert with an empty substitute isn't compared."""
+    # UNFURL_LOGGING=info (set in CI) makes a job verbose without -v
+    monkeypatch.delenv("UNFURL_LOGGING", raising=False)
     template = project / "service_template.yaml"
     # a legacy record digested the flag, as helm.yaml's was before the template kept it inert
     template.write_text(VERBOSE_TEMPLATE % (" --debug" if legacy else INERT_FLAG))
