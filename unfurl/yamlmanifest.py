@@ -1440,6 +1440,8 @@ class YamlManifest(ReadOnlyManifest):
         vault = local_env.get_vault()
         self.manifest.vault = vault
         self.manifest.loadHook = self.load_yaml_include
+        # as _set_spec() does on a load from YAML
+        global_state.mode = "runtime"
         # XXX: RepoViews won't have yaml set, only used by commit(), so set there if needed
         if self.rootResource:
             # the pickle leaves it out, so its instances would evaluate unsafely;

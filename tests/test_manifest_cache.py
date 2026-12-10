@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
 import pytest
+import tosca
 from click.testing import CliRunner
 
+from unfurl.job import JobOptions, Runner
 from unfurl.localenv import LocalEnv
 from unfurl.testing import init_project
 from unfurl.yamlmanifest import YamlManifest
@@ -62,6 +64,19 @@ thing = Thing(
 shared = Shared("shared")
 """
 
+SPEC_TYPES_PY = """\
+import tosca
+
+
+class Shared(tosca.nodes.Root):
+    label: str = 'one'
+
+    def _mode(self) -> str:
+        return tosca.global_state_mode()
+
+    mode: str = tosca.Computed(factory=_mode)
+"""
+
 FILES = {
     "ensemble/ensemble.yaml": ENSEMBLE_YAML,
     "ensemble-template.yaml": TEMPLATE_YAML,
@@ -71,7 +86,7 @@ FILES = {
     "spec_module.py": "from .more import MORE\n\nSPEC = 'one'\n",
     "more.py": "MORE = 'one'\n",
     # a type, so ensemble.py's conversion imports this module's conversion
-    "spec_types.py": "import tosca\n\n\nclass Shared(tosca.nodes.Root):\n    label: str = 'one'\n",
+    "spec_types.py": SPEC_TYPES_PY,
 }
 
 # the value each file sets
@@ -255,3 +270,19 @@ def test_a_changed_external_ensemble_stops_the_cache_being_used(
     manifest = _load(project)
     assert restored[-1] is None, "the cache was used after the external ensemble changed"
     assert label(manifest) == "two"
+
+
+def test_a_restored_manifest_runs_python_in_runtime_mode(
+    project: Path,
+    restored: List[Optional[YamlManifest]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _load(project)._save_cache()
+    # a new process starts in "parse" mode, which a load from YAML ends
+    monkeypatch.setattr(tosca.global_state, "mode", "parse")
+    manifest = _load(project)
+    assert manifest is restored[-1]
+    assert Runner(manifest).run(JobOptions(planOnly=True, skip_save=True))
+    assert manifest.rootResource
+    shared = manifest.rootResource.find_instance("shared")
+    assert shared and shared.attributes["mode"] == "runtime"
