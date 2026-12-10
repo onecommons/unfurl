@@ -16,6 +16,7 @@ from typing import Dict, List
 from unittest.mock import Mock
 
 from unfurl.configurator import Configurator, TaskView
+from unfurl.yamlloader import load_yaml, yaml as unfurl_yaml
 from unfurl.job import Job, JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
@@ -639,8 +640,9 @@ def _import_a_deployed_cluster(
         JobOptions(startTime=1)
     )
     assert job.status == Status.ok, job.summary()
+    # PyYAML's YAML 1.1 would write a hash like 292e2317 unquoted, which Unfurl reads as a float
     with open("staging/ensemble.yaml") as f:
-        deployed = yaml.safe_load(f)
+        deployed = load_yaml(unfurl_yaml, f)
     # a capability status the importer mustn't copy
     deployed["status"]["instances"]["runner_test_cluster"]["capabilities"] = dict(
         endpoint=dict(
@@ -648,7 +650,7 @@ def _import_a_deployed_cluster(
         )
     )
     with open("staging/ensemble.yaml", "w") as f:
-        yaml.safe_dump(deployed, f)
+        unfurl_yaml.dump(deployed, f)
     with open("ensemble.yaml", "w") as f:
         f.write(IMPORTS_THE_CLUSTER % importers_connection)
     return _read_dir("staging")
