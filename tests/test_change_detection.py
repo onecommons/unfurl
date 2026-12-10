@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 from click.testing import CliRunner
@@ -200,4 +200,147 @@ def test_hint_names_a_nested_instance(project: Path) -> None:
     assert reason.endswith(" --instance outer:n --force")
     assert deploy(project, "--instance", "outer:n", "--force") == [
         ("finished", "configure", "force")
+    ]
+
+
+READS_A_FILE = """
+node_types:
+  M:
+    derived_from: tosca:Root
+    attributes:
+      path: {type: string, required: false}
+topology_template:
+  node_templates:
+    n:
+      type: tosca:Root
+      interfaces:
+        Standard:
+          operations:
+            configure:
+              implementation: {className: unfurl.configurators.shell.ShellConfigurator}
+              inputs:
+                command: {concat: ["echo ", {eval: $inputs::x}]}
+                x: %s
+    m:
+      type: M
+      interfaces:
+        Standard:
+          operations:
+            configure:
+              implementation: Template
+              inputs:
+                run: {get_env: [TEST_ONE, x]}
+                resultTemplate:
+                  attributes:
+                    path: data.txt
+"""
+
+
+def plan(project: Path, caplog: pytest.LogCaptureFixture) -> Tuple[str, List[Any]]:
+    """Plan and return the plan and (event, operation, reason) for each skipped task."""
+    path = project / "events.jsonl"
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        result = CliRunner().invoke(
+            cli, ["plan", "--events", str(path), "--skip-local-install", "ensemble.yaml"]
+        )
+    assert result.exit_code == 0, result.output
+    (text,) = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Plan for")
+    ]
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    return text, [
+        (e["event"], e["operation"], e["reason"]) for e in events if e["event"] == "skipped"
+    ]
+
+
+def warnings(caplog: pytest.LogCaptureFixture, text: str) -> List[str]:
+    """The WARNING messages that contain ``text``."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and text in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "{eval: {file: data.txt}, select: contents}",
+        # a template's error is recorded before the expression raises
+        "[\"{{ lookup('file', 'data.txt') }}\", {eval: {file: data.txt}, select: contents}]",
+    ],
+    ids=["raises", "template error first"],
+)
+def test_warns_when_the_check_fails(
+    project: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    expression: str,
+) -> None:
+    (project / "data.txt").write_text("hello")
+    (project / "service_template.yaml").write_text(READS_A_FILE % expression)
+    assert ("finished", "configure", "add") in deploy(project)
+    (project / "data.txt").unlink()
+    output, skipped = plan(project, caplog)
+    ((event, operation, reason),) = [e for e in skipped if e[2] != "no change detected"]
+    assert (event, operation) == ("skipped", "configure")
+    assert reason.startswith("changes couldn't be checked: ")
+    assert "data.txt" in reason
+    assert reason.endswith(". If it should run, run it with --instance n --force")
+    assert warnings(caplog, reason) == [f'Skipping "configure" on "n": {reason}']
+    assert f"Skipped:\n  n:configure: {reason}" in output
+    monkeypatch.setenv("TEST_ONE", "y")  # m runs
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        assert deploy(project) == [
+            ("skipped", "configure", reason),
+            ("finished", "configure", "reconfigure"),
+        ]
+    # not also reported as a failed render
+    assert not [r for r in caplog.records if "render failed" in r.getMessage()]
+
+
+def test_warns_when_a_render_fails(project: Path, caplog: pytest.LogCaptureFixture) -> None:
+    (project / "service_template.yaml").write_text(
+        READS_A_FILE % "{eval: {file: missing.txt}, select: contents}"
+    )
+    with caplog.at_level("WARNING"):
+        deploy(project)
+    (warning,) = warnings(caplog, "missing.txt")
+    assert warning.startswith(
+        "Task configure for n (reason: add): Configurator render failed: "
+    )
+
+
+def test_no_warning_when_a_render_is_retried(
+    project: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # fails until m has set its path
+    (project / "service_template.yaml").write_text(
+        READS_A_FILE % "\"{{ ('::m::path' | eval).upper() }}\""
+    )
+    with caplog.at_level("INFO"):
+        assert ("finished", "configure", "add") in deploy(project)
+    assert "Task configure for n (reason: add): Cannot render yet, depends on ['::m::path']" in [
+        r.getMessage() for r in caplog.records
+    ]
+    assert not warnings(caplog, " n ")
+    assert not warnings(caplog, '"n"')
+
+
+def test_warns_when_the_plan_fails(
+    project: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unfurl.job import Job
+
+    def should_run_task(self: Job, task: Any) -> Tuple[bool, str]:
+        raise RuntimeError("plan failed")
+
+    monkeypatch.setattr(Job, "should_run_task", should_run_task)
+    write(project, configure="one")
+    with caplog.at_level("WARNING"):
+        deploy(project)
+    assert warnings(caplog, "plan failed") == [
+        'Task "configure" on "n" won\'t run: should_run_task failed: plan failed'
     ]

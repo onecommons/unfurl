@@ -433,8 +433,23 @@ class JobReporter:
         _summary(plan_requests, None, 0)
         if not count:
             output.append("Nothing to do.")
+        output.extend(JobReporter._not_checked_summary(job))
         output.extend(JobReporter._not_compared_summary(job))
         return "\n".join(output), count
+
+    @staticmethod
+    def _not_checked_summary(job: "Job") -> List[str]:
+        skipped = [
+            request
+            for request in get_render_requests(job.plan_requests or [])
+            if isinstance(request, TaskRequest) and request.not_checked
+        ]
+        if not skipped:
+            return []
+        return ["", "Skipped:"] + [
+            f"  {r.target.nested_name}:{r.configSpec.operation}: {r.not_checked}"
+            for r in skipped
+        ]
 
     @staticmethod
     def _not_compared_summary(job: "Job") -> List[str]:

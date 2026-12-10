@@ -348,6 +348,8 @@ class ConfigTask(TaskView, ConfigChange):
         self._suspended_subtask_reqs: List[PlanRequest] = []
         # has_inputs_changed() found no record to compare with
         self.not_checked = False
+        # why checking for changes failed, redacted
+        self.not_checked_error = ""
 
         # set the attribute manager on the root resource
         self._attributeManager = AttributeManager(self._manifest.yaml, self)
@@ -1890,7 +1892,18 @@ class Job(ConfigChange):
             return False, "configurator cancelled"
 
         if task.reason == Reason.reconfigure and not self._has_reported_result(task):
-            if task.has_inputs_changed() or task.has_dependencies_changed():
+            error_count = len(task._errors)
+            task.not_checked_error = ""
+            try:
+                changed = task.has_inputs_changed() or task.has_dependencies_changed()
+            except Exception as err:
+                task.logger.debug("checking for changes failed", exc_info=True)
+                # the skip reports it instead
+                del task._errors[error_count:]
+                task.not_checked = True
+                task.not_checked_error = str(SensitiveFilter.redact(str(err)))
+                return False, NOT_CHECKED
+            if changed:
                 return True, "change detected"
             elif task.not_checked:
                 return False, NOT_CHECKED

@@ -52,7 +52,7 @@ When a value matters (an image tag, a domain, a setting that must be off), check
 
 Two things in a plan need care:
 
-- A task skipped as unchanged can have `not_compared` in the JSON: the names of sensitive inputs and attributes that weren't compared, such as `["password"]`. It holds names, never values, and is absent if there are none. If one of them changed, the plan doesn't show it. The text plan ends with a line that counts them, and `-v` lists them.
+- A task skipped as unchanged can have `not_compared` in the JSON: the names of sensitive inputs and attributes that weren't compared, such as `["password"]`. It holds names, never values, and is absent if there are none. If a secret in one of them changed, the plan doesn't show it. With a vault password, a change to the rest of a map or list that holds a secret is still detected. The text plan ends with a line that counts them, and `-v` lists them.
 - The text plan can mark a task `(may run: no change yet, but it reads from a task that will run)`, and `may_run: true` in the JSON. It may turn out not to run, and the job's summary then counts it as skipped.
 
 `plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
@@ -76,7 +76,7 @@ What the counts mean:
 - **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. If that isn't enough, read the console output on stderr. Then, as a last resort, the `.log` named on the `Done, full log written to` line and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
 - **blocked**: the task never ran because something it depends on failed or isn't ready. The console output says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the console output to tell them apart.
 - **waiting**: the task is waiting on a result from outside the job. Its dependents wait too. The job's status is `pending`.
-- **skipped**: there was nothing to do (for example, the instance is already up to date). A skipped task whose reason starts with `changes couldn't be checked` had no earlier record to compare with, so Unfurl doesn't know whether it's up to date. Unfurl logs a warning for it. Tell the user; to run it, deploy with `--instance INSTANCE --force`.
+- **skipped**: there was nothing to do (for example, the instance is already up to date). A skipped task whose reason starts with `changes couldn't be checked` had no earlier record to compare with, or comparing with it failed (the reason gives the error), so Unfurl doesn't know whether it's up to date. Unfurl logs a warning for it. Tell the user; to run it, deploy with `--instance INSTANCE --force`.
 
 Unfurl renders a task before it runs it, and some of the values a task needs may not exist yet, so errors are expected then. While a task renders, Unfurl logs its warnings and errors at the verbose level, prefixed `Rendering task OPERATION for INSTANCE (errors expected):`. Those messages aren't failures. If a task is deferred or fails while rendering and the output doesn't say why, rerun with `-v` to see them.
 

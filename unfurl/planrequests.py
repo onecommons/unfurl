@@ -486,6 +486,8 @@ class TaskRequest(PlanRequest):
         self.unchanged_reads: Dict[InstanceKey, List["Dependency"]] = {}
         # set if its task was skipped: the sensitive values that weren't compared
         self.not_compared: List[str] = []
+        # set if its task was skipped because changes couldn't be checked: the skip's reason
+        self.not_checked = ""
         self._completed = False
 
     def __completed():  # type: ignore
@@ -1009,10 +1011,14 @@ def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
     elif msg == NOT_CHECKED:
         # the name --instance finds it by
         name = req.target.nested_name
-        msg = (
-            f"{NOT_CHECKED}: there's no earlier record of this operation to compare with."
-            f" If it should run, run it with --instance {name} --force"
+        error = req.task.not_checked_error
+        why = (
+            f"{error.rstrip('.')}."
+            if error
+            else "there's no earlier record of this operation to compare with."
         )
+        msg = f"{NOT_CHECKED}: {why} If it should run, run it with --instance {name} --force"
+        req.not_checked = msg
         logger.warning(
             'Skipping "%s" on "%s": %s', req.configSpec.operation, name, msg
         )
@@ -1072,14 +1078,22 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
                 skip_request(job, req, msg)
     except Exception:
         proceed = False
-        # note: failed rendering may be re-tried later if it has dependencies
         error = UnfurlTaskError(task, "should_run_task failed", logging.DEBUG)
+        # it isn't rendered again in this job
+        logger.warning(
+            'Task "%s" on "%s" won\'t run: %s',
+            req.configSpec.operation,
+            req.target.nested_name,
+            str(error),
+        )
     finally:
         task.restore_envvars()
         task._rendering = False
     if error:
         errors.append(req)
         task._reset()  # rollback changes
+    elif task.not_checked_error:
+        task._reset()  # the check didn't finish
     else:
         task.commit_changes()
     return proceed
@@ -1170,7 +1184,9 @@ def _render_request(
     elif error:
         task.fail_work_folders()
         task._reset()  # rollback changes
-        task.logger.warning("Configurator render failed", exc_info=error_info)
+        # str() so the log's filter redacts it
+        cause = str(error_info[1] if error_info and error_info[1] else error)
+        task.logger.warning("Configurator render failed: %s", cause, exc_info=error_info)
         return None, error
     else:
         task.logger.trace(f"committing changes from rendering task {task.target}")
