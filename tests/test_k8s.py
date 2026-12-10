@@ -21,6 +21,7 @@ from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
 from unfurl.runtime import CapabilityInstance, NodeInstance, Status
 from unfurl.yamlmanifest import YamlManifest
+import ansible.template
 from unfurl.configurators.k8s import (
     ResourceConfigurator,
     _get_connection_config,
@@ -155,6 +156,63 @@ def test_a_dry_run_sets_the_resource_it_would_apply():
     resource = instance.attributes["apiResource"]
     assert resource["kind"] == "ConfigMap" and resource["data"] == {"key": "3"}
     assert resource["status"] == {"phase": "Simulated"}
+
+
+DEFINITION_FROM_THE_APP = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    node_types:
+      App:
+        derived_from: tosca.nodes.Root
+        properties:
+          service: {type: map}
+    topology_template:
+      substitution_mappings:
+        node: app
+      relationship_templates:
+        k8sConnection:
+          default_for: ANY
+          type: unfurl.relationships.ConnectsTo.K8sCluster
+          properties:
+            context: no-such-context
+            namespace: octest-ns
+      node_templates:
+        app:
+          type: App
+          requirements:
+            - dependency: a_service
+          properties:
+            service:
+              apiVersion: v1
+              kind: Service
+              spec: {ports: [{name: http, port: 80}]}
+        a_service:
+          type: unfurl.nodes.K8sResource
+          properties:
+            definition: "{{ ROOT.app.service }}"
+"""
+
+
+@pytest.mark.skipif(
+    not hasattr(ansible.template, "_check_known_types"),
+    reason="only ansible-core 2.16.20 checks a template's result types",
+)
+def test_a_definition_from_a_template_doesnt_warn(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Display.warning shows a message once per process, so collect every call
+    warnings: List[str] = []
+    monkeypatch.setattr(ansible.template.display, "warning", warnings.append)
+    manifest = YamlManifest(DEFINITION_FROM_THE_APP)
+    job = Runner(manifest).run(JobOptions(dryrun=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    instance = manifest.rootResource.find_instance("a_service")
+    assert instance
+    assert instance.attributes["apiResource"]["spec"] == {"ports": [{"name": "http", "port": 80}]}
+    assert warnings == []
 
 
 CLUSTER_CHOICE_START = """

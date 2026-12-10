@@ -75,6 +75,7 @@ from .eval import (
     safe_mode_of,
 )
 from .result import (
+    ResourceRef,
     Results,
     ResultsList,
     ResultsMap,
@@ -341,6 +342,25 @@ def reload_collections(ctx=None):
 
 
 reload_collections()
+
+
+def _register_template_types() -> None:
+    """Add the types an Unfurl template can return to those ansible-core's unknown type check accepts."""
+    # older ansible-core releases don't have the check
+    known_types = getattr(ansible.template, "_known_template_types", None)
+    if known_types is None:
+        return
+
+    @functools.lru_cache(maxsize=None)
+    def _known_template_types():
+        exact_types, base_types = known_types()
+        # the check doesn't traverse them, so a lazy Results isn't evaluated
+        return exact_types, base_types + (Results, ResourceRef)
+
+    ansible.template._known_template_types = _known_template_types
+
+
+_register_template_types()
 
 
 def get_Self(ctx):

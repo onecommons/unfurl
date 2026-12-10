@@ -6,6 +6,8 @@ import pickle
 import io
 import sys
 
+import pytest
+
 import tosca
 from unfurl.result import ResultsList, ResultsMap, serialize_value, ChangeRecord, Result
 from unfurl.eval import (
@@ -22,6 +24,7 @@ from unfurl.support import apply_template, TopologyMap, _sandboxed_template
 from unfurl.tosca_plugins.functions import to_dns_label
 from unfurl.util import escape_chars, sensitive_str, substitute_env, sensitive_list
 from unfurl.runtime import NodeInstance
+import ansible.template
 from ruamel.yaml.comments import CommentedMap
 
 
@@ -1100,3 +1103,28 @@ def test_generate_string_arguments():
         Ref({"eval": {"_generate": {"preset": "password", "len": -1}}}).resolve_one(
             SafeRefContext(root)
         )
+
+
+@pytest.mark.skipif(
+    not hasattr(ansible.template, "_check_known_types"),
+    reason="only ansible-core 2.16.20 checks a template's result types",
+)
+@pytest.mark.parametrize(
+    "template, result_type",
+    [
+        ("{{ SELF.amap }}", ResultsMap),
+        ("{{ SELF.alist }}", ResultsList),
+        ("{{ [SELF.amap] }}", list),
+        ("{{ node }}", NodeInstance),
+    ],
+)
+def test_ansible_knows_the_types_a_template_returns(
+    template: str, result_type: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Display.warning shows a message once per process, so collect every call
+    warnings: list[str] = []
+    monkeypatch.setattr(ansible.template.display, "warning", warnings.append)
+    node = NodeInstance("test", attributes=dict(amap={"a": {"b": 1}}, alist=[1, {"c": 2}]))
+    result = apply_template(template, RefContext(node, dict(node=node)))
+    assert isinstance(result, result_type)
+    assert warnings == []
