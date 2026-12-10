@@ -227,7 +227,7 @@ class unfurl_nodes_HelmRelease(unfurl.nodes.Installation, unfurl_interfaces_Helm
                         "template": r"""\
 helm uninstall {{ "release_name" | eval }}
   {% if SELF.namespace %}--namespace {{ SELF.namespace }}{% endif -%}
-  {% if task.verbose > 0 %}{{" --debug" | inert}}{%endif -%}
+  {% if task.verbose > 0 %}{{" --debug" | inert("")}}{%endif -%}
   {% if task.timeout %} --timeout {{task.timeout | inert}}{%endif -%}
   {% if inputs.flags is defined -%}
     {% for flag, value in inputs.flags.items() %}
@@ -296,7 +296,7 @@ helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
   {% if inputs.chart_values | default('', true) %}
   --values {{ valuesfile }}
   {% endif %}
-  {% if task.verbose > 0 %}{{" --debug" | inert}}{%endif%}
+  {% if task.verbose > 0 %}{{" --debug" | inert("")}}{%endif%}
   {% if task.timeout %}--timeout {{task.timeout | inert}}{%endif%}
   {% if 'upgrade' in inputs.helmcmd %}--reset-then-reuse-values{%endif%}
   {% if inputs.flags is defined -%}

@@ -1128,3 +1128,44 @@ def test_ansible_knows_the_types_a_template_returns(
     result = apply_template(template, RefContext(node, dict(node=node)))
     assert isinstance(result, result_type)
     assert warnings == []
+
+
+INCLUDE_ENSEMBLE = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      T:
+        derived_from: tosca.nodes.Root
+        properties:
+          values:
+            type: map
+    topology_template:
+      node_templates:
+        n:
+          type: T
+          properties:
+            values:
+              eval:
+                template: |
+                  {%% set values %%}{%% include 'values.yaml' %%}{%% endset -%%}
+                  {{ values | from_yaml }}
+              base_dir: %s
+"""
+
+
+def test_a_template_includes_from_its_expressions_base_dir(tmp_path):
+    from unfurl.job import JobOptions, Runner
+    from unfurl.yamlmanifest import YamlManifest
+
+    chart_dir = tmp_path / "chart"
+    chart_dir.mkdir()
+    (chart_dir / "values.yaml").write_text("a: 1\n")
+    manifest = YamlManifest(
+        INCLUDE_ENSEMBLE % chart_dir, path=str(tmp_path / "ensemble.yaml")
+    )
+    Runner(manifest).run(JobOptions(planOnly=True, startTime=1))
+    node = manifest.rootResource.find_instance("n")
+    assert node
+    assert node.attributes["values"] == {"a": 1}

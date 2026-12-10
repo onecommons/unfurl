@@ -662,6 +662,13 @@ class Configurator(metaclass=AutoRegisterClass):
             # and so is a key read from a sensitive map. Compare its text too.
             # Don't log or save these digests, the text can have a secret in it.
             forms.append(digest_each(revealable, True))
+            # a record saved before the inert parts of a template's result were left out
+            live = [
+                Result(v.external.get()) if isinstance(v.external, InertValue) else v
+                for v in compared
+            ]
+            if any(a is not b for a, b in zip(live, compared)):
+                forms.append(digest_each(live, False))
             mismatch = not _matches_record(changeset, forms)
         values_mismatch = None
         if mismatch and "use_changelog" in _validation_mode:

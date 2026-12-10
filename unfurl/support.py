@@ -914,7 +914,19 @@ def _template_func(args, ctx: RefContext):
             value = f.read()
     else:
         value = cast(str, args)
-    return apply_template(value, ctx, ctx.kw.get("overrides"))
+    want_result = ctx.wantList == "result"
+    # like a template in a ResultsMap, so the result's inert parts aren't digested
+    template_ctx = ctx.copy(wantList="result")
+    # copy() takes the base_dir of the map holding the arguments, not the expression's
+    template_ctx.base_dir = ctx.base_dir
+    value = apply_template(value, template_ctx, ctx.kw.get("overrides"))
+    if (
+        not want_result
+        and isinstance(value, ExternalValue)
+        and not isinstance(value, InertValue)
+    ):
+        return wrap_var(value.get())
+    return value
 
 
 set_eval_func("template", _template_func, safe=True)

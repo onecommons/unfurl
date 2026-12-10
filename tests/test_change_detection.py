@@ -1,12 +1,14 @@
 """Change detection compares a task with the target's earlier record, and says when there's none."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pytest
 from click.testing import CliRunner
 
+import unfurl.configurators
 from unfurl.__main__ import cli
 
 ENSEMBLE = """
@@ -83,12 +85,13 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def deploy(project: Path, *args: str) -> List[Any]:
+def deploy(project: Path, *args: str, verbose: bool = False) -> List[Any]:
     """Deploy and return (event, operation, reason) for each task."""
     path = project / "events.jsonl"
     result = CliRunner().invoke(
         cli,
-        ["deploy", "--approve", "--dirty=ok", "--events", str(path), *args]
+        ["-v"] * verbose
+        + ["deploy", "--approve", "--dirty=ok", "--events", str(path), *args]
         + ["--skip-local-install", "ensemble.yaml"],
     )
     assert result.exit_code == 0, result.output
@@ -344,3 +347,55 @@ def test_warns_when_the_plan_fails(
     assert warnings(caplog, "plan failed") == [
         'Task "configure" on "n" won\'t run: should_run_task failed: plan failed'
     ]
+
+
+VERBOSE_TEMPLATE = """
+node_types:
+  Shell:
+    derived_from: tosca:Root
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation: {className: unfurl.configurators.shell.ShellConfigurator}
+            inputs:
+              command:
+                eval:
+                  template: >-
+                    echo deployed{%% if task.verbose > 0 %%}%s{%% endif %%}
+              shell: true
+topology_template:
+  node_templates:
+    n: {type: Shell}
+"""
+
+
+def _helm_debug_flag() -> str:
+    """What helm.yaml's Helm.execute command renders when the job is verbose."""
+    helm = Path(unfurl.configurators.__file__).parent / "templates" / "helm.yaml"
+    found = re.search(r"\{% if task.verbose > 0 %\}(\{\{.*?\}\})\{%endif%\}", helm.read_text())
+    assert found, "helm.yaml's verbose flag wasn't found"
+    return found.group(1)
+
+
+INERT_FLAG = _helm_debug_flag()
+
+
+@pytest.mark.parametrize("recorded_verbose", [False, True])
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize("legacy", [False, True], ids=["record", "legacy record"])
+def test_an_inert_flag_doesnt_change_the_digest(
+    project: Path, recorded_verbose: bool, verbose: bool, legacy: bool
+) -> None:
+    """A part of a template's result marked inert with an empty substitute isn't compared."""
+    template = project / "service_template.yaml"
+    # a legacy record digested the flag, as helm.yaml's was before the template kept it inert
+    template.write_text(VERBOSE_TEMPLATE % (" --debug" if legacy else INERT_FLAG))
+    assert deploy(project, verbose=recorded_verbose) == [("finished", "configure", "add")]
+    template.write_text(VERBOSE_TEMPLATE % INERT_FLAG)
+    if legacy and recorded_verbose and not verbose:
+        # the old form of the record can't be rendered without the flag
+        expected = ("finished", "configure", "reconfigure")
+    else:
+        expected = ("skipped", "configure", "no change detected")
+    assert deploy(project, verbose=verbose) == [expected]
