@@ -1137,7 +1137,13 @@ checkFilterOptions = option_group(
         "--change-detection",
         default="evaluate",
         type=click.Choice(["skip", "always", "evaluate"]),
-        help="How to detect configuration changes to existing instances. (Default: evaluate)",
+        metavar="MODE",
+        help="How to check existing instances for configuration changes.\n\n"
+        "\b\n"
+        "evaluate  check instances that aren't customized\n"
+        "always    also check customized ones\n"
+        "skip      don't check\n"
+        "(Default: evaluate)",
     ),
     rich_group=job_filter_group_label,
 )
