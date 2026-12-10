@@ -363,3 +363,14 @@ def test_a_restored_manifest_has_the_environment_of_a_load(
     manifest = _load(project)
     assert manifest is restored[-1]
     assert _environs(manifest) == (root_env, task_env)
+
+
+def test_the_cache_is_readable_only_by_its_owner(project: Path) -> None:
+    """A cache file written before the owner-only mode was set gets it on the next save."""
+    pickle_path = Path(YamlManifest.get_manifest_cache_path(str(project)))
+    pickle_path.parent.mkdir(exist_ok=True)
+    pickle_path.write_bytes(b"")
+    pickle_path.chmod(0o644)
+    _load(project)._save_cache()
+    assert pickle_path.stat().st_size
+    assert pickle_path.stat().st_mode & 0o777 == 0o600

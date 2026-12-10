@@ -1509,7 +1509,7 @@ class YamlManifest(ReadOnlyManifest):
         use_cache = os.getenv("UNFURL_USE_CACHE") or ""
         if "nosave" not in use_cache and self.manifest.path:
             pickle_path = self.get_manifest_cache_path(self.manifest.path)
-            os.makedirs(os.path.dirname(pickle_path), exist_ok=True)
+            os.makedirs(os.path.dirname(pickle_path), mode=0o700, exist_ok=True)
             # config_file_changed() only compares the file's size
             self.cache_mtimes[self.manifest.path] = os.path.getmtime(self.manifest.path)
             try:
@@ -1517,6 +1517,8 @@ class YamlManifest(ReadOnlyManifest):
                 with open(
                     pickle_path, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)
                 ) as f:
+                    # the opener's mode applies only to a new file
+                    os.fchmod(f.fileno(), 0o600)
                     pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
                 logger.info(f"Saved manifest cache: {pickle_path}")
             except Exception as e:
