@@ -332,3 +332,72 @@ def test_a_template_module_that_cant_load_is_in_the_job_log(
     log = Path(match.group(1)).read_text()
     warning = f"Can't load the TOSCA templates defined in module service_template.{module}"
     assert warning in log and reason in log, log
+
+
+COMPUTED_PY = """\
+import tosca
+
+
+class Labelled(tosca.nodes.Root):
+    def _label(self) -> str:
+        return "computed-label"
+
+    label: str = tosca.Computed(factory=_label)
+
+
+labelled = Labelled("labelled")
+"""
+
+# reader is YAML, so no task imports ensemble.py's module before the Computed runs
+COMPUTED_ENSEMBLE_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
++include-blueprint:
+  file: ensemble-template.yaml
+  repository: spec
+spec:
+  service_template:
+    +?include: ensemble.py
+    topology_template:
+      node_templates:
+        reader:
+          type: tosca.nodes.Root
+          requirements:
+            - dependency: labelled
+          interfaces:
+            Standard:
+              configure:
+                implementation: Shell
+                inputs:
+                  command: "echo label {{ '.targets::dependency::label' | eval }}"
+"""
+
+
+@pytest.mark.parametrize("use_cache", ["", "noload"])
+def test_a_computed_defined_in_ensemble_py_evaluates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_cache: str
+) -> None:
+    """``service_template.ensemble`` names ensemble/ensemble.py, not the ensemble/ folder."""
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    ensemble = root / "ensemble" / "ensemble.yaml"
+    _write(ensemble.parent / "ensemble.py", COMPUTED_PY)
+    _write(ensemble, COMPUTED_ENSEMBLE_YAML)
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.abspath(unfurl.__file__)))
+    env.update(
+        UNFURL_HOME="",
+        UNFURL_SKIP_UPSTREAM_CHECK="1",
+        UNFURL_USE_CACHE=use_cache,
+        UNFURL_LOGGING="verbose",
+        COLUMNS="500",
+    )
+    first = _deploy(root, env, ensemble, ["reader"])
+    assert "label computed-label" in first, first
+    # from the saved conversion, and the manifest cache unless "noload"
+    second = _deploy(root, env, ensemble, ["reader"])
+    assert "label computed-label" in second, second
+    assert ("Loaded manifest from cache" in second) == (not use_cache)

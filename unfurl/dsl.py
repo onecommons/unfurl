@@ -533,6 +533,14 @@ def _import_template_module(module_name: str, template: EntitySpec) -> types.Mod
         return import_module(module_name)
 
 
+def _import_context_module(module_name: str, ctx: RefContext) -> types.ModuleType:
+    """Import ``module_name`` as the template of the instance being evaluated would."""
+    template = getattr(ctx.currentResource, "template", None)
+    if isinstance(template, EntitySpec):
+        return _import_template_module(module_name, template)
+    return import_module(module_name)
+
+
 def proxy_instance(
     instance: EntityInstance, cls: Optional[Type[ToscaType]], context: RefContext
 ):
@@ -848,7 +856,7 @@ def eval_computed(arg, ctx: RefContext):
         module_name, qualname, method = parts
     else:
         module_name, qualname = parts
-    module = import_module(module_name)
+    module = _import_context_module(module_name, ctx)
     names = qualname.split(".")
     attr_name = names.pop(0)
     cls = getattr(module, attr_name)
@@ -880,7 +888,7 @@ def eval_validate(arg, ctx: RefContext):
        computed: mod:func
     """
     module_name, sep, qualname = arg.partition(":")
-    module = import_module(module_name)
+    module = _import_context_module(module_name, ctx)
     cls_name, sep, func_name = qualname.rpartition(".")
     if cls_name:
         cls = getattr(module, cls_name)
