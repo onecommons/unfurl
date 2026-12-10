@@ -1148,7 +1148,7 @@ class YamlManifest(ReadOnlyManifest):
             capabilities = list(
                 filter(
                     None,
-                    map(self._save_entity_if_instantiated, resource.capabilities),
+                    map(self._save_entity_if_instantiated, resource._capabilities),
                 )
             )
             if capabilities:

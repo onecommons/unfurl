@@ -193,6 +193,11 @@ def _check_cluster_is_chosen(
     if _is_cluster_chosen(config, connection):
         return
     instance = cast(EntityInstance, ctx.currentResource)
+    if cluster and cluster.is_external_shadow():
+        raise UnfurlError(
+            f'cluster "{cluster.nested_name}" is imported from "{cluster.imported}", and that ensemble has no connection to it that sets a cluster,'
+            f' so "{instance.nested_name}" would use kubectl\'s current context'
+        )
     if cluster:
         if connection and _names_its_target(cast(RelationshipSpec, connection.template)):
             # deploying the cluster can set them, so wait if this job will do that
@@ -219,10 +224,20 @@ def _find_cluster_connection(
     ctx: RefContext,
 ) -> Tuple[Optional[NodeInstance], Optional[RelationshipInstance], Dict[str, Any]]:
     """The cluster the context's instance is hosted on, the connection to use and its settings."""
-    cluster = Ref(".hosted_on::[.type=unfurl.nodes.K8sCluster]").resolve_one(ctx)
+    cluster = cast(
+        Optional[NodeInstance],
+        Ref(".hosted_on::[.type=unfurl.nodes.K8sCluster]").resolve_one(ctx),
+    )
     relation = "unfurl.relationships.ConnectsTo.K8sCluster"
     if cluster:
-        rel_instance = find_connection(ctx, cast(NodeInstance, cluster), relation)
+        rel_instance = find_connection(ctx, cluster, relation)
+        if (
+            rel_instance
+            and cluster.is_external_shadow()
+            and rel_instance.parent is cluster.root
+        ):
+            # this ensemble's default connections are for its own clusters
+            rel_instance = None
     else:
         relationships = cast(
             EntityInstance, ctx.currentResource
@@ -232,7 +247,7 @@ def _find_cluster_connection(
         else:
             rel_instance = None
     config = _get_connection_config(rel_instance) if rel_instance else {}
-    return cast(Optional[NodeInstance], cluster), rel_instance, config
+    return cluster, rel_instance, config
 
 
 def _can_dry_run_contact_cluster(task: TaskView) -> bool:

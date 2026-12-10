@@ -18,6 +18,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Set,
     Tuple,
     Union,
     TYPE_CHECKING,
@@ -924,8 +925,12 @@ class CapabilityInstance(EntityInstance):
     def key(self) -> InstanceKey:
         # XXX implement something like _ChildResources to enable ::name instead of [.name]
         assert self.parent
+        # an external shadow's "capabilities" are the external instance's
+        relation = (
+            "own_capabilities" if self.parent.is_external_shadow() else "capabilities"
+        )
         return cast(
-            InstanceKey, f"{self.parent.key}::.capabilities::[.name={self.name}]"
+            InstanceKey, f"{self.parent.key}::.{relation}::[.name={self.name}]"
         )
 
 
@@ -1165,6 +1170,7 @@ class NodeInstance(HasInstancesInstance):
             "capabilities",
             "configured_by",
             "hosted_on",
+            "own_capabilities",
             "sources",
             "targets",
         )
@@ -1226,7 +1232,7 @@ class NodeInstance(HasInstancesInstance):
             )
             return None
         assert isinstance(targetNodeInstance, NodeInstance)
-        for cap in targetNodeInstance.capabilities:
+        for cap in targetNodeInstance.own_capabilities:
             if cap.template is relationship.capability:
                 for relInstance in cap.relationships:
                     if relInstance.template is relationship:
@@ -1289,6 +1295,11 @@ class NodeInstance(HasInstancesInstance):
     def capabilities(self) -> List[CapabilityInstance]:
         if self.is_external_shadow():
             return cast(NodeInstance, self.shadow).capabilities
+        return self.own_capabilities
+
+    @property
+    def own_capabilities(self) -> List[CapabilityInstance]:
+        """The capabilities of this instance's template, even if it shadows an external instance."""
         if len(self._capabilities) != len(self.template.capabilities):
             # instantiate missing capabilities (they are only added, never deleted)
             instantiated = {id(c.template) for c in self._capabilities}
@@ -1345,7 +1356,17 @@ class NodeInstance(HasInstancesInstance):
     def _get_default_relationships(self, relation: Optional[str] = None):
         if self.root is self:
             return
+        found: Set[int] = set()
+        if self.is_external_shadow():
+            # the external ensemble's connections to it take precedence
+            for rel in cast(NodeInstance, self.shadow)._get_default_relationships(
+                relation
+            ):
+                found.add(id(rel))
+                yield rel
         for rel in cast(EntityInstance, self.root).get_default_relationships(relation):
+            if id(rel) in found:
+                continue
             for capability in self.capabilities:
                 if rel.matches_target(capability):
                     yield rel

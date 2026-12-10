@@ -16,7 +16,7 @@ from typing import Dict, List
 from unittest.mock import Mock
 
 from unfurl.configurator import Configurator, TaskView
-from unfurl.job import JobOptions, Runner, create_job
+from unfurl.job import Job, JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
 from unfurl.runtime import CapabilityInstance, NodeInstance, Status
@@ -548,6 +548,210 @@ def test_a_resource_waits_for_the_connection_of_its_new_cluster(
     assert [task.target.name for task in job.workDone.values()] == ran
     assert job.status == (Status.error if error else Status.ok), job.summary()
     assert error in caplog.text
+    assert "using kubectl's current context." not in caplog.text
+
+
+EXTERNAL_CLUSTER = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    topology_template:
+      node_templates:
+        runner_test_cluster:
+          type: unfurl.nodes.K8sCluster
+          %s
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Template
+                  inputs:
+                    done: {status: ok}
+                    resultTemplate:
+                      attributes:
+                        api_server: 127.0.0.1:1
+"""
+
+ITS_CONNECTION = """requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {context: staging-context}"""
+
+# the host relationship has an operation so its status is saved
+IMPORTS_THE_CLUSTER = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+environment:
+  external:
+    staging:
+      manifest:
+        file: staging/ensemble.yaml
+      instance: runner_test_cluster
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: tosca_plugins/k8s.yaml
+    relationship_types:
+      ConfiguredHost:
+        derived_from: tosca.relationships.HostedOn
+        interfaces:
+          Configure:
+            operations:
+              post_configure_source:
+                implementation: Template
+                inputs:
+                  dryrun: ok
+                  done: {status: ok}
+    topology_template:
+      relationship_templates:
+        its_own:
+          type: unfurl.relationships.ConnectsTo.K8sCluster
+          default_for: %s
+          properties: {context: its-own-context}
+      node_templates:
+        runner_test_cluster:
+          type: unfurl.nodes.K8sCluster
+          directives: [select]
+        runner_ns:
+          type: unfurl.nodes.K8sNamespace
+          requirements:
+            - host:
+                node: runner_test_cluster
+                relationship: ConfiguredHost
+"""
+
+
+def _import_a_deployed_cluster(
+    connection: str, importers_connection: str
+) -> Dict[str, bytes]:
+    """Deploy the external ensemble and write the one that imports its cluster; return the external ensemble's files."""
+    os.mkdir("staging")
+    with open("staging/ensemble.yaml", "w") as f:
+        f.write(EXTERNAL_CLUSTER % connection)
+    job = Runner(LocalEnv("staging/ensemble.yaml", homePath="").get_manifest()).run(
+        JobOptions(startTime=1)
+    )
+    assert job.status == Status.ok, job.summary()
+    with open("staging/ensemble.yaml") as f:
+        deployed = yaml.safe_load(f)
+    # a capability status the importer mustn't copy
+    deployed["status"]["instances"]["runner_test_cluster"]["capabilities"] = dict(
+        endpoint=dict(
+            template="runner_test_cluster~c~endpoint", readyState=dict(local="degraded")
+        )
+    )
+    with open("staging/ensemble.yaml", "w") as f:
+        yaml.safe_dump(deployed, f)
+    with open("ensemble.yaml", "w") as f:
+        f.write(IMPORTS_THE_CLUSTER % importers_connection)
+    return _read_dir("staging")
+
+
+def _read_dir(path: str) -> Dict[str, bytes]:
+    return {p: open(p, "rb").read() for p in map(str, Path(path).rglob("*")) if os.path.isfile(p)}
+
+
+def _deploy_the_namespace() -> Job:
+    job = Runner(LocalEnv("ensemble.yaml", homePath="").get_manifest()).run(
+        JobOptions(dryrun=True, skip_save="never", skip_local_install=True, startTime=2)
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert job.status == Status.ok, job.summary()
+    return job
+
+
+def _kubectl_args(job: Job, target: NodeInstance) -> List[str]:
+    """Render with the checks a real run does (a dry run skips them)."""
+    request = create_task_request(job.jobOptions, "Standard.configure", target, "test")
+    assert request
+    task = job.create_task(request.configSpec, target)
+    task.target.root.set_attribute_manager(task._attributeManager)
+    return get_kubectl_args(task.inputs.context)
+
+
+# the importer's own connection, for any cluster, isn't used for the imported one
+@pytest.mark.parametrize("importers_connection", ["other", "ANY"])
+def test_a_namespace_on_an_imported_cluster_uses_the_external_ensembles_connection(
+    importers_connection: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    staging = _import_a_deployed_cluster(ITS_CONNECTION, importers_connection)
+    job = _deploy_the_namespace()
+    assert [(t.target.name, t.configSpec.operation) for t in job.workDone.values()] == [
+        ("runner_ns", "configure"),
+        ("host", "post_configure_source"),
+    ]
+    root = job.rootResource
+    namespace = root.find_instance("runner_ns")
+    cluster = root.find_instance("runner_test_cluster")
+    assert isinstance(namespace, NodeInstance) and isinstance(cluster, NodeInstance)
+    assert cluster.is_external_shadow()
+    assert namespace.hosted_on == [cluster]
+    assert isinstance(cluster.shadow, NodeInstance)
+    assert not any(c._relationships for c in cluster.shadow.capabilities)
+    assert _kubectl_args(job, namespace) == ["--context", "staging-context"]
+    assert "using kubectl's current context." not in caplog.text
+
+    assert _read_dir("staging") == staging
+    with open("ensemble.yaml") as f:
+        saved = yaml.safe_load(f)["status"]["instances"]
+    assert "capabilities" not in saved["runner_test_cluster"]
+    (host,) = saved["runner_test_cluster"]["instances"]["runner_ns"]["requirements"]
+    assert host["host"]["readyState"]["local"] == "ok"
+
+    manifest = LocalEnv("ensemble.yaml", homePath="").get_manifest()
+    namespace = manifest.rootResource.find_instance("runner_ns")
+    cluster = manifest.rootResource.find_instance("runner_test_cluster")
+    assert isinstance(namespace, NodeInstance) and isinstance(cluster, NodeInstance)
+    (relationship,) = namespace.requirements
+    assert relationship.target is cluster and relationship.status == Status.ok
+    assert relationship.root is manifest.rootResource
+    assert isinstance(cluster.shadow, NodeInstance)
+    assert cluster.shadow.capabilities
+    assert not any(c._relationships for c in cluster.shadow.capabilities)
+
+    # from the saved status
+    job = _deploy_the_namespace()
+    namespace = job.rootResource.find_instance("runner_ns")
+    cluster = job.rootResource.find_instance("runner_test_cluster")
+    assert isinstance(namespace, NodeInstance) and isinstance(cluster, NodeInstance)
+    assert namespace.hosted_on == [cluster]
+    assert [r.target for r in namespace.requirements] == [cluster]
+    assert _kubectl_args(job, namespace) == ["--context", "staging-context"]
+    assert _read_dir("staging") == staging
+
+
+@pytest.mark.parametrize("importers_connection", ["other", "ANY"])
+def test_an_imported_cluster_needs_the_external_ensembles_connection(
+    importers_connection: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("KUBECONFIG", "KUBE_CONFIG_PATH", "KUBE_CTX"):
+        monkeypatch.delenv(name, raising=False)
+    _import_a_deployed_cluster("", importers_connection)
+    job = _deploy_the_namespace()
+    namespace = job.rootResource.find_instance("runner_ns")
+    assert isinstance(namespace, NodeInstance)
+    with pytest.raises(
+        UnfurlError,
+        match='cluster "runner_test_cluster" is imported from "staging:runner_test_cluster"',
+    ):
+        _kubectl_args(job, namespace)
     assert "using kubectl's current context." not in caplog.text
 
 

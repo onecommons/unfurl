@@ -114,6 +114,14 @@ class Plan:
                 return _external
             else:
                 import_name = imported.partition(":")[0]
+                # loaded from the ensemble's status, under create_shadow_instance()'s key
+                record = self.root.imports.get(import_name + ":" + _external.name)
+                if (
+                    record
+                    and record.local_instance
+                    and record.local_instance.root is self.root
+                ):
+                    return record.local_instance
                 return self.create_shadow_instance(_external, import_name, template)
         return None
 
