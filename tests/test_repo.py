@@ -3020,3 +3020,30 @@ def test_init_makes_secret_files_owner_only(
         assert mode(tmp_path / "project" / "secrets" / "secrets.yaml") == 0o600
     finally:
         os.umask(old_umask)
+
+
+SECRET_FILES = {
+    "rclone.conf": "[remote]\ntype = s3\nsecret_access_key = not-a-real-key\n",
+    "creds.yaml": "user: admin\npassword: not-a-real-password\n",
+    "token": "not-a-real-token\n",
+}
+
+
+def test_secret_files_decrypt_to_exact_copies():
+    """Each file in .secrets decrypts to an exact copy in secrets, whatever its format."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        run_cmd(runner, ["--home", "", "init", "--mono"])
+        secrets = Path("secrets")
+        secrets.mkdir(exist_ok=True)
+        for name, text in SECRET_FILES.items():
+            (secrets / name).write_text(text)
+        run_cmd(runner, ["--home", "", "commit", "--save-secrets-only", "--no-edit", "."])
+        for name in SECRET_FILES:
+            assert (Path(".secrets") / name).read_text().startswith("$ANSIBLE_VAULT;")
+            (secrets / name).unlink()
+
+        LocalEnv(".", homePath="").get_manifest()
+
+        for name, text in SECRET_FILES.items():
+            assert (secrets / name).read_text() == text, name

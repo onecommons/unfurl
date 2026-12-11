@@ -44,6 +44,7 @@ from ruamel.yaml.comments import CommentedMap
 import logging
 
 if TYPE_CHECKING:
+    from ansible.parsing.dataloader import DataLoader
     from .packages import Package
 
 logger = getLogger("unfurl")
@@ -684,6 +685,22 @@ class Repo(abc.ABC):
         return GitRepo(repo)
 
 
+def _decrypt_secret_file(loader: "DataLoader", filepath: Path) -> bytes:
+    """The plaintext of a file in a ``.secrets`` folder, as ``commit_secrets`` read it."""
+    real_file = loader.get_real_file(str(filepath), decrypt=True)
+    try:
+        with open(real_file, "rb") as decrypted:
+            contents = decrypted.read()
+    finally:
+        loader.cleanup_tmp_file(real_file)
+    # save_to_file stores a .yaml file's text as a YAML string, and any other file as is
+    if filepath.suffix in (".yaml", ".yml"):
+        text = loader.load(contents.decode(), file_name=str(filepath))
+        if isinstance(text, str):
+            return text.encode()
+    return contents
+
+
 def commit_secrets(working_dir, yaml, repo: Optional["Repo"]) -> List[Path]:
     vault = yaml and getattr(yaml.representer, "vault", None)
     if not vault or not vault.secrets:
@@ -908,9 +925,7 @@ class RepoView:
                 if not target.is_file() or stinfo.st_mtime > target.stat().st_mtime:
                     target = secretsdir / filename
                     try:
-                        contents = _loader.load_from_file(str(filepath))
-                        if contents is None:
-                            raise Exception("decrypting returned None")
+                        contents = _decrypt_secret_file(_loader, filepath)
                     except Exception as err:
                         logger.warning("could not decrypt %s: %s", filepath, err)
                         failed = True
@@ -924,7 +939,7 @@ class RepoView:
                                 parent.chmod(0o700)
                                 break
                     with open(
-                        target_path, "w", opener=lambda p, flags: os.open(p, flags, 0o600)
+                        target_path, "wb", opener=lambda p, flags: os.open(p, flags, 0o600)
                     ) as f:
                         f.write(contents)
                     os.utime(target, (stinfo.st_atime, stinfo.st_mtime))
