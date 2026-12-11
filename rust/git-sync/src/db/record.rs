@@ -2108,12 +2108,39 @@ async fn facet_sqlite(
     query: &RecordQuery,
     spec: &FacetSpec,
 ) -> Result<FacetRows> {
+    let mut tx = snapshot(pool, Snapshot::Facet).await?;
+    let rows = facet_sqlite_in(&mut tx, worktree_id, query, spec).await;
+    // Rolling back the creation of a table aborts the statements every other
+    // connection to a shared cache (`sqlite::memory:`) is stepping.
+    let ended = drop_facet_tables(tx).await;
+    let rows = rows?;
+    ended?;
+    Ok(rows)
+}
+
+/// Drop the temporary tables a facet on sqlite makes, and commit `tx`.
+async fn drop_facet_tables(mut tx: sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
+    for drop in [
+        "DROP TABLE IF EXISTS temp.facet_rows",
+        "DROP TABLE IF EXISTS temp.facet_types",
+    ] {
+        sqlx::query(drop).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`facet_sqlite`]'s aggregation in `tx`, which keeps its temporary tables.
+async fn facet_sqlite_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    worktree_id: i64,
+    query: &RecordQuery,
+    spec: &FacetSpec,
+) -> Result<FacetRows> {
     let ids = WorktreeFilter::ids_sql(query.worktrees.as_ref());
     use sqlx::Arguments;
-    // dropped with the transaction, which nothing here commits
-    let mut tx = snapshot(pool, Snapshot::Facet).await?;
     let scope = WorktreeScope::new(worktree_id, query.worktrees.as_ref());
-    let covered = facet_coverage(&mut tx, query, &scope).await?;
+    let covered = facet_coverage(tx, query, &scope).await?;
     // across separate repositories the rule leaves nothing out: each view's rows
     let resolve = covered.as_ref().is_some_and(across::Covered::may_drop);
     let mut sql = match resolve {
@@ -2134,23 +2161,23 @@ async fn facet_sqlite(
         // enough to choose how the rule reads them
         let probe = format!("{sql} LIMIT {}", across::every_row_past() + 1);
         let candidates = sqlx::query_scalar_with(&probe, args)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?;
-        across_tables(&mut tx, covered, candidates, spec, query).await?;
+        across_tables(tx, covered, candidates, spec, query).await?;
     } else {
         sqlx::query_with(&facet_rows_table(false, &sql), args)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if let Some(covered) = covered.as_ref().filter(|_| rolls_up(spec)) {
-            across_types_table(&mut tx, covered, query).await?;
+            across_types_table(tx, covered, query).await?;
         }
     }
-    let (total,): (i64,) = sqlx::query_as(FACET_TOTAL).fetch_one(&mut *tx).await?;
+    let (total,): (i64,) = sqlx::query_as(FACET_TOTAL).fetch_one(&mut **tx).await?;
 
-    let groups = facet_aggregate_sqlite(&mut tx, worktree_id, query, spec, &[]).await?;
+    let groups = facet_aggregate_sqlite(tx, worktree_id, query, spec, &[]).await?;
     let mut columns = Vec::with_capacity(spec.columns.len());
     for members in &spec.columns {
-        columns.push(facet_aggregate_sqlite(&mut tx, worktree_id, query, spec, members).await?);
+        columns.push(facet_aggregate_sqlite(tx, worktree_id, query, spec, members).await?);
     }
     Ok(FacetRows {
         total,
@@ -3238,5 +3265,64 @@ mod pg_indexes {
             "{}",
             plan.join("\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod sqlite_rollback {
+    use crate::db::Db;
+    use crate::model::{FacetPath, FacetSpec, RecordQuery};
+    use futures_util::TryStreamExt;
+
+    /// Rows enough to outrun sqlx's 50-row channel, so the statement is
+    /// still stepping while the test holds its first row; its cursors are
+    /// on the main database's `sqlite_schema`.
+    const MANY_ROWS: &str = "SELECT a.name FROM sqlite_schema a, sqlite_schema b, sqlite_schema c";
+
+    /// A facet ends without a rollback that aborts a read another
+    /// connection to the same shared cache is stepping.
+    #[tokio::test]
+    async fn a_facet_leaves_another_connections_read_running() {
+        // `sqlite::memory:` shares one cache between the pool's connections
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect");
+        sqlx::migrate!("./migrations/sqlite")
+            .run(&pool)
+            .await
+            .expect("migrate");
+        let db = Db::Sqlite(pool.clone());
+        let mut reader = pool.acquire().await.expect("acquire");
+        let mut rows = sqlx::query_scalar::<_, String>(MANY_ROWS).fetch(&mut *reader);
+        rows.try_next().await.expect("first row").expect("a row");
+
+        let spec = FacetSpec {
+            group: FacetPath::record_path(),
+            columns: vec![],
+            sample: None,
+            missing: false,
+        };
+        super::facet(&db, 1, &RecordQuery::default(), &spec)
+            .await
+            .expect("facet");
+        // every other connection, the facet's among them, has run what it
+        // had queued
+        let mut others = Vec::new();
+        for _ in 1..pool.options().get_max_connections() {
+            let mut conn = pool.acquire().await.expect("acquire");
+            sqlx::query("SELECT 1")
+                .execute(&mut *conn)
+                .await
+                .expect("ping");
+            others.push(conn);
+        }
+
+        let mut n = 1usize;
+        while rows.try_next().await.expect("the read continues").is_some() {
+            n += 1;
+        }
+        assert!(n > 50, "{n}");
     }
 }

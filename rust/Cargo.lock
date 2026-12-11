@@ -4827,6 +4827,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "getrandom 0.4.2",
  "gix",
  "hmac",
