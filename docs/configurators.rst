@@ -1156,6 +1156,22 @@ So a key removed from ``chart_values`` stays in the release, as do values set ou
 If you want the blueprint to be the whole truth, set ``flags: {reset-values: null}`` on the ``configure`` operation:
 an upgrade then uses only the new chart's defaults and ``chart_values``.
 
+To remove a key from a deployed release, set it to ``null`` in ``chart_values`` instead of deleting it.
+Helm then drops the key, and the chart's default applies.
+For example, after renaming a chart value from ``compressor`` to ``compression``:
+
+.. code-block:: yaml
+
+  chart_values:
+    compression: gzip
+    compressor: null
+
+Keep the ``null`` until every ensemble that uses the blueprint has deployed the change.
+
+An upgrade doesn't restore a field that someone deleted by hand from a live Kubernetes object,
+if the chart renders that field the same way before and after the upgrade.
+Helm only applies the difference between the old and new manifests.
+
 unfurl.nodes.HelmRepository
 ---------------------------
 
@@ -1221,6 +1237,26 @@ Attributes
 
   :apiResource: (map) The YAML representation for the resource as retrieved from the Kubernetes cluster.
   :name: (string) The Kubernetes name of the resource.
+
+Removing a field
+~~~~~~~~~~~~~~~~
+
+Unfurl patches a resource that already exists.
+So a field you delete from ``definition`` stays on the live resource.
+To remove it, set it to ``null`` in the definition and deploy:
+
+.. code-block:: yaml
+
+  definition:
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: settings
+    data:
+      new_name: "1"
+      old_name: null
+
+Keep the ``null`` until every ensemble that uses the blueprint has deployed the change.
 
 Jobs
 ~~~~
