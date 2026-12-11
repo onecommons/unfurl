@@ -374,3 +374,103 @@ def test_the_cache_is_readable_only_by_its_owner(project: Path) -> None:
     _load(project)._save_cache()
     assert pickle_path.stat().st_size
     assert pickle_path.stat().st_mode & 0o777 == 0o600
+
+
+SHARED_BLUEPRINT = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      inputs:
+        domain:
+          type: string
+"""
+
+BLUEPRINT_ENSEMBLE = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
++include-blueprint:
+  file: ../shared-template.yaml
+"""
+
+# staging's environment and prod's external are the outer project's; prod's inputs are its folder's project
+OUTER_PROJECT_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Project
++?include-local: local/unfurl.yaml
+environments:
+  staging:
+    inputs:
+      domain: staging.example
+      tag: one
+  prod:
+    external:
+      staging:
+        instance: root
+        manifest:
+          file: staging/ensemble.yaml
+ensembles:
+  - file: staging/ensemble.yaml
+    environment: staging
+  - file: prod/ensemble.yaml
+    environment: prod
+"""
+
+PROD_PROJECT_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Project
+default_environment: prod
+environments:
+  prod:
+    inputs:
+      domain: prod.example
+ensembles:
+  - file: ensemble.yaml
+    environment: prod
+"""
+
+STAGING_PROJECT_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Project
+environments: {}
+ensembles:
+  - file: ensemble.yaml
+    environment: staging
+"""
+
+
+def test_an_external_ensembles_project_doesnt_replace_the_environment(
+    project: Path, restored: List[Optional[YamlManifest]]
+) -> None:
+    """prod imports staging; a blueprint they share requires an input each environment sets.
+    A change to staging's environment invalidates prod's cache only after restoring staging
+    made staging's folder project the outer project's parent."""
+    root = project.parent.parent
+    (root / "shared-template.yaml").write_text(SHARED_BLUEPRINT)
+    (root / "unfurl.yaml").write_text(OUTER_PROJECT_YAML)
+    for name, project_yaml in (("staging", STAGING_PROJECT_YAML), ("prod", PROD_PROJECT_YAML)):
+        (root / name).mkdir()
+        (root / name / "ensemble.yaml").write_text(BLUEPRINT_ENSEMBLE)
+        (root / name / "unfurl.yaml").write_text(project_yaml)
+    prod = root / "prod" / "ensemble.yaml"
+
+    def domains(manifest: YamlManifest) -> Tuple[str, str]:
+        externals = [external for external, _ in manifest._importedManifests.values()]
+        assert len(externals) == 1, externals
+        return (
+            manifest.manifest.expanded["spec"]["inputs"]["domain"],
+            externals[0].manifest.expanded["spec"]["inputs"]["domain"],
+        )
+
+    first = _load(prod)
+    assert domains(first) == ("prod.example", "staging.example")
+    first._save_cache()
+    assert _load(prod) is restored[-1]
+
+    _edit(root / "unfurl.yaml", root)
+    manifest = _load(prod)
+    assert restored[-1] is None, "the cache was used after staging's environment changed"
+    assert domains(manifest) == ("prod.example", "staging.example")
+    assert manifest.localEnv
+    assert manifest.localEnv.get_context()["inputs"]["domain"] == "prod.example"

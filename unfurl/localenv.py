@@ -600,22 +600,36 @@ class Project:
             return v
 
         contexts = dict_cls((n, _normalize(v)) for n, v in contexts.items())
-        if self.parentProject:
-            parentContexts = self.parentProject.contexts
-            contexts = merge_dicts(
-                parentContexts, contexts, replaceKeys=LocalConfig.replaceKeys
-            )
-        self.contexts: Dict[str, dict] = contexts
+        self._own_contexts: Dict[str, dict] = contexts
+        self.contexts: Dict[str, dict] = self._merge_contexts(self.parentProject)
+
+    def _merge_contexts(self, parent: Optional["Project"]) -> Dict[str, dict]:
+        """This project's environments merged over ``parent``'s."""
+        if not parent:
+            return self._own_contexts
+        return merge_dicts(
+            parent.contexts, self._own_contexts, replaceKeys=LocalConfig.replaceKeys
+        )
 
     def get_context(
-        self, contextName: Optional[str], context: Optional[dict] = None
+        self,
+        contextName: Optional[str],
+        context: Optional[dict] = None,
+        parent: Optional["Project"] = None,
     ) -> dict:
-        # merge the named context with defaults and the given context
-        localContext = self.contexts.get("defaults") or {}
-        if contextName and contextName != "defaults" and self.contexts.get(contextName):
+        """Merge the named environment with defaults and ``context``.
+
+        ``parent`` is the project to inherit environments from instead of ``parentProject``."""
+        contexts = (
+            self._merge_contexts(parent)
+            if parent and parent is not self.parentProject
+            else self.contexts
+        )
+        localContext = contexts.get("defaults") or {}
+        if contextName and contextName != "defaults" and contexts.get(contextName):
             localContext = merge_dicts(
                 localContext,
-                self.contexts[contextName],
+                contexts[contextName],
                 replaceKeys=LocalConfig.replaceKeys,
             )
 
@@ -1346,6 +1360,8 @@ class LocalEnv:
         logger = logging.getLogger("unfurl")
         self.logger = logger
         self.manifest_environment_name = None
+        # the project in the ensemble's folder that self.project inherits from
+        self._ensemble_project: Optional[Project] = None
         self.overrides: dict = overrides or (parent and parent.overrides.copy()) or {}
         self.readonly = readonly
         if override_environment is not None:
@@ -1540,6 +1556,7 @@ class LocalEnv:
         if parent_project and parent_project is not self.homeProject:
             #  (outer) parent_project inherits (overrides) (nested) project
             parent_project._set_parent_project(project, False)
+            self._ensemble_project = project
             return parent_project
         return project
 
@@ -1847,7 +1864,9 @@ class LocalEnv:
         context = context or {}
         project = self.project or self.homeProject
         if project:
-            return project.get_context(self.manifest_environment_name, context)
+            # the project is shared, so its parent can be another ensemble's folder project
+            parent = self._ensemble_project if project is self.project else None
+            return project.get_context(self.manifest_environment_name, context, parent)
         return context
 
     @staticmethod
@@ -2042,6 +2061,7 @@ class LocalEnv:
             os.path.dirname(config)
         ) != os.path.realpath(self.project.projectRoot):
             parent = self.get_project(config, self.homeProject)
+        self._ensemble_project = parent
         if self.project.parentProject is not parent:
             self.project._set_parent_project(parent, False)
 
