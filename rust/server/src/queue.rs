@@ -92,6 +92,7 @@ return len
 ///   - "{new_queueid}" when incrementing on current commit
 ///   - "{new_commit},{new_queueid}" when a new commit was produced
 ///   - "failed:{status}:{queueid}" when the batch against this commit failed
+///     and the client's queueid is one that batch covered (1 to its queueid)
 const INC_QUEUEID_SCRIPT: &str = r#"
 local queue_key = KEYS[1]
 local queueid = tonumber(ARGV[1])
@@ -119,11 +120,20 @@ if not current then
     return "1"
 end
 
--- a failed batch left a sentinel: report it to every later writer until
--- someone resolves it. Must come before the parse below, where
--- tonumber() would return nil and the comparison would raise.
+-- A failed batch left a sentinel "failed:{status}:{queueid}". Report it to
+-- the writers whose queueids that batch covered. A failed batch leaves HEAD
+-- where it was, so admit any other writer (0 after a reload or a reported
+-- failure) by restarting the counter above the batch's queueid; otherwise
+-- every write against HEAD is refused until the key expires. Must come
+-- before the parse below, where tonumber() would return nil.
 if string.sub(current, 1, 7) == 'failed:' then
-    return current
+    local failed_queueid = tonumber(string.match(current, '^failed:%d+:(%d+)$')) or 0
+    if queueid > 0 and queueid <= failed_queueid then
+        return current
+    end
+    local restarted = failed_queueid + 1
+    setk(queue_key, tostring(restarted))
+    return tostring(restarted)
 end
 
 -- parse current value: either "queueid" or "new_commit,last_queueid"
@@ -236,8 +246,9 @@ pub enum QueueIdResult {
     /// Conflict: stale queueid or newer patch already in flight.
     Conflict,
     /// The batch queued against this commit was rejected by the backend and
-    /// its writes were discarded. Every later write against the same commit
-    /// gets this until the client moves to a different one.
+    /// its writes were discarded. A later write against the same commit gets
+    /// this if its queueid is one that batch covered; any other restarts
+    /// the counter above it.
     Failed { status: u16, queueid: i64 },
 }
 

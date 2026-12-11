@@ -1171,13 +1171,14 @@ async fn failed_batch_marks_queue_key() {
         .unwrap();
     assert_eq!(first, QueueIdResult::Ok { new_queueid: 1 });
 
-    let item = make_item(
+    let mut item = make_item(
         &format!("/update_ensemble?auth_project={}", project),
         "main",
         commit,
         json!([{ "__typename": "ResourceTemplate", "name": "t0" }]),
         "change 0",
     );
+    item.body["queueid"] = json!(1);
     queue::enqueue(&mut conn, &config, project, &item)
         .await
         .unwrap();
@@ -1215,7 +1216,7 @@ async fn failed_batch_marks_queue_key() {
         .unwrap();
     assert_eq!(
         value.as_deref(),
-        Some("failed:401:0"),
+        Some("failed:401:1"),
         "queue key should record the failure, not keep the pre-batch queueid"
     );
 
@@ -1227,7 +1228,7 @@ async fn failed_batch_marks_queue_key() {
         next,
         QueueIdResult::Failed {
             status: 401,
-            queueid: 0
+            queueid: 1
         },
     );
 
@@ -1245,7 +1246,7 @@ async fn failed_batch_marks_queue_key() {
         export,
         ExportQueueCheck::Failed {
             status: 401,
-            queueid: 0
+            queueid: 1
         },
     );
 
@@ -1260,6 +1261,18 @@ async fn failed_batch_marks_queue_key() {
         ttl > 0 && ttl <= config.queue_key_ttl_secs as i64,
         "sentinel should expire, got TTL {ttl}"
     );
+
+    // HEAD didn't move, so a writer that wasn't in the batch -- a reloaded
+    // page, or one told of the failure, sends 0 -- gets a queueid above it.
+    let reloaded = queue::inc_queueid(&mut conn, &config, project, "main", commit, 0)
+        .await
+        .unwrap();
+    assert_eq!(reloaded, QueueIdResult::Ok { new_queueid: 2 });
+    // and a writer from the batch that missed the report is still refused
+    let stale = queue::inc_queueid(&mut conn, &config, project, "main", commit, 1)
+        .await
+        .unwrap();
+    assert_eq!(stale, QueueIdResult::Conflict);
 
     cleanup_keys(&mut conn, prefix).await;
     handle.abort();
@@ -1340,13 +1353,14 @@ async fn unreachable_backend_marks_queue_key() {
     let backend_url = format!("http://{}", dead.local_addr().unwrap());
     drop(dead);
 
-    let item = make_item(
+    let mut item = make_item(
         &format!("/update_ensemble?auth_project={}", project),
         "main",
         commit,
         json!([{ "__typename": "ResourceTemplate", "name": "t0" }]),
         "change 0",
     );
+    item.body["queueid"] = json!(1);
     queue::enqueue(&mut conn, &config, project, &item)
         .await
         .unwrap();
@@ -1371,16 +1385,16 @@ async fn unreachable_backend_marks_queue_key() {
         .query_async(&mut conn)
         .await
         .unwrap();
-    assert_eq!(value.as_deref(), Some("failed:502:0"));
+    assert_eq!(value.as_deref(), Some("failed:502:1"));
 
-    let next = queue::inc_queueid(&mut conn, &config, project, "main", commit, 0)
+    let next = queue::inc_queueid(&mut conn, &config, project, "main", commit, 1)
         .await
         .unwrap();
     assert_eq!(
         next,
         QueueIdResult::Failed {
             status: 502,
-            queueid: 0
+            queueid: 1
         },
     );
 
