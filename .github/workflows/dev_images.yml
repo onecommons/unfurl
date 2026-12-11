@@ -60,6 +60,7 @@ jobs:
           images: |
             ghcr.io/${{ github.repository }}
           flavor: |
+            latest=false
             suffix=-${{ matrix.arch }}
           # commit sha, branch name, tag name, latest on main
           tags: |
@@ -115,6 +116,8 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
             type=sha,prefix=
             type=ref,event=branch
@@ -177,6 +180,8 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           # NOTE: a per-tag `suffix=` *replaces* `flavor.suffix`, so we
           # spell the combined `-server-<arch>` suffix inline on each
           # tag rather than using flavor.
@@ -233,6 +238,8 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
             type=sha,prefix=,suffix=-server
             type=ref,event=branch,suffix=-server
@@ -298,6 +305,8 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           # NOTE: a per-tag `suffix=` *replaces* `flavor.suffix`, so we
           # spell the combined `-server-cached-<arch>` suffix inline
           # on each tag rather than using flavor.
@@ -357,6 +366,8 @@ jobs:
         with:
           images: |
             ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
             type=sha,prefix=,suffix=-server-cached
             type=ref,event=branch,suffix=-server-cached
