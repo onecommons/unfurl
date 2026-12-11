@@ -72,6 +72,10 @@ def test_events_are_next_to_the_log(project: Path) -> None:
     assert result.exit_code == 0, result.output
     (path,) = (project / "jobs").glob("*.events.jsonl")
     assert path.with_name(path.name.replace(".events.jsonl", ".log")).exists()
+    assert f"Events written to {path}" in result.output
+    # printed before the job runs, at the path the job writes to while it runs
+    assert result.output.startswith("Events: ")
+    assert result.output.split("\n", 1)[0].endswith("-unfurl.log.events.jsonl")
     events = read(path)
     assert names(events) == [
         "status",
@@ -99,6 +103,8 @@ def test_the_events_option(project: Path) -> None:
     for _ in range(2):  # it starts over
         result = run("deploy", "--events", str(path))
         assert result.exit_code == 0, result.output
+        assert f"Events written to {path}" in result.output
+        assert result.output.startswith(f"Events: {path}\n")
         events = read(path)
         assert names(events)[-1] == "job_finished"
         assert names(events).count("planned") == 1

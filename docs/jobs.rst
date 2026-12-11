@@ -497,7 +497,33 @@ JSON output
 ~~~~~~~~~~~
 
 With ``--output json``, a job command prints only the JSON document on standard output.
-The line "Done, full log written to ..." goes to standard error.
+The lines "Events: ...", "Done, full log written to ..." and "Events written to ..." go to standard error.
+
+.. _following a job:
+
+Following a job
+~~~~~~~~~~~~~~~
+
+A job writes what happens to an events file, one JSON object per line, so you can follow it without reading its log.
+When the job starts, Unfurl prints the file's path: "Events: ...".
+Unfurl adds each line as it happens, so you can follow the file with ``tail -f``.
+When the job ends, Unfurl moves the file next to the job's log in ``jobs``, as ``job....events.jsonl``, and prints its new location: "Events written to ...".
+
+To choose the file, set ``--events FILE`` or ``UNFURL_EVENTS``.
+Unfurl then starts that file over and leaves it where it is when the job ends.
+
+Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
+
+  :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``, but shorter: each node has its ``name``, ``type``, ``status``, ``local_status`` if it differs, ``pending_steps``, and ``connections``, its relationships with nodes other than the one it's nested in. The root's are the environment's.
+  :planned: The plan, before you approve it. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan.
+  :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. The event is repeated if that changes.
+  :started: A task started. ``resumed`` means that a task continued after a wait.
+  :finished: A task ended. ``task`` is its entry in the job's JSON summary. A blocked or waiting task has this event but no ``started``. If a command failed, ``stderr`` has the end of its error output.
+  :skipped: Unfurl didn't run a task. This can come before ``planned``. ``reason`` says why: "no change detected", or "changes couldn't be checked: ..." if there was no record to compare with or the comparison failed. ``not_compared`` names the sensitive values it didn't compare.
+  :job_finished: The last line. ``outcome`` is "finished", "declined" or "aborted". ``job`` is the ``job`` object of the JSON summary.
+
+Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
+
 
 Generated Files
 ===============
@@ -523,7 +549,8 @@ Below is an example showing the directory of a simple ensemble with one resource
 |  │   ├── job2024-01-31-23-33-37-A41VNXbB.yaml  
 |  ├── jobs
 |  │   ├── job2024-01-31-23-33-37-A41VNXbB.yaml
-|  │   └── job2024-01-31-23-33-37-A41VNXbB.log
+|  │   ├── job2024-01-31-23-33-37-A41VNXbB.log
+|  │   └── job2024-01-31-23-33-37-A41VNXbB.events.jsonl
 |  ├── jobs.tsv
 |  ├── active
 |  │   ├── artifacts
@@ -542,21 +569,7 @@ Below is an example showing the directory of a simple ensemble with one resource
 
  ``job2024-01-31-23-33-37-A41VNXbB.log`` are a copy of the log messages logged to console when the job was run.
 
-``job2024-01-31-23-33-37-A41VNXbB.events.jsonl`` lists what happened in the job, in order. Each line is a JSON object.
-Use it to follow a job without reading its log. To choose the file, set ``--events FILE`` or ``UNFURL_EVENTS``.
-Unfurl then starts that file over and adds each line as it happens, so you can follow it with ``tail -f FILE``.
-
-Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
-
-  :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``, but shorter: each node has its ``name``, ``type``, ``status``, ``local_status`` if it differs, ``pending_steps``, and ``connections``, its relationships with nodes other than the one it's nested in. The root's are the environment's.
-  :planned: The plan, before you approve it. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan.
-  :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. The event is repeated if that changes.
-  :started: A task started. ``resumed`` means that a task continued after a wait.
-  :finished: A task ended. ``task`` is its entry in the job's JSON summary. A blocked or waiting task has this event but no ``started``. If a command failed, ``stderr`` has the end of its error output.
-  :skipped: Unfurl didn't run a task. This can come before ``planned``. ``reason`` says why: "no change detected", or "changes couldn't be checked: ..." if there was no record to compare with or the comparison failed. ``not_compared`` names the sensitive values it didn't compare.
-  :job_finished: The last line. ``outcome`` is "finished", "declined" or "aborted". ``job`` is the ``job`` object of the JSON summary.
-
-Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
+``job2024-01-31-23-33-37-A41VNXbB.events.jsonl`` lists what happened in the job, one JSON object per line: see :ref:`Following a job <following a job>`.
 
 ``active/secrets/ec2compute/terraform.tfstate.yaml`` -- the Terraform configurator needs to commit its Terraform state as a secret because it may contain confidential data.
 

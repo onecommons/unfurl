@@ -992,10 +992,14 @@ def _json_output(options: dict) -> bool:
     return options.get("output") == "json"
 
 
-def _finish_events(job: Optional[Job], options, declined: bool, folder: str) -> None:
-    """Write the last event and, unless --events was given, move the file next to the job's log."""
+def _finish_events(
+    job: Optional[Job], options, declined: bool, folder: str
+) -> Optional[str]:
+    """Write the last event and, unless --events was given, move the file next to the job's log.
+
+    Return where the events file is."""
     if not job or not job.events:
-        return
+        return None
     if declined:
         outcome = "declined"
     elif job.aborted or job.unexpectedAbort:
@@ -1004,16 +1008,20 @@ def _finish_events(job: Optional[Job], options, declined: bool, folder: str) -> 
         outcome = "finished"
     job.emit("job_finished", outcome=outcome, job=job.json_summary()["job"])
     if options.get("events") or not job.log_path():
-        return
+        return job.events.path
     path = job.log_path(folder, ext=".events.jsonl")
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         shutil.move(job.events.path, path)
     except OSError as err:
         logging.getLogger("unfurl").warning("Can't move the events file to %s: %s", path, err)
+        return job.events.path
+    return path
 
 
-def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
+def _stop_logging(
+    job: Optional[Job], options, verbose, summary, folder, events_path: Optional[str] = None
+):
     tmplogfile = options["logfile"]
     if summary:
         with open(tmplogfile, "a") as f:
@@ -1037,6 +1045,8 @@ def _stop_logging(job: Optional[Job], options, verbose, summary, folder):
         log_path = tmplogfile
     if verbose > -1:
         click.echo("Done, full log written to " + log_path, err=_json_output(options))
+        if events_path:
+            click.echo("Events written to " + events_path, err=_json_output(options))
 
 
 def _run_local(ensemble: Optional[str], options: dict):
@@ -1058,6 +1068,9 @@ def _run_local(ensemble: Optional[str], options: dict):
         else contextlib.nullcontext()
     )
     options["_events_path"] = options.get("events") or options["logfile"] + ".events.jsonl"
+    if verbose > -1:
+        # so the job can be followed while it runs; it's moved when the job ends
+        click.echo("Events: " + options["_events_path"], err=_json_output(options))
     with quiet_stdout:
         job, rendered, proceed = start_job(ensemble, options)
     _latestJobs.append(job)  # testing only
@@ -1097,8 +1110,8 @@ def _run_local(ensemble: Optional[str], options: dict):
     else:
         click.echo("Unable to create job", err=_json_output(options))
 
-    _finish_events(job, options, declined, folder)
-    _stop_logging(job, options, verbose, summary, folder)
+    events_path = _finish_events(job, options, declined, folder)
+    _stop_logging(job, options, verbose, summary, folder, events_path)
     return _exit(job, options)
 
 

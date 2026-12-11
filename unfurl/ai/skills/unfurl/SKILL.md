@@ -94,7 +94,7 @@ A task's status is the operation's outcome, not the resource's. A successful `ch
 - `started`, `resumed`, `finished` and `skipped`: with `task_id`, `instance` and `operation`. `finished` also has `task`, and `stderr` (at most the last 500 characters, redacted) if a command failed. `skipped` has `reason`, and `not_compared` if there is any. A blocked or waiting task has a `finished` but no `started`.
 - `job_finished`: always last, with `job` and `outcome` (`finished`, `declined` or `aborted`). An interrupted job has none.
 
-Without `--events`, the same file is written next to the job's log, as `job....events.jsonl`, when the job ends. It can hold secrets that redaction missed, so treat it like a job log.
+Every job writes this file: when the job starts, it prints the path on stderr as "Events: PATH", and you can read the lines as they're added (`tail -f PATH`). Without `--events`, the file is then moved next to the job's log, as `job....events.jsonl`, and the job's last lines give its new path as "Events written to PATH". It can hold secrets that redaction missed, so treat it like a job log.
 
 **Exit codes.** By default (`--jobexitcode never`) a job exits 0 even when tasks fail. With `--jobexitcode error` (or `degraded`), the job exits 64 when it ends at that status or worse, and 65 when tasks are waiting and none failed. With `abort`, a failed task doesn't change the exit code: it exits 64 only if Unfurl couldn't create or render tasks, a critical task failed, or the job timed out. A job that fails before it starts, such as one given an invalid `--step-result`, exits nonzero as well. Read the JSON summary rather than relying on the exit code alone.
 
