@@ -1,3 +1,4 @@
+import io
 import logging
 import os
 import signal
@@ -13,7 +14,9 @@ import pytest
 from unfurl.configurator import Status, Cancel, TaskView
 from unfurl.configurators.shell import ShellConfigurator, _log_output, subprocess
 from unfurl.job import JobOptions, Runner
-from unfurl.yamlmanifest import YamlManifest
+from unfurl.yamlloader import yaml
+from unfurl.yamlmanifest import YamlManifest, save_task
+from tosca.python2yaml import python_src_to_yaml_obj
 
 from .utils import isolated_lifecycle, DEFAULT_STEPS
 
@@ -732,6 +735,100 @@ def test_background_result_variables(initial_sleep):
     assert "a_output" in result["stdout"]
     assert result["error"] is None
     assert result["timeout"] is None
+
+
+BACKGROUND_ARTIFACT_PYTHON = """
+import unfurl
+import tosca
+
+class Waiter(tosca.nodes.Root):
+    def create(self, **kw):
+        return unfurl.artifacts.ShellExecutable(command=%r, background=True)
+
+class Marker(tosca.nodes.Root):
+    def create(self, **kw):
+        return unfurl.artifacts.ShellExecutable(command=%r)
+
+a_waiter = Waiter()
+b_marker = Marker()
+"""
+
+
+def test_background_artifact_lets_other_tasks_run(tmp_path):
+    """A ShellExecutable declared with background=True suspends its task so the job runs the next one."""
+    started = tmp_path / "started"
+    marker = tmp_path / "marker"
+    # each waits for the other, so both succeed only if they run at the same time
+    wait = "for i in $(seq 50); do [ -f %s ] && %s; sleep 0.1; done; exit 1"
+    waiter = f"touch {started}; " + wait % (marker, "exit 0")
+    marker_cmd = wait % (started, f"touch {marker} && exit 0")
+    python_src = BACKGROUND_ARTIFACT_PYTHON % (waiter, marker_cmd)
+    service_template = python_src_to_yaml_obj(python_src, {})
+    ensemble = dict(
+        apiVersion="unfurl/v1alpha1",
+        kind="Ensemble",
+        spec=dict(service_template=service_template),
+    )
+    stream = io.StringIO()
+    yaml.dump(ensemble, stream)
+    job = Runner(YamlManifest(stream.getvalue())).run(
+        JobOptions(startTime=1, skip_save=True)
+    )
+    summary = job.json_summary()
+    assert summary["job"]["ok"] == 2, summary
+
+
+ENSEMBLE_BACKGROUND_ARTIFACT = """
+apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        test_node:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              operations:
+                create:
+                  implementation:
+                    primary:
+                      type: unfurl.artifacts.ShellExecutable
+                      file: dummy.sh
+                      contents: echo hi
+                      properties: {properties}
+                  inputs: {inputs}
+"""
+
+
+@pytest.mark.parametrize(
+    "properties, inputs, suspends",
+    [
+        ("{}", "{}", False),
+        ("{background: false}", "{}", False),
+        ("{background: true, poll: 0.1}", "{}", True),
+        ("{}", "{background: true, initial_sleep: 0}", True),
+    ],
+    ids=["unset", "false", "property", "input"],
+)
+def test_background_not_digested(monkeypatch, properties, inputs, suspends):
+    """Running in the background doesn't change a ShellExecutable task's digest."""
+    suspended = []
+    suspend = TaskView.suspend
+
+    def spy(self, *args, **kwargs):
+        suspended.append(self)
+        return suspend(self, *args, **kwargs)
+
+    monkeypatch.setattr(TaskView, "suspend", spy)
+    ensemble = ENSEMBLE_BACKGROUND_ARTIFACT.format(properties=properties, inputs=inputs)
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(startTime=1, skip_save=True))
+    assert job.json_summary()["job"]["ok"] == 1
+    assert bool(suspended) == suspends
+    digest = save_task(list(job.workDone.values())[0])
+    assert digest["digestKeys"] == "command,keeplines"
+    # the digest recorded before background was declared
+    assert digest["digestValue"] == "4dcf4dd25b658cfb97aef5449ecb391a707ec57b"
 
 
 ENSEMBLE_BACKGROUND_ECHO = """

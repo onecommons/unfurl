@@ -82,6 +82,34 @@ artifact_types:
         type: string
         required: false
         description: Optional string to pass as stdin.
+      background:
+        type: boolean
+        required: false
+        description: >
+          If true, run the command in the background using a non-blocking subprocess.
+          The task will yield control back to the job loop so other tasks can run concurrently,
+          and periodically resume to check if the process has completed.
+        metadata:
+          inert: true  # see ShellConfigurator.exclude_from_digest
+      initial_sleep:
+        type: float
+        required: false
+        description: >
+          Seconds to wait for the background process to complete before
+          yielding control. If the process finishes within this time, it completes synchronously
+          without entering the resume loop. Capped by the task timeout if set.
+          Only used when ``background`` is true. (Default: 0)
+        metadata:
+          inert: true  # see ShellConfigurator.exclude_from_digest
+      poll:
+        type: float
+        required: false
+        description: >
+          Minimum seconds between polling cycles when running in background mode.
+          If 0, the task resumes on the next job loop cycle. Set this to reduce overhead for
+          commands that are expected to take a while. Only used when ``background`` is true. (Default: 0)
+        metadata:
+          inert: true  # see ShellConfigurator.exclude_from_digest
       outputsTemplate:
         type: any
         required: false

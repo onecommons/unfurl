@@ -114,6 +114,25 @@ class artifacts(Namespace):
         input: Union[str, None] = None
         """Optional string to pass as stdin."""
 
+        background: Union[bool, None] = Property(
+            metadata={"inert": True}, default=None
+        )
+        """
+       If true, run the command in the background using a non-blocking subprocess. The task will yield control back to the job loop so other tasks can run concurrently, and periodically resume to check if the process has completed.
+       """
+
+        initial_sleep: Union[float, None] = Property(
+            metadata={"inert": True}, default=None
+        )
+        """
+       Seconds to wait for the background process to complete before yielding control. If the process finishes within this time, it completes synchronously without entering the resume loop. Capped by the task timeout if set. Only used when ``background`` is true. (Default: 0)
+       """
+
+        poll: Union[float, None] = Property(metadata={"inert": True}, default=None)
+        """
+       Minimum seconds between polling cycles when running in background mode. If 0, the task resumes on the next job loop cycle. Set this to reduce overhead for commands that are expected to take a while. Only used when ``background`` is true. (Default: 0)
+       """
+
         outputsTemplate: Union[object, None] = Property(
             metadata={"inert": True}, default=None
         )

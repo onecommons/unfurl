@@ -729,6 +729,11 @@ ensures Unfurl will install the artifact if necessary, before it runs the comman
   .. literalinclude:: ./examples/configurators-5.py
     :language: python
 
+An ``unfurl.artifacts.ShellExecutable`` artifact declares most of the inputs below as properties,
+including ``background``, ``initial_sleep`` and ``poll``, so you can set them on the artifact
+instead of on each operation that uses it. An operation's inputs override the artifact's properties.
+Changing ``background``, ``initial_sleep`` or ``poll`` doesn't make Unfurl treat the operation as changed.
+
 Inputs
 ------
 

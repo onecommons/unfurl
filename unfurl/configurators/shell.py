@@ -313,6 +313,9 @@ class ShellConfigurator(TemplateConfigurator):
         "cwd",  # depends on local configuration
         "echo",  # only affects output
         "outputsTemplate",  # only affects output
+        "background",  # only affects scheduling
+        "initial_sleep",
+        "poll",
     )
     _default_cmd: Optional[str] = None
     _default_dryrun_arg: Optional[str] = None
