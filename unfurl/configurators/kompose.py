@@ -36,7 +36,7 @@ Note overlays and extras won't be in the rendered kompose files but applied when
 
 """
 
-from typing import cast, Union, Optional, TYPE_CHECKING, Dict, Any, List, Tuple
+from typing import cast, Union, Optional, TYPE_CHECKING, Dict, Any, List, Mapping, Sequence, Tuple
 from toscaparser.elements.portspectype import PortSpec
 from ..tosca_plugins.functions import to_dns_label
 from ..result import Result, serialize_value
@@ -460,10 +460,21 @@ class KomposeConfigurator(ShellConfigurator):
         # add each file as a Unfurl k8s resource so unfurl can manage them (in particular, delete them)
         definitions = task.target.attributes["definitions"] or {}
         namespace = task.target.query(".hosted_on::[.type=unfurl.nodes.K8sNamespace]")
+        claims_used = _claims_used(definitions)
+        claims = {claim for used in claims_used.values() for claim in used}
+        # a claim's template must exist before a workload's requirement names it
+        ordered = sorted(definitions.items(), key=lambda item: (item[0] not in claims, item[0]))
         jobRequest, errors = task.update_instances(
             [
-                _render_template(task, task.target.name, name, definition["kind"], namespace)
-                for name, definition in definitions.items()
+                _render_template(
+                    task,
+                    task.target.name,
+                    name,
+                    definition["kind"],
+                    namespace,
+                    claims_used.get(name, ()),
+                )
+                for name, definition in ordered
             ]
         )
         if errors:
@@ -619,7 +630,33 @@ def _load_resource_file(
     return definition
 
 
-def _render_template(task: TaskView, rname: str, name: str, kind: str, namespace: Optional[EntityInstance]) -> dict:
+def _claims_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
+    """Map each workload's resource name to the resource names of the claims its pods mount."""
+    claims = {
+        definition.get("metadata", {}).get("name"): name
+        for name, definition in definitions.items()
+        if definition.get("kind") == "PersistentVolumeClaim"
+    }
+    used: Dict[str, List[str]] = {}
+    for name, definition in definitions.items():
+        if definition.get("kind") not in WORKLOAD_KINDS:
+            continue
+        pod_spec = ((definition.get("spec") or {}).get("template") or {}).get("spec") or {}
+        for volume in pod_spec.get("volumes") or []:
+            claim = (volume.get("persistentVolumeClaim") or {}).get("claimName")
+            if claim in claims:
+                used.setdefault(name, []).append(claims[claim])
+    return used
+
+
+def _render_template(
+    task: TaskView,
+    rname: str,
+    name: str,
+    kind: str,
+    namespace: Optional[EntityInstance],
+    claims: Sequence[str] = (),
+) -> dict:
     expr = dict(eval=f"::{rname}::definitions::{name}")
     if kind in ClusterScoped_Kinds:
         type="unfurl.nodes.K8sRawResource"
@@ -639,8 +676,14 @@ def _render_template(task: TaskView, rname: str, name: str, kind: str, namespace
             ),
         ),
     )
+    requirements: List[dict] = []
     if namespace:
-        cast(dict, spec["template"])["requirements"] = [{"host": namespace.name}]
+        requirements.append({"host": namespace.name})
     else:
         spec["parent"] ="SELF"
+    # created before the workload and, on teardown, deleted after it: Kubernetes
+    # keeps a claim a running pod mounts until the pod is gone
+    requirements.extend({"dependency": claim} for claim in claims)
+    if requirements:
+        cast(dict, spec["template"])["requirements"] = requirements
     return spec

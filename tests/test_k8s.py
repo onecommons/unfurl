@@ -1695,3 +1695,51 @@ def test_kompose_unsupported_pull_policy(caplog):
     tasks, errors = _render_kompose(_with_pull_policy("build"))
     assert not tasks and errors
     assert 'pull_policy "build" isn\'t supported on Kubernetes' in caplog.text
+
+
+KOMPOSE_VOLUME = """\
+        app:
+          type: tosca:Root
+          requirements:
+            - host: k8sNamespace
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Kompose
+                  inputs:
+                    service_name: app
+                    container:
+                      image: busybox
+                      volumes:
+                        - /var/app/data/html:/var/www/html
+"""
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_deletes_a_workload_before_its_claim(monkeypatch):
+    """Teardown deletes a workload before the claim its pods mount, whatever order kompose's files list in.
+
+    Kubernetes keeps a claim a running pod mounts until the pod is gone, so
+    deleting the claim first waits until it times out.
+    """
+    listdir = os.listdir
+    # sorted puts "app-claim0-..." before "app-deployment", the order that failed
+    monkeypatch.setattr(kompose.os, "listdir", lambda path: sorted(listdir(path)))
+    claim, workload = "app-claim0-persistentvolumeclaim", "app-deployment"
+
+    job = Runner(YamlManifest(BASE % "unfurl-kompose-order" + KOMPOSE_VOLUME)).run(
+        JobOptions(dryrun=True, startTime=1)
+    )
+    assert job.status == Status.ok, job.summary()
+    deployed = [t.target.name for t in job.workDone.values() if t.configSpec.operation == "configure"]
+    assert deployed.index(claim) < deployed.index(workload), deployed
+
+    job = Runner(YamlManifest(job.out.getvalue())).run(
+        JobOptions(workflow="undeploy", dryrun=True, startTime=2)
+    )
+    assert job.status == Status.ok, job.summary()
+    deleted = [t.target.name for t in job.workDone.values() if t.configSpec.operation == "delete"]
+    assert deleted.index(workload) < deleted.index(claim), deleted
