@@ -1131,3 +1131,22 @@ def test_stdout_log_is_owner_only(tmp_path):
     _log_output(task, SimpleNamespace(stdout=output), "stdout")
     assert log_path.read_text() == output
     assert log_path.stat().st_mode & 0o777 == 0o600
+
+
+
+@pytest.mark.parametrize("mode", ["pipes", "output files", "background"])
+def test_a_command_can_exit_without_reading_its_input(tmp_path, mode):
+    """Input larger than a pipe, to a command that exits at once: the write's broken pipe isn't an error."""
+    cmd = [sys.executable, "-c", "pass"]
+    big_input = "x" * 1_000_000
+    configurator = ShellConfigurator()
+    if mode == "background":
+        result = finish(
+            configurator._run_subprocess_background(
+                background_task(tmp_path), cmd, echo=False, input=big_input
+            )
+        )
+    else:
+        task = background_task(tmp_path) if mode == "output files" else None
+        result = configurator.run_process(cmd, input=big_input, task=task)
+    assert (result.returncode, result.error) == (0, None)

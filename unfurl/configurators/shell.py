@@ -293,6 +293,21 @@ def _run(
 
 
 # XXX we should know if cmd if not os.access(implementation, os.X):
+
+def _write_input(proc: subprocess.Popen, input_bytes: bytes) -> None:
+    """Write ``input_bytes`` to the command's stdin and close it."""
+    assert proc.stdin is not None
+    # as subprocess.communicate does: a command can exit without reading its input
+    try:
+        proc.stdin.write(input_bytes)
+    except BrokenPipeError:
+        pass
+    try:
+        proc.stdin.close()
+    except BrokenPipeError:
+        pass
+
+
 class ShellConfigurator(TemplateConfigurator):
     exclude_from_digest = TemplateConfigurator.exclude_from_digest + (
         "cwd",  # depends on local configuration
@@ -754,9 +769,7 @@ class ShellConfigurator(TemplateConfigurator):
         )
         try:
             if input_bytes is not None:
-                assert proc.stdin is not None
-                proc.stdin.write(input_bytes)
-                proc.stdin.close()
+                _write_input(proc, input_bytes)
 
             initial_sleep = task.inputs.get("initial_sleep", 0)
             if initial_sleep:
@@ -853,9 +866,7 @@ class ShellConfigurator(TemplateConfigurator):
         deadline = (time.monotonic() + timeout) if timeout else 0.0
         try:
             if input_bytes is not None:
-                assert proc.stdin is not None
-                proc.stdin.write(input_bytes)
-                proc.stdin.close()
+                _write_input(proc, input_bytes)
             while True:
                 try:
                     proc.wait(timeout=FOREGROUND_POLL_INTERVAL)
