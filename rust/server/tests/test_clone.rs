@@ -2880,6 +2880,10 @@ async fn request_on(
             "/cloudmap/facets",
             get(unfurl_server::cloudmap::handle_cloudmap_facets),
         )
+        .route(
+            "/cloudmap/graph",
+            get(unfurl_server::cloudmap::handle_graph),
+        )
         .with_state(state);
     let req = axum::http::Request::builder()
         .method(method)
@@ -2998,12 +3002,10 @@ async fn a_projects_read_naming_a_branch_is_its_own() {
     assert_eq!(body["code"], "RESET", "{body}");
 }
 
-/// While main holds a change under the overlay's prefix it hasn't taken
-/// in, a project's read is without the overlay, and says so.
-#[tokio::test]
-async fn a_stale_overlay_is_read_without_and_marked() {
-    let (world, cm) = overlay_world().await;
-    let default = served(&cm, "org/default").await;
+/// `org/proj`'s overlay made stale: committed, and main holding a change
+/// under its prefix it hasn't taken in. Returns the overlay's branch.
+async fn stale_overlay(world: &World, cm: &CloudMapState) -> String {
+    let default = served(cm, "org/default").await;
     let branch = unfurl_server::cloudmap::overlay_branch("org/proj");
     // committed, so main's scan can't catch it up without merging it
     default
@@ -3026,6 +3028,15 @@ async fn a_stale_overlay_is_read_without_and_marked() {
         .update_from_working_dir(ScanOptions::default())
         .await
         .expect("scan");
+    branch
+}
+
+/// While main holds a change under the overlay's prefix it hasn't taken
+/// in, a project's read is without the overlay, and says so.
+#[tokio::test]
+async fn a_stale_overlay_is_read_without_and_marked() {
+    let (world, cm) = overlay_world().await;
+    let branch = stale_overlay(&world, &cm).await;
     let uri = "/cloudmap?auth_project=org/proj&kind=repositories";
     let (status, body) = get_json(&world, &cm, uri).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
@@ -3038,6 +3049,59 @@ async fn a_stale_overlay_is_read_without_and_marked() {
     assert!(!shown.contains_key(SUBMITTED), "{body}");
     let marker = serde_json::json!({"branch": branch, "stale": true});
     assert_eq!(body["overlay"], marker, "{body}");
+}
+
+/// The keys of the repositories `body`'s graph shows.
+fn graph_repositories(body: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    body["sections"]["Repositories"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// A project's graph naming no branch spans the default cloudmaps and its
+/// overlay, unmarked, and not the project's own cloudmap.
+#[tokio::test]
+async fn a_projects_graph_spans_the_default_cloudmaps_and_its_overlay() {
+    let (world, cm) = overlay_world().await;
+    let uri = "/cloudmap/graph?auth_project=org/proj";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let expected: std::collections::BTreeSet<String> =
+        [SHARED, BOTH, SUBMITTED].map(String::from).into();
+    assert_eq!(graph_repositories(&body), expected, "{body}");
+    assert!(body.get("overlay").is_none(), "{body}");
+}
+
+/// While its overlay is stale, a project's graph is without it, and says so.
+#[tokio::test]
+async fn a_stale_overlays_graph_is_built_without_and_marked() {
+    let (world, cm) = overlay_world().await;
+    let branch = stale_overlay(&world, &cm).await;
+    let uri = "/cloudmap/graph?auth_project=org/proj";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let shown = graph_repositories(&body);
+    assert!(shown.contains(SHARED) && shown.contains(BOTH), "{body}");
+    assert!(!shown.contains(SUBMITTED), "{body}");
+    let marker = serde_json::json!({"branch": branch, "stale": true});
+    assert_eq!(body["overlay"], marker, "{body}");
+}
+
+/// A project's graph refuses a bad bound, as any graph does.
+#[tokio::test]
+async fn a_projects_graph_refuses_a_bad_limit() {
+    let (world, cm) = overlay_world().await;
+    let uri = "/cloudmap/graph?auth_project=org/proj&limit=0";
+    let (status, body) = get_json(&world, &cm, uri).await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "{body}"
+    );
+    assert_eq!(body["code"], "VALIDATION_ERROR", "{body}");
 }
 
 /// A cloud server with a host, so keys can be in a project's namespace on
