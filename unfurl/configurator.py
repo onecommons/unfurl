@@ -693,7 +693,7 @@ class Configurator(metaclass=AutoRegisterClass):
             )
             task.logger.debug("New digests were: %s", digests)
         elif values_mismatch is None:
-            task.logger.debug("Digests matched, no change detected")
+            task.logger.debug("Digests matched")
         return mismatch
 
     def _check_values(

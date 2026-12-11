@@ -484,6 +484,8 @@ class TaskRequest(PlanRequest):
         self.task: Optional["ConfigTask"] = None
         # set if its task has no change but read live attributes
         self.unchanged_reads: Dict[InstanceKey, List["Dependency"]] = {}
+        # and of those, the instances with a task in this job
+        self.may_run_after: List[str] = []
         # set if its task was skipped: the sensitive values that weren't compared
         self.not_compared: List[str] = []
         # set if its task was skipped because changes couldn't be checked: the skip's reason
@@ -1000,11 +1002,15 @@ NO_CHANGE = "no change detected"
 NOT_CHECKED = "changes couldn't be checked"
 
 
-def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
+def skip_request(job: "Job", req: TaskRequest, msg: str, note: str = "") -> None:
     assert req.task
     req.unchanged_reads = {}
+    req.may_run_after = []
     req.required = False
     if msg == NO_CHANGE:
+        waited_for = job.deferred.get(req.task_id)
+        if waited_for and not note:
+            note = f" when checked again after {', '.join(waited_for)} ran"
         previous = req.task.find_previous_changeset()
         if previous and previous.digestSecretKeys:
             req.not_compared = previous.digestSecretKeys.split(",")
@@ -1030,14 +1036,14 @@ def skip_request(job: "Job", req: TaskRequest, msg: str) -> None:
         req.target.state,
         req.target.status,
         reassigned,
-        msg,
+        msg + note,
     )
     # we want to track and save skipped tasks
     job.add_work(req.task)
     job.emit_task(
         "skipped",
         req.task,
-        reason=msg,
+        reason=msg + note,
         **(dict(not_compared=req.not_compared) if req.not_compared else {}),
     )
 
@@ -1046,6 +1052,7 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
     if not isinstance(req, TaskRequest):
         return True
     req.unchanged_reads = {}
+    req.may_run_after = []
     if req.task:
         task = req.task
         from .dsl import DslMethodConfigurator
@@ -1223,6 +1230,21 @@ def _prepare_requests(
         unchanged = [r for r in unchanged if r not in waiting]
         included.update(id(r) for r in waiting)
         may_change.update(r.target.key for r in waiting)
+    names = {
+        r.target.key: r.target.nested_name
+        for r in (*prepared, *get_render_requests(future_requests))
+    }
+    for request in prepared:
+        if (
+            isinstance(request, TaskRequest)
+            and request.unchanged_reads
+            and id(request) in included
+        ):
+            request.may_run_after = sorted(
+                {names[key] for key in request.unchanged_reads if key in may_change}
+            )
+            if _is_required(job, request):
+                job.defer(request)
     for request in unchanged:
         skip_request(job, request, NO_CHANGE)
     return [r for r in prepared if id(r) in included]

@@ -394,10 +394,11 @@ class JobReporter:
                         if request.task._workFolders:
                             for wf in request.task._workFolders.values():
                                 output.append(" " * indent + f"   rendered at {wf.cwd}")
-                        if getattr(request, "unchanged_reads", None):
+                        if isinstance(request, TaskRequest) and request.unchanged_reads:
+                            after = ", ".join(request.may_run_after)
                             output.append(
                                 " " * indent
-                                + "   (may run: no change yet, but it reads from a task that will run)"
+                                + f"   (may run after {after}: no change yet, but it reads from a task that will run first)"
                             )
                         elif request.not_ready:
                             # don't report error if waiting

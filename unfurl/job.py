@@ -1129,6 +1129,8 @@ class Job(ConfigChange):
             outer.events if outer else EventLog(events_path) if events_path else None
         )
         self._waiting_for: Dict[str, List[str]] = {}  # by task ID, in its last event
+        # by task ID: the instances an unchanged task was last deferred for
+        self.deferred: Dict[str, List[str]] = {}
         self.usage: Usage = {}
         self.usage_by_configurator: Dict[str, Usage] = {}
         # meter to the number of tasks its budget paused
@@ -1402,7 +1404,13 @@ class Job(ConfigChange):
         # nothing changed for these, the tasks they read from couldn't run
         for req in get_render_requests(notReady):
             if isinstance(req, TaskRequest) and req.unchanged_reads:
-                skip_request(self, req, NO_CHANGE)
+                waited_for = ", ".join(req.may_run_after)
+                note = (
+                    f"; not checked again because {waited_for} didn't run successfully"
+                    if waited_for
+                    else ""
+                )
+                skip_request(self, req, NO_CHANGE, note)
         notReady = [
             req
             for req in notReady
@@ -2581,6 +2589,18 @@ class Job(ConfigChange):
     def emit(self, event: str, **fields: Any) -> None:
         if self.events:
             self.events.emit(event, self.changeId, **fields)
+
+    def defer(self, req: TaskRequest) -> None:
+        """Log and emit a ``deferred`` event for an unchanged task that waits for other tasks to run."""
+        waits_for = self.deferred[req.task_id] = req.may_run_after
+        logger.info(
+            'Task "%s" on "%s" is unchanged so far; will check again after %s %s',
+            req.configSpec.operation,
+            req.target.nested_name,
+            ", ".join(waits_for),
+            "runs" if len(waits_for) == 1 else "run",
+        )
+        self.emit_task("deferred", req, waits_for=waits_for)
 
     def _emit_waiting(self, not_ready: Sequence[PlanRequest]) -> None:
         """Write an event for each task that waits for something else than in its last one."""

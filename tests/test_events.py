@@ -230,7 +230,33 @@ def test_waiting_and_may_run(project: Path, monkeypatch: pytest.MonkeyPatch) -> 
     tasks = plan_tasks(events)
     assert tasks["reader"]["may_run"] is True and "may_run" not in tasks["source"]
     assert ("waiting", "reader") not in names(events)
-    assert ("started", "reader") in names(events)
+    deferred = [e for e in events if e["event"] == "deferred"]
+    assert {e["instance"]: e["waits_for"] for e in deferred} == {
+        "last": ["reader"],
+        "reader": ["source"],
+    }
+    assert len(deferred) == 2 and all(e["task_id"] and e["operation"] for e in deferred)
+    order = names(events)
+    assert order.index(("deferred", "reader")) < order.index(("started", "source"))
+    assert order.index(("finished", "source")) < order.index(("started", "reader"))
+
+
+def test_a_deferred_task_that_is_still_unchanged_is_skipped(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "ensemble.yaml").write_text(READS)
+    path = project / "events.jsonl"
+    monkeypatch.setenv("TEST_SOURCE", "one")
+    assert run("deploy").exit_code == 0
+    # source runs again, but its value doesn't change
+    monkeypatch.setenv("TEST_SOURCE", " one")
+    assert run("deploy", "--events", str(path)).exit_code == 0
+    events = read(path)
+    order = names(events)
+    assert ("started", "source") in order and ("started", "reader") not in order
+    skipped = {e["instance"]: e["reason"] for e in events if e["event"] == "skipped"}
+    assert skipped["reader"] == "no change detected when checked again after source ran"
+    assert order.index(("finished", "source")) < order.index(("skipped", "reader"))
 
 
 CONNECTED = (

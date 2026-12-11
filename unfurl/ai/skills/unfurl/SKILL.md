@@ -53,7 +53,7 @@ When a value matters (an image tag, a domain, a setting that must be off), check
 Two things in a plan need care:
 
 - A task skipped as unchanged can have `not_compared` in the JSON: the names of sensitive inputs and attributes that weren't compared, such as `["password"]`. It holds names, never values, and is absent if there are none. If a secret in one of them changed, the plan doesn't show it. With a vault password, a change to the rest of a map or list that holds a secret is still detected. The text plan ends with a line that counts them, and `-v` lists them.
-- The text plan can mark a task `(may run: no change yet, but it reads from a task that will run)`, and `may_run: true` in the JSON. It may turn out not to run, and the job's summary then counts it as skipped.
+- The text plan can mark a task `(may run after INSTANCES: no change yet, but it reads from a task that will run first)`, and `may_run: true` in the JSON. It may turn out not to run, and the job's summary then counts it as skipped.
 
 `plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
 
@@ -91,6 +91,7 @@ A task's status is the operation's outcome, not the resource's. A successful `ch
 - `status`: the first line. Its `status` is the tree of nodes after the initial plan, nested, each with `name`, `type`, `status`, `pending_steps`, `local_status` if it differs, and `connections`: the node's relationships, with `name`, `type`, `status` and `target`. Use it to see which cluster or namespace a node is under. `unfurl status --output json` has the full tree, with a `target` on each relationship.
 - `planned`: the JSON plan. A task can have `changed_keys`, the names of the inputs and attributes that changed (no values, and only once the task has run with a version that records them), and `may_run: true`, and each has `rendered`, the paths when the plan was made: they can be gone after the job. `skipped` events can come before it.
 - `waiting`: a task that can't start yet, with `task_id`, `instance`, `operation` and `waits_for`, the names of what it needs from other tasks. It's repeated only if that changes. A command that's already running has none, such as Helm waiting for a pod.
+- `deferred`: a task that hasn't changed but reads from instances whose tasks run first, with `task_id`, `instance`, `operation` and `waits_for`, the names of those instances. Unfurl checks it again after they run; if it still hasn't changed, its `skipped` reason says so. It can come before `planned`.
 - `started`, `resumed`, `finished` and `skipped`: with `task_id`, `instance` and `operation`. `finished` also has `task`, and `stderr` (at most the last 500 characters, redacted) if a command failed. `skipped` has `reason`, and `not_compared` if there is any. A blocked or waiting task has a `finished` but no `started`.
 - `job_finished`: always last, with `job` and `outcome` (`finished`, `declined` or `aborted`). An interrupted job has none.
 

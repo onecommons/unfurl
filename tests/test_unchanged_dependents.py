@@ -1,6 +1,8 @@
 """A task that looks unchanged waits if it read an attribute that another task in the job may still change."""
 
 import io
+import logging
+import re
 from typing import Any, Dict, List, Tuple
 
 import pytest
@@ -137,7 +139,20 @@ def test_the_plan_says_a_dependent_may_run(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("TEST_SOURCE", "two")
     text = plan()
     assert text.count("operation configure") == 3
-    assert text.count("(may run: no change yet") == 2
+    assert text.count("(may run after a:") == 1
+    assert text.count("(may run after b:") == 1
+
+
+def test_the_log_says_a_dependent_is_checked_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    saved = deploy(template(*CHAIN))[0].out.getvalue()
+    monkeypatch.setenv("TEST_SOURCE", "two")
+    with caplog.at_level(logging.DEBUG, logger="unfurl"):
+        deploy(saved)
+    assert "Digests matched, no change detected" not in caplog.text
+    for name, source in [("b", "a"), ("c", "b")]:
+        assert f'"{name}" is unchanged so far; will check again after {source} runs' in caplog.text
 
 
 def test_a_source_the_plan_doesnt_require_changes_nothing() -> None:
@@ -156,12 +171,16 @@ def test_a_source_the_plan_doesnt_require_changes_nothing() -> None:
 
 
 def test_a_failed_task_doesnt_affect_unchanged_dependents(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     job, ran, values = deploy(template(*CHAIN))
     monkeypatch.setenv("TEST_SOURCE", "two")
     monkeypatch.setenv("TEST_FAIL", "a")
-    job, ran, values = deploy(job.out.getvalue())
+    with caplog.at_level(logging.DEBUG, logger="unfurl"):
+        job, ran, values = deploy(job.out.getvalue())
+    for name, source in [("b", "a"), ("c", "b")]:
+        reason = f"no change detected; not checked again because {source} didn't run successfully"
+        assert re.search(f"for instance {name} .*: {reason}$", caplog.text, re.M), name
     assert ran == ["a"]
     assert values == dict(a="one", b="one", c="one")
     counts = job.json_summary()["job"]
