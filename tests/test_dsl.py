@@ -5126,3 +5126,36 @@ def test_tosca_parameters_docstrings():
     # an outputs class the node type doesn't inherit
     start = operations["start"]["outputs"]["ok"]
     assert start["description"] == "Whether the product is right"
+
+
+SPEC_MODULE = """
+from typing import Annotated
+import tosca
+
+class Dns(tosca.nodes.Root):
+    policy: Annotated[str, [tosca.valid_values(["sync", "upsert-only"])]] = "upsert-only"
+    prefix: str = "a"
+
+dns = Dns("dns", policy="sync")
+"""
+
+
+def test_assigning_an_imported_templates_default_overrides_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Setting another module's template's property to its type's default still overrides that module's value."""
+    (tmp_path / "spec_with_dns.py").write_text(SPEC_MODULE)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    src = """
+from spec_with_dns import dns
+dns.policy = "upsert-only"
+dns.prefix = "x"
+"""
+    tpl = python_src_to_yaml_obj(src)
+    properties = tpl["topology_template"]["node_templates"]["dns"]["properties"]
+    assert properties == {"policy": "upsert-only", "prefix": "x"}
+    # a template built here with its type's default leaves it out
+    tpl = python_src_to_yaml_obj(
+        src + 'Dns = type(dns)\nlocal = Dns("local", policy="upsert-only")\n'
+    )
+    assert "properties" not in tpl["topology_template"]["node_templates"]["local"]

@@ -21,6 +21,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Sequence,
+    Set,
     Union,
     List,
     Optional,
@@ -2589,6 +2590,9 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
                 value.owner = self.__class__
                 value = value.default
             elif self._initialized:
+                # emitted even if it's the type's default: it may override
+                # another module's value for this template
+                self._assigned.add(name)
                 field = self.get_instance_field(name)
                 if not field and is_data_field(value):
                     field = _Tosca_Field.infer_field(self.__class__, name, value)
@@ -2630,6 +2634,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
         # _instance_fields track new attributes alongside __dict__ so we don't want to share that
         result._instance_fields = dict(self._instance_fields)
         result._defaults = dict(self._defaults)
+        result._assigned = set(self._assigned)
         return result
 
     @property
@@ -2724,6 +2729,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
     def __post_init__(self) -> None:
         with set_evaluation_mode("parse"):
             self._defaults: Dict[str, Any] = {}
+            self._assigned: Set[str] = set()
             if self.is_patch:
                 return
             patches = self._remove_patches()
@@ -2783,7 +2789,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
             if not val.is_patch:
                 # set name to "" or patch name
                 val._name = getattr(override, "_name", PATCH)[len(PATCH) :]
-        # note: get_instance_field_values() skips fields with the default value, even if it was explicitly assigned
+        # note: get_instance_field_values() skips fields with the default value, even if passed to the constructor
         for field, override_val in object.__getattribute__(
             override, "get_instance_field_values"
         )().values():
@@ -2875,6 +2881,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
         # Get a map of the TOSCA fields that were directly assigned on this template (not on its type).
         class_fields = object.__getattribute__(self, "__dataclass_fields__")
         _defaults = object.__getattribute__(self, "_defaults")  # set in __post_init__
+        assigned = object.__getattribute__(self, "_assigned")
         for name, value in self.__dict__.items():
             field = self._instance_fields.get(name)
             if not field:
@@ -2883,7 +2890,7 @@ class _ToscaType(ToscaObject, metaclass=_DataclassType):
                     # skip class fields if the template's value hasn't changed
                     # except for requirements with DEFAULT, we don't want those templates shared
                     # (but not properties, capabilities, attributes, artifacts because they don't create separate instances in the plan)
-                    if isinstance(field, _Tosca_Field):
+                    if isinstance(field, _Tosca_Field) and name not in assigned:
                         # don't include field if was set to the type's default value
                         if (
                             field.default is DEFAULT
