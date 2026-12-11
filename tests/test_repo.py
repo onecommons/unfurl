@@ -1691,6 +1691,37 @@ def test_a_shared_servers_requests_bring_their_credentials(monkeypatch):
         assert request_credentials.get() is None
 
 
+def test_a_local_project_is_found_by_either_spelling_of_a_symlinked_path(
+    tmp_path, monkeypatch
+):
+    """In GUI mode, a local: project id finds its project whether or not its
+    path goes through a symlink; an id the server doesn't serve is a 404."""
+    from werkzeug.exceptions import HTTPException
+
+    from unfurl.server import serve
+
+    real = tmp_path / "real"
+    link = tmp_path / "link"
+    result = CliRunner().invoke(cli, ["--home", "", "init", "--empty", str(real)])
+    assert result.exit_code == 0, result.output
+    link.symlink_to(real)
+    monkeypatch.setitem(serve.app.config, "UNFURL_CLOUD_SERVER", "https://unfurl.cloud")
+    monkeypatch.setitem(serve.app.config, "UNFURL_LOCAL_PROJECTS", {})
+    for served, requested in ((link, real), (real, link)):
+        local_env = LocalEnv(str(served), can_be_empty=True)
+        monkeypatch.setitem(serve.app.config, "UNFURL_GUI_MODE", local_env)
+        serve.set_local_projects(local_env, str(tmp_path / "clones"), True)
+        path = serve._get_project_repo_dir(f"local:{requested}", "main", None)
+        assert os.path.realpath(path) == os.path.realpath(real), (served, requested)
+
+    with serve.app.test_request_context():
+        with pytest.raises(HTTPException) as refused:
+            serve._get_project_repo_dir(f"local:{tmp_path / 'other'}", "main", None)
+    response = refused.value.get_response()
+    assert response.status_code == 404
+    assert "isn't one this server serves" in response.get_data(as_text=True)
+
+
 def test_the_server_pushes_with_credentials_it_doesnt_store(
     auth_git_server, tmp_path, monkeypatch
 ):

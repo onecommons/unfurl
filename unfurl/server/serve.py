@@ -544,9 +544,19 @@ def local_mode() -> bool:
 
 def _get_local_project_dir(project_id) -> str:
     local_projects = app.config.get("UNFURL_LOCAL_PROJECTS")
-    if local_projects:
-        return local_projects.get(project_id, "")
-    return ""
+    if not local_projects:
+        return ""
+    local_dir = local_projects.get(project_id, "")
+    if not local_dir and project_id.startswith("local:"):
+        # either spelling can be through a symlink, e.g. macOS's /tmp
+        resolved = os.path.realpath(project_id[len("local:") :])
+        for key, path in local_projects.items():
+            if (
+                key.startswith("local:")
+                and os.path.realpath(key[len("local:") :]) == resolved
+            ):
+                return path
+    return local_dir
 
 
 def _get_project_repo_dir(project_id: str, branch: str, args: Optional[dict]) -> str:
@@ -557,6 +567,15 @@ def _get_project_repo_dir(project_id: str, branch: str, args: Optional[dict]) ->
     if local_dir:
         return local_dir
     local_env = cast(Optional[LocalEnv], app.config.get("UNFURL_GUI_MODE"))
+    if local_env and project_id.startswith("local:"):
+        served = sorted(app.config.get("UNFURL_LOCAL_PROJECTS") or {})
+        message = (
+            f"local project {project_id!r} isn't one this server serves"
+            f" (it serves: {', '.join(served) or 'none'})"
+        )
+        if has_request_context():
+            abort(create_error_response("NOT_FOUND", message))
+        raise UnfurlError(message)
     if local_env:
         assert local_env.project
         local_dir = local_env.project._create_path_for_git_repo(
