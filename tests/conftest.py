@@ -93,6 +93,14 @@ def _blocked_message(found: str) -> str:
 
 
 @pytest.fixture(autouse=True)
+def _restore_import_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo the import resolver a test's Python conversion leaves installed; a safe-mode one fails a later test's DSL operations."""
+    import tosca.loader
+
+    monkeypatch.setattr(tosca.loader, "import_resolver", tosca.loader.import_resolver)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_installer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail a test that would install Python packages; a test replaces the installer to check what it's given."""
     from unfurl.ai import setup

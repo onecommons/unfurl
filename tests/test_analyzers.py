@@ -5076,6 +5076,34 @@ def test_a_service_template_exported_in_safe_mode_runs_its_python_in_the_sandbox
     assert "Import of os" in caplog.text and "is not permitted" in caplog.text
 
 
+@pytest.mark.xfail(
+    strict=True, reason="convert_to_yaml leaves its import resolver installed"
+)
+def test_a_safe_mode_conversion_puts_back_the_import_resolver(
+    tmp_path, monkeypatch, forget_untrusted_module
+):
+    """A safe-mode export doesn't leave its resolver for later DSL operations in the process."""
+    from toscaparser.common.exception import FatalToscaImportError
+    from unfurl.to_json import to_service_template
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
+    before = tosca.loader.import_resolver
+    lib = _untrusted_library(
+        tmp_path,
+        _UNTRUSTED_IMPORT,
+        **{"untrusted_lib_types.py": _UNTRUSTED_PYTHON % str(tmp_path / "ran")},
+    )
+    localenv = LocalEnv(
+        str(lib / "service_template.yaml"),
+        can_be_empty=True,
+        overrides=dict(safe_mode=True),
+    )
+    with pytest.raises(FatalToscaImportError):
+        to_service_template(localenv)
+    assert tosca.loader.import_resolver is before
+
+
 def _load_library(lib):
     from unfurl.localenv import LocalEnv
 
