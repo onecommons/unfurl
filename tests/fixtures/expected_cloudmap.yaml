@@ -17,6 +17,7 @@ repositories:
     default_branch: main
     branches:
       main: 4551885dfab39991cfdb958cb79fcb6aa282481d
+      work-items-sync: 8df99ee039ee603b7103837b5caf303e0ce4f983
     contains:
       .gitlab-ci.yml:
         cloudmap.artifacts.GitLabPipeline:
@@ -63,6 +64,7 @@ repositories:
     default_branch: main
     branches:
       main: 8279fdbfc6add61bed98dfe7feff74f77d7ecea4
+      work-items-sync: 722d2d1e0bc0fd74bafaf32947271fc64da4172d
     tags:
       v0.1.1: 8279fdbfc6add61bed98dfe7feff74f77d7ecea4
       v1.0.0: 2e57b3251bd9f8e292385b9f31774f6408abc4d7
