@@ -447,7 +447,7 @@ def test_a_filtered_out_result_is_still_reported_as_unapplied(caplog):
 
 
 ARTIFACT_MANIFEST = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

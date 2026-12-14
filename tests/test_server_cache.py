@@ -1264,7 +1264,7 @@ def test_export_revision_follows_the_projects_package_rules(tmp_path, monkeypatc
     """Served from a project, an export follows the project's package rules,
     as the imports its LocalEnv makes do, and the environment variable's too."""
     (tmp_path / "unfurl.yaml").write_text(
-        """apiVersion: unfurl/v1alpha1
+        """apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:

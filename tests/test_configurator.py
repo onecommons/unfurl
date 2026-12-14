@@ -32,7 +32,7 @@ class TestConfigurator(Configurator):
 
 
 manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Manifest
 spec:
  instances:
@@ -190,7 +190,7 @@ class ConfiguratorTest(unittest.TestCase):
 
     def test_TemplateConfigurator(self):
         manifest = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Manifest
   spec:
     service_template:
@@ -225,7 +225,7 @@ class ConfiguratorTest(unittest.TestCase):
 
 def test_result_template_errors(caplog):
     manifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -276,7 +276,7 @@ spec:
 
 def test_discover_artifact():
     manifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -345,7 +345,7 @@ spec:
 
 
 envRestoreManifest = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml

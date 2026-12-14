@@ -16,7 +16,7 @@
 # - Amazon DocumentDB
 # - MongoDB Atlas service
 
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   inputs:

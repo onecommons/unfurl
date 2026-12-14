@@ -1131,7 +1131,7 @@ def test_ansible_knows_the_types_a_template_returns(
 
 
 INCLUDE_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

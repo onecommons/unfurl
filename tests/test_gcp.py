@@ -12,7 +12,7 @@ from unfurl.support import Status
 from unfurl.configurator import Configurator
 
 manifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -119,7 +119,7 @@ def test_plan():
 
 
 gcpTestManifest = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml
@@ -156,7 +156,7 @@ class TestEnvironConfigurator(Configurator):
         yield task.done(True, Status.ok)
 
 gcpTestUpgradeConnectionManifest = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml
@@ -349,7 +349,7 @@ def test_upgrade_connection():
 
 
 gcpEnvVarTypes = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml

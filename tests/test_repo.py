@@ -68,7 +68,7 @@ class AConfigurator(Configurator):
 
 
 manifestContent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml
@@ -86,7 +86,7 @@ manifestContent = """\
   """
 
 awsTestManifest = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   +include:
     file: ensemble-template.yaml
@@ -567,7 +567,7 @@ unfurl.yaml
             rmtree(os.path.join(os.path.dirname(project), "jobs"))
 
             externalProjectManifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 environment:
  external:
@@ -699,7 +699,7 @@ spec:
 
 
 repoManifestContent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     instances:
@@ -721,7 +721,7 @@ repoManifestContent = """\
   """
 
 reifiedManifestContent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     # test that we can reference a repository declared in the environment during parse-time
@@ -741,7 +741,7 @@ reifiedManifestContent = """\
   """
 
 projectManifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:
@@ -1059,7 +1059,7 @@ def test_uri_template_git_urls():
 
 
 SELF_REFERENCING_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1842,7 +1842,7 @@ def test_an_environment_patch_pushes_with_credentials_off_the_command_line(
     from unfurl.server import endpoints
 
     auth_git_server.commit(
-        "repo", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+        "repo", {"unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\n"}
     )
     serve, _ = _serve_in_process(monkeypatch, auth_git_server, tmp_path)
     monkeypatch.setattr(endpoints, "set_branch_head", lambda *args: None)
@@ -1914,7 +1914,7 @@ DEP_USER, DEP_TOKEN = "dep", "d3p=t0k+n"
 
 def _dependency_ensemble(url, credential, token=DEP_TOKEN):
     lines = [
-        "apiVersion: unfurl/v1alpha1",
+        "apiVersion: unfurl/v1.0.0",
         "kind: Ensemble",
         "spec:",
         "  service_template:",
@@ -1948,7 +1948,7 @@ def _dependency_exports(
     projects,
     token=DEP_TOKEN,
     fmt="deployment",
-    unfurl_yaml="apiVersion: unfurl/v1alpha1\nkind: Project\n",
+    unfurl_yaml="apiVersion: unfurl/v1.0.0\nkind: Project\n",
     then=None,
 ):
     """Export each of ``projects`` (name: whether its repository definition
@@ -2022,7 +2022,7 @@ def _dependency_exports(
 
 
 CONNECTED_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 environment:
   external:
@@ -2062,7 +2062,7 @@ def test_the_server_doesnt_fetch_an_ensemble_it_cant_import(
     with _http_server(record) as port:
         monkeypatch.setenv("GOPROXY", f"http://127.0.0.1:{port}/proxy/")
         auth_git_server.commit(
-            "a", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+            "a", {"unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\n"}
         )
         (auth_git_server.root / "work" / "a" / "ensemble").mkdir()
         auth_git_server.commit("a", {"ensemble/ensemble.yaml": CONNECTED_ENSEMBLE % port})
@@ -2085,7 +2085,7 @@ def test_only_an_export_naming_its_commit_is_cached_for_a_day(
     monkeypatch.setitem(serve.app.config, "CACHE_CONTROL_SERVE_STALE", 2592000)
     monkeypatch.setitem(serve.app.config, "CACHE_DEFAULT_PULL_TIMEOUT", 120)
     auth_git_server.commit(
-        "a", {"unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"}
+        "a", {"unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\n"}
     )
     client = serve.app.test_client()
     query = {"auth_project": "a", "format": "environments", "branch": "main"}
@@ -2181,7 +2181,7 @@ def test_an_error_response_holds_no_url_credentials():
 
 ENV_USER, ENV_TOKEN = "envuser", "env-t0k=9q"
 ENVIRONMENT_REPOSITORY = (
-    "apiVersion: unfurl/v1alpha1\nkind: Project\nenvironments:\n  defaults:\n"
+    "apiVersion: unfurl/v1.0.0\nkind: Project\nenvironments:\n  defaults:\n"
     "    repositories:\n      envrepo:\n        url: https://example.com/env.git\n"
     f"        credential:\n          user: {ENV_USER}\n"
     f'          token: "{ENV_TOKEN}"\n'

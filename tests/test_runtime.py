@@ -455,7 +455,7 @@ class RunTest(unittest.TestCase):
 
     def test_template_inheritance(self):
         manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurators:
   step1:
@@ -591,7 +591,7 @@ class FileTest(unittest.TestCase):
 )
 def test_template_includes(readonly):
         template = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 dsl:
   bar:
@@ -608,7 +608,7 @@ status: {}
                 f.write(template)
 
             instanceYaml = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 dsl:
   foo:
@@ -1198,7 +1198,7 @@ def test_should_include_path(include_paths, exclude_paths, target_path, expected
 
 
 ENSEMBLE_JOB_TIMEOUT = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

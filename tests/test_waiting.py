@@ -448,7 +448,7 @@ def _out_of_order_manifest(source: str) -> str:
     source_template = f"\n        {source}:\n          type: Source"
     first, last = (source_template, "") if source < "b" else ("", source_template)
     return f"""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

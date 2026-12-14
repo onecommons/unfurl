@@ -29,7 +29,7 @@ def open_db(name):
     d = os.path.join(root, name)
     os.makedirs(d)
     with open(os.path.join(d, "cloudmap.yaml"), "w") as f:
-        f.write("apiVersion: unfurl/v1alpha1\nkind: CloudMap\nrepositories: {}\n")
+        f.write("apiVersion: unfurl/v1.0.0\nkind: CloudMap\nrepositories: {}\n")
     db = GitSyncDB.open(d, "sqlite://" + d + "/db.sqlite?mode=rwc", "cloudmap.yaml")
     db.scan()
     return db

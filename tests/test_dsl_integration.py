@@ -1026,7 +1026,7 @@ def test_a_cached_conversion_is_regenerated_when_an_imported_module_changes(
         "from .lib import Thing\n\nthing = Thing('thing')\n"
     )
     (tmp_path / "ensemble.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n"
     )
     cache = tmp_path / "__pycache__" / "service_template.yaml"
@@ -1110,7 +1110,7 @@ def test_a_template_included_twice_keeps_its_list_items(tmp_path, monkeypatch):
         "spec:\n  service_template:\n    +include: service_template.py\n"
     )
     (tmp_path / "ensemble.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\n+include: ensemble-template.yaml\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\n+include: ensemble-template.yaml\n"
         "spec:\n  service_template:\n    +include: overrides.py\n"
     )
     try:
@@ -1137,7 +1137,7 @@ def test_a_template_included_twice_keeps_its_list_items(tmp_path, monkeypatch):
 
 
 HOSTS_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1222,7 +1222,7 @@ def test_an_external_job_keeps_the_jobs_modules(
     monkeypatch.setattr(loader, "service_template_basedir", str(tmp_path))
     monkeypatch.setitem(sys.modules, "tosca_repositories.mylib", module)
     job = create_job(
-        YamlManifest("apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec: {}\n"),
+        YamlManifest("apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec: {}\n"),
         JobOptions(skip_save=True),
     )
 
@@ -1269,7 +1269,7 @@ def test_manifest_cache_notices_a_template_removed_from_an_imported_module(
     (tmp_path / "ensemble.py").write_text("from .service_template import top\n")
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: ensemble.py\n"
     )
 
@@ -1332,7 +1332,7 @@ def test_a_changed_constant_is_noticed(
     (tmp_path / "service_template.py").write_text(blueprint)
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n"
     )
 
@@ -1433,7 +1433,7 @@ def test_reading_a_property_doesnt_save_it_as_an_attribute(
     blueprint = tmp_path / "service_template.py"
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n"
     )
 
@@ -1616,7 +1616,7 @@ def _computed_copy_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     blueprint = tmp_path / "service_template.py"
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n" + YAML_APP
     )
 
@@ -1732,7 +1732,7 @@ def test_manifest_cache_notices_an_edit_that_keeps_the_size(
     )
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    topology_template:\n      node_templates:\n"
         "        thing:\n          type: tosca:Root\n          metadata:\n"
         "            label: one\n"
@@ -1791,7 +1791,7 @@ def test_manifest_cache_notices_another_version_of_unfurl(
         "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
     )
     ensemble = tmp_path / "ensemble.yaml"
-    ensemble.write_text("apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec: {}\n")
+    ensemble.write_text("apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec: {}\n")
 
     def load() -> YamlManifest:
         return LocalEnv(
@@ -1840,7 +1840,7 @@ def test_manifest_cache_notices_a_changed_imported_module(
     )
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n"
         + (
             "    +include: service_template.py\n"
@@ -2186,7 +2186,7 @@ def test_a_python_blueprint_named_like_its_ensemble_is_converted_once(
     (tmp_path / "ensemble.py").write_text("import tosca\n\napp = tosca.nodes.Root('app')\n")
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: ensemble.py\n"
     )
     original = ensemble.read_text()
@@ -2229,7 +2229,7 @@ def test_an_imported_module_is_converted_once(
     )
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n"
     )
     try:
@@ -2260,7 +2260,7 @@ def test_manifest_cache_is_used_with_connections_in_the_environment(
     )
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n  service_template:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n  service_template:\n"
         "    imports:\n      - repository: unfurl\n        file: tosca_plugins/k8s.yaml\n"
         "    topology_template:\n      node_templates:\n        n: {type: tosca.nodes.Root}\n"
     )

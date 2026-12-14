@@ -162,7 +162,7 @@ os.environ["CACHE_CLEAR_ON_START"] = "1"
 os.environ["UNFURL_SET_GIT_USER"] = "unittest"
 # Very minimal deployment
 deployment = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

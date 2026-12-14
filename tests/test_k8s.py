@@ -161,7 +161,7 @@ def test_a_dry_run_sets_the_resource_it_would_apply():
 
 
 DEFINITION_FROM_THE_APP = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -218,7 +218,7 @@ def test_a_definition_from_a_template_doesnt_warn(monkeypatch: pytest.MonkeyPatc
 
 
 CLUSTER_CHOICE_START = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -330,7 +330,7 @@ def test_which_cluster_is_used(
 
 
 LOOKUP = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -575,7 +575,7 @@ class RendersWithConnectionConfigurator(Configurator):
 
 
 RENEWED_CONNECTION = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -640,7 +640,7 @@ def test_a_resource_renders_with_the_connection_its_cluster_renewed(
 
 
 EXTERNAL_CLUSTER = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -673,7 +673,7 @@ ITS_CONNECTION = """requirements:
 
 # the host relationship has an operation so its status is saved
 IMPORTS_THE_CLUSTER = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 environment:
   external:
@@ -845,7 +845,7 @@ def test_an_imported_cluster_needs_the_external_ensembles_connection(
 
 
 HELM_CHOICE_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1170,7 +1170,7 @@ def test_kompose():
 
 
 START = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1379,7 +1379,7 @@ def test_kompose_ingress():
 
 
 KOMPOSE_INIT = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1474,7 +1474,7 @@ def test_kompose_without_init_containers():
 LITERAL_DOLLARS = ["pa$word", "${X}", "$$", "$(X)", "$", "a $ b"]
 
 KOMPOSE_DOLLARS = f"""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

@@ -3709,7 +3709,7 @@ class Peek:
 """
 
 _LIVE_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -4676,7 +4676,7 @@ def test_reanalysis_drops_a_type_from_its_own_extends(tmp_path):
     assert db.types["dep.Type"].extends == ["base.Type"]
 
 
-_TYPE_LIBRARY = """apiVersion: unfurl/v1alpha1
+_TYPE_LIBRARY = """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -4999,7 +4999,7 @@ def test_an_analyzed_project_s_includes_stay_in_its_repository(
         tmp_path,
         _BARE_LIBRARY,
         **{
-            "unfurl.yaml": "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+            "unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\n"
             "+include: ../outside.yaml\n"
         },
     )
@@ -5294,7 +5294,7 @@ def test_a_dependency_stub_never_overwrites_the_package_s_own_record(tmp_path, m
         assert leaf["metadata"]["topics"] == ["Databases"]
 
 
-_BLUEPRINT = """apiVersion: unfurl/v1alpha1
+_BLUEPRINT = """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -5467,7 +5467,7 @@ def test_a_blueprint_records_its_own_types_whatever_they_implement(tmp_path, mon
     from unfurl.tosca_plugins.cloudmap_defs import TOSCA_METADATA_EXTENSION
 
     monkeypatch.setenv("UNFURL_HOME", "")
-    template = """apiVersion: unfurl/v1alpha1
+    template = """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

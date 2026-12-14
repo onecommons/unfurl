@@ -11,7 +11,7 @@ from pathlib import Path
 from .utils import isolated_lifecycle, DEFAULT_STEPS, Step
 
 manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -199,7 +199,7 @@ def test_environment():
 
 
 init_manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

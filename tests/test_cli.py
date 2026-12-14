@@ -22,7 +22,7 @@ from .utils import run_cmd, print_config
 SAVE_TMP = os.getenv("UNFURL_TEST_TMPDIR")
 
 manifest_yaml = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 environment:
   locals:
@@ -86,7 +86,7 @@ spec:
 """
 
 localConfig = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults: #used if manifest isnt found in `manifests` list below

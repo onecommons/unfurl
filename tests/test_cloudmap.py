@@ -143,7 +143,7 @@ skip_integration = pytest.mark.skipif(
 # verify that sync updates testProvider properly (and delete the created project)
 
 unfurl_yaml = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:
@@ -168,7 +168,7 @@ environments:
 
 
 ensemble_yaml = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

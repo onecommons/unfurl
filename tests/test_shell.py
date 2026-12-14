@@ -329,7 +329,7 @@ def test_outputs(input, output, status):
 
 
 ENSEMBLE_TIMEOUT = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:
@@ -350,7 +350,7 @@ spec:
 """
 
 ENSEMBLE_DRY_RUN = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:
@@ -371,7 +371,7 @@ spec:
 """
 
 ENSEMBLE_OUTPUTS = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -400,7 +400,7 @@ spec:
 """
 
 ENSEMBLE_BACKGROUND = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:
@@ -422,7 +422,7 @@ spec:
 """
 
 ENSEMBLE_BACKGROUND_SLOW = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:
@@ -444,7 +444,7 @@ spec:
 """
 
 ENSEMBLE_BACKGROUND_TIMEOUT = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:
@@ -667,7 +667,7 @@ def test_background_abandoned_lets_command_stop_its_children(tmp_path):
 
 
 ENSEMBLE_BACKGROUND_RESULT_VARS = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -765,7 +765,7 @@ def test_background_artifact_lets_other_tasks_run(tmp_path):
     python_src = BACKGROUND_ARTIFACT_PYTHON % (waiter, marker_cmd)
     service_template = python_src_to_yaml_obj(python_src, {})
     ensemble = dict(
-        apiVersion="unfurl/v1alpha1",
+        apiVersion="unfurl/v1.0.0",
         kind="Ensemble",
         spec=dict(service_template=service_template),
     )
@@ -779,7 +779,7 @@ def test_background_artifact_lets_other_tasks_run(tmp_path):
 
 
 ENSEMBLE_BACKGROUND_ARTIFACT = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -832,7 +832,7 @@ def test_background_not_digested(monkeypatch, properties, inputs, suspends):
 
 
 ENSEMBLE_BACKGROUND_ECHO = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:

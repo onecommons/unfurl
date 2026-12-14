@@ -508,7 +508,7 @@ def test_get_tags_from_proxy():
 
 
 _ENSEMBLE_TPL = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -548,7 +548,7 @@ def test_unfurl_head_rule(tmp_path):
 
 
 _HEAD_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -592,7 +592,7 @@ def head_pkg(tmp_path):
     repo.index.commit("main")
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "unfurl.yaml").write_text("apiVersion: unfurl/v1alpha1\nkind: Project\n")
+    (project / "unfurl.yaml").write_text("apiVersion: unfurl/v1.0.0\nkind: Project\n")
     return pkg, project
 
 
@@ -658,7 +658,7 @@ def test_local_head_rule_yaml_spec(head_pkg):
 def test_local_head_rule_project(head_pkg, form):
     pkg, project = head_pkg
     (project / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Project\n"
         "environments:\n  defaults:\n    repositories:\n"
         + _yaml_rule(pkg, form, 6)
     )
@@ -727,7 +727,7 @@ def test_local_head_rule_python(head_pkg):
 
 
 _COMPUTED_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -784,7 +784,7 @@ def test_local_head_rule_python_computed(tmp_path, monkeypatch, subdir):
         project = tmp_path / name
         project.mkdir()
         (project / "unfurl.yaml").write_text(
-            "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+            "apiVersion: unfurl/v1.0.0\nkind: Project\n"
         )
         path = project / "ensemble.yaml"
         path.write_text(_COMPUTED_ENSEMBLE % dict(name=name))
@@ -1258,13 +1258,13 @@ def _make_project(tmp_path, declared_url: str, files: dict) -> str:
     std_repo.index.commit("initial")
 
     (project / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Project\nenvironments:\n  defaults: {}\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nenvironments:\n  defaults: {}\n"
     )
     ensemble = project / "ensemble"
     ensemble.mkdir()
     (ensemble / "ensemble.yaml").write_text(
         f"""\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

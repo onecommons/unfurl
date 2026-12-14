@@ -39,7 +39,7 @@ class SetAttributeConfigurator(Configurator):
 
 
 _manifestDoc = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 environment:
   inputs: %s
@@ -479,7 +479,7 @@ class ToscaSyntaxTest(unittest.TestCase):
 
     def test_missing_type_is_handled_by_unfurl(self):
         ensemble = """
-        apiVersion: unfurl/v1alpha1
+        apiVersion: unfurl/v1.0.0
         kind: Ensemble
         configurations:
           create:
@@ -506,7 +506,7 @@ class ToscaSyntaxTest(unittest.TestCase):
 
     def test_missing_interface_definition_is_handled_by_unfurl(self):
         ensemble = """
-        apiVersion: unfurl/v1alpha1
+        apiVersion: unfurl/v1.0.0
         kind: Ensemble
         spec:
           service_template:
@@ -567,7 +567,7 @@ def test_import(caplog):
     )
 
     localConfig = """
-          apiVersion: unfurl/v1alpha1
+          apiVersion: unfurl/v1.0.0
           kind: Project
           environments:
             defaults:
@@ -767,7 +767,7 @@ spec:
 
 
 prefixed_k8s_manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

@@ -171,7 +171,7 @@ def test_jsonexport_requirement_visibility(export_fn):
 class ManifestSyntaxTest(unittest.TestCase):
     def test_hasVersion(self):
         hasVersion = """
-    apiVersion: unfurl/v1alpha1
+    apiVersion: unfurl/v1.0.0
     kind: Ensemble
     spec: {}
     """
@@ -198,7 +198,7 @@ class ManifestSyntaxTest(unittest.TestCase):
 
     def test_missing_includes(self):
         manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 templates:
   base:
@@ -215,7 +215,7 @@ spec:
 
     def test_template_inheritance(self):
         manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -317,7 +317,7 @@ spec:
 class ToscaSyntaxTest(unittest.TestCase):
     def test_bad_interface_on_type(self):
         manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -348,7 +348,7 @@ spec:
 
     def test_property_default_null(self):
         manifest = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   instances:
@@ -385,7 +385,7 @@ def test_external_ref_schema_validation(tmp_path):
     # in manifest-schema.json, referenced via external $ref
     invalid_unfurl_yaml = tmp_path / "unfurl.yaml"
     invalid_unfurl_yaml.write_text("""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:
@@ -435,7 +435,7 @@ spec:
     assert ensemble.get_root_resource()
 
 
-TWO_NODES = """apiVersion: unfurl/v1alpha1
+TWO_NODES = """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -456,7 +456,7 @@ def test_a_cached_manifest_exports_alike_twice(tmp_path) -> None:
     import git
 
     (tmp_path / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Project\n"
     )
     (tmp_path / "ensemble.yaml").write_text(TWO_NODES)
     repo = git.Repo.init(tmp_path, initial_branch="main")
@@ -477,7 +477,7 @@ def test_a_cached_manifest_exports_alike_twice(tmp_path) -> None:
 
 
 _SIMPLE_DATATYPES = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   instances:
@@ -486,7 +486,7 @@ spec:
   service_template:
     data_types:
       Port:
-        type: integer
+        derived_from: integer
         constraints:
           - in_range: [1, 65535]
       HighPort:
@@ -494,7 +494,7 @@ spec:
         constraints:
           - greater_than: 1024
       Alias:
-        type: Port
+        derived_from: Port
     node_types:
       Base:
         derived_from: tosca:Root
@@ -596,3 +596,24 @@ node_types:
         assert types["LibraryType"]["title"] == "Library Type"
         assert "LibraryBase" in types["LibraryType"]["extends"][1]
         assert types["LibraryBase"]["_sourceinfo"]["file"] == "types/base.yaml"
+
+
+def test_the_v1alpha1_api_version_still_loads(tmp_path, monkeypatch) -> None:
+    """Projects and ensembles written with the old ``apiVersion`` still load."""
+    monkeypatch.setenv("UNFURL_HOME", "")
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1alpha1\nkind: Project\nensembles:\n  - file: ensemble.yaml\n"
+    )
+    (tmp_path / "ensemble.yaml").write_text(
+        """apiVersion: unfurl/v1alpha1
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        node: {type: tosca:Root}
+"""
+    )
+    manifest = LocalEnv(str(tmp_path)).get_manifest()
+    assert manifest.manifest.config["apiVersion"] == "unfurl/v1alpha1"
+    assert manifest.tosca.get_template("node")

@@ -24,7 +24,7 @@ from unfurl.localenv import LocalEnv
 SAVE_TMP = os.getenv("UNFURL_TEST_TMPDIR")
 
 ENSEMBLE_WITH_RELATIONSHIPS = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

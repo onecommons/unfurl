@@ -70,7 +70,7 @@ class Marker:
 """
 
 ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -127,7 +127,7 @@ CAPABILITY = """      requirements:
                 python: marker.py#status
 """
 
-PROJECT = "apiVersion: unfurl/v1alpha1\nkind: Project\n"
+PROJECT = "apiVersion: unfurl/v1.0.0\nkind: Project\n"
 
 
 def _locals(entries: str) -> str:
@@ -409,7 +409,7 @@ def test_safe_mode_still_gives_locals_a_default(tmp_path: Path) -> None:
 
 
 ENV_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -494,7 +494,7 @@ def test_safe_mode_evaluates_with_an_empty_environment(
 
 
 FILES_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -639,7 +639,7 @@ def test_a_safe_template_file_can_t_widen_its_project(tmp_path: Path) -> None:
 
 
 DECORATED = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -698,7 +698,7 @@ def test_a_query_path_can_t_reach_the_templar(
     render = "{{ lookup('pipe', 'touch %s') }}" % marker
     through = "{{ ('.templar' | eval).template(" + json.dumps(render) + ") }}"
     ensemble = (
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Ensemble\n"
         "spec:\n"
         "  service_template:\n"
@@ -745,7 +745,7 @@ def test_a_query_path_can_t_reach_the_templar(
 
 
 ALLOWLIST_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -865,7 +865,7 @@ def test_safe_mode_reads_the_primary_provider(
 
 
 ARTIFACT_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -927,7 +927,7 @@ def test_safe_mode_reads_the_runtime_s_data_properties_but_not_its_paths(
 
 
 RELATED_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -1123,7 +1123,7 @@ def _template_manifests(
         for name, value in properties.items()
     )
     ensemble = (
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Ensemble\n"
         "spec:\n"
         "  service_template:\n"
@@ -1317,7 +1317,7 @@ def test_a_render_builds_self_only_when_a_template_names_it(
 
     monkeypatch.setattr(tosca.loader, "restricted_exec", counting)
     ensemble = (
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: probe_st.py\n" + STATUS
     )
     project = _project(tmp_path, PROJECT, ensemble, files={"probe_st.py": SELF_DSL})
@@ -1413,7 +1413,7 @@ def test_a_safe_template_has_no_self(
     compute = ToscaType._all__types.get("tosca.nodes.Compute")
     marker = tmp_path / "self-ran"
     ensemble = (
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: probe_st.py\n" + STATUS
     )
     project = _project(
@@ -1437,7 +1437,7 @@ def test_a_safe_template_has_no_self(
 
 
 CACHED_ENSEMBLE = (
-    """apiVersion: unfurl/v1alpha1
+    """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

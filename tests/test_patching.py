@@ -63,7 +63,7 @@ create_k8s = {
 }
 
 localConfig = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:
@@ -73,7 +73,7 @@ environments:
 """
 
 patched = {
-    "apiVersion": "unfurl/v1alpha1",
+    "apiVersion": "unfurl/v1.0.0",
     "kind": "Project",
     "+?include-secrets": "secrets/secrets.yaml",
     "+?include-local": "local/unfurl.yaml",
@@ -198,7 +198,7 @@ def test_a_deployments_import_from_a_rewritten_url_reuses_the_repository():
 
 
 v2 = {
-    "apiVersion": "unfurl/v1alpha1",
+    "apiVersion": "unfurl/v1.0.0",
     "kind": "Project",
     "+?include-secrets": "secrets/secrets.yaml",
     "+?include-local": "local/unfurl.yaml",

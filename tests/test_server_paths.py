@@ -61,7 +61,7 @@ def _other_project() -> Tuple[str, Repo]:
     other = os.path.abspath("other")
     os.makedirs(other)
     for name, content in (
-        ("unfurl.yaml", "apiVersion: unfurl/v1alpha1\nkind: Project\n"),
+        ("unfurl.yaml", "apiVersion: unfurl/v1.0.0\nkind: Project\n"),
         ("ensemble.yaml", deployment.format(OTHER_MARKER)),
         ("cloudmap.yaml", CLOUDMAP),
     ):
@@ -287,7 +287,7 @@ def _push_project(message: str) -> str:
 def _project_naming(other: str) -> str:
     """unfurl.yaml for a project whose only ensemble is ``other``'s."""
     return (
-        "apiVersion: unfurl/v1alpha1\nkind: Project\nensembles:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n"
         f"  - file: {os.path.join(other, 'ensemble.yaml')}\n"
         "    default: true\n"
     )

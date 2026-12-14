@@ -19,7 +19,7 @@ from .utils import init_project, run_job_cmd
 
 
 version1 = """
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     service_template:
@@ -100,7 +100,7 @@ node_types:
 """
 
 specChangeManifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -115,7 +115,7 @@ changes: [] # add so changes are saved here
 """
 
 inputChangeManifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -143,7 +143,7 @@ changes: [] # add so changes are saved here
 """
 
 projectManifest = """\
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 +?include-local: local/unfurl.yaml
 environments:
@@ -491,7 +491,7 @@ class ReadsValuesFirstConfigurator(Configurator):
 
 
 TEMPLATE_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -550,7 +550,7 @@ def test_a_value_that_is_only_sensitive_when_checked(monkeypatch, caplog):
 
 
 PROJECTED_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

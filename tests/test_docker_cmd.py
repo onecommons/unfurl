@@ -158,7 +158,7 @@ class TestDockerRuntime(unittest.TestCase):
     @pytest.mark.flaky(reruns=2, reruns_delay=5)
     def test_docker_runtime(self):
         ensemble = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 configurations:
   create:

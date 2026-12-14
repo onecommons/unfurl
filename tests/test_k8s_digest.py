@@ -67,7 +67,7 @@ class ReadsSettingsConfigurator(Configurator):
 
 
 ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 metadata:
   uri: https://example.com/test.git#:ensemble.yaml
@@ -239,7 +239,7 @@ class ReadsContainerConfigurator(KomposeConfigurator):
 
 
 CONTAINER_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 metadata:
   uri: https://example.com/test.git#:ensemble.yaml
@@ -330,7 +330,7 @@ def kompose_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 # templates that evaluate to a new map, not one of the template's maps
 RENDERED_INPUTS = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 metadata:
   uri: https://example.com/test.git#:ensemble.yaml
@@ -406,7 +406,7 @@ def test_kompose_doesnt_change_its_inputs(kompose_stub: None, compose_input: str
 
 
 APPLIES = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

@@ -84,7 +84,7 @@ def test_a_saved_attribute_can_be_read(
     )
     ensemble = tmp_path / "ensemble.yaml"
     ensemble.write_text(
-        "apiVersion: unfurl/v1alpha1\nkind: Ensemble\nspec:\n"
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
         "  service_template:\n    +include: service_template.py\n"
     )
 

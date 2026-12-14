@@ -150,7 +150,7 @@ class TestOctoDnsConfigurator:
 DNS_FIXTURE = Path(__file__).parent / "fixtures" / "dns"
 
 ENSEMBLE_ROUTE53 = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 
 spec:
@@ -196,7 +196,7 @@ spec:
 """
 
 ENSEMBLE_EXCLUSIVE = f"""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 
 spec:
@@ -225,7 +225,7 @@ spec:
 """
 
 ENSEMBLE_WITH_RELATIONSHIPS = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 
 spec:

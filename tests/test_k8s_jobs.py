@@ -56,7 +56,7 @@ def ensemble(
     spec: str, configuration: str = "{}", run_once: str = "false"
 ) -> str:
     return f"""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

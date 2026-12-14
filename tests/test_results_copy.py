@@ -17,7 +17,7 @@ from unfurl.yamlloader import make_yaml
 from unfurl.yamlmanifest import YamlManifest
 
 ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -80,7 +80,7 @@ class UsesValuesConfigurator(Configurator):
 
 
 COMBINE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

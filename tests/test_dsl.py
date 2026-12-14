@@ -709,7 +709,7 @@ node_types:
     # has a topology (which is what makes find_implementation() resolve the file
     # reference to a synthetic primary artifact).
     ensemble_src = f"""
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -765,7 +765,7 @@ spec:
 
 
 FORCED_COMMAND_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -3381,7 +3381,7 @@ def test_a_class_normal_code_defines_registers(monkeypatch):
 
 
 HOST_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -3636,7 +3636,7 @@ def test_a_proxy_object_skips_template_init(monkeypatch):
 
     manifest = YamlManifest(
         """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -3743,7 +3743,7 @@ def test_embed_jinja_expr_evaluates_as_the_value_would(monkeypatch):
     monkeypatch.setattr(tosca.global_state, "mode", tosca.global_state.mode)
     manifest = YamlManifest(
         """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:

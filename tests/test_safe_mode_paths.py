@@ -116,7 +116,7 @@ def _project_with_include(tmp_path, include: str):
     (tmp_path / "escape.yaml").write_text("environments:\n  stolen: {}\n")
     (project / "inside.yaml").write_text("ok: true\n")
     (project / "unfurl.yaml").write_text(
-        f"apiVersion: unfurl/v1alpha1\nkind: Project\n+include: {include}\n"
+        f"apiVersion: unfurl/v1.0.0\nkind: Project\n+include: {include}\n"
     )
     return project
 
@@ -212,7 +212,7 @@ def test_local_repositories_outside_project_ignored_in_safe_mode(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     (project / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Project\n"
         "localRepositories:\n"
         f"  {outside}:\n"
@@ -240,7 +240,7 @@ def test_make_readonly_localenv_sets_the_override(tmp_path):
 
     project = tmp_path / "project"
     project.mkdir()
-    (project / "unfurl.yaml").write_text("apiVersion: unfurl/v1alpha1\nkind: Project\n")
+    (project / "unfurl.yaml").write_text("apiVersion: unfurl/v1.0.0\nkind: Project\n")
 
     with app.app_context():
         app.config["UNFURL_OPTIONS"] = {}
@@ -264,7 +264,7 @@ def _project_including(tmp_path, include_url: str):
     project = tmp_path / "project"
     project.mkdir()
     (project / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Project\n"
         "environments:\n"
         "  defaults:\n"
@@ -419,7 +419,7 @@ def variable(ctx, args=None):
     return "ran"
 """
 
-_ENSEMBLE = """apiVersion: unfurl/v1alpha1
+_ENSEMBLE = """apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -471,7 +471,7 @@ def test_a_safe_mode_environment_loads_its_manifests_in_safe_mode(tmp_path):
     from unfurl.yamlmanifest import YamlManifest
 
     project = _git_project(
-        tmp_path, "apiVersion: unfurl/v1alpha1\nkind: Project\n", _ENSEMBLE
+        tmp_path, "apiVersion: unfurl/v1.0.0\nkind: Project\n", _ENSEMBLE
     )
     server_env = _server_localenv(project, "ensemble.yaml")
     assert server_env.safe_mode
@@ -492,7 +492,7 @@ def test_an_environments_export_without_an_ensemble_runs_nothing_unsafe(tmp_path
 
     project = _git_project(
         tmp_path,
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Project\n"
         "environments:\n"
         "  defaults:\n"
@@ -528,7 +528,7 @@ def _git_init(path):
 def _include_project(project, include, target, content):
     target.write_text(content)
     (project / "unfurl.yaml").write_text(
-        f"apiVersion: unfurl/v1alpha1\nkind: Project\n+include: {include}\n"
+        f"apiVersion: unfurl/v1.0.0\nkind: Project\n+include: {include}\n"
     )
 
 

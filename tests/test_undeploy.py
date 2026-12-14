@@ -7,7 +7,7 @@ from .utils import lifecycle, isolated_lifecycle, Step, without_task_ids
 from pathlib import Path
 
 manifestContent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     service_template:
@@ -71,7 +71,7 @@ manifestContent = """\
   """
 
 manifest2Content = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     service_template:
@@ -384,7 +384,7 @@ class UndeployTest(unittest.TestCase):
 
 
 manifestNoOpContent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     service_template:
@@ -417,7 +417,7 @@ def test_protected():
     list(jobs)
 
 manifest_delete_failed_node = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -456,7 +456,7 @@ def test_delete_failed_node():
 
 
 manifest_dependent = """\
-  apiVersion: unfurl/v1alpha1
+  apiVersion: unfurl/v1.0.0
   kind: Ensemble
   spec:
     service_template:

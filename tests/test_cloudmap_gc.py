@@ -576,7 +576,7 @@ def test_gc_on_the_command_line(tmp_path: Path) -> None:
 
 
 GC_PROJECT = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Project
 environments:
   defaults:

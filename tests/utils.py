@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 class MotoTest(unittest.TestCase):
     PROJECT_CONFIG = """\
-      apiVersion: unfurl/v1alpha1
+      apiVersion: unfurl/v1.0.0
       kind: Project
       environments:
         defaults:

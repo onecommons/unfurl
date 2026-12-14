@@ -62,7 +62,7 @@ def _localenv_without_ensemble(tmp_path, package_rules: Optional[str] = None):
             "    variables:\n"
             f"      UNFURL_PACKAGE_RULES: {package_rules!r}\n"
         )
-    unfurl_yaml.write_text("apiVersion: unfurl/v1alpha1\nkind: Project\n" + variables)
+    unfurl_yaml.write_text("apiVersion: unfurl/v1.0.0\nkind: Project\n" + variables)
     local_env = LocalEnv(str(unfurl_yaml), can_be_empty=True)
     assert not local_env.manifestPath, "fixture must have no ensemble"
     return local_env
@@ -139,7 +139,7 @@ def test_to_environments_without_an_ensemble(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     (project / "unfurl.yaml").write_text(
-        "apiVersion: unfurl/v1alpha1\n"
+        "apiVersion: unfurl/v1.0.0\n"
         "kind: Project\n"
         "environments:\n"
         "  staging:\n"

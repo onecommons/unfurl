@@ -349,7 +349,7 @@ def test_helm_env_exists():
 
 
 UPGRADE_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
@@ -490,7 +490,7 @@ print(json.dumps(release))
 """
 
 FAKE_HELM_ENSEMBLE = """
-apiVersion: unfurl/v1alpha1
+apiVersion: unfurl/v1.0.0
 kind: Ensemble
 spec:
   service_template:
