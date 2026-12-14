@@ -1256,6 +1256,9 @@ class Job(ConfigChange):
             return [], [], []
 
         ready, notReady, errors = do_render_requests(self, ready)
+        for req in errors:
+            if isinstance(req, TaskRequest) and req.render_failed:
+                self.emit_task("render_failed", req, errors=req.render_error_messages())
         return ready, notReady, errors
 
     @staticmethod
@@ -2617,7 +2620,10 @@ class Job(ConfigChange):
             waits_for = sorted({dep.name for dep in req.get_unfulfilled_refs()})
             if waits_for and self._waiting_for.get(req.task_id) != waits_for:
                 self._waiting_for[req.task_id] = waits_for
-                self.emit_task("waiting", req, waits_for=waits_for)
+                errors = req.render_error_messages()
+                self.emit_task(
+                    "waiting", req, waits_for=waits_for, **(dict(errors=errors) if errors else {})
+                )
 
     def emit_task(
         self, event: str, subject: Union[ConfigTask, TaskRequest], **fields: Any

@@ -56,6 +56,7 @@ from .support import (
 )
 from .result import (
     ChangeRecord,
+    ValueSource,
     _Missing,
     InertValue,
     serialize_value,
@@ -2152,6 +2153,9 @@ class Dependency(Operational):
         self.wantList = wantList  # unused
         self.target = target
         self.write_only = write_only
+        # for a validation error: what evaluating ``expr`` read that may change
+        # during a job, or None if that isn't known
+        self.sources: Optional[List[ValueSource]] = None
 
     def _set_expected(self, ctx):
         if self._expected_expr is _Missing:

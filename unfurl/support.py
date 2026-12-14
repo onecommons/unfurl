@@ -87,6 +87,9 @@ from .result import (
     is_sensitive_schema,
     metadata_from_schema,
     wrap_var,
+    ValueSource,
+    ValueSourceKind,
+    attribute_ref,
 )
 from .util import (
     ChainMap,
@@ -285,7 +288,7 @@ def _escape_chars(arg, ctx: RefContext):
     return escape_chars(map_value(arg, ctx), **kw)
 
 
-set_eval_func("escape_chars", _escape_chars, safe=True)
+set_eval_func("escape_chars", _escape_chars, safe=True, fixed=True)
 
 
 set_eval_func(
@@ -1000,7 +1003,7 @@ def get_input(arg, ctx):
         raise UnfurlError(f"undefined input '{arg}'")
 
 
-set_eval_func("get_input", get_input, True)
+set_eval_func("get_input", get_input, True, fixed=True)
 
 
 def concat(args, ctx):
@@ -1011,7 +1014,7 @@ def concat(args, ctx):
     return sep.join([str(a) for a in result])
 
 
-set_eval_func("concat", concat, True, True)
+set_eval_func("concat", concat, True, True, fixed=True)
 
 
 def token(args, ctx):
@@ -1043,7 +1046,7 @@ def token(args, ctx):
     return tokens[index]
 
 
-set_eval_func("token", token, True, True)
+set_eval_func("token", token, True, True, fixed=True)
 
 
 # XXX this doesn't work with node_filters, need an instance to get a specific result
@@ -1077,7 +1080,7 @@ def get_tosca_property(args, ctx):
     return None if reported else value
 
 
-set_eval_func("get_property", get_tosca_property, True, True)
+set_eval_func("get_property", get_tosca_property, True, True, fixed=True)
 
 
 def has_env(arg, ctx):
@@ -1341,7 +1344,7 @@ def get_attribute(args, ctx: RefContext):
     return ctx.query(query)
 
 
-set_eval_func("get_attribute", get_attribute, True, True)
+set_eval_func("get_attribute", get_attribute, True, True, fixed=True)
 
 
 def get_nodes_of_type(type_name: str, ctx: RefContext):
@@ -1358,7 +1361,7 @@ def get_nodes_of_type(type_name: str, ctx: RefContext):
         ]
 
 
-set_eval_func("get_nodes_of_type", get_nodes_of_type, True, True)
+set_eval_func("get_nodes_of_type", get_nodes_of_type, True, True, fixed=True)
 
 
 # use this alias for compatibility with unfurl-gui (note that arg are kw args)
@@ -1919,13 +1922,15 @@ class SecretResource(ExternalResource):
 
 # shortcuts for local and secret
 def shortcut(arg, ctx):
-    return Ref(dict(eval=dict(external=ctx.currentFunc), select=arg)).resolve(
-        ctx, wantList="result"
-    )
+    # the "local" and "secret" imports come from the environment, fixed for the job
+    with ctx.referenced.sources_paused():
+        return Ref(dict(eval=dict(external=ctx.currentFunc), select=arg)).resolve(
+            ctx, wantList="result"
+        )
 
 
-set_eval_func("local", shortcut)
-set_eval_func("secret", shortcut)
+set_eval_func("local", shortcut, fixed=True)
+set_eval_func("secret", shortcut, fixed=True)
 
 
 class DelegateAttributes:
@@ -2001,7 +2006,7 @@ def _find_connection(arg, ctx):
     )
 
 
-set_eval_func("find_connection", _find_connection, safe=True)
+set_eval_func("find_connection", _find_connection, safe=True, fixed=True)
 
 
 AttributeChange = MutableMapping[str, Any]
@@ -2323,6 +2328,7 @@ class AttributeManager:
     def add_live_read(self, instance: "EntityInstance", name: str) -> None:
         """Record reading ``name`` from ``instance``, which deploying it changes."""
         self.live_reads[(instance.nested_key, name)] = instance
+        self.tracker.add_source(ValueSource(ValueSourceKind.attribute, name, instance.key))
 
     # def revertChanges(self):
     #   self.attributes = {}
@@ -2362,11 +2368,11 @@ class AttributeManager:
                     )
                     if isLive:
                         dep = Dependency(
-                            resource.key + "::" + key, expected=value, target=resource
+                            attribute_ref(resource.key, key), expected=value, target=resource
                         )
                         dependencies.setdefault(resource.owner.key, []).append(dep)
         for (key, name), instance in self.live_reads.items():
-            dep = DeployDependency(instance.key + "::" + name, target=instance)
+            dep = DeployDependency(attribute_ref(instance.key, name), target=instance)
             dependencies.setdefault(instance.owner.key, []).append(dep)
         return dependencies
 

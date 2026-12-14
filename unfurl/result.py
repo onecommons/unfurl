@@ -4,11 +4,13 @@ from collections.abc import Mapping, MutableSequence
 from typing_extensions import MutableMapping, Self
 from abc import ABC, abstractmethod, ABCMeta
 import copy
+from enum import Enum
 import datetime
 import io
 import logging
 from typing import (
     TYPE_CHECKING,
+    NamedTuple,
     Any,
     ClassVar,
     Dict,
@@ -460,6 +462,30 @@ class InertValue(ExternalValue):
         return dict(eval=ref)
 
 
+class ValueSourceKind(Enum):
+    attribute = "attribute"
+    "an instance's attribute"
+    missing_attribute = "missing_attribute"
+    "an attribute the instance doesn't have (yet)"
+    function = "function"
+    "an eval function that isn't fixed for the job"
+
+
+class ValueSource(NamedTuple):
+    """Something evaluating an expression read that may change during a job."""
+
+    kind: ValueSourceKind
+    # the attribute's or the eval function's name
+    name: str
+    # the instance it was read from; for a missing attribute, that instance's owner
+    instance_key: str = ""
+
+
+def attribute_ref(instance_key: str, name: str) -> str:
+    """The name of a Dependency on an instance's attribute."""
+    return f"{instance_key}::{name}"
+
+
 class Result(ChangeAware):
     # Result optionally maintains a shadow "external" value
     __slots__ = ("resolved", "external", "select")
@@ -607,12 +633,15 @@ def is_sensitive_schema(defs: Dict[str, Property], key: str) -> bool:
     return bool(metadata_from_schema(defs, key, "sensitive"))
 
 
-def _validation_error(src, context, prop_def, msg):
+def _validation_error(
+    src, context, prop_def, msg, sources: Optional[List["ValueSource"]] = None
+):
     from .eval import Ref
     from .configurator import Dependency
 
     if src and Ref.is_ref(src):
         dep = Dependency(src, target=context.currentResource, schema=prop_def)
+        dep.sources = sources
     else:
         dep = None
     UnfurlTaskError(context.task, msg, dependency=dep)
@@ -964,7 +993,22 @@ class Results(ABC, metaclass=ProxyableType):
         return self._getresult(key)
 
     def _getresult(self, key, validate: Optional[bool] = None, ctx=None) -> ResultsItem:
-        val = self._attributes[key]
+        resource = self.context.currentResource
+        resource_key = getattr(resource, "key", None)
+        try:
+            val = self._attributes[key]
+        except KeyError:
+            if resource_key:
+                # a task on its owner may create it
+                owner = getattr(resource, "owner", None) or resource
+                self.context.referenced.add_source(
+                    ValueSource(ValueSourceKind.missing_attribute, key, owner.key)
+                )
+            raise
+        if resource_key:
+            self.context.referenced.add_source(
+                ValueSource(ValueSourceKind.attribute, key, resource_key)
+            )
         if val is _RecursionGuard:
             self.context.trace("Recursion guard set in Results, returning None", key)
             return ResultsItem(None, val, self.change_count)
@@ -1054,6 +1098,8 @@ class Results(ABC, metaclass=ProxyableType):
         defs = self.get_datatype_defs(key)
         property = self.defs.get(key)
         as_list = bool(property and property.schema.type == "list")
+        sources = ctx.referenced.sources
+        start = len(sources)
         resolved = self._map_value(val, ctx, self.applyTemplates, defs, as_list)
         # will return a Result if it was val was an expression that was evaluated
         if isinstance(resolved, Result):
@@ -1074,7 +1120,7 @@ class Results(ABC, metaclass=ProxyableType):
             result = copied
             resolved = result.resolved
         if self.validate if validate is None else validate:
-            self._validate(key, resolved, val)
+            self._validate(key, resolved, val, sources=sources[start:])
         if self.defs:
             resolved = self._resolve_from_defs(self.defs, key, resolved)
             transient = metadata_from_schema(self.defs, key, "inert")
@@ -1139,7 +1185,14 @@ class Results(ABC, metaclass=ProxyableType):
                 value = metadata.get(key)
         return value
 
-    def _validate(self, key: str, value, src=None, propDef: Optional[Property] = None):
+    def _validate(
+        self,
+        key: str,
+        value,
+        src=None,
+        propDef: Optional[Property] = None,
+        sources: Optional[List["ValueSource"]] = None,
+    ):
         from .eval import Ref
 
         propDef = propDef or self.defs.get(key)
@@ -1172,9 +1225,11 @@ class Results(ABC, metaclass=ProxyableType):
                             raise UnfurlError(f"validation failed for {validate_expr}")
             self.context.trace(f'Validated "{key}" on "{resource.name}')
         except Exception as err:
-            msg = f'Validation failure while evaluating "{key}" on "{resource.name}": {err}'
+            where = f'Validation failure while evaluating "{key}" on "{resource.name}"'
+            msg = f"{where}: {err}"
             if self.context.task:
-                _validation_error(src, self.context, propDef, msg)
+                # the task error appends the exception's message
+                _validation_error(src, self.context, propDef, where, sources)
             elif self.context.strict:
                 raise UnfurlError(msg, True)
             else:

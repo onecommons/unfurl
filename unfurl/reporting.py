@@ -401,21 +401,27 @@ class JobReporter:
                                 + f"   (may run after {after}: no change yet, but it reads from a task that will run first)"
                             )
                         elif request.not_ready:
-                            # don't report error if waiting
+                            errors = request.render_error_messages()
                             if request.dependencies:
                                 msg = "render waiting for dependents"
                             else:
                                 msg = "render deferred due to errors"
+                            for error in errors:
+                                output.append(" " * indent + f"   (can't render yet: {error})")
                             if verbose:
                                 output.append(" " * indent + f"   {msg}:")
                                 output.append(
                                     " " * indent
                                     + f"   {[d.name for d in request.get_unfulfilled_refs()]}"
                                 )
-                            else:
+                            elif not errors:
                                 output.append(" " * indent + f"   ({msg})")
                         elif request.task._errors or request.render_errors:
-                            output.append(" " * indent + "   (errors while rendering)")
+                            errors = request.render_error_messages() or [
+                                str(error) for error in request.task._errors
+                            ]
+                            for error in errors:
+                                output.append(" " * indent + f"   (can't render: {error})")
 
         opts = job.jobOptions.get_user_settings()
         options = ",".join([f"{k} = {opts[k]}" for k in opts if k != "planOnly"])

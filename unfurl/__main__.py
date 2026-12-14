@@ -1101,6 +1101,9 @@ def _run_local(ensemble: Optional[str], options: dict):
                 f"Plan has errors: {len(rendered[2])} task(s) couldn't be created or rendered.",
                 err=True,
             )
+            for req in rendered[2]:
+                for error in req.render_error_messages():
+                    click.echo(f"  {req.target.nested_name}: {error}", err=True)
         if job.local_status == Status.error or job.unexpectedAbort:
             folder = Folders.failed
         elif declined or job.jobOptions.planOnly or job.jobOptions.dryrun:

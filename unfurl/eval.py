@@ -5,6 +5,7 @@ API for evaluating `eval expressions`. See also `unfurl.configurator.TaskView.qu
 """
 
 from typing import (
+    Generator,
     Any,
     Callable,
     Dict,
@@ -43,6 +44,8 @@ from .util import (
 from .result import (
     ResultsList,
     Result,
+    ValueSource,
+    ValueSourceKind,
     Results,
     ExternalValue,
     ResourceRef,
@@ -161,6 +164,9 @@ class _Tracker:
         self.count = 0
         self.referenced: List[Tuple[Union[str, None, "Ref"], List[Result]]] = []
         self.change_count = 0
+        # recorded whether or not a template is rendering
+        self.sources: List[ValueSource] = []
+        self._sources_paused = 0
 
     def start(self):
         self.count += 1
@@ -176,13 +182,26 @@ class _Tracker:
         return self.count > 0
 
     @contextmanager
-    def paused(self) -> Iterator[None]:
+    def paused(self) -> Generator[None, None, None]:
         """Don't record the references made inside this block."""
         count, self.count = self.count, 0
         try:
             yield
         finally:
             self.count = count
+
+    def add_source(self, source: ValueSource) -> None:
+        if not self._sources_paused:
+            self.sources.append(source)
+
+    @contextmanager
+    def sources_paused(self) -> Generator[None, None, None]:
+        """Don't record the value sources read inside this block."""
+        self._sources_paused += 1
+        try:
+            yield
+        finally:
+            self._sources_paused -= 1
 
     def add_ref_reference(self, ref: "Ref", result: List[Result]):
         if self.rendering:
@@ -408,6 +427,8 @@ class RefContext:
             )
 
         def _eval_func(*args, **kw):
+            if key not in _FixedFuncs:
+                self.referenced.add_source(ValueSource(ValueSourceKind.function, key))
             self.currentFunc = key
             self.kw = kw  # XXX set base_dir to preserve
             assert func
@@ -858,6 +879,10 @@ for op in "ne gt ge lt le add mul pow truediv floordiv mod sub".split():
     _CoreFuncs[op] = _make_op_func(op)
 _CoreFuncs["div"] = _CoreFuncs["truediv"]
 RefContext._Funcs = _CoreFuncs.copy()
+# functions whose result can't change during a job: they read only their
+# arguments, instances (whose attributes are recorded as value sources), or values
+# fixed at its start
+_FixedFuncs = set(_CoreFuncs)
 _FuncsTop = ["q"]
 
 
@@ -1025,8 +1050,21 @@ def get_eval_func(name: str) -> Optional[EvalFunc]:
     return RefContext._Funcs.get(name)
 
 
-def set_eval_func(name: str, val: EvalFunc, topLevel=False, safe=False) -> None:
+def set_eval_func(
+    name: str, val: EvalFunc, topLevel=False, safe=False, fixed=False
+) -> None:
+    """Register ``val`` as the eval function ``name``.
+
+    ``fixed`` declares that its result can't change during a job: it reads
+    only its arguments, instance attributes, or values fixed when the job
+    starts. Unflagged functions, which may read the environment, files or
+    other ensembles, make a failed expression that uses them wait for the
+    job's other tasks rather than fail when rendered."""
     RefContext._Funcs[name] = val
+    if fixed:
+        _FixedFuncs.add(name)
+    else:
+        _FixedFuncs.discard(name)
     if topLevel:
         _FuncsTop.append(name)
     if safe:
@@ -1052,6 +1090,8 @@ def eval_ref(
         for key in val:
             func = ctx._Funcs.get(key)
             if func:
+                if key not in _FixedFuncs:
+                    ctx.referenced.add_source(ValueSource(ValueSourceKind.function, key))
                 args = val[key]
                 ctx.kw = val
                 ctx.currentFunc = key

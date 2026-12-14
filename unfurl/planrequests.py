@@ -49,7 +49,14 @@ from .util import (
     UnfurlTaskError,
     to_enum,
 )
-from .result import Result, ResultsList, serialize_value
+from .result import (
+    Result,
+    ResultsList,
+    ValueSource,
+    ValueSourceKind,
+    attribute_ref,
+    serialize_value,
+)
 from .support import Defaults, NodeState, Priority, Status, DEBUG_EX
 from .runtime import (
     ListedStep,
@@ -242,6 +249,8 @@ class PlanRequest:
     error: Union[bool, str] = False
     task: Optional["ConfigTask"] = None
     render_errors: Optional[List[UnfurlTaskError]] = None
+    # set if rendering failed with an error no other task in the job can fix
+    render_failed = False
     completed = False
     suspended = False
     group: Optional["TaskRequestGroup"] = None
@@ -333,6 +342,10 @@ class PlanRequest:
             if more_dep:
                 yield more_dep
 
+    def render_error_messages(self) -> List[str]:
+        """The messages of the errors that rendering this request found, without repeats."""
+        return list(dict.fromkeys(str(error) for error in self.render_errors or []))
+
     def update_unfulfilled_errors(self) -> bool:
         # remove unfulfilled dependencies and errors caused by an unfulfilled dependency
         self.render_errors = list(self._revalidate_unfulfilled_errors())
@@ -410,6 +423,7 @@ class PlanRequest:
             ]
             if render_deps:
                 msg += f" invalid dependencies: {render_deps}"
+                msg += f" ({'; '.join(self.render_error_messages())})"
         if self.dependencies:
             not_operational, invalid_deps = [], []
             for dep in self.dependencies:
@@ -693,6 +707,10 @@ class TaskRequest(PlanRequest):
             summary["may_run"] = True
         if self.changed_keys:
             summary["changed_keys"] = self.changed_keys
+        if self.render_errors:
+            summary["errors"] = self.render_error_messages()
+        if self.render_failed:
+            summary["render_failed"] = True
         rendered = {}
         if self.task and self.task._workFolders:
             for name, wf in self.task._workFolders.items():
@@ -1106,6 +1124,41 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
     return proceed
 
 
+def _unfixable_errors(
+    req: PlanRequest, requests: Sequence[PlanRequest]
+) -> List[UnfurlTaskError]:
+    """The validation errors that no task left in the job can fix.
+
+    Such an error's expression read no live value of an instance with a task
+    still to run (``req.dependencies``), no missing attribute of one (which
+    its task may create), and called no eval function that isn't fixed for
+    the job, e.g. a missing ``secret``."""
+    live = {dep.name for dep in req.dependencies}
+    pending = {
+        r.target.key
+        for r in requests
+        if r.target.key != req.target.key and not (r.task and r.task.completed)
+    }
+
+    def might_change(source: ValueSource) -> bool:
+        if source.kind is ValueSourceKind.function:
+            return True
+        if source.kind is ValueSourceKind.missing_attribute:
+            return source.instance_key in pending
+        # find_live_dependencies names a live attribute's Dependency the same way
+        return attribute_ref(source.instance_key, source.name) in live
+
+    unfixable = []
+    for error in req.render_errors or []:
+        dep = cast(Optional["Dependency"], getattr(error, "dependency", None))
+        sources = dep.sources if dep else None
+        if sources is None:
+            continue  # unknown, so it might
+        if not any(might_change(source) for source in sources):
+            unfixable.append(error)
+    return unfixable
+
+
 def _render_request(
     job: "Job",
     req: PlanRequest,
@@ -1166,6 +1219,10 @@ def _render_request(
         ):
             # no task this one waits for can fix that error, such as a template's
             dependent_refs = None
+        unfixable = _unfixable_errors(req, requests)
+        if unfixable:
+            dependent_refs = None
+            error = unfixable[0]
     else:
         dependent_refs = req.render_errors
     if dependent_refs:
@@ -1314,6 +1371,7 @@ def do_render_requests(
                 job, request, flattened_requests + future_requests, check_target
             )
             if error:
+                request.render_failed = True
                 errors.append(request)
             elif deps:
                 notready_group = request.group
