@@ -2056,7 +2056,7 @@ test_simple_datatype_yaml = """
 tosca_definitions_version: tosca_simple_unfurl_1_0_0
 data_types:
   MyStringType:
-    type: string
+    derived_from: string
 node_types:
   MyNode:
     derived_from: tosca.nodes.Root

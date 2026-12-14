@@ -256,7 +256,9 @@ class YamlVisitor:
         doc = cls.__doc__ and cls.__doc__.strip()
         if doc:
             body[tosca_name]["description"] = doc
-        body[tosca_name]["type"] = _simple_tosca_type(cls)
+        # TOSCA derives a data type from a simple type, or from another value type
+        if not self.set_bases(cls, body[tosca_name]):
+            body[tosca_name].setdefault("derived_from", _simple_tosca_type(cls))
         if cls._constraints:
             body[tosca_name]["constraints"] = to_tosca_value(cls._constraints)
         return body

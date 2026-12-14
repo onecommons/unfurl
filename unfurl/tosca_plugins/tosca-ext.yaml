@@ -334,8 +334,7 @@ node_types:
 
 data_types:
   unfurl.datatypes.EnvVar:
-    derived_from: tosca.datatypes.Root
-    type: string
+    derived_from: string
     description: The value of an environment variable whose name matches the property's name
 
   unfurl.datatypes.EnvironmentVariables:

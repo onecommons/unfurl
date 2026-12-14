@@ -988,7 +988,17 @@ class Convert:
         else:
             cls_name = self._get_name(toscaname, True)[0]
             cls_name = self.add_declaration(toscaname, cls_name)
-        base_names = self._get_baseclass_names(toscatype, baseclass_name)
+        simple_type = cast(str, toscatype.get_value("type"))
+        if not simple_type:
+            # TOSCA's way: derived from a simple type
+            derived_from = toscatype.defs and toscatype.defs.get("derived_from")
+            if isinstance(derived_from, str):
+                simple_type = derived_from
+        if simple_type and simple_type in _tosca.TOSCA_SIMPLE_TYPES:
+            # its a value datatype
+            base_names = "tosca.ValueType, " + _tosca.TOSCA_SIMPLE_TYPES[simple_type]
+        else:
+            base_names = self._get_baseclass_names(toscatype, baseclass_name)
         metadata = toscatype.defs and toscatype.defs.get("metadata")
         if metadata and metadata.get("alias"):
             assert "," not in base_names
@@ -998,10 +1008,6 @@ class Convert:
                 annotated_module = "typing_extensions"
             self.imports.add_import(annotated_module)
             return f"{initial_indent}{cls_name}: {annotated_module}.TypeAlias = {base_names}"
-        simple_type = cast(str, toscatype.get_value("type"))
-        if simple_type and simple_type in _tosca.TOSCA_SIMPLE_TYPES:
-            # its a value datatype
-            base_names = "tosca.ValueType, " + _tosca.TOSCA_SIMPLE_TYPES[simple_type]
         class_decl = f"{initial_indent}class {cls_name}({base_names}):"
         src = ""
         indent = initial_indent + indent
