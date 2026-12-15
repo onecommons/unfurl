@@ -1,5 +1,6 @@
 """The git-sync binding for cloudmaps, ``unfurl._rust.GitSyncDB``."""
 
+import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
@@ -233,3 +234,27 @@ def test_a_write_refuses_a_record_written_since(repo: git.Repo, tmp_path: Path) 
     assert [k for _, k, _, _ in db.find("/repositories")] == [ADDED]
     _, refused = db.write([("/repositories", ADDED, {"path": "again"}, 0)])
     assert [(s, k) for s, k, _ in refused] == [("/repositories", ADDED)]
+
+
+@pytest.mark.skipif(
+    sqlite3.sqlite_version_info < (3, 43), reason="reads a contentless_delete FTS5 table"
+)
+def test_a_write_has_its_text_indexed_in_the_background(repo: git.Repo, tmp_path: Path) -> None:
+    db = _open(repo, tmp_path)
+    db.scan()
+    db.upsert("/repositories", ADDED, {"path": "added", "name": "Wallabyish"})
+    db.upsert("/repositories", KEPT, {"path": "kept", "name": "quokkaish"})
+    assert db.wait_for_text_index() == 0
+    con = sqlite3.connect(tmp_path / ".cloudmap.sqlite")
+    try:
+        assert con.execute("SELECT count(*) FROM record_text_pending").fetchone() == (0,)
+        for text, key in [("wallabyish", ADDED), ("quokkaish", KEPT)]:
+            rows = con.execute(
+                "SELECT r.key FROM record_text t JOIN record r ON r.id = t.rowid "
+                "WHERE record_text MATCH ? AND NOT r.deleted",
+                (f'"{text}"',),
+            ).fetchall()
+            assert rows == [(key,)], text
+    finally:
+        con.close()
+    db.close()

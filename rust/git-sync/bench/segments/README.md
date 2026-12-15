@@ -19,7 +19,7 @@ same database.
 | `queries.sql` | Appendix C's queries under `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`: design candidates, not the SQL the store emits. 8, 9 and 11 are layered reads, which production doesn't have until phase 3; 14 to 16 the owned-prefix read (C.23, C.24). |
 | `baseline.sql` | Today's layout, a full copy per worktree, built from the generated data for main and the forks. |
 | `baseline_queries.sql` | The single-view queries in today's form, against that copy. |
-| `../../src/db/bench.rs` | The store's own reads for queries 1–3, 5–8 and 10–13, on Postgres or the SQLite copy, each run six times warm, then once more (on Postgres, under `auto_explain`); then its writes, with the statements each took; then reads 14–17, over a prefix a fork owns. |
+| `../../src/db/bench.rs` | First read 19, a text search while every record's text is queued to be indexed, as `generate.sql` leaves it, and the time to index the queue. Then the store's own reads for queries 1–3, 5–8, 10–13 and 18 (a text search), on Postgres or the SQLite copy, each run six times warm, then once more (on Postgres, under `auto_explain`); then its writes, with the statements each took; then reads 14–17, over a prefix a fork owns. |
 | `to_sqlite.py` | Copies the generated database into a SQLite file built from `migrations/sqlite`, for the store's SQLite path. |
 | `run.sh` | `run.sh generate\|queries\|all\|sqlite [var=value …]`. `generate` applies `migrations/postgres` and `generate.sql`, then makes the SQLite copy; `sqlite` makes the copy again on its own. Run it with no mode for the details. |
 

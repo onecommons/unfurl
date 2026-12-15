@@ -241,6 +241,7 @@ impl GitSyncDB {
             )
             .await
         })?;
+        sync.db().index_text_in_background(true);
         Ok(Self::new(sync, file_path, Arc::default()))
     }
 
@@ -448,6 +449,16 @@ impl GitSyncDB {
                 .await
         })?;
         Ok(committed.commit.map(|c| c.to_string()))
+    }
+
+    /// Wait for the background indexing of record text to finish; returns
+    /// how many records' text is still queued.
+    fn wait_for_text_index(&self, py: Python<'_>) -> PyResult<i64> {
+        let sync = self.sync()?;
+        run(py, async move {
+            sync.db().wait_for_text_index().await;
+            sync.db().pending_text().await
+        })
     }
 
     /// Close the handle, and the database's connections if it's the last

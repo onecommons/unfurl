@@ -287,7 +287,7 @@ impl Db {
 /// origin `to`.
 pub(crate) async fn rekey_origin(db: &Db, from: &str, to: &str) -> Result<bool> {
     on_pool!(db, pool => {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin_write(pool).await?;
         let taken: Option<(i64,)> =
             sqlx::query_as(sql!(pool, "SELECT id FROM worktree WHERE origin = ?1 LIMIT 1"))
                 .bind(to)

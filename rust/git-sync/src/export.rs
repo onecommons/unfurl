@@ -59,6 +59,7 @@ impl SyncedRepo {
     /// file that can't be rendered at the base fails it with nothing
     /// changed.
     pub async fn export_conflicts(&self, branch: &str) -> Result<Option<Exported>> {
+        let _indexed = self.db().after_write();
         self.export_racing(branch, None, async || Ok(()), |_| Ok(()))
             .await
     }
@@ -71,6 +72,7 @@ impl SyncedRepo {
     ///
     /// As [`Self::export_conflicts`].
     pub async fn export_held(&self, branch: &str, held: &[HeldRecord]) -> Result<Option<Exported>> {
+        let _indexed = self.db().after_write();
         self.export_racing(branch, Some(&places(held)), async || Ok(()), |_| Ok(()))
             .await
     }
@@ -85,6 +87,7 @@ impl SyncedRepo {
     ///
     /// The first export that can't be finished, with those before it done.
     pub async fn finish_exports(&self) -> Result<Vec<Exported>> {
+        let _indexed = self.db().after_write();
         let this = db::worktree::get(self.db(), self.worktree_id()).await?;
         let mut done = Vec::new();
         for branch in db::worktree::exporting(self.db(), &this.origin, &this.branch).await? {
@@ -98,6 +101,7 @@ impl SyncedRepo {
     /// [`Self::export_conflicts`], failing after step `at`.
     #[cfg(feature = "fault-injection")]
     pub async fn export_failing(&self, branch: &str, at: ExportStep) -> Result<Option<Exported>> {
+        let _indexed = self.db().after_write();
         let fail = |step| match step == at {
             true => Err(Error::Other(format!("stopped after {step:?}"))),
             false => Ok(()),
@@ -114,6 +118,7 @@ impl SyncedRepo {
         held: &[HeldRecord],
         at: ExportStep,
     ) -> Result<Option<Exported>> {
+        let _indexed = self.db().after_write();
         let fail = |step| match step == at {
             true => Err(Error::Other(format!("stopped after {step:?}"))),
             false => Ok(()),
@@ -477,7 +482,7 @@ async fn move_in_pool<DB: Store>(
     only: Option<&Places>,
 ) -> Result<Option<i64>> {
     let w = sync.worktree_id();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // before any read: SQLite can't take the write lock after one
     DB::lock_family(&mut tx, sync.family_id()).await?;
     let edits = conflicted(&mut tx, w, only).await?;

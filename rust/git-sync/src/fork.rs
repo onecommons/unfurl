@@ -205,7 +205,7 @@ pub(crate) async fn open(
         match id {
             Some(id) => Ok(id),
             None => {
-                let mut tx = pool.begin().await?;
+                let mut tx = crate::db::begin_write(pool).await?;
                 let id = Store::create_worktree(&mut tx, origin, branch).await?;
                 tx.commit().await?;
                 Ok(id)
@@ -270,7 +270,7 @@ async fn fork_into<DB: Store>(
     branch: &str,
     head: CommitId,
 ) -> Result<Option<i64>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // before any read: SQLite can't take the write lock after one
     DB::lock_family(&mut tx, family).await?;
     let id = fork_in(&mut tx, &mut history, family, origin, branch, head).await?;
@@ -1125,7 +1125,7 @@ pub(crate) async fn rebuild(
     let (w, family, new_head) = (rb.w, rb.family, rb.new_head);
     let mut history = History::open(formats, repo, db, family).await?;
     on_pool!(db, pool => {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin_write(pool).await?;
         Store::lock_family(&mut tx, family).await?;
         // a scan running alongside rebuilt first
         if let Some(recorded) = Store::head_commit(&mut tx, w).await? {
@@ -1345,7 +1345,7 @@ async fn chain_commits_in<DB: Store>(pool: &sqlx::Pool<DB>, w: i64) -> Result<BT
 /// C.19: delete worktree `w` of `family`, then compact what only it used.
 pub(crate) async fn delete(db: &Db, w: i64, family: i64) -> Result<()> {
     on_pool!(db, pool => {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin_write(pool).await?;
         Store::lock_family(&mut tx, family).await?;
         Store::delete_worktree(&mut tx, w).await?;
         // a root alone took its family with it

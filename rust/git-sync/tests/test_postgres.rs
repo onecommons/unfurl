@@ -12,7 +12,7 @@
 mod common;
 
 use common::{pg_fixture, PgScope};
-use unfurl_git_sync::{Db, DbConfig, RecordQuery};
+use unfurl_git_sync::{Db, DbConfig, Pool, RecordQuery};
 
 #[tokio::test]
 async fn cloudmap_end_to_end_postgres() {
@@ -77,7 +77,8 @@ async fn a_pool_is_the_size_its_config_says() {
             url: url.clone(),
             max_connections: asked,
         };
-        let Db::Postgres(pool) = Db::connect(&config).await.expect("connect") else {
+        let Pool::Postgres(pool) = Db::connect(&config).await.expect("connect").pool().clone()
+        else {
             unreachable!("a postgres config connects to postgres")
         };
         assert_eq!(pool.options().get_max_connections(), size);

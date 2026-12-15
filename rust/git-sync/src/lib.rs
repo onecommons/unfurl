@@ -88,7 +88,7 @@ pub use commit::CommitId;
 #[cfg(feature = "fault-injection")]
 pub use db::across::{reading_every_row, walking_rows};
 #[doc(inline)]
-pub use db::{Db, DbConfig};
+pub use db::{Db, DbConfig, Pool};
 #[doc(inline)]
 pub use dir::SyncedDir;
 #[doc(inline)]

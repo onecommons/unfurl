@@ -124,7 +124,7 @@ pub(crate) async fn set_in_pool<DB: Store>(
             prefix.unwrap_or_default()
         )));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     DB::lock_family(&mut tx, family).await?;
     if w == family && prefix.is_some() {
         return Err(Error::Other(

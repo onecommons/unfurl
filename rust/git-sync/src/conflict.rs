@@ -503,7 +503,7 @@ pub(crate) async fn resolve_conflict_in_pool<DB: Store>(
     resolution: Resolution,
     expected_commit: Option<CommitRef>,
 ) -> Result<WriteOutcome> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // outside the prefix it owns, or under another's, refused, not sent on
     let owners = crate::owned::Owners::load(&mut tx, sync.family_id()).await?;
     if let Some(refused) = owners

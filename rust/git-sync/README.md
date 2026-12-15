@@ -23,7 +23,11 @@ Postgres via gitoxide and sqlx.
 - **Text search:** `RecordQuery::text` finds records with a string value
   that contains some text, ignoring the case of ASCII letters, through a
   trigram index on each backend. The text needs 3 letters or digits in a
-  row, and no line break.
+  row, and no line break. A write queues its records' text rather than
+  indexing it; a search matches a queued record by its text as it is now.
+  `Db::index_pending_text` indexes the queue, and with
+  `Db::index_text_in_background` on, every write starts a task on the
+  Tokio runtime it runs on that indexes it.
 - **CRUD:** create, update, upsert and delete records, singly or in
   batches, with git commits as optimistic-concurrency tokens.
 - **Write back:** saves edits to the files in place, keeping untouched

@@ -271,13 +271,15 @@ fn request_credentials(
     })
 }
 
-/// The database `db_url` names, connected: every checkout opened on it
-/// shares its pool.
+/// The database `db_url` names, connected, indexing record text in the
+/// background: every checkout opened on it shares its pool.
 pub async fn connect(
     db_url: &str,
     pool_size: Option<u32>,
 ) -> Result<Db, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(Db::connect(&db_config(db_url, pool_size)?).await?)
+    let db = Db::connect(&db_config(db_url, pool_size)?).await?;
+    db.index_text_in_background(true);
+    Ok(db)
 }
 
 /// The database `db_url` names: anything starting with `postgres://` or

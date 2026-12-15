@@ -61,6 +61,7 @@ impl SyncedRepo {
         merged: gix::ObjectId,
         conflicted: &[String],
     ) -> Result<MergedUpstream> {
+        let _indexed = self.db().after_write();
         let repo = self.repo()?;
         let worktree = db::worktree::get(self.db(), self.worktree_id()).await?;
         let checked_out = git::worktree_meta(&repo)?.head_oid;
@@ -309,7 +310,7 @@ async fn hold_in_pool<DB: Store>(
     plan: &Plan,
 ) -> Result<std::result::Result<Vec<Place>, &'static str>> {
     let (w, family) = (sync.worktree_id(), sync.family_id());
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     DB::lock_family(&mut tx, family).await?;
     if DB::head_commit(&mut tx, w).await? != Some(sides.head) {
         return Ok(Err("HEAD moved in the database"));

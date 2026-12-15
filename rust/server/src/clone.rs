@@ -652,7 +652,8 @@ fn left_out(checkout: &Checkout, error: &str) {
     );
 }
 
-/// Open each of `checkouts` on the database `db` configures, scanning it with
+/// Open each of `checkouts` on the database `db` configures, which indexes
+/// record text in the background, scanning it with
 /// `scan`, and serve those that open and whose scan `accept` takes. One
 /// that doesn't is logged, with `hint`'s advice on its error, and left to
 /// python: the rest are still served.
@@ -666,6 +667,7 @@ pub async fn serve(
     trust: Trust,
 ) -> Result<Option<CloudMapState>, unfurl_git_sync::Error> {
     let db = Db::connect(db).await?;
+    db.index_text_in_background(true);
     let mut open = Vec::new();
     let mut defaults = Vec::new();
     for checkout in checkouts {

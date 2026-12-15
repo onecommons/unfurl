@@ -528,7 +528,7 @@ async fn write_one<DB: Store>(
     pool: &sqlx::Pool<DB>,
     request: Request<'_>,
 ) -> Result<WriteOutcome> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let version = DB::next_version(&mut tx, writer.family_id, 1).await?;
     let owners = Owners::load(&mut tx, writer.family_id).await?;
     let out = write_in_tx(writer, &mut tx, None, &owners, request, version).await?;
@@ -624,7 +624,7 @@ pub(crate) async fn apply_batch_inner<DB: Store>(
     meta: Option<TxnMeta>,
 ) -> Result<BatchOutcome> {
     let mut outcome = BatchOutcome::default();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // One draw for the batch rather than one per op. The cost is that an
     // op which fails still consumes its slot, leaving a gap -- reported by
     // `RollupTxn::unaccounted` rather than hidden.
@@ -849,7 +849,7 @@ pub(crate) async fn delete_file_in_pool<DB: Store>(
 ) -> Result<Vec<WriteOutcome>> {
     writer.check_scope(file_path)?;
     let w = writer.worktree_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // a whole file under another's prefix is refused, not sent on
     let owners = Owners::load(&mut tx, writer.family_id).await?;
     if let Some(refused) = owners.route(w, file_path).refusal(file_path) {

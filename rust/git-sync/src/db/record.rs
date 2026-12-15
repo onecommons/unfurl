@@ -9,7 +9,7 @@ use std::future::Future;
 
 use crate::db::store::{Filter, Scope, Store};
 use crate::db::tables::{At, RecordRow};
-use crate::db::{across, Db};
+use crate::db::{across, Db, Pool};
 use crate::error::{Error, Result};
 use crate::model::{
     ConflictState, FacetColumnRow, FacetPath, FacetRows, FacetSpec, JsonQuery, Layered, PathStep,
@@ -336,10 +336,10 @@ pub(crate) async fn find(db: &Db, worktree_id: i64, query: &RecordQuery) -> Resu
 
 /// One page of [`find`], each covered worktree's own view.
 async fn find_page(db: &Db, worktree_id: i64, query: &RecordQuery) -> Result<Vec<Record>> {
-    match db {
-        Db::Sqlite(pool) => find_sqlite(pool, worktree_id, query).await,
+    match db.pool() {
+        Pool::Sqlite(pool) => find_sqlite(pool, worktree_id, query).await,
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => find_pg(pool, worktree_id, query, false).await,
+        Pool::Postgres(pool) => find_pg(pool, worktree_id, query, false).await,
     }
 }
 
@@ -875,8 +875,8 @@ async fn type_closure(
             5,
         ),
     };
-    match db {
-        Db::Sqlite(pool) => {
+    match db.pool() {
+        Pool::Sqlite(pool) => {
             let sql = format!(
                 "WITH RECURSIVE {}, sub(name) AS (SELECT value FROM json_each(?{at}) \
                  UNION {step}) SELECT name FROM sub ORDER BY name",
@@ -894,7 +894,7 @@ async fn type_closure(
             Ok(q.bind(names).fetch_all(pool).await?)
         }
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => {
+        Pool::Postgres(pool) => {
             let sql = format!(
                 "WITH RECURSIVE {}, sub(name) AS (SELECT unnest(${at}::text[]) \
                  UNION {step}) SELECT name FROM sub ORDER BY name",
@@ -1118,10 +1118,17 @@ fn push_filter_sql_sqlite(sql: &mut String, query: &RecordQuery, idx: &mut usize
         ));
     }
     if query.text.is_some() {
+        // the index, but for a queued record, whose current text is matched;
+        // CROSS JOIN keeps the queue outermost, or stale statistics can have
+        // the text built for every record
         sql.push_str(&format!(
-            " AND r.id IN (SELECT rowid FROM record_text WHERE record_text MATCH ?{idx})"
+            " AND r.id IN (SELECT rowid FROM record_text WHERE record_text MATCH ?{idx} \
+             AND rowid NOT IN (SELECT id FROM record_text_pending) \
+             UNION ALL SELECT b.id FROM record_text_pending p \
+             CROSS JOIN record_body b ON b.id = p.id WHERE b.body LIKE ?{} ESCAPE '\\')",
+            *idx + 1
         ));
-        *idx += 1;
+        *idx += 2;
     }
     for jq in &query.json_queries {
         let clause = json_clause_sqlite(jq, idx);
@@ -1360,6 +1367,8 @@ fn add_filter_args_sqlite<'q>(
         let lowered = text.to_ascii_lowercase();
         let phrase = format!("\"{}\"", lowered.replace('"', "\"\""));
         args.add(phrase).map_err(arg_err)?;
+        args.add(format!("%{}%", crate::model::escape_like(&lowered)))
+            .map_err(arg_err)?;
     }
     for jq in query
         .json_queries
@@ -1639,8 +1648,12 @@ fn push_filter_sql_pg(sql: &mut String, query: &RecordQuery, idx: &mut usize) {
     if query.text.is_some() {
         // the text has its ASCII letters lowered, as the pattern does; `\`
         // is LIKE's escape by default, which `escape_like` uses
+        // and for a queued record, its current text, not the index's
         sql.push_str(&format!(
-            " AND r.id IN (SELECT id FROM record_text WHERE body LIKE ${idx})"
+            " AND r.id IN (SELECT t.id FROM record_text t WHERE t.body LIKE ${idx} \
+             AND NOT EXISTS (SELECT 1 FROM record_text_pending p WHERE p.id = t.id) \
+             UNION ALL SELECT p.id FROM record_text_pending p \
+             JOIN record q ON q.id = p.id WHERE record_body(q.key, q.json) LIKE ${idx})"
         ));
         *idx += 1;
     }
@@ -2047,10 +2060,10 @@ pub(crate) async fn facet(
     check_reset(db, worktree_id, query).await?;
     let expanded = with_type_closures(db, worktree_id, query).await?;
     let query = expanded.as_ref().unwrap_or(query);
-    match db {
-        Db::Sqlite(pool) => facet_sqlite(pool, worktree_id, query, spec).await,
+    match db.pool() {
+        Pool::Sqlite(pool) => facet_sqlite(pool, worktree_id, query, spec).await,
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => facet_pg(pool, worktree_id, query, spec).await,
+        Pool::Postgres(pool) => facet_pg(pool, worktree_id, query, spec).await,
     }
 }
 
@@ -3114,7 +3127,7 @@ pub(crate) async fn list_conflicts(
 #[cfg(all(test, feature = "postgres"))]
 mod pg_indexes {
     use super::{add_filter_args_pg, push_filter_sql_pg, SOURCE_URLS};
-    use crate::db::{Db, DbConfig};
+    use crate::db::{Db, DbConfig, Pool};
     use crate::error::Result;
     use crate::model::{JsonQuery, RecordQuery};
     use serde_json::{json, Value};
@@ -3193,7 +3206,7 @@ mod pg_indexes {
     /// deleted and conflict rows included so no other index can serve it,
     /// on a database migrated as `config` says.
     async fn plan(config: &DbConfig, query: RecordQuery) -> Result<Vec<String>> {
-        let Db::Postgres(pool) = Db::connect(config).await? else {
+        let Pool::Postgres(pool) = Db::connect(config).await?.pool().clone() else {
             unreachable!("a postgres config")
         };
         let mut query = query.include_deleted(true);
@@ -3269,6 +3282,53 @@ mod pg_indexes {
 }
 
 #[cfg(test)]
+mod sqlite_text_plan {
+    use super::{add_filter_args_sqlite, push_filter_sql_sqlite};
+    use crate::model::RecordQuery;
+
+    /// The text filter reads the queue first, then each queued record's
+    /// text, even where statistics say the queue is as long as the
+    /// record table.
+    #[tokio::test]
+    async fn the_text_filter_builds_text_for_queued_records_alone() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("open");
+        sqlx::migrate!("./migrations/sqlite")
+            .run(&pool)
+            .await
+            .expect("migrate");
+        let mut conn = pool.acquire().await.expect("connection");
+        for sql in [
+            "ANALYZE",
+            "DELETE FROM sqlite_stat1",
+            "INSERT INTO sqlite_stat1 VALUES ('record', NULL, '40000'), \
+             ('record_text_pending', NULL, '40000')",
+            "ANALYZE sqlite_schema",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await.expect(sql);
+        }
+        let query = RecordQuery::default().text("wombat");
+        let mut sql = String::from("EXPLAIN QUERY PLAN SELECT r.id FROM record r WHERE TRUE");
+        push_filter_sql_sqlite(&mut sql, &query, &mut 1);
+        let mut args = sqlx::sqlite::SqliteArguments::default();
+        add_filter_args_sqlite(&mut args, &query).expect("args");
+        let plan: Vec<String> = sqlx::query_with(&sql, args)
+            .fetch_all(&mut *conn)
+            .await
+            .expect("plan")
+            .iter()
+            .map(|row| sqlx::Row::get::<String, _>(row, "detail"))
+            .collect();
+        let text = plan.join("\n");
+        assert!(plan.iter().any(|d| d == "SCAN p"), "{text}");
+        assert!(!plan.iter().any(|d| d == "SCAN record"), "{text}");
+    }
+}
+
+#[cfg(test)]
 mod sqlite_rollback {
     use crate::db::Db;
     use crate::model::{FacetPath, FacetSpec, RecordQuery};
@@ -3293,7 +3353,7 @@ mod sqlite_rollback {
             .run(&pool)
             .await
             .expect("migrate");
-        let db = Db::Sqlite(pool.clone());
+        let db = Db::from(pool.clone());
         let mut reader = pool.acquire().await.expect("acquire");
         let mut rows = sqlx::query_scalar::<_, String>(MANY_ROWS).fetch(&mut *reader);
         rows.try_next().await.expect("first row").expect("a row");

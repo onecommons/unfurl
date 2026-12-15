@@ -226,6 +226,57 @@ macro_rules! crud_test {
 }
 pub(crate) use crud_test;
 
+/// [`crud_test!`], plus `foo::sqlite_indexed` and `foo::postgres_indexed`.
+///
+/// In the first two nothing indexes record text, so every record written
+/// stays queued; in the `indexed` two the database indexes it in the
+/// background after each write, and a test that waits for that (`settled`
+/// in `test_crud.rs`) searches the index.
+macro_rules! text_test {
+    ($name:ident) => {
+        mod $name {
+            #[tokio::test]
+            async fn sqlite() {
+                let (sync, tmp) = crate::common::sqlite_fixture().await;
+                super::$name(&sync, &tmp).await;
+            }
+
+            #[tokio::test]
+            async fn sqlite_indexed() {
+                let (sync, tmp) = crate::common::sqlite_fixture().await;
+                sync.db().index_text_in_background(true);
+                super::$name(&sync, &tmp).await;
+            }
+
+            #[cfg(feature = "postgres")]
+            #[tokio::test]
+            async fn postgres() {
+                crate::common::text_test!(@pg $name, false);
+            }
+
+            #[cfg(feature = "postgres")]
+            #[tokio::test]
+            async fn postgres_indexed() {
+                crate::common::text_test!(@pg $name, true);
+            }
+        }
+    };
+    (@pg $name:ident, $indexed:expr) => {
+        let Some((sync, tmp, scope)) = crate::common::pg_fixture().await else {
+            eprintln!("skip: UNFURL_TEST_PG_URL not set");
+            return;
+        };
+        sync.db().index_text_in_background($indexed);
+        super::$name(&sync, &tmp).await;
+        // its schema goes next
+        sync.db().wait_for_text_index().await;
+        drop(sync);
+        drop(tmp);
+        scope.teardown().await;
+    };
+}
+pub(crate) use text_test;
+
 /// A repo seeded with the cloudmap fixture plus a sqlite file beside it.
 pub async fn file_backed_fixture() -> (TempDir, String) {
     let tmp = tempfile::tempdir().expect("tempdir");

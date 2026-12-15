@@ -9,7 +9,7 @@ use sqlx::{Connection, Executor};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use unfurl_git_sync::db::{provision, Admin, DatabaseState, Outcome, RoleChange};
-use unfurl_git_sync::{Db, DbConfig};
+use unfurl_git_sync::{Db, DbConfig, Pool};
 
 struct Pg {
     base: url::Url,
@@ -132,9 +132,10 @@ async fn a_first_run_creates_a_role_git_sync_can_migrate_as() {
     })
     .await
     .expect("migrate")
+    .pool()
     {
-        Db::Postgres(pool) => pool.close().await,
-        Db::Sqlite(_) => unreachable!(),
+        Pool::Postgres(pool) => pool.close().await,
+        Pool::Sqlite(_) => unreachable!(),
     }
     let mut conn = pg.admin(&database).await;
     let owners: Vec<String> =

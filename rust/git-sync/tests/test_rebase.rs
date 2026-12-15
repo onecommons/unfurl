@@ -349,13 +349,13 @@ crud_test!(a_mode_change_is_refused);
 async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i64> {
     // unread without the postgres feature
     let _ = postgres;
-    match db {
-        unfurl_git_sync::Db::Sqlite(pool) => sqlx::query_scalar(sqlite)
+    match db.pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => sqlx::query_scalar(sqlite)
             .fetch_all(pool)
             .await
             .expect(sqlite),
         #[cfg(feature = "postgres")]
-        unfurl_git_sync::Db::Postgres(pool) => sqlx::query_scalar(postgres)
+        unfurl_git_sync::Pool::Postgres(pool) => sqlx::query_scalar(postgres)
             .fetch_all(pool)
             .await
             .expect(postgres),
@@ -363,9 +363,9 @@ async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i
 }
 
 /// A pending delete over a local commit's edit, rebased onto upstream:
-/// `rebase_edit` sets the tombstone's json to the edit's base, and the text
-/// index finds each row by the string values its json has now, as read from
-/// the json itself. The key holds "dashboard" too, so the search is for a
+/// `rebase_edit` sets the tombstone's json to the edit's base, and once the
+/// queue is indexed, the text index finds each row by the string values its
+/// json has now, as read from the json itself. The key holds "dashboard" too, so the search is for a
 /// value only the json has.
 async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: &TempDir) {
     scan(sync).await;
@@ -383,6 +383,10 @@ async fn a_rebased_tombstone_is_indexed_by_its_new_json(sync: &SyncedRepo, tmp: 
     let u = upstream(tmp, b, "name: std", "name: stdlib");
     let rebased = sync.rebase_onto(u).await.expect("rebase");
     assert!(matches!(rebased, Rebased::Unfolded { .. }), "{rebased:?}");
+    sync.db()
+        .index_pending_text(usize::MAX)
+        .await
+        .expect("index the queue");
     for text in ["localdash", "dashboard/-/issues"] {
         let indexed = ids_on(
             sync.db(),

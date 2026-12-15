@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 //! Database connection and per-dialect SQL helpers.
 //!
-//! [`Db`] is a dialect-tagged enum that wraps either a SQLite or a
-//! Postgres connection pool. The SQL is in three layers:
+//! [`Db`] holds a [`Pool`], a dialect-tagged enum that wraps either a
+//! SQLite or a Postgres connection pool. The SQL is in three layers:
 //!
 //! - `tables`: the tables' row types, and how a row is read back.
 //! - `store::Store`: row-level statements over those types, run inside
@@ -26,10 +26,10 @@ use crate::error::{Error, Result};
 /// generic body, over [`store::Store`], for both backends.
 macro_rules! on_pool {
     ($db:expr, $pool:ident => $body:expr) => {
-        match $db {
-            $crate::db::Db::Sqlite($pool) => $body,
+        match ($db).pool() {
+            $crate::db::Pool::Sqlite($pool) => $body,
             #[cfg(feature = "postgres")]
-            $crate::db::Db::Postgres($pool) => $body,
+            $crate::db::Pool::Postgres($pool) => $body,
         }
     };
 }
@@ -100,6 +100,18 @@ pub(crate) fn spell<B: Backend + ?Sized>(on: &B, sql: String) -> String {
     } else {
         sql
     }
+}
+
+/// A transaction that writes. On SQLite it takes the write lock at `BEGIN`:
+/// a deferred transaction that has read can't wait for the lock, and fails
+/// at once if another writer holds it.
+pub(crate) async fn begin_write<DB: store::Store>(
+    pool: &sqlx::Pool<DB>,
+) -> Result<sqlx::Transaction<'static, DB>> {
+    Ok(match DB::POSTGRES {
+        true => pool.begin().await?,
+        false => pool.begin_with("BEGIN IMMEDIATE").await?,
+    })
 }
 
 /// `json`'s content hash, as `record.content_hash` holds it: FNV-1a of its
@@ -235,6 +247,7 @@ mod scram;
 pub use provision::{provision, Admin, DatabaseState, Outcome, RoleChange};
 pub(crate) mod store;
 pub(crate) mod tables;
+mod text;
 pub mod worktree;
 
 /// User-facing database connection configuration.
@@ -261,13 +274,9 @@ pub enum DbConfig {
     },
 }
 
-/// Concrete database handle, dialect-tagged so each helper picks the
-/// right SQL.
-///
-/// Cheaply cloneable — both variants wrap an `Arc`-backed sqlx pool.
-/// Build one via [`Db::connect`].
+/// A connection pool, dialect-tagged so each helper picks the right SQL.
 #[derive(Clone, Debug)]
-pub enum Db {
+pub enum Pool {
     /// SQLite-backed pool.
     Sqlite(sqlx::Pool<sqlx::Sqlite>),
     /// Postgres-backed pool.
@@ -275,7 +284,44 @@ pub enum Db {
     Postgres(sqlx::Pool<sqlx::Postgres>),
 }
 
+/// Concrete database handle: a [`Pool`], and the state its clones share.
+///
+/// Cheaply cloneable: every clone shares the pool and that state. Build one
+/// via [`Db::connect`], or from a pool with `From`.
+#[derive(Clone, Debug)]
+pub struct Db {
+    pool: Pool,
+    text_index: std::sync::Arc<text::TextIndexState>,
+}
+
+impl From<Pool> for Db {
+    fn from(pool: Pool) -> Self {
+        Db {
+            pool,
+            text_index: Default::default(),
+        }
+    }
+}
+
+impl From<sqlx::Pool<sqlx::Sqlite>> for Db {
+    fn from(pool: sqlx::Pool<sqlx::Sqlite>) -> Self {
+        Pool::Sqlite(pool).into()
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl From<sqlx::Pool<sqlx::Postgres>> for Db {
+    fn from(pool: sqlx::Pool<sqlx::Postgres>) -> Self {
+        Pool::Postgres(pool).into()
+    }
+}
+
 impl Db {
+    /// The connection pool.
+    pub fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
     /// Connect to the configured backend, run schema migrations, and
     /// (for SQLite) check that the runtime is recent enough to support
     /// JSONB (≥ 3.45).
@@ -368,7 +414,7 @@ impl Db {
                     .await?;
                 sqlx::migrate!("./migrations/postgres").run(&pool).await?;
                 warn_unless_utf8(&mut *pool.acquire().await?).await?;
-                Ok(Db::Postgres(pool))
+                Ok(pool.into())
             }
         }
     }
@@ -376,11 +422,7 @@ impl Db {
     /// Close every connection, waiting for those in use to be returned;
     /// the pool, and every handle sharing it, refuses further queries.
     pub async fn close(&self) {
-        match self {
-            Db::Sqlite(pool) => pool.close().await,
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pool.close().await,
-        }
+        on_pool!(self, pool => pool.close().await)
     }
 
     /// Every worktree in the database `filter` matches, by id.
@@ -438,7 +480,7 @@ async fn open_sqlite(opts: sqlx::sqlite::SqliteConnectOptions) -> Result<Db> {
     // (Jan 2024).
     check_sqlite_version(&pool).await?;
     sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
-    Ok(Db::Sqlite(pool))
+    Ok(pool.into())
 }
 
 /// Whether `e` is one of SQLite's `SQLITE_READONLY` errors.

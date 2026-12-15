@@ -10,6 +10,10 @@
 //! Each read runs [`WARM`] times, then once more. On Postgres that last run
 //! is under `auto_explain`, whose plans come back as notices.
 //!
+//! Before the reads, a text search over the queue of records whose text
+//! isn't indexed yet, which `generate.sql` leaves holding every record, and
+//! the time to index it.
+//!
 //! The write APIs run last, as they change the database: batches of
 //! records of the bench's own made and updated on [`FORK`], then deleted,
 //! each with the statements it took, and last main's scan of a merge.
@@ -30,7 +34,7 @@ use crate::crud::{apply_batch_inner, crud_delete_in_pool, crud_upsert_in_pool};
 use crate::crud::{WriteTarget, Writer};
 use crate::db::store::{Filter, Scope, Store};
 use crate::db::tables::{At, Place};
-use crate::db::{record, Db};
+use crate::db::{record, Db, Pool};
 use crate::format::FormatRegistry;
 use crate::model::{
     BatchOp, FacetPath, FacetSpec, JsonQuery, QueryOp, RecordQuery, WorktreeFilter,
@@ -99,10 +103,10 @@ fn median<T: Copy + Ord>(mut values: Vec<T>) -> T {
 
 /// The backend `db` runs on, as sqlx names it.
 fn backend(db: &Db) -> &'static str {
-    match db {
-        Db::Sqlite(_) => <sqlx::Sqlite as sqlx::Database>::NAME,
+    match db.pool() {
+        Pool::Sqlite(_) => <sqlx::Sqlite as sqlx::Database>::NAME,
         #[cfg(feature = "postgres")]
-        Db::Postgres(_) => <sqlx::Postgres as sqlx::Database>::NAME,
+        Pool::Postgres(_) => <sqlx::Postgres as sqlx::Database>::NAME,
     }
 }
 
@@ -110,10 +114,10 @@ fn backend(db: &Db) -> &'static str {
 /// no index holds.
 async fn scan(db: &Db) -> Result<(i64, i64)> {
     const SQL: &str = "SELECT count(*), count(json) FROM record";
-    Ok(match db {
-        Db::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await?,
+    Ok(match db.pool() {
+        Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await?,
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await?,
+        Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await?,
     })
 }
 
@@ -122,10 +126,10 @@ async fn scan(db: &Db) -> Result<(i64, i64)> {
 async fn database(db: &Db) {
     const SQL: &str = "SELECT (SELECT count(*) FROM worktree), (SELECT count(*) FROM segment), \
         (SELECT count(*) FROM record), (SELECT count(*) FROM superseded)";
-    let (worktrees, segments, records, superseded): (i64, i64, i64, i64) = match db {
-        Db::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+    let (worktrees, segments, records, superseded): (i64, i64, i64, i64) = match db.pool() {
+        Pool::Sqlite(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
+        Pool::Postgres(pool) => sqlx::query_as(SQL).fetch_one(pool).await,
     }
     .expect("the database's size");
     println!(
@@ -145,7 +149,7 @@ async fn database(db: &Db) {
 /// Turn `auto_explain` on or off for the session, when `db` is Postgres.
 async fn explain(db: &Db, on: bool) {
     #[cfg(feature = "postgres")]
-    if let Db::Postgres(pool) = db {
+    if let Pool::Postgres(pool) = db.pool() {
         use sqlx::Executor;
         let duration = if on { 0 } else { -1 };
         pool.execute(format!("SET auto_explain.log_min_duration = {duration}").as_str())
@@ -320,6 +324,39 @@ async fn reads(db: &Db, cursor: i64) {
         || record::find(db, MAIN, &across_next),
     )
     .await;
+    let text = by_text();
+    bench(db, BY_TEXT_NAME, || record::find(db, MAIN, &text)).await;
+}
+
+const BY_TEXT_NAME: &str = "18. find by text, one page";
+
+/// A text search while every record `generate.sql` made is queued for its
+/// text to be indexed, then the time to index them, so the reads after
+/// search the index.
+async fn queued_text(db: &Db) {
+    let queued = db.pending_text().await.expect("count the queue");
+    let queued = usize::try_from(queued).expect("a count");
+    if queued == 0 {
+        return;
+    }
+    let text = by_text();
+    bench(db, "19. find by text, every record queued", || {
+        record::find(db, MAIN, &text)
+    })
+    .await;
+    timed(backend(db), "index the queue", queued, async {
+        while db.index_pending_text(1000).await.expect("index") > 0 {}
+    })
+    .await;
+}
+
+/// A text search that matches about 1% of the records.
+fn by_text() -> RecordQuery {
+    RecordQuery {
+        text: Some("record 123".into()),
+        limit: Some(50),
+        ..Default::default()
+    }
 }
 
 /// `query`, from where its first page ends.
@@ -751,9 +788,11 @@ async fn bench_segments_pg() {
         .fetch_one(&pool)
         .await
         .expect("read the cursor");
-    reads(&Db::Postgres(pool.clone()), cursor).await;
+    let db = Db::from(pool.clone());
+    queued_text(&db).await;
+    reads(&db, cursor).await;
     writes(&pool).await;
-    owned_reads(&pool, &Db::Postgres(pool.clone()), cursor).await;
+    owned_reads(&pool, &db, cursor).await;
 }
 
 #[tokio::test]
@@ -779,7 +818,9 @@ async fn bench_segments_sqlite() {
         .fetch_one(&pool)
         .await
         .expect("read the cursor");
-    reads(&Db::Sqlite(pool.clone()), cursor).await;
+    let db = Db::from(pool.clone());
+    queued_text(&db).await;
+    reads(&db, cursor).await;
     writes(&pool).await;
-    owned_reads(&pool, &Db::Sqlite(pool.clone()), cursor).await;
+    owned_reads(&pool, &db, cursor).await;
 }

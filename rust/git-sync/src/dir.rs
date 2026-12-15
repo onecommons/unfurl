@@ -886,6 +886,7 @@ impl SyncedDir {
     /// tracked file fails to parse, or any underlying git / database
     /// error.
     pub async fn update_from_working_dir(&self, options: ScanOptions) -> Result<SyncOutcome> {
+        let _indexed = self.db().after_write();
         Ok(self.scan(options).await?.0)
     }
 
@@ -1514,7 +1515,7 @@ impl SyncedDir {
     async fn set_file_commit(&self, file_path: &str, commit: Option<CommitId>) -> Result<()> {
         let w = self.worktree_id();
         on_pool!(self.db(), pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::db::begin_write(pool).await?;
             if let Some(f) = crate::db::store::Store::files(&mut tx, w, Some(file_path)).await?.pop() {
                 crate::db::store::Store::upsert_file(&mut tx, w, &crate::db::tables::FileRow {
                     path: file_path,
@@ -1961,6 +1962,7 @@ impl SyncedDir {
         expected_commit: Option<CommitRef>,
         resolve: bool,
     ) -> Result<WriteOutcome> {
+        let _indexed = self.db().after_write();
         // Dispatch on the concrete pool type; the body is shared via the
         // generic `crud_create_in_pool` (same pattern as `apply_batch`).
         on_pool!(self.db(), pool => crud_create_in_pool(
@@ -2006,6 +2008,7 @@ impl SyncedDir {
         expected_commit: Option<CommitRef>,
         resolve: bool,
     ) -> Result<WriteOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => crud_update_in_pool(
                     self.writer(),
                     pool,
@@ -2049,6 +2052,7 @@ impl SyncedDir {
         expected_commit: Option<CommitRef>,
         resolve: bool,
     ) -> Result<WriteOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => crud_upsert_in_pool(
                     self.writer(),
                     pool,
@@ -2093,6 +2097,7 @@ impl SyncedDir {
         expected_commit: Option<CommitRef>,
         resolve: bool,
     ) -> Result<WriteOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => crud_delete_in_pool(
                     self.writer(),
                     pool,
@@ -2141,6 +2146,7 @@ impl SyncedDir {
         file_path: &str,
         expected_commit: Option<CommitRef>,
     ) -> Result<Vec<WriteOutcome>> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => delete_file_in_pool(self.writer(), pool, file_path, expected_commit).await)
     }
 
@@ -2173,6 +2179,7 @@ impl SyncedDir {
         atomic: bool,
         meta: Option<TxnMeta>,
     ) -> Result<BatchOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => apply_batch_inner(self.writer(), pool, ops, atomic, false, meta).await)
     }
 
@@ -2188,6 +2195,7 @@ impl SyncedDir {
         atomic: bool,
         meta: Option<TxnMeta>,
     ) -> Result<BatchOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => apply_batch_inner(self.writer(), pool, ops, atomic, true, meta).await)
     }
 
@@ -2236,6 +2244,7 @@ impl SyncedDir {
     /// database being unreachable. A per-file failure is data, not an
     /// error.
     pub async fn save_changes(&self) -> Result<SyncOutcome> {
+        let _indexed = self.db().after_write();
         self.save_dirty(WriteFor::Save).await
     }
 
@@ -2305,6 +2314,7 @@ impl SyncedDir {
     /// [`crate::Error::Yaml`] / [`crate::Error::Json`] on parse / emit
     /// failure; [`crate::Error::Io`] for filesystem failures.
     pub async fn write_file(&self, file_path: &str) -> Result<WriteFileOutcome> {
+        let _indexed = self.db().after_write();
         self.write_file_for(file_path, WriteFor::Save).await
     }
 
@@ -2810,6 +2820,7 @@ impl SyncedDir {
         resolution: Resolution,
         expected_commit: Option<CommitRef>,
     ) -> Result<WriteOutcome> {
+        let _indexed = self.db().after_write();
         on_pool!(self.db(), pool => resolve_conflict_in_pool(
                     self,
                     pool,
@@ -3147,7 +3158,7 @@ async fn commit_render_in_pool<DB: crate::db::store::Store>(
     write: &RenderWrite<'_>,
     persist: impl FnOnce() -> Result<()>,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let w = sync.worktree_id();
     let expected = match (write.expected, write.format) {
         (Some(seq), _) => Some(seq),

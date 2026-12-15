@@ -13,7 +13,7 @@ mod common;
 #[cfg(feature = "postgres")]
 use common::pg_fixture;
 use common::{
-    crud_test, file_backed_fixture, git, head_commit_body, open_at, upsert_op, DASHBOARD,
+    crud_test, file_backed_fixture, git, head_commit_body, open_at, text_test, upsert_op, DASHBOARD,
 };
 use tempfile::TempDir;
 #[cfg(feature = "postgres")]
@@ -4713,8 +4713,26 @@ async fn put_text(sync: &SyncedRepo, section: &str, key: &str, json: serde_json:
         .expect("write");
 }
 
-/// The keys of the records `query` finds.
+/// Ready `sync` for a search: with background indexing on, wait for it
+/// and check it left nothing queued; with it off, check something is.
+async fn settled(sync: &SyncedRepo) {
+    let db = sync.db();
+    if db.indexes_text_in_background() {
+        db.wait_for_text_index().await;
+        assert_eq!(db.pending_text().await.expect("count"), 0, "all indexed");
+    } else {
+        assert!(db.pending_text().await.expect("count") > 0, "some queued");
+    }
+}
+
+/// The keys of the records `query` finds, once [`settled`].
 async fn keys_found(sync: &SyncedRepo, query: RecordQuery) -> Vec<String> {
+    settled(sync).await;
+    keys_of(sync, query).await
+}
+
+/// The keys of the records `query` finds.
+async fn keys_of(sync: &SyncedRepo, query: RecordQuery) -> Vec<String> {
     sync.find_records(&query)
         .await
         .expect("find")
@@ -4771,7 +4789,7 @@ async fn a_text_search_finds_a_substring_of_one_string_value(sync: &SyncedRepo, 
         assert!(search(text).await.is_empty(), "{text}");
     }
 }
-crud_test!(a_text_search_finds_a_substring_of_one_string_value);
+text_test!(a_text_search_finds_a_substring_of_one_string_value);
 
 /// A text matches the record's key and its object keys with a character
 /// outside `[A-Za-z0-9_]`, such as URLs and qualified type names; not a
@@ -4821,7 +4839,7 @@ async fn a_text_search_matches_the_key_and_data_keys(sync: &SyncedRepo, _tmp: &T
         assert_eq!(search(text).await, [scalar], "{text}");
     }
 }
-crud_test!(a_text_search_matches_the_key_and_data_keys);
+text_test!(a_text_search_matches_the_key_and_data_keys);
 
 /// `%`, `_`, `*`, `"` and `\` in a text are matched as themselves.
 async fn a_text_search_matches_special_characters_literally(sync: &SyncedRepo, _tmp: &TempDir) {
@@ -4855,7 +4873,7 @@ async fn a_text_search_matches_special_characters_literally(sync: &SyncedRepo, _
         assert!(search(text).await.is_empty(), "{text}");
     }
 }
-crud_test!(a_text_search_matches_special_characters_literally);
+text_test!(a_text_search_matches_special_characters_literally);
 
 /// A text without 3 letters or digits in a row, counted in characters,
 /// with a line break or a NUL, or over 256 characters, is refused by every
@@ -4927,7 +4945,7 @@ async fn a_text_search_follows_edits_and_deletes(sync: &SyncedRepo, _tmp: &TempD
         .expect("delete");
     assert!(search("frobnicate").await.is_empty());
 }
-crud_test!(a_text_search_follows_edits_and_deletes);
+text_test!(a_text_search_follows_edits_and_deletes);
 
 /// The text filter narrows with the others: path, type names, a limit and
 /// a cursor; and a facet counts only the records it matches.
@@ -4965,6 +4983,7 @@ async fn a_text_search_combines_with_the_other_filters(sync: &SyncedRepo, _tmp: 
     let typed = keys_found(sync, text().type_names(["snorkel.Type"])).await;
     assert_eq!(typed, ["git://example.com/a.git"]);
 
+    settled(sync).await;
     let first = sync
         .find_records(&text().path("/repositories").limit(2))
         .await
@@ -4984,13 +5003,14 @@ async fn a_text_search_combines_with_the_other_filters(sync: &SyncedRepo, _tmp: 
     assert_eq!(rest, all[2..]);
 
     let spec = by_name();
+    settled(sync).await;
     let rows = sync
         .facet_records(&text().path("/repositories"), &spec)
         .await
         .expect("facet");
     assert_eq!(rows.total, 3);
 }
-crud_test!(a_text_search_combines_with_the_other_filters);
+text_test!(a_text_search_combines_with_the_other_filters);
 
 /// In a read across two worktrees, the text filter finds what the same
 /// test of a value does. Main's draft changed the record, so its copy shows
@@ -5031,6 +5051,7 @@ async fn a_text_search_across_worktrees_matches_a_value_test(sync: &SyncedRepo, 
     let found = |query: RecordQuery| {
         let query = query.worktrees(both.clone());
         async move {
+            settled(sync).await;
             let mut found: Vec<(i64, String)> = sync
                 .find_records(&query)
                 .await
@@ -5058,19 +5079,19 @@ async fn a_text_search_across_worktrees_matches_a_value_test(sync: &SyncedRepo, 
         assert_eq!(by_text, expected, "{name}");
     }
 }
-crud_test!(a_text_search_across_worktrees_matches_a_value_test);
+text_test!(a_text_search_across_worktrees_matches_a_value_test);
 
 /// The ids of the rows `sql` selects on `db`, as each backend spells it.
 async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i64> {
     // unread without the postgres feature
     let _ = postgres;
-    match db {
-        unfurl_git_sync::Db::Sqlite(pool) => sqlx::query_scalar(sqlite)
+    match db.pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => sqlx::query_scalar(sqlite)
             .fetch_all(pool)
             .await
             .expect(sqlite),
         #[cfg(feature = "postgres")]
-        unfurl_git_sync::Db::Postgres(pool) => sqlx::query_scalar(postgres)
+        unfurl_git_sync::Pool::Postgres(pool) => sqlx::query_scalar(postgres)
             .fetch_all(pool)
             .await
             .expect(postgres),
@@ -5081,14 +5102,14 @@ async fn ids_on(db: &unfurl_git_sync::Db, sqlite: &str, postgres: &str) -> Vec<i
 async fn run_on(db: &unfurl_git_sync::Db, sqlite: &[&str], postgres: &[&str]) {
     // unread without the postgres feature
     let _ = postgres;
-    match db {
-        unfurl_git_sync::Db::Sqlite(pool) => {
+    match db.pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => {
             for sql in sqlite {
                 sqlx::query(sql).execute(pool).await.expect(sql);
             }
         }
         #[cfg(feature = "postgres")]
-        unfurl_git_sync::Db::Postgres(pool) => {
+        unfurl_git_sync::Pool::Postgres(pool) => {
             for sql in postgres {
                 sqlx::query(sql).execute(pool).await.expect(sql);
             }
@@ -5096,28 +5117,55 @@ async fn run_on(db: &unfurl_git_sync::Db, sqlite: &[&str], postgres: &[&str]) {
     }
 }
 
-/// The text index's row ids and the record table's, which should agree.
-async fn text_index_rows(db: &unfurl_git_sync::Db) -> (Vec<i64>, Vec<i64>) {
-    let index = ids_on(
+/// The text index's row ids.
+async fn indexed_ids(db: &unfurl_git_sync::Db) -> Vec<i64> {
+    ids_on(
         db,
         "SELECT rowid FROM record_text ORDER BY rowid",
         "SELECT id FROM record_text ORDER BY id",
     )
-    .await;
-    let all = "SELECT id FROM record ORDER BY id";
-    (index, ids_on(db, all, all).await)
+    .await
 }
 
-/// The text index holds a row for each `record` row and no other, through
-/// a delete, a commit, a branch's deletion, whose rows go by `ON DELETE
-/// CASCADE`, and a rewrite of a row's json.
+/// Check each `record` row, and no other, is in the text index or its
+/// queue; then index the queue, two at a time, and check the index alone
+/// holds them. Returns the record ids.
+async fn check_text_index(db: &unfurl_git_sync::Db, label: &str) -> Vec<i64> {
+    let all = "SELECT id FROM record ORDER BY id";
+    let records = ids_on(db, all, all).await;
+    let covered = ids_on(
+        db,
+        "SELECT rowid FROM record_text UNION SELECT id FROM record_text_pending ORDER BY 1",
+        "SELECT id FROM record_text UNION SELECT id FROM record_text_pending ORDER BY 1",
+    )
+    .await;
+    assert_eq!(covered, records, "{label}: indexed or queued");
+    let queued = db.pending_text().await.expect("count");
+    let mut indexed = 0;
+    loop {
+        let n = db.index_pending_text(2).await.expect("index");
+        assert!(n <= 2, "{label}: {n}");
+        if n == 0 {
+            break;
+        }
+        indexed += n;
+    }
+    assert_eq!(indexed as i64, queued, "{label}: the queue's rows");
+    assert_eq!(db.pending_text().await.expect("count"), 0, "{label}");
+    assert_eq!(indexed_ids(db).await, records, "{label}: indexed");
+    records
+}
+
+/// The text index and its queue hold a row for each `record` row and no
+/// other, through a delete, a commit, a branch's deletion, whose rows go by
+/// `ON DELETE CASCADE`, and a rewrite of a row's json; indexing the queue
+/// indexes each by its text now.
 async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempDir) {
     let db = sync.db();
     sync.update_from_working_dir(ScanOptions::default())
         .await
         .expect("update");
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records, "scanned");
+    check_text_index(db, "scanned").await;
 
     let head = common::head_commit(sync).await;
     sync.fork_branch("sub", head).await.expect("fork");
@@ -5146,8 +5194,7 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
     sync.commit_repository("gone", Default::default())
         .await
         .expect("commit");
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records, "written, deleted and committed");
+    check_text_index(db, "written, deleted and committed").await;
 
     let branch = "SELECT id FROM record WHERE key = 'git://example.com/sub.git'";
     assert!(!ids_on(db, branch, branch).await.is_empty());
@@ -5156,8 +5203,7 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
         ids_on(db, branch, branch).await.is_empty(),
         "the branch's rows go by cascade"
     );
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records, "a branch deleted");
+    let records = check_text_index(db, "a branch deleted").await;
 
     // a rewrite of a row's json, as `rebase_edit` makes of a tombstone's
     let id = *records.last().expect("a record");
@@ -5171,6 +5217,7 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
         )],
     )
     .await;
+    check_text_index(db, "a row's json rewritten").await;
     let found = ids_on(
         db,
         "SELECT rowid FROM record_text WHERE record_text MATCH '\"rewritten\"'",
@@ -5178,8 +5225,6 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
     )
     .await;
     assert_eq!(found, [id]);
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records, "a row's json rewritten");
 
     // a new key alone, as `relocate` gives an edit
     let renamed = "UPDATE record SET key = 'git://example.com/Relocated.git' WHERE id = ";
@@ -5189,6 +5234,7 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
         &[&format!("{renamed}{id}")],
     )
     .await;
+    check_text_index(db, "a row's key rewritten").await;
     for (text, expected) in [("relocated", vec![id]), ("rewritten", vec![id])] {
         let found = ids_on(
             db,
@@ -5198,13 +5244,12 @@ async fn the_text_index_follows_the_record_table(sync: &SyncedRepo, _tmp: &TempD
         .await;
         assert_eq!(found, expected, "{text}");
     }
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records, "a row's key rewritten");
 }
 crud_test!(the_text_index_follows_the_record_table);
 
 /// Migration 15 indexes the records a database already holds: its backfill,
-/// on a database put back as it was before it.
+/// on a database put back as it was before it; 17 then leaves the queue
+/// empty.
 async fn the_text_index_migration_indexes_existing_records(sync: &SyncedRepo, _tmp: &TempDir) {
     sync.update_from_working_dir(ScanOptions::default())
         .await
@@ -5218,35 +5263,392 @@ async fn the_text_index_migration_indexes_existing_records(sync: &SyncedRepo, _t
             "DROP TRIGGER record_text_insert",
             "DROP TRIGGER record_text_update",
             "DROP TRIGGER record_text_delete",
+            "DROP TABLE record_text_pending",
             "DROP TABLE record_text",
             "DROP VIEW record_body",
-            "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
+            "DELETE FROM _sqlx_migrations WHERE version IN (20260101000015, 20260101000017)",
         ],
         &[
             "DROP TRIGGER record_text_insert ON record",
             "DROP TRIGGER record_text_update ON record",
+            "DROP TABLE record_text_pending",
             "DROP TABLE record_text",
             "DROP FUNCTION record_text_inserted(), record_text_rewritten(), record_body(text, jsonb)",
-            "DELETE FROM _sqlx_migrations WHERE version = 20260101000015",
+            "DELETE FROM _sqlx_migrations WHERE version IN (20260101000015, 20260101000017)",
         ],
     )
     .await;
-    match db {
-        unfurl_git_sync::Db::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite")
+    match db.pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite")
             .run(pool)
             .await
             .expect("migrate"),
         #[cfg(feature = "postgres")]
-        unfurl_git_sync::Db::Postgres(pool) => sqlx::migrate!("./migrations/postgres")
+        unfurl_git_sync::Pool::Postgres(pool) => sqlx::migrate!("./migrations/postgres")
             .run(pool)
             .await
             .expect("migrate"),
     }
+    assert_eq!(db.pending_text().await.expect("count"), 0, "nothing queued");
+    let all = "SELECT id FROM record ORDER BY id";
+    assert_eq!(indexed_ids(db).await, ids_on(db, all, all).await);
     for text in ["backfilled", "old.git"] {
-        let found = keys_found(sync, RecordQuery::default().text(text)).await;
+        let found = keys_of(sync, RecordQuery::default().text(text)).await;
         assert_eq!(found, ["git://example.com/old.git"], "{text}");
     }
-    let (index, records) = text_index_rows(db).await;
-    assert_eq!(index, records);
 }
 crud_test!(the_text_index_migration_indexes_existing_records);
+
+/// Index every queued record's text.
+async fn index_all(db: &unfurl_git_sync::Db) {
+    db.index_pending_text(usize::MAX).await.expect("index");
+    assert_eq!(db.pending_text().await.expect("count"), 0);
+}
+
+/// The id of the row at `key` in the fixture's file.
+async fn row_id(db: &unfurl_git_sync::Db, key: &str) -> i64 {
+    let sql = format!("SELECT id FROM record WHERE key = '{key}' AND NOT deleted");
+    let ids = ids_on(db, &sql, &sql).await;
+    assert_eq!(ids.len(), 1, "{key}: {ids:?}");
+    ids[0]
+}
+
+/// A record whose json changed after its text was indexed, as `rebase_edit`
+/// changes a tombstone's, matches its new text and not the old the index
+/// still holds.
+async fn a_queued_update_matches_its_new_text_alone(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let db = sync.db();
+    let key = "git://example.com/quagga.git";
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "quaggaold"}),
+    )
+    .await;
+    index_all(db).await;
+    let id = row_id(db, key).await;
+    run_on(
+        db,
+        &[&format!(
+            "UPDATE record SET json = jsonb('{{\"name\": \"quagganew\"}}') WHERE id = {id}"
+        )],
+        &[&format!(
+            "UPDATE record SET json = '{{\"name\": \"quagganew\"}}'::jsonb WHERE id = {id}"
+        )],
+    )
+    .await;
+    assert_eq!(db.pending_text().await.expect("count"), 1);
+    let stale = ids_on(
+        db,
+        "SELECT rowid FROM record_text WHERE record_text MATCH '\"quaggaold\"'",
+        "SELECT id FROM record_text WHERE body LIKE '%quaggaold%'",
+    )
+    .await;
+    assert_eq!(stale, [id], "the index has the old text");
+    let search = |text: &str| keys_of(sync, RecordQuery::default().text(text));
+    assert!(search("quaggaold").await.is_empty());
+    assert_eq!(search("quagganew").await, [key]);
+    index_all(db).await;
+    assert!(search("quaggaold").await.is_empty());
+    assert_eq!(search("quagganew").await, [key]);
+}
+crud_test!(a_queued_update_matches_its_new_text_alone);
+
+/// A record deleted before its text was indexed leaves neither an index
+/// entry nor a place in the queue, and doesn't match.
+async fn a_record_deleted_while_queued_leaves_no_trace(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let db = sync.db();
+    index_all(db).await;
+    let key = "git://example.com/fleeting.git";
+    put_text(
+        sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "fleetingly"}),
+    )
+    .await;
+    let id = row_id(db, key).await;
+    assert_eq!(db.pending_text().await.expect("count"), 1);
+    sync.delete_record(Some(TEXT_FILE), "/repositories", key, None, false)
+        .await
+        .expect("delete");
+    let gone = format!("SELECT id FROM record WHERE id = {id}");
+    assert!(
+        ids_on(db, &gone, &gone).await.is_empty(),
+        "the row is deleted"
+    );
+    let orphans = "SELECT p.id FROM record_text_pending p LEFT JOIN record r ON r.id = p.id \
+                   WHERE r.id IS NULL";
+    assert!(ids_on(db, orphans, orphans).await.is_empty());
+    let found = keys_of(sync, RecordQuery::default().text("fleetingly")).await;
+    assert!(found.is_empty(), "{found:?}");
+    check_text_index(db, "deleted while queued").await;
+}
+crud_test!(a_record_deleted_while_queued_leaves_no_trace);
+
+/// With background indexing on, the writes that follow leave the queue
+/// empty once it's done, however they overlap it.
+async fn the_background_index_empties_the_queue(sync: &SyncedRepo, _tmp: &TempDir) {
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let db = sync.db();
+    assert!(
+        db.pending_text().await.expect("count") > 0,
+        "off by default"
+    );
+    db.index_text_in_background(true);
+    for i in 0..20 {
+        let json = serde_json::json!({"name": format!("drained{i:02}")});
+        put_text(
+            sync,
+            "/repositories",
+            &format!("git://example.com/d{i}.git"),
+            json,
+        )
+        .await;
+    }
+    let waited = std::time::Duration::from_secs(20);
+    tokio::time::timeout(waited, db.wait_for_text_index())
+        .await
+        .expect("the drain ends");
+    assert_eq!(db.pending_text().await.expect("count"), 0);
+    let all = "SELECT id FROM record ORDER BY id";
+    assert_eq!(indexed_ids(db).await, ids_on(db, all, all).await);
+    let id = row_id(db, "git://example.com/d7.git").await;
+    let found = ids_on(
+        db,
+        "SELECT rowid FROM record_text WHERE record_text MATCH '\"drained07\"'",
+        "SELECT id FROM record_text WHERE body LIKE '%drained07%'",
+    )
+    .await;
+    assert_eq!(found, [id]);
+}
+crud_test!(the_background_index_empties_the_queue);
+
+/// On a database file, a write whose transaction reads before it writes,
+/// such as a file's deletion, waits for the background index's
+/// transactions rather than failing with the database locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_that_reads_first_waits_for_the_background_index() {
+    let (tmp, url) = file_backed_fixture().await;
+    let sync = open_at(tmp.path(), &url).await;
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    sync.db().index_text_in_background(true);
+    for round in 0..10 {
+        let ops = (0..300)
+            .map(|i| BatchOp::Upsert {
+                file_path: Some(TEXT_FILE.to_string()),
+                path: "/repositories".to_string(),
+                key: format!("git://example.com/r{round}-{i}.git"),
+                json: serde_json::json!({"name": format!("round{round} record{i}")}),
+                expected: None,
+                resolve: false,
+            })
+            .collect();
+        sync.apply_batch(ops, true, None).await.expect("batch");
+        sync.delete_file(TEXT_FILE, None)
+            .await
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    sync.db().wait_for_text_index().await;
+    assert_eq!(sync.db().pending_text().await.expect("count"), 0);
+}
+
+/// Two handles on one database file, each writing a batch and then
+/// deleting the file, whose transaction reads before it writes: each waits
+/// for the other's write lock rather than failing with the database locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writers_contending_on_a_read_first_write_wait_for_each_other() {
+    let (tmp, url) = file_backed_fixture().await;
+    let first = open_at(tmp.path(), &url).await;
+    first
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let second = open_at(tmp.path(), &url).await;
+    let write = |sync: SyncedRepo, name: &'static str| async move {
+        for round in 0..30 {
+            let ops = (0..10)
+                .map(|i| BatchOp::Upsert {
+                    file_path: Some(TEXT_FILE.to_string()),
+                    path: "/repositories".to_string(),
+                    key: format!("git://example.com/{name}{round}-{i}.git"),
+                    json: serde_json::json!({"name": name}),
+                    expected: None,
+                    resolve: false,
+                })
+                .collect();
+            sync.apply_batch(ops, true, None)
+                .await
+                .unwrap_or_else(|e| panic!("{name} round {round}: {e}"));
+            match sync.delete_file(TEXT_FILE, None).await {
+                Ok(_) | Err(Error::NotFound { .. }) => {}
+                Err(e) => panic!("{name} round {round}: {e}"),
+            }
+        }
+    };
+    let (a, b) = tokio::join!(
+        tokio::spawn(write(first, "first")),
+        tokio::spawn(write(second, "second"))
+    );
+    a.expect("first writer");
+    b.expect("second writer");
+}
+
+/// While one handle's background index drains a queue of several
+/// transactions on a database file, another handle's writes all go
+/// through: the drain lets go of the write lock between transactions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_go_through_while_a_long_queue_drains() {
+    const QUEUED: usize = 8000;
+    let (tmp, url) = file_backed_fixture().await;
+    let draining = open_at(tmp.path(), &url).await;
+    draining
+        .update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let ops = (0..QUEUED)
+        .map(|i| BatchOp::Upsert {
+            file_path: Some(TEXT_FILE.to_string()),
+            path: "/repositories".to_string(),
+            key: format!("git://example.com/queued{i}.git"),
+            json: serde_json::json!({"name": format!("queued record {i}")}),
+            expected: None,
+            resolve: false,
+        })
+        .collect();
+    draining.apply_batch(ops, true, None).await.expect("batch");
+    let queued = draining.db().pending_text().await.expect("count");
+    assert!(queued >= QUEUED as i64, "{queued}");
+    let writer = open_at(tmp.path(), &url).await;
+    draining.db().index_text_in_background(true);
+    put_text(
+        &draining,
+        "/repositories",
+        "git://example.com/start.git",
+        serde_json::json!({"name": "start"}),
+    )
+    .await;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiter = {
+        let (db, done) = (draining.db().clone(), done.clone());
+        tokio::spawn(async move {
+            db.wait_for_text_index().await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    let mut rounds = 0;
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        let ops = (0..10)
+            .map(|i| BatchOp::Upsert {
+                file_path: Some(TEXT_FILE.to_string()),
+                path: "/repositories".to_string(),
+                key: format!("git://example.com/w{rounds}-{i}.git"),
+                json: serde_json::json!({"name": "written"}),
+                expected: None,
+                resolve: false,
+            })
+            .collect();
+        writer
+            .apply_batch(ops, true, None)
+            .await
+            .unwrap_or_else(|e| panic!("write {rounds}, while draining: {e}"));
+        rounds += 1;
+    }
+    waiter.await.expect("waiter");
+    // the other handle's last writes, queued after the drain
+    put_text(
+        &draining,
+        "/repositories",
+        "git://example.com/end.git",
+        serde_json::json!({"name": "end"}),
+    )
+    .await;
+    draining.db().wait_for_text_index().await;
+    assert_eq!(draining.db().pending_text().await.expect("count"), 0);
+}
+
+/// A database opened read-only, which can't index its queue, finds a queued
+/// record by its text.
+#[tokio::test]
+async fn a_read_only_database_finds_queued_records() {
+    use sqlx::Connection as _;
+    use std::fs::{set_permissions, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    common::init_repo_with_fixture(tmp.path()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("sync.db").display());
+    let sync = open_at(tmp.path(), &url).await;
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    index_all(sync.db()).await;
+    let key = "git://example.com/readonly.git";
+    put_text(
+        &sync,
+        "/repositories",
+        key,
+        serde_json::json!({"name": "unindexedzebu"}),
+    )
+    .await;
+    sync.db().close().await;
+    drop(sync);
+    // the pool's connections can close together, each seeing another still
+    // open, so none removes -wal and -shm; one opened after them closes last
+    let mut last = sqlx::SqliteConnection::connect(&url)
+        .await
+        .expect("connect");
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut last)
+        .await
+        .expect("checkpoint");
+    sqlx::Connection::close(last).await.expect("close");
+    let leftover = || {
+        ["sync.db-wal", "sync.db-shm"]
+            .into_iter()
+            .filter(|f| dir.path().join(f).exists())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..50 {
+        if leftover().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(leftover().is_empty(), "still there: {:?}", leftover());
+    set_permissions(dir.path(), Permissions::from_mode(0o555)).expect("chmod");
+    let reopened = SyncedRepo::open(
+        tmp.path(),
+        unfurl_git_sync::DbConfig::Sqlite { url },
+        unfurl_git_sync::FormatRegistry::with_builtins(),
+    )
+    .await;
+    let found = match &reopened {
+        Ok(sync) => Some((
+            sync.db().pending_text().await,
+            sync.find_records(&RecordQuery::default().text("unindexedzebu"))
+                .await,
+            sync.db().index_pending_text(10).await,
+        )),
+        Err(_) => None,
+    };
+    set_permissions(dir.path(), Permissions::from_mode(0o755)).expect("chmod");
+    reopened.expect("open read-only");
+    let (pending, found, indexed) = found.expect("read");
+    assert_eq!(pending.expect("count"), 1);
+    let keys: Vec<String> = found.expect("find").into_iter().map(|r| r.key).collect();
+    assert_eq!(keys, [key]);
+    assert!(indexed.is_err(), "can't index: {indexed:?}");
+}

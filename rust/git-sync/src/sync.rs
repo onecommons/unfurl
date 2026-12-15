@@ -382,6 +382,7 @@ impl SyncedRepo {
         message: &str,
         options: CommitOptions,
     ) -> Result<Committed> {
+        let _indexed = self.db().after_write();
         self.commit_repository_racing(message, options, async || Ok(()))
             .await
     }

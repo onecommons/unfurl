@@ -960,7 +960,7 @@ pub(crate) async fn withdraw_edits<DB: Store>(
     pool: &sqlx::Pool<DB>,
     file_path: &str,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     let d = DB::segs(&mut tx, sync.worktree_id()).await?.draft;
     for x in DB::rows_in(&mut tx, d, Some(file_path), false).await? {
         if x.is_edit() {
@@ -1066,7 +1066,7 @@ pub(crate) async fn scan_in_pool<DB: Store>(
     stats: &mut SyncOutcome,
 ) -> Result<()> {
     let w = sync.worktree_id();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     if let Some(Head {
         commit: head,
         files: head_files,
@@ -1162,7 +1162,7 @@ pub(crate) async fn commit_in_pool<DB: Store>(
     } = carried;
     let w = sync.worktree_id();
     let mut stats = SyncOutcome::default();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // before the fold reads the head: a fork or split may close or split
     // it (§4.14)
     DB::lock_family(&mut tx, sync.family_id()).await?;

@@ -37,7 +37,7 @@ pub(crate) async fn set_deleted(
     deleted: bool,
 ) -> Result<()> {
     on_pool!(db, pool => {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin_write(pool).await?;
         Store::set_file_deleted(&mut tx, worktree_id, file_path, deleted).await?;
         tx.commit().await?;
         Ok(())

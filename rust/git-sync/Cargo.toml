@@ -35,7 +35,7 @@ sqlite = []
 fault-injection = []
 
 [dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "sync", "time"] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio-rustls",
     "macros",

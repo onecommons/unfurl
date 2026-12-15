@@ -1840,7 +1840,6 @@ pub(crate) const MAX_SEARCH_CHARS: usize = 256;
 
 /// `text` with `\\`, `%` and `_` escaped by `\\`, to match literally in a
 /// LIKE pattern.
-#[cfg(feature = "postgres")]
 pub(crate) fn escape_like(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")

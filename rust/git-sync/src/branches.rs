@@ -28,6 +28,7 @@ impl SyncedRepo {
     /// fork, or a local ref of it, exists; [`Error::Other`] when `pushed`
     /// doesn't descend from R, or R moved before the fork.
     pub async fn fork_branch(&self, branch: &str, pushed: CommitId) -> Result<Forked> {
+        let _indexed = self.db().after_write();
         let worktree = self.get_worktree().await?;
         let Some(r) = worktree.commit_id else {
             return Err(Error::Other(format!(
@@ -136,6 +137,7 @@ impl SyncedRepo {
         atomic: bool,
         meta: Option<TxnMeta>,
     ) -> Result<BatchOutcome> {
+        let _indexed = self.db().after_write();
         let writer = Writer {
             worktree_id: self.branch_worktree(branch).await?,
             family_id: self.family_id(),
@@ -163,6 +165,7 @@ impl SyncedRepo {
     /// when the branch's ref names a commit that isn't the branch's or
     /// before it.
     pub async fn commit_branch(&self, branch: &str, message: &str) -> Result<Option<CommitId>> {
+        let _indexed = self.db().after_write();
         // the repository is opened for each step between awaits: one held
         // across an await makes this future not `Send`
         let w = self.branch_worktree(branch).await?;
@@ -256,6 +259,7 @@ impl SyncedRepo {
     /// checked out; when its ref names a commit that isn't its own or
     /// before it; or when its commit moved meanwhile.
     pub async fn rebase_branch(&self, branch: &str, onto: CommitId) -> Result<BranchRebased> {
+        let _indexed = self.db().after_write();
         let w = self.branch_worktree(branch).await?;
         self.rebase_worktree(w, branch, onto).await
     }
@@ -273,6 +277,7 @@ impl SyncedRepo {
     ///
     /// As [`Self::rebase_branch`].
     pub async fn reset_branch(&self, branch: &str, onto: CommitId) -> Result<BranchRebased> {
+        let _indexed = self.db().after_write();
         let w = self.branch_worktree(branch).await?;
         self.reset_worktree(w, branch, onto).await
     }
@@ -423,7 +428,7 @@ async fn branch_onto_in_pool<DB: Store>(
     m: &Move,
     files: &[crate::scan::HeadFile],
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     DB::lock_family(&mut tx, family).await?;
     if DB::head_commit(&mut tx, m.w).await? != Some(m.base) {
         return Err(Error::Other(format!(
@@ -495,7 +500,7 @@ async fn fork_in_pool<DB: Store>(
     history: &mut crate::ids::History<'_>,
     at: &At<'_>,
 ) -> Result<i64> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     // before any read: SQLite can't take the write lock after one
     DB::lock_family(&mut tx, sync.family_id()).await?;
     let head = DB::head_commit(&mut tx, sync.worktree_id()).await?;

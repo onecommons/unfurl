@@ -8,7 +8,9 @@ mod common;
 
 use common::crud_test;
 use tempfile::TempDir;
-use unfurl_git_sync::{Db, FormatRegistry, RecordQuery, ScanOptions, SyncedRepo, WorktreeFilter};
+use unfurl_git_sync::{
+    Db, FormatRegistry, Pool, RecordQuery, ScanOptions, SyncedRepo, WorktreeFilter,
+};
 
 const MOVER: &str = "git://example.com/mover.git";
 
@@ -71,15 +73,15 @@ async fn hidden(db: &Db, w: i64, key: &str) -> Vec<(String, i64, i64)> {
          JOIN record r ON r.id = x.record_id \
          WHERE x.segment_id = (SELECT draft_segment_id FROM worktree WHERE id = ?1) \
          AND r.key = ?2 AND NOT r.deleted";
-    let mut rows: Vec<(String, i64, i64)> = match db {
-        Db::Sqlite(pool) => sqlx::query_as(sql)
+    let mut rows: Vec<(String, i64, i64)> = match db.pool() {
+        Pool::Sqlite(pool) => sqlx::query_as(sql)
             .bind(w)
             .bind(key)
             .fetch_all(pool)
             .await
             .expect("query"),
         #[cfg(feature = "postgres")]
-        Db::Postgres(pool) => sqlx::query_as(&sql.replace("?1", "$1").replace("?2", "$2"))
+        Pool::Postgres(pool) => sqlx::query_as(&sql.replace("?1", "$1").replace("?2", "$2"))
             .bind(w)
             .bind(key)
             .fetch_all(pool)

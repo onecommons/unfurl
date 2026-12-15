@@ -85,6 +85,7 @@ impl SyncedRepo {
     ///
     /// A failure reading git or the database.
     pub async fn rebase_onto(&self, upstream: CommitId) -> Result<Rebased> {
+        let _indexed = self.db().after_write();
         self.refresh_scope().await?;
         let repo = self.repo()?;
         let worktree = db::worktree::get(self.db(), self.worktree_id()).await?;
@@ -438,7 +439,7 @@ async fn rebase_in_pool<DB: Store>(
     r: &Rebase<'_>,
 ) -> Result<Option<&'static str>> {
     let (w, family) = (sync.worktree_id(), sync.family_id());
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     DB::lock_family(&mut tx, family).await?;
     if DB::head_commit(&mut tx, w).await? != Some(r.head) {
         return Ok(Some("HEAD moved in the database"));
