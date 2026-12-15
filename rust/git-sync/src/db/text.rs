@@ -35,6 +35,11 @@ pub(crate) struct TextIndexState {
     dirty: AtomicBool,
     /// Wakes [`Db::wait_for_text_index`] when a drain ends.
     idle: Notify,
+    /// Whether [`Db::close`] has begun: a drain stops at its next
+    /// transaction, and doesn't wait to retry one.
+    closing: AtomicBool,
+    /// Wakes a drain waiting to retry when [`Db::close`] begins.
+    closed: Notify,
 }
 
 /// Starts a background drain when dropped, at the end of a write API.
@@ -78,11 +83,32 @@ impl Db {
 
     /// Wait until no background drain is running or about to run.
     pub async fn wait_for_text_index(&self) {
+        let state = &self.text_index;
         loop {
-            let idle = self.text_index.idle.notified();
+            let idle = state.idle.notified();
             tokio::pin!(idle);
             idle.as_mut().enable();
-            if !self.text_index.running.load(SeqCst) && !self.text_index.dirty.load(SeqCst) {
+            let pending = state.dirty.load(SeqCst) && !state.closing.load(SeqCst);
+            if !state.running.load(SeqCst) && !pending {
+                return;
+            }
+            idle.await;
+        }
+    }
+
+    /// Turn background indexing off for good and wait for a running drain
+    /// to stop, at its next transaction; what it hasn't indexed stays
+    /// queued.
+    pub(crate) async fn stop_text_index(&self) {
+        let state = &self.text_index;
+        state.background.store(false, SeqCst);
+        state.closing.store(true, SeqCst);
+        state.closed.notify_waiters();
+        loop {
+            let idle = state.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if !state.running.load(SeqCst) {
                 return;
             }
             idle.await;
@@ -123,7 +149,10 @@ impl Db {
             state.dirty.store(false, SeqCst);
             self.drain_queue().await;
             state.running.store(false, SeqCst);
-            if !state.dirty.load(SeqCst) || state.running.swap(true, SeqCst) {
+            if state.closing.load(SeqCst)
+                || !state.dirty.load(SeqCst)
+                || state.running.swap(true, SeqCst)
+            {
                 break;
             }
         }
@@ -131,23 +160,43 @@ impl Db {
     }
 
     /// Index the queue in transactions of [`CHUNK`] records, until one finds
-    /// none or fails; one that finds the database locked is retried after
-    /// each of [`LOCKED_RETRY_WAITS`].
+    /// none or fails, or [`Self::close`] begins; one that finds the database
+    /// locked is retried after each of [`LOCKED_RETRY_WAITS`].
     async fn drain_queue(&self) {
         let mut waits = LOCKED_RETRY_WAITS.iter();
-        loop {
+        while !self.text_index.closing.load(SeqCst) {
             match self.index_pending_text(CHUNK).await {
                 Ok(0) => return,
                 Ok(_) => waits = LOCKED_RETRY_WAITS.iter(),
                 Err(Error::Db(sqlx::Error::PoolClosed)) => return,
                 Err(e) => match waits.next().filter(|_| is_sqlite_busy(&e)) {
-                    Some(wait) => tokio::time::sleep(*wait).await,
+                    Some(wait) => {
+                        if !self.pause(*wait).await {
+                            return;
+                        }
+                    }
                     None => {
                         tracing::warn!(error = %e, "couldn't index queued record text");
                         return;
                     }
                 },
             }
+        }
+    }
+
+    /// Sleep for `wait`, or until [`Self::close`] begins; returns whether it
+    /// slept the whole wait.
+    async fn pause(&self, wait: Duration) -> bool {
+        let state = &self.text_index;
+        let closed = state.closed.notified();
+        tokio::pin!(closed);
+        closed.as_mut().enable();
+        if state.closing.load(SeqCst) {
+            return false;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => true,
+            () = closed => false,
         }
     }
 }
@@ -280,6 +329,60 @@ mod tests {
             .expect("the drain ends");
         release.await.expect("release");
         assert_eq!(db.pending_text().await.expect("count"), 0);
+        assert_eq!(warnings.load(Ordering::SeqCst), 0, "a warning was logged");
+    }
+
+    /// A close while the drain waits to retry a transaction that found the
+    /// database locked returns without waiting out the retries, and the
+    /// drain gives up quietly.
+    #[tokio::test]
+    async fn a_close_ends_a_drain_waiting_to_retry() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("sync.db").display());
+        // a short busy timeout, so the drain spends its time waiting to retry
+        let options = <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(&url)
+            .expect("url")
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_millis(200));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .expect("open");
+        sqlx::migrate!("./migrations/sqlite")
+            .run(&pool)
+            .await
+            .expect("migrate");
+        let db = Db::from(pool);
+        let mut holder = sqlx::SqliteConnection::connect(&url)
+            .await
+            .expect("connect");
+        sqlx::query("INSERT INTO record_text_pending(id) VALUES (1)")
+            .execute(&mut holder)
+            .await
+            .expect("queue");
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut holder)
+            .await
+            .expect("take the write lock");
+        db.index_text_in_background(true);
+        db.text_written();
+        // attempts end at 0.2, 0.5 and 1.2 s, then a 2 s wait to retry
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let closing = std::time::Instant::now();
+        db.close().await;
+        let took = closing.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(500),
+            "close took {took:?}"
+        );
+        sqlx::query("COMMIT")
+            .execute(&mut holder)
+            .await
+            .expect("let go of the lock");
+        holder.close().await.expect("close");
         assert_eq!(warnings.load(Ordering::SeqCst), 0, "a warning was logged");
     }
 }

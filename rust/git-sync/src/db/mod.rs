@@ -419,10 +419,19 @@ impl Db {
         }
     }
 
-    /// Close every connection, waiting for those in use to be returned;
-    /// the pool, and every handle sharing it, refuses further queries.
+    /// Stop background indexing, waiting for a running drain to finish its
+    /// transaction, then close every connection, waiting for those in use
+    /// to be returned; the pool, and every handle sharing it, refuses
+    /// further queries. On SQLite, the database's `-wal` and `-shm` files
+    /// are gone after.
     pub async fn close(&self) {
-        on_pool!(self, pool => pool.close().await)
+        self.stop_text_index().await;
+        on_pool!(self, pool => pool.close().await);
+        match self.pool() {
+            Pool::Sqlite(pool) => remove_wal(pool).await,
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(_) => {}
+        }
     }
 
     /// Every worktree in the database `filter` matches, by id.
@@ -481,6 +490,37 @@ async fn open_sqlite(opts: sqlx::sqlite::SqliteConnectOptions) -> Result<Db> {
     check_sqlite_version(&pool).await?;
     sqlx::migrate!("./migrations/sqlite").run(&pool).await?;
     Ok(pool.into())
+}
+
+/// Check a closed pool's database's write-ahead log into it through one
+/// last connection, whose close removes the `-wal` and `-shm` files; a
+/// failure is logged. Nothing to do where neither file exists: an
+/// in-memory or read-only database.
+async fn remove_wal(pool: &sqlx::Pool<sqlx::Sqlite>) {
+    use sqlx::Connection;
+    let options = pool.connect_options();
+    let beside = |suffix: &str| {
+        let mut name = options.get_filename().as_os_str().to_os_string();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    if !beside("-wal").exists() && !beside("-shm").exists() {
+        return;
+    }
+    let last = async {
+        let mut conn = sqlx::SqliteConnection::connect_with(&options).await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut conn)
+            .await?;
+        conn.close().await
+    };
+    if let Err(e) = last.await {
+        tracing::warn!(
+            file = %options.get_filename().display(),
+            error = %e,
+            "couldn't remove the database's write-ahead log on close"
+        );
+    }
 }
 
 /// Whether `e` is one of SQLite's `SQLITE_READONLY` errors.

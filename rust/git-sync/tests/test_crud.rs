@@ -5578,11 +5578,137 @@ async fn writes_go_through_while_a_long_queue_drains() {
     assert_eq!(draining.db().pending_text().await.expect("count"), 0);
 }
 
+/// The write-ahead log files beside the SQLite database `file`.
+fn wal_files(file: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ["-wal", "-shm"]
+        .into_iter()
+        .map(|suffix| {
+            let mut name = file.as_os_str().to_os_string();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        })
+        .filter(|f| f.exists())
+        .collect()
+}
+
+/// After reads and writes through several of the pool's connections at
+/// once, closing the database leaves no `-wal` or `-shm` file beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_a_database_removes_its_write_ahead_log() {
+    let (tmp, url) = file_backed_fixture().await;
+    let sync = open_at(tmp.path(), &url).await;
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let writes = (0..4).map(|i| {
+        let sync = sync.clone();
+        tokio::spawn(async move {
+            let key = format!("git://example.com/wal{i}.git");
+            put_text(
+                &sync,
+                "/repositories",
+                &key,
+                serde_json::json!({"name": "wal"}),
+            )
+            .await;
+            sync.find_records(&RecordQuery::default().path("/repositories"))
+                .await
+                .expect("find");
+        })
+    });
+    for write in writes.collect::<Vec<_>>() {
+        write.await.expect("write");
+    }
+    let file = tmp.path().join("sync.db");
+    assert!(
+        !wal_files(&file).is_empty(),
+        "the pool wrote through its log"
+    );
+    sync.db().close().await;
+    let left = wal_files(&file);
+    assert!(left.is_empty(), "still there: {left:?}");
+}
+
+/// Closing a database while its background index drains a long queue
+/// waits for the drain's transaction, not the queue: the drain has
+/// stopped when it returns, what's left stays queued, and the next open
+/// with background indexing on drains it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_a_database_stops_its_drain_at_a_transaction() {
+    const QUEUED: usize = 5000;
+    let (tmp, url) = file_backed_fixture().await;
+    let sync = open_at(tmp.path(), &url).await;
+    sync.update_from_working_dir(ScanOptions::default())
+        .await
+        .expect("update");
+    let ops = (0..QUEUED)
+        .map(|i| BatchOp::Upsert {
+            file_path: Some(TEXT_FILE.to_string()),
+            path: "/repositories".to_string(),
+            key: format!("git://example.com/queued{i}.git"),
+            json: serde_json::json!({"name": format!("queued record {i}")}),
+            expected: None,
+            resolve: false,
+        })
+        .collect();
+    sync.apply_batch(ops, true, None).await.expect("batch");
+    let db = sync.db().clone();
+    let queued = db.pending_text().await.expect("count");
+    db.index_text_in_background(true);
+    let start = serde_json::json!({"name": "start"});
+    put_text(&sync, "/repositories", "git://example.com/start.git", start).await;
+    // the drain has made a start
+    while db.pending_text().await.expect("count") >= queued {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let closing = std::time::Instant::now();
+    db.close().await;
+    let took = closing.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(3),
+        "close took {took:?}"
+    );
+    assert!(!db.indexes_text_in_background());
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        db.wait_for_text_index(),
+    )
+    .await
+    .expect("no drain runs after close");
+    drop(sync);
+
+    let reopened = open_at(tmp.path(), &url).await;
+    let left = reopened.db().pending_text().await.expect("count");
+    assert!(left > 0, "a close stops the drain before it ends");
+    let all = "SELECT count(*) FROM record";
+    let records: i64 = match reopened.db().pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => sqlx::query_scalar(all).fetch_one(pool).await,
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Pool::Postgres(_) => unreachable!("a SQLite file"),
+    }
+    .expect("count");
+    let indexed: i64 = match reopened.db().pool() {
+        unfurl_git_sync::Pool::Sqlite(pool) => {
+            sqlx::query_scalar("SELECT count(*) FROM record_text")
+                .fetch_one(pool)
+                .await
+        }
+        #[cfg(feature = "postgres")]
+        unfurl_git_sync::Pool::Postgres(_) => unreachable!("a SQLite file"),
+    }
+    .expect("count");
+    assert_eq!(indexed + left, records, "each record indexed or queued");
+    reopened.db().index_text_in_background(true);
+    let end = serde_json::json!({"name": "end"});
+    put_text(&reopened, "/repositories", "git://example.com/end.git", end).await;
+    reopened.db().wait_for_text_index().await;
+    assert_eq!(reopened.db().pending_text().await.expect("count"), 0);
+}
+
 /// A database opened read-only, which can't index its queue, finds a queued
 /// record by its text.
 #[tokio::test]
 async fn a_read_only_database_finds_queued_records() {
-    use sqlx::Connection as _;
     use std::fs::{set_permissions, Permissions};
     use std::os::unix::fs::PermissionsExt;
 
@@ -5605,29 +5731,8 @@ async fn a_read_only_database_finds_queued_records() {
     .await;
     sync.db().close().await;
     drop(sync);
-    // the pool's connections can close together, each seeing another still
-    // open, so none removes -wal and -shm; one opened after them closes last
-    let mut last = sqlx::SqliteConnection::connect(&url)
-        .await
-        .expect("connect");
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&mut last)
-        .await
-        .expect("checkpoint");
-    sqlx::Connection::close(last).await.expect("close");
-    let leftover = || {
-        ["sync.db-wal", "sync.db-shm"]
-            .into_iter()
-            .filter(|f| dir.path().join(f).exists())
-            .collect::<Vec<_>>()
-    };
-    for _ in 0..50 {
-        if leftover().is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(leftover().is_empty(), "still there: {:?}", leftover());
+    let left = wal_files(&dir.path().join("sync.db"));
+    assert!(left.is_empty(), "still there: {left:?}");
     set_permissions(dir.path(), Permissions::from_mode(0o555)).expect("chmod");
     let reopened = SyncedRepo::open(
         tmp.path(),
