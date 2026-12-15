@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+pub mod capture;
+
 use tempfile::TempDir;
 use unfurl_git_sync::{
     BatchOp, DbConfig, FormatRegistry, Record, RecordConflictKind, ScanOptions, SyncedRepo,

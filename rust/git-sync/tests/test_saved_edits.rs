@@ -4,12 +4,13 @@
 //! until a commit takes them: a scan that finds the file holding another
 //! value, or none, drops the edit, with no conflict.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+mod common;
 
+use std::path::Path;
+
+use common::capture::Warnings;
 use serde_json::json;
 use tempfile::TempDir;
-use tracing_subscriber::layer::SubscriberExt;
 use unfurl_git_sync::{git, DbConfig, FormatRegistry, ScanOptions, SyncedRepo};
 
 const FILE: &str = "cloudmap.yaml";
@@ -100,52 +101,6 @@ async fn written_version(db: &str) -> Option<i64> {
         .expect("file row")
 }
 
-/// The scan's warnings: each message, with its fields.
-#[derive(Clone, Default)]
-struct Warnings(Arc<Mutex<Vec<Warning>>>);
-
-/// A warning's message, and its fields as name and value.
-type Warning = (String, Vec<(String, String)>);
-
-struct Fields(Vec<(String, String)>, String);
-
-impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let value = format!("{value:?}");
-        match field.name() {
-            "message" => self.1 = value,
-            name => self.0.push((name.to_string(), value)),
-        }
-    }
-
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.push((field.name().to_string(), value.to_string()));
-    }
-}
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
-    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if *e.metadata().level() != tracing::Level::WARN {
-            return;
-        }
-        let mut fields = Fields(Vec::new(), String::new());
-        e.record(&mut fields);
-        self.0.lock().expect("lock").push((fields.1, fields.0));
-    }
-}
-
-impl Warnings {
-    fn with(&self, message: &str) -> Vec<Vec<(String, String)>> {
-        self.0
-            .lock()
-            .expect("lock")
-            .iter()
-            .filter(|(m, _)| m == message)
-            .map(|(_, f)| f.clone())
-            .collect()
-    }
-}
-
 fn field<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
     fields
         .iter()
@@ -171,8 +126,7 @@ async fn a_revert_after_a_save_drops_its_edits() {
     write(tmp.path(), &committed());
 
     let warnings = Warnings::default();
-    let _guard =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+    let _capturing = warnings.capture();
     let outcome = scan(&sync).await;
     assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
     assert!(
@@ -314,8 +268,7 @@ async fn many_replaced_edits_are_summed_up() {
     write(tmp.path(), &committed());
 
     let warnings = Warnings::default();
-    let _guard =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+    let _capturing = warnings.capture();
     scan(&sync).await;
     assert!(pending(&sync).await.is_empty());
     assert_eq!(warnings.with(ONE).len(), 10);
