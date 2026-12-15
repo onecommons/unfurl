@@ -1068,7 +1068,9 @@ impl World {
     }
 
     /// Each worktree's ids at a commit a scan split its line at, as
-    /// [`Self::split_ids`] has them.
+    /// [`Self::split_ids`] has them: every worktree whose line holds the
+    /// split segment, a user branch over it too, not only the one the
+    /// split was found in.
     fn adopt_merged_splits(&mut self) {
         for (u, c) in std::mem::take(&mut self.imp.merged_splits) {
             let ending = self.imp.wts[u]
@@ -1079,8 +1081,16 @@ impl World {
             let Some(s) = ending else { continue };
             let mut chain = self.imp.ancestors(s);
             chain.insert(s);
-            let ids = self.split_ids(self.ids_at(u, c), &chain, c);
-            self.own_ids.insert((u, c), ids);
+            let holders: Vec<Wt> = (0..self.imp.wts.len())
+                .filter(|&v| {
+                    let wt = &self.imp.wts[v];
+                    wt.alive && wt.chain.iter().any(|&(t, _)| t == s)
+                })
+                .collect();
+            for v in holders {
+                let ids = self.split_ids(self.ids_at(v, c), &chain, c);
+                self.own_ids.insert((v, c), ids);
+            }
         }
     }
 

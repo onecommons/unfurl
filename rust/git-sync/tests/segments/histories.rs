@@ -2963,3 +2963,27 @@ fn a_read_across_leaves_out_a_move_whose_base_only_a_user_branch_holds() {
         Op::Merge(6, vec![(73, 1)], MergeKind::Regular, 128, vec![]),
     ]);
 }
+
+/// A merge splits main's line at a commit a user branch shares, then main
+/// is rebuilt onto a new root, so the user branch alone holds the split
+/// segment. A fork at another worktree's head at that commit, built on that
+/// segment, takes the ids the split gave it, not the ids main's commit
+/// first recorded.
+#[test]
+fn a_fork_on_a_split_segment_only_a_user_branch_holds_takes_its_ids() {
+    run(&[
+        Op::External(14, vec![(5, false), (4, false)]),
+        Op::Write(253, 4, true),
+        Op::Commit(128),
+        Op::Fork(54, 2),
+        Op::Fork(38, 3),
+        Op::Fork(81, 2),
+        Op::Delete(139),
+        Op::NewUser,
+        Op::Merge(160, vec![(185, 1), (162, 1)], MergeKind::Regular, 56, vec![]),
+        Op::Rebuild(18, 131, 1, true),
+        Op::Fork(128, 3),
+        Op::Fork(99, 1),
+        Op::Fork(56, 0),
+    ]);
+}
