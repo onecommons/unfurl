@@ -7,6 +7,8 @@ Each task tracks and records its modifications to the system's state
 """
 
 import collections
+import contextlib
+import functools
 from datetime import datetime, timedelta
 from io import StringIO
 import itertools
@@ -17,6 +19,8 @@ from typing import (
     AbstractSet,
     FrozenSet,
     Any,
+    Callable,
+    ContextManager,
     Generator,
     Iterable,
     List,
@@ -30,9 +34,10 @@ from typing import (
     Union,
     cast,
     TYPE_CHECKING,
+    TypeVar,
     overload,
 )
-from typing_extensions import Literal, Self, TypedDict
+from typing_extensions import Concatenate, Literal, ParamSpec, Self, TypedDict
 from .support import (
     Status,
     Priority,
@@ -390,20 +395,14 @@ class ConfigTask(TaskView, ConfigChange):
     @property
     def configurator(self) -> Configurator:
         if self._configurator is None:
-            if (
-                self.job
-                and self.job.manifest
-                and not tosca.loader.import_resolver
-                and self.job.manifest.tosca
-            ):
-                resolver = self.job.manifest.tosca.template.import_resolver
-                tosca.loader.install(resolver, self.job.manifest.project_base_path)
             if self.target.template.metadata.get("module"):
                 from .dsl import load_template_module
 
                 # it can register eval functions and classes the operations use
                 load_template_module(self.target.template)
-            self._configurator = self.configSpec.create()
+            self._configurator = self.configSpec.create(
+                self.job.manifest.module_roots if self.job else None
+            )
         return self._configurator
 
     def start_run(self) -> None:
@@ -1070,6 +1069,23 @@ def read_ai_settings(manifest: "YamlManifest") -> AiSettings:
     return local_ai_settings(manifest.localEnv)
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _in_resolver_scope(
+    method: "Callable[Concatenate[Job, _P], _R]",
+) -> "Callable[Concatenate[Job, _P], _R]":
+    """Run ``method`` with the job's import resolver in scope."""
+
+    @functools.wraps(method)
+    def wrapper(self: "Job", *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self.resolver_scope():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Job(ConfigChange):
     """
     runs ConfigTasks and child Jobs
@@ -1232,6 +1248,16 @@ class Job(ConfigChange):
         # if skip_save is "never", save as a regular job
         return self.dry_run and self.jobOptions.skip_save != "never"
 
+    def resolver_scope(self) -> ContextManager[None]:
+        """Scope the import resolver of the job's manifest."""
+        tosca_spec = self.manifest.tosca
+        if not tosca_spec:
+            return contextlib.nullcontext()
+        return tosca.loader.using_resolver(
+            tosca_spec.template.import_resolver, self.manifest.project_base_path
+        )
+
+    @_in_resolver_scope
     def render(self) -> RenderRequests:
         if self.plan_requests is None:
             ready: Sequence[PlanRequest] = self.create_plan()
@@ -1497,6 +1523,7 @@ class Job(ConfigChange):
             )
         self._apply_workfolders()
 
+    @_in_resolver_scope
     def run(self, rendered: RenderRequests) -> None:
         manifest = self.manifest
         start_counter = perf_counter()
@@ -1629,6 +1656,7 @@ class Job(ConfigChange):
         ]
         self.instances = self.jobOptions.instances
 
+    @_in_resolver_scope
     def create_plan(self) -> List[Union[TaskRequest, TaskRequestGroup]]:
         self.validate_job_options()
         joboptions = self.jobOptions
@@ -1876,12 +1904,13 @@ class Job(ConfigChange):
                 self.step_results_reported, external_job.rootResource
             )
             external_jobs.append(external_job)
-            rendered, count = _render(external_job)
-            if not jobOptions.planOnly and count:
-                if manifest is not self.manifest:
-                    external_job.run(rendered)
-                else:
-                    external_job._run(*rendered)
+            with external_job.resolver_scope():
+                rendered, count = _render(external_job)
+                if not jobOptions.planOnly and count:
+                    if manifest is not self.manifest:
+                        external_job.run(rendered)
+                    else:
+                        external_job._run(*rendered)
             if external_job.status == Status.error:
                 break
         return external_jobs

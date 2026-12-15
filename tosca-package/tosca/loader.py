@@ -8,6 +8,7 @@ from importlib.abc import Loader
 from importlib.machinery import ModuleSpec, PathFinder
 from importlib.util import spec_from_file_location, spec_from_loader, module_from_spec
 import weakref
+from contextvars import ContextVar
 from typing_extensions import TypeGuard
 from contextlib import contextmanager
 from typing import (
@@ -17,6 +18,7 @@ from typing import (
     Generator,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Protocol,
     Sequence,
@@ -348,13 +350,14 @@ class RepositoryFinder(PathFinder):
         if names[0] == "tosca_repositories":
             if len(names) == 1:
                 return ModuleSpec(fullname, None, is_package=True)
+            import_resolver = current_resolver()
             if import_resolver:
                 # this may clone a repository
                 repo_path = import_resolver.find_repository_path(names[1])
             else:
                 # assume already created
                 repo_path = os.path.join(
-                    service_template_basedir, "tosca_repositories", names[1]
+                    current_scope().base_dir, "tosca_repositories", names[1]
                 )
             if repo_path:
                 if len(names) == 2:
@@ -387,7 +390,7 @@ class RepositoryFinder(PathFinder):
                     # _NamespacePath missing __getitem__ on older Pythons
                     dir_path = path._path[0]  # type: ignore
             else:
-                dir_path = _service_template_root or service_template_basedir
+                dir_path = current_base_dir()
             if len(names) == 1:
                 return _get_dir_module_spec(fullname, dir_path, modules)
             else:
@@ -420,7 +423,7 @@ class ToscaYamlLoader(Loader):
         self.filepath: str = filepath
         self.modules: Optional[dict] = modules
         # Explicit override for safe_mode. If None, fall back to the
-        # installed import_resolver's get_safe_mode() or global_state.safe_mode.
+        # current resolver's get_safe_mode() or global_state.safe_mode.
         self.safe_mode: Optional[bool] = safe_mode
 
     def create_module(self, spec):
@@ -439,7 +442,7 @@ class ToscaYamlLoader(Loader):
             python_filepath = str(path.parent / (path.stem + ".py"))
             try:
                 src = yaml_to_python(
-                    self.filepath, python_filepath, import_resolver=import_resolver
+                    self.filepath, python_filepath, import_resolver=current_resolver()
                 )
             except Exception:
                 logger.error(f"Error parsing {self.filepath}", exc_info=True)
@@ -451,6 +454,7 @@ class ToscaYamlLoader(Loader):
         if self.safe_mode is not None:
             safe_mode = self.safe_mode
         else:
+            import_resolver = current_resolver()
             safe_mode = (
                 import_resolver.get_safe_mode()
                 if import_resolver
@@ -1399,11 +1403,36 @@ class SafeToscaDslNodeTransformer(ToscaDslNodeTransformer):
 
 
 loader_details = ToscaYamlLoader, [".yaml", ".yml"]
-installed = False
-import_resolver: Optional[ImportResolver] = None
-service_template_basedir = ""
-# set by service_template_root()
-_service_template_root = ""
+
+
+class ResolverScope(NamedTuple):
+    resolver: Optional[ImportResolver]
+    base_dir: str
+    service_template_root: str
+
+
+_DEFAULT_SCOPE = ResolverScope(None, "", "")
+_resolver_scope: ContextVar[ResolverScope] = ContextVar(
+    "tosca_resolver_scope", default=_DEFAULT_SCOPE
+)
+# the base dir the loaded private modules were imported relative to
+_modules_basedir = ""
+
+
+def current_scope() -> ResolverScope:
+    """The import resolver scope in effect."""
+    return _resolver_scope.get()
+
+
+def current_resolver() -> Optional[ImportResolver]:
+    """The import resolver in effect, if any."""
+    return _resolver_scope.get().resolver
+
+
+def current_base_dir() -> str:
+    """The directory ``service_template`` imports resolve against."""
+    scope = _resolver_scope.get()
+    return scope.service_template_root or scope.base_dir
 
 # modules being converted or executed, innermost last
 _executing_modules: List[str] = []
@@ -1418,7 +1447,15 @@ def _executing(full_name: str) -> Generator[None, None, None]:
         _executing_modules.pop()
 
 
-def _clear_private_modules():
+def _private_modules() -> Dict[str, ModuleType]:
+    return {
+        name: module
+        for name, module in sys.modules.items()
+        if name.startswith(("service_template", "tosca_repositories"))
+    }
+
+
+def _clear_private_modules() -> None:
     for name in list(sys.modules):
         if name.startswith(("service_template", "tosca_repositories")):
             # a nested conversion can't remove a module whose import hasn't finished
@@ -1432,33 +1469,61 @@ def _clear_private_modules():
 
 @contextmanager
 def preserve_modules() -> Generator[None, None, None]:
-    """Let a job on another project use its own import resolver, then restore this one and the modules it loaded."""
-    global import_resolver, service_template_basedir
-    saved = (import_resolver, service_template_basedir)
-    modules = {
-        name: module
-        for name, module in sys.modules.items()
-        if name.startswith(("service_template", "tosca_repositories"))
-    }
-    import_resolver = None
+    """Restore the private modules loaded on entry."""
+    global _modules_basedir
+    saved_basedir = _modules_basedir
+    modules = _private_modules()
     try:
         yield
     finally:
         _clear_private_modules()
         sys.modules.update(modules)
-        import_resolver, service_template_basedir = saved
+        _modules_basedir = saved_basedir
 
 
 @contextmanager
 def service_template_root(base_dir: str) -> Generator[None, None, None]:
     """Resolve ``service_template.*`` imports against ``base_dir`` without unloading the modules already imported."""
-    global _service_template_root
-    saved = _service_template_root
-    _service_template_root = base_dir
+    token = _resolver_scope.set(
+        _resolver_scope.get()._replace(service_template_root=base_dir)
+    )
     try:
         yield
     finally:
-        _service_template_root = saved
+        _resolver_scope.reset(token)
+
+
+def _install_finder() -> None:
+    if not any(isinstance(finder, RepositoryFinder) for finder in sys.meta_path):
+        sys.meta_path.insert(0, RepositoryFinder())
+
+
+@contextmanager
+def using_resolver(
+    resolver: Optional[ImportResolver], base_dir: str
+) -> Generator[None, None, None]:
+    """Resolve imports with ``resolver`` and ``base_dir``, unloading the private modules imported relative to another base dir."""
+    global _modules_basedir
+    _install_finder()
+    outer = _resolver_scope.get()
+    if outer.resolver is resolver and outer.base_dir == base_dir:
+        yield
+        return
+    saved_basedir = _modules_basedir
+    saved_modules: Optional[Dict[str, ModuleType]] = None
+    if _modules_basedir and _modules_basedir != base_dir:
+        saved_modules = _private_modules()
+        _clear_private_modules()
+    _modules_basedir = base_dir
+    token = _resolver_scope.set(ResolverScope(resolver, base_dir, ""))
+    try:
+        yield
+    finally:
+        _resolver_scope.reset(token)
+        if saved_modules is not None and outer.base_dir:
+            _clear_private_modules()
+            sys.modules.update(saved_modules)
+            _modules_basedir = saved_basedir
 
 
 def _is_shared_class(cls: type) -> bool:
@@ -1474,35 +1539,6 @@ def _is_shared_class(cls: type) -> bool:
         found = namespace.get(name)
         namespace = getattr(found, "__dict__", {})
     return found is cls
-
-
-def install(import_resolver_: Optional[ImportResolver], base_dir=None) -> str:
-    # insert the path hook ahead of other path hooks
-    global import_resolver
-    import_resolver = import_resolver_
-    global service_template_basedir
-    old_basedir = service_template_basedir
-    if base_dir:
-        service_template_basedir = base_dir
-    else:
-        service_template_basedir = os.getcwd()
-    if old_basedir and service_template_basedir != old_basedir:
-        # delete modules whose contents are relative to the base dir that has changed
-        _clear_private_modules()
-    global installed
-    if installed:
-        return old_basedir
-
-    if not isinstance(sys.meta_path[0], RepositoryFinder):
-        sys.meta_path.insert(0, RepositoryFinder())
-    # XXX this breaks imports in local scope somehow:
-    # sys.path_hooks.insert(0, FileFinder.path_hook(loader_details))
-    # this break some imports:
-    # clear any loaders that might already be in use by the FileFinder
-    # sys.path_importer_cache.clear()
-    # importlib.invalidate_caches()
-    installed = True
-    return old_basedir
 
 
 class PrintCollector:
@@ -1675,7 +1711,7 @@ def restricted_exec(
         temp_module = ModuleType(full_name)
         temp_module.__dict__.update(namespace)
         if full_name == "service_template":
-            temp_module.__path__ = [service_template_basedir]
+            temp_module.__path__ = [current_scope().base_dir]
         modules[full_name] = temp_module
     else:
         temp_module = modules[full_name]

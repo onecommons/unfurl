@@ -23,6 +23,7 @@ Binding between Unfurl's runtime and the TOSCA Python DSL.
 # * use the same mechanism to enable calling methods on objs and expose that as a "computed" expression function.
 # * TODO? special case tosca and unfurl packages to load modules as needed
 
+import contextlib
 import functools
 import inspect
 import io
@@ -36,6 +37,7 @@ import types
 from typing import (
     Any,
     Callable,
+    ContextManager,
     Dict,
     Generator,
     Generic,
@@ -390,24 +392,24 @@ def convert_to_yaml(
     record_module_root(import_resolver.manifest, module_name, base_dir)
     safe_mode = import_resolver.get_safe_mode()
     write_policy = WritePolicy[os.getenv("UNFURL_OVERWRITE_POLICY") or "auto"]
-    tosca.loader.install(import_resolver, base_dir)
     if import_resolver.manifest.modules is None:
         import_resolver.manifest.modules = get_allowed_modules()
     dependencies: List[str] = []
-    yaml_src = python_src_to_yaml_obj(
-        contents,
-        namespace,
-        base_dir,
-        module_name,
-        # can't use readonly yaml since we might write out yaml files with it
-        yaml_dict_type(False),
-        safe_mode,
-        # if not safe_mode then __import__ is used, which updates sys.modules
-        import_resolver.manifest.modules if safe_mode else sys.modules,
-        write_policy,
-        import_resolver,
-        dependencies,
-    )
+    with tosca.loader.using_resolver(import_resolver, base_dir):
+        yaml_src = python_src_to_yaml_obj(
+            contents,
+            namespace,
+            base_dir,
+            module_name,
+            # can't use readonly yaml since we might write out yaml files with it
+            yaml_dict_type(False),
+            safe_mode,
+            # if not safe_mode then __import__ is used, which updates sys.modules
+            import_resolver.manifest.modules if safe_mode else sys.modules,
+            write_policy,
+            import_resolver,
+            dependencies,
+        )
     # the dependencies file isn't written if the conversion isn't saved
     cache_mtimes = import_resolver.manifest.cache_mtimes
     for dependency in dependencies:
@@ -471,7 +473,7 @@ def find_template(template: EntitySpec) -> Optional[ToscaType]:
 
 def load_template_module(template: EntitySpec) -> None:
     """Import the module that defined ``template``, unless in safe mode."""
-    resolver = tosca.loader.import_resolver
+    resolver = template.spec.import_resolver if template.spec else None
     if resolver.get_safe_mode() if resolver else tosca.safe_mode():
         return
     find_template(template)
@@ -521,16 +523,27 @@ def record_module_root(manifest: "Manifest", module_name: str, root: str) -> Non
 
 def _import_template_module(module_name: str, template: EntitySpec) -> types.ModuleType:
     """Import the module a template was defined in, finding ``service_template.*`` modules where they were converted."""
-    resolver = template.spec and template.spec.import_resolver
+    resolver = template.spec.import_resolver if template.spec else None
     manifest = resolver and resolver.manifest
     # the file that set the template's module isn't always where the template came from
     root = (manifest and manifest.module_roots.get(module_name)) or (
         _template_module_root(module_name, template.base_dir)
     )
-    if root is None:
-        return import_module(module_name)
-    with tosca.loader.service_template_root(root):
-        return import_module(module_name)
+    with _template_resolver_scope(resolver):
+        if root is None:
+            return import_module(module_name)
+        with tosca.loader.service_template_root(root):
+            return import_module(module_name)
+
+
+def _template_resolver_scope(
+    resolver: Optional["ImportResolver"],
+) -> ContextManager[None]:
+    """Scope ``resolver`` with its manifest's project base path, unless it's already current."""
+    manifest = resolver and resolver.manifest
+    if not resolver or not manifest or tosca.loader.current_resolver() is resolver:
+        return contextlib.nullcontext()
+    return tosca.loader.using_resolver(resolver, manifest.project_base_path)
 
 
 def _import_context_module(module_name: str, ctx: RefContext) -> types.ModuleType:
@@ -774,7 +787,9 @@ class DslMethodConfigurator(Configurator):
         if _inputs:
             task.configSpec.inputs.update(_inputs)
             task.configSpec.arguments = list(_inputs)
-        self.configurator = task.configSpec.create()
+        self.configurator = task.configSpec.create(
+            task.job.manifest.module_roots if task.job else None
+        )
         # regenerate task.inputs
         task._inputs = None
         task.inputs

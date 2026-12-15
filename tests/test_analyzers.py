@@ -2,7 +2,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -5076,9 +5076,6 @@ def test_a_service_template_exported_in_safe_mode_runs_its_python_in_the_sandbox
     assert "Import of os" in caplog.text and "is not permitted" in caplog.text
 
 
-@pytest.mark.xfail(
-    strict=True, reason="convert_to_yaml leaves its import resolver installed"
-)
 def test_a_safe_mode_conversion_puts_back_the_import_resolver(
     tmp_path, monkeypatch, forget_untrusted_module
 ):
@@ -5088,7 +5085,7 @@ def test_a_safe_mode_conversion_puts_back_the_import_resolver(
 
     monkeypatch.setenv("UNFURL_HOME", "")
     monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
-    before = tosca.loader.import_resolver
+    before = tosca.loader.current_resolver()
     lib = _untrusted_library(
         tmp_path,
         _UNTRUSTED_IMPORT,
@@ -5101,7 +5098,51 @@ def test_a_safe_mode_conversion_puts_back_the_import_resolver(
     )
     with pytest.raises(FatalToscaImportError):
         to_service_template(localenv)
-    assert tosca.loader.import_resolver is before
+    assert tosca.loader.current_resolver() is before
+
+
+class _AfterExportTopology(tosca.Namespace):
+    class Node(tosca.nodes.Root):
+        ran: bool = tosca.Attribute()
+
+        def configure(self, **kw: Any) -> Callable[["_AfterExportTopology.Node", Any], bool]:
+            return _AfterExportTopology.Node.record
+
+        def record(self, task: Any) -> bool:
+            self.ran = True
+            return True
+
+    node = Node()
+
+
+def test_a_dsl_operation_runs_after_a_safe_mode_export(
+    tmp_path, monkeypatch, forget_untrusted_module
+):
+    """A job's DSL operation runs after a safe-mode export in the same process."""
+    from toscaparser.common.exception import FatalToscaImportError
+    from unfurl.job import JobOptions
+    from unfurl.testing import create_runner
+    from unfurl.to_json import to_service_template
+
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.setattr(tosca.loader, "FORCE_SAFE_MODE", "")
+    lib = _untrusted_library(
+        tmp_path,
+        _UNTRUSTED_IMPORT,
+        **{"untrusted_lib_types.py": _UNTRUSTED_PYTHON % str(tmp_path / "ran")},
+    )
+    localenv = LocalEnv(
+        str(lib / "service_template.yaml"),
+        can_be_empty=True,
+        overrides=dict(safe_mode=True),
+    )
+    with pytest.raises(FatalToscaImportError):
+        to_service_template(localenv)
+    topology, runner = create_runner(_AfterExportTopology)
+    job = runner.run(JobOptions(skip_save=True))
+    assert job
+    node = runner.manifest.rootResource.find_instance("_AfterExportTopology.node")
+    assert node and node.attributes.get("ran"), job.summary()
 
 
 def _load_library(lib):

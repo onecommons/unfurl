@@ -279,13 +279,183 @@ def test_find_template_warns_when_the_templates_module_cant_load(
     )
     spec = ToscaSpec(tpl, path=str(tmp_path / "ensemble.yaml"))
     template = spec.topology.node_templates["node"]
-    with tosca.loader.preserve_modules():
-        tosca.loader.install(None, str(tmp_path))
+    with tosca.loader.preserve_modules(), tosca.loader.using_resolver(None, str(tmp_path)):
         with caplog.at_level("WARNING", logger="unfurl"):
             assert find_template(template) is None
     warnings = [r.getMessage() for r in caplog.records if "Can't load the TOSCA" in r.getMessage()]
     assert len(warnings) == 1, warnings
     assert module_name in warnings[0] and reason in warnings[0], warnings[0]
+
+
+def test_an_import_outside_a_job_uses_its_templates_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The template's module imports from a repository that only its manifest's resolver can find."""
+    import tosca.loader
+    from unfurl.dsl import find_template
+    from unfurl.localenv import LocalEnv
+
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    plugins = tmp_path / "plugins"
+    _write(plugins / "dsl_template_module_plugin.py", EVAL_PLUGIN)
+    monkeypatch.syspath_prepend(str(plugins))
+    ensemble = _make_project(root, "ensemble")
+    with tosca.loader.preserve_modules():
+        manifest = LocalEnv(str(ensemble)).get_manifest()
+        assert manifest.tosca and manifest.tosca.topology
+        template = manifest.tosca.topology.node_templates["uses_self"]
+        module_name = template.metadata.get("module")
+        assert module_name
+        tosca.loader._clear_private_modules()
+        monkeypatch.setattr(tosca.global_state, "_all_templates", {})
+        monkeypatch.chdir(tmp_path)
+        assert tosca.loader.current_resolver() is None
+        with caplog.at_level("WARNING", logger="unfurl"):
+            find_template(template)
+        assert "Can't load the TOSCA templates" not in caplog.text
+        assert hasattr(sys.modules.get(module_name), "uses_self")
+
+
+RECORDER_PY = """\
+import tosca
+
+
+class Recorder(tosca.nodes.Root):
+    recorded: str = tosca.Attribute()
+
+    def configure(self, **kw):
+        return Recorder.record
+
+    def record(self, task) -> bool:
+        from tosca_repositories.lib import helper
+
+        self.recorded = helper.VALUE
+        return True
+
+
+recorder = Recorder("recorder")
+"""
+
+RECORDER_ENSEMBLE_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    repositories:
+      lib:
+        url: {url}
+    +?include: ensemble.py
+"""
+
+
+def test_a_jobs_operation_imports_with_the_jobs_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation imports a repository that no conversion imported, which only the job's resolver can find."""
+    import git
+    import tosca.loader
+    from unfurl.job import JobOptions, Runner
+    from unfurl.localenv import LocalEnv
+
+    lib = tmp_path / "lib"
+    _write(lib / "helper.py", 'VALUE = "from the library"\n')
+    repo = git.Repo.init(lib)
+    repo.index.add(["helper.py"])
+    repo.index.commit("library")
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    ensemble = root / "ensemble" / "ensemble.yaml"
+    _write(ensemble.parent / "ensemble.py", RECORDER_PY)
+    _write(ensemble, RECORDER_ENSEMBLE_YAML.format(url=lib.as_uri()))
+    with tosca.loader.preserve_modules():
+        manifest = LocalEnv(str(ensemble)).get_manifest()
+        assert "tosca_repositories.lib" not in sys.modules
+        job = Runner(manifest).run(JobOptions(skip_save=True, instance="recorder"))
+        assert job
+        recorder = manifest.rootResource.find_instance("recorder")
+        assert recorder and recorder.attributes.get("recorded") == "from the library", job.summary()
+
+
+ARTIFACT_TYPES_PY = """\
+import tosca
+import unfurl
+
+
+class RecordingArtifact(unfurl.artifacts.HasConfigurator):
+    className: str = "service_template.recorder:Recorder.record:run"
+
+    def execute(self) -> None:
+        self.set_inputs(note="executed")
+
+
+class UsesArtifact(tosca.nodes.Root):
+    recorded: str = tosca.Attribute()
+
+    def configure(self, **kw):
+        return RecordingArtifact("recording").execute()
+"""
+
+RECORDER_MODULE_PY = """\
+from tosca_repositories.spec.tasktypes import UsesArtifact
+
+
+class Recorder(UsesArtifact):
+    def record(self, task) -> bool:
+        self.recorded = "recorded"
+        return True
+"""
+
+ARTIFACT_ENSEMBLE_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
++include-blueprint:
+  file: ensemble-template.yaml
+  repository: spec
+spec:
+  service_template:
+    imports:
+      - file: recorder.py
+    +?include: ensemble.py
+"""
+
+
+def test_an_artifacts_configurator_imports_from_where_it_was_converted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The artifact's className names a module of the nested project, which the job's base dir doesn't contain."""
+    import tosca.loader
+    from unfurl.job import JobOptions, Runner
+    from unfurl.localenv import LocalEnv
+
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    _write(root / "tasktypes.py", ARTIFACT_TYPES_PY)
+    staging = root / "staging"
+    _write(staging / "unfurl.yaml", "apiVersion: unfurl/v1.0.0\nkind: Project\n")
+    _write(staging / "recorder.py", RECORDER_MODULE_PY)
+    _write(
+        staging / "ensemble.py",
+        "from tosca_repositories.spec.tasktypes import UsesArtifact\n\nnode = UsesArtifact('node')\n",
+    )
+    _write(staging / "ensemble.yaml", ARTIFACT_ENSEMBLE_YAML)
+    with tosca.loader.preserve_modules():
+        manifest = LocalEnv(str(staging / "ensemble.yaml")).get_manifest()
+        assert manifest.project_base_path != str(staging)
+        assert manifest.module_roots.get("service_template.recorder") == str(staging)
+        job = Runner(manifest).run(JobOptions(skip_save=True, instance="node"))
+        assert job
+        node = manifest.rootResource.find_instance("node")
+        assert node and node.attributes.get("recorded") == "recorded", job.summary()
 
 
 LOST_MODULE_ENSEMBLE = """\

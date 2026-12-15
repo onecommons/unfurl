@@ -2184,26 +2184,28 @@ def convert_service_template(
                 (module_name, ns),
                 base_dir,
             ) = converter.convert_import(imp_def)
-            loader.install(template.import_resolver)
-            if not imp_def["file"].endswith(".py"):
-                # if we aren't importing a python file, try to convert it to python
-                if import_path not in converted:
-                    converter.follow_import(
-                        imp_def, import_path + ".py", format, base_dir, converted
-                    )
-                    converted.add(import_path)
-            package = converter.get_package_name()
-            try:
-                module = importlib.import_module(module_name, package)
-                imports.add_imports(ns, module.__dict__)
-            except Exception:
-                if module_name[0] == ".":
-                    logger.error(
-                        f"error importing {module_name} in {package} {imp_def}",
-                        exc_info=True,
-                    )
-                else:
-                    logger.error(f"error importing {module_name}", exc_info=True)
+            with loader.using_resolver(
+                template.import_resolver, loader.current_scope().base_dir or os.getcwd()
+            ):
+                if not imp_def["file"].endswith(".py"):
+                    # if we aren't importing a python file, try to convert it to python
+                    if import_path not in converted:
+                        converter.follow_import(
+                            imp_def, import_path + ".py", format, base_dir, converted
+                        )
+                        converted.add(import_path)
+                package = converter.get_package_name()
+                try:
+                    module = importlib.import_module(module_name, package)
+                    imports.add_imports(ns, module.__dict__)
+                except Exception:
+                    if module_name[0] == ".":
+                        logger.error(
+                            f"error importing {module_name} in {package} {imp_def}",
+                            exc_info=True,
+                        )
+                    else:
+                        logger.error(f"error importing {module_name}", exc_info=True)
             src += import_src
     imports_src = src
 

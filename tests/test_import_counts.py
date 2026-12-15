@@ -26,6 +26,11 @@ from unfurl.to_json import to_deployment
 ALTERNATIONS = 5
 LOADED_ALTERNATIONS = 20
 LIBRARY_MODULES = 25
+# the library's modules, its __init__ and the project's tasktypes
+MAX_EXECUTIONS_PER_SWITCH = LIBRARY_MODULES + 2
+# measured with the import resolver scoped per job and conversion
+MAX_PLAN_THEN_DEPLOY_CLEARED = 89
+MAX_NESTED_PROJECT_CLEARED = 4
 PRIVATE_PREFIXES = ("service_template", "tosca_repositories")
 
 TYPES_PY = """\
@@ -263,10 +268,6 @@ def test_alternating_exports(
     _record(import_counter, recorded, "alternating_exports", export_alternately)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the leaked import resolver keeps one project's service_template modules",
-)
 def test_alternating_loaded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -306,6 +307,7 @@ def test_alternating_loaded(
 
     _record(import_counter, recorded, "alternating_loaded", evaluate_alternately, load)
     assert not wrong, wrong
+    assert max(per_switch) <= MAX_EXECUTIONS_PER_SWITCH, per_switch
 
 
 def test_plan_then_deploy(
@@ -331,6 +333,7 @@ def test_plan_then_deploy(
     counts = _record(import_counter, recorded, "plan_then_deploy", plan_then_deploy)
     # the counters see the deploy import the project's modules
     assert counts.module_executions, counts
+    assert counts.modules_cleared <= MAX_PLAN_THEN_DEPLOY_CLEARED, counts
 
 
 def test_nested_project(
@@ -355,4 +358,5 @@ def test_nested_project(
         assert job and job.status == Status.ok, job.summary()
         return {}
 
-    _record(import_counter, recorded, "nested_project", deploy_nested)
+    counts = _record(import_counter, recorded, "nested_project", deploy_nested)
+    assert counts.modules_cleared <= MAX_NESTED_PROJECT_CLEARED, counts

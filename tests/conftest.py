@@ -93,11 +93,15 @@ def _blocked_message(found: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _restore_import_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Undo the import resolver a test's Python conversion leaves installed; a safe-mode one fails a later test's DSL operations."""
+def _no_leaked_resolver_scope() -> Iterator[None]:
+    """Fail a test that leaves an import resolver scope set, then clear it for the next test."""
     import tosca.loader
 
-    monkeypatch.setattr(tosca.loader, "import_resolver", tosca.loader.import_resolver)
+    yield
+    leaked = tosca.loader.current_scope()
+    if leaked != tosca.loader.ResolverScope(None, "", ""):
+        tosca.loader._resolver_scope.set(tosca.loader.ResolverScope(None, "", ""))
+        pytest.fail(f"the test left an import resolver scope set: {leaked}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)

@@ -2240,10 +2240,11 @@ def validate(ctx, path, **options):
 
     if doc_type == "Python":
         from tosca.python2yaml import python_src_to_yaml_obj
-        from tosca.loader import install
+        from tosca.loader import using_resolver
 
-        install(_stub_resolver({}, localEnv), os.path.dirname(path))
-        with open(path) as f:
+        with open(path) as f, using_resolver(
+            _stub_resolver({}, localEnv), os.path.dirname(os.path.abspath(path))
+        ):
             python_src_to_yaml_obj(f.read(), dict(__file__=os.path.abspath(path)))
     elif doc_type == "TOSCA":
         assert doc

@@ -1216,30 +1216,55 @@ def test_an_external_job_keeps_the_jobs_modules(
 ) -> None:
     """As when a plan first installs a tool with a job on the home project."""
     loader = tosca.loader
-    resolver, other_resolver = object(), object()
+    resolver = object()
     module = ModuleType("tosca_repositories.mylib")
-    monkeypatch.setattr(loader, "import_resolver", resolver)
-    monkeypatch.setattr(loader, "service_template_basedir", str(tmp_path))
-    monkeypatch.setitem(sys.modules, "tosca_repositories.mylib", module)
     job = create_job(
         YamlManifest("apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec: {}\n"),
         JobOptions(skip_save=True),
     )
 
     def run_on_another_project(self: Job, **opts: Any) -> List[Job]:
-        # so that its tasks install their own
-        assert loader.import_resolver is None
-        loader.install(other_resolver, str(tmp_path / "other"))
-        assert "tosca_repositories.mylib" not in sys.modules
+        loader._clear_private_modules()
         sys.modules["tosca_repositories.other"] = ModuleType("other")
         return []
 
     monkeypatch.setattr(Job, "_run_external", run_on_another_project)
-    job.run_external()
-    assert loader.import_resolver is resolver
-    assert loader.service_template_basedir == str(tmp_path)
-    assert sys.modules["tosca_repositories.mylib"] is module
-    assert "tosca_repositories.other" not in sys.modules
+    with loader.preserve_modules(), loader.using_resolver(resolver, str(tmp_path)):
+        sys.modules["tosca_repositories.mylib"] = module
+        job.run_external()
+        assert loader.current_resolver() is resolver
+        assert loader.current_base_dir() == str(tmp_path)
+        assert sys.modules["tosca_repositories.mylib"] is module
+        assert "tosca_repositories.other" not in sys.modules
+
+
+def test_an_include_restores_the_outer_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import toscaparser.imports
+
+    loader = tosca.loader
+    (tmp_path / "included.yaml").write_text(
+        "topology_template:\n  node_templates:\n    node:\n      type: tosca.nodes.Root\n"
+    )
+    (tmp_path / "ensemble.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\nspec:\n"
+        "  service_template:\n    +include: included.yaml\n"
+    )
+    during = []
+    load_yaml = toscaparser.imports.ImportsLoader.load_yaml
+
+    def record_resolver(self, *args: Any, **kw: Any) -> Any:
+        during.append(loader.current_resolver())
+        return load_yaml(self, *args, **kw)
+
+    monkeypatch.setattr(toscaparser.imports.ImportsLoader, "load_yaml", record_resolver)
+    outer = object()
+    with loader.preserve_modules(), loader.using_resolver(outer, str(tmp_path)):
+        manifest = YamlManifest(path=str(tmp_path / "ensemble.yaml"))
+        assert loader.current_resolver() is outer
+    assert manifest.tosca and manifest.tosca.get_template("node")
+    assert during and all(resolver is not outer for resolver in during)
 
 
 def test_manifest_cache_notices_a_template_removed_from_an_imported_module(

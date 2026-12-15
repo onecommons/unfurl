@@ -179,18 +179,25 @@ class ConfigurationSpec:
         expanded = serialize_value(target.attributes)
         return find_schema_errors(expanded, self.preConditions)
 
-    def create(self) -> "Configurator":
+    def create(self, module_roots: Optional[Mapping[str, str]] = None) -> "Configurator":
+        """Create the configurator; ``module_roots`` names the directory each converted ``service_template.*`` module was named relative to."""
         className: str = self.className
         if ":" in className:
             from .dsl import DslMethodConfigurator, import_module
 
             module_name, qualname, action = className.split(":")
-            if tosca.loader.import_resolver:
-                assert not tosca.loader.import_resolver.get_safe_mode(), module_name
+            import_resolver = tosca.loader.current_resolver()
+            if import_resolver:
+                assert not import_resolver.get_safe_mode(), module_name
             else:
                 assert not tosca.safe_mode(), module_name
             if module_name not in sys.modules:
-                module = import_module(module_name)
+                root = module_roots and module_roots.get(module_name)
+                if root:
+                    with tosca.loader.service_template_root(root):
+                        module = import_module(module_name)
+                else:
+                    module = import_module(module_name)
             else:
                 module = sys.modules[module_name]
             parts = qualname.split(".")

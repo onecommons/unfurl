@@ -193,8 +193,9 @@ class Repository(ToscaObject):
         if metadata is not None:
             self._tpl["metadata"] = metadata
         self.credential = credential
-        from .loader import import_resolver
+        from .loader import current_resolver
 
+        import_resolver = current_resolver()
         if import_resolver and self._tosca_name:
             import_resolver.add_repository(self._tosca_name, self._tpl)
 
@@ -364,8 +365,9 @@ def patch_template(
     """
     from . import loader
 
-    if loader.import_resolver:
-        return loader.import_resolver.patch_template(module, template_name, patch)
+    import_resolver = loader.current_resolver()
+    if import_resolver:
+        return import_resolver.patch_template(module, template_name, patch)
     return None
 
 

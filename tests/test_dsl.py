@@ -6,10 +6,11 @@ Run this file as a script to generate Python DSL files from YAML. Accepts an opt
 
 import importlib
 import logging
+import threading
 import os
 import textwrap
 import time
-from types import CodeType
+from types import CodeType, ModuleType
 from typing import Any, Callable, List, Optional, Dict, Sequence, Tuple, Type, Union
 from typing_extensions import Literal
 import typing
@@ -83,33 +84,6 @@ def _to_python(
     finally:
         globals._annotate_namespaces = current
     return src, tosca_yaml
-
-
-@pytest.fixture(autouse=True)
-def _no_leaked_import_resolver():
-    """Run these with no ImportResolver installed, as they do in isolation.
-
-    `tosca.loader.install()` sets a module-level global and has no
-    counterpart, so any earlier test that ran a job (test_tosca's
-    test_import and test_workflows, via job.py) leaves unfurl's
-    ImportResolver installed for the rest of the process. Repository
-    declarations in the DSL then register through it, and
-    `ImportResolver._create_repository` rewrites a scp-style git url --
-    "git@example.com" becomes "ssh://git@example.com" -- which the
-    round-trip comparisons here don't expect. Whether that rewrite belongs
-    there is a separate question; this only keeps it out of these tests.
-    """
-    import tosca.loader
-
-    saved = (tosca.loader.import_resolver, tosca.loader.service_template_basedir)
-    tosca.loader.import_resolver = None
-    try:
-        yield
-    finally:
-        (
-            tosca.loader.import_resolver,
-            tosca.loader.service_template_basedir,
-        ) = saved
 
 
 def _to_yaml(python_src: str, safe_mode, namespace: Optional[dict] = None) -> dict:
@@ -2492,11 +2466,48 @@ def test_nested_conversion_keeps_modules_being_imported(tmp_path):
         "_clear_private_modules()\n"
         "value = 1\n"
     )
-    tosca.loader.install(None, str(tmp_path))
-    try:
-        assert importlib.import_module("tosca_repositories.pkg").value == 1
-    finally:
-        tosca.loader._clear_private_modules()
+    with tosca.loader.using_resolver(None, str(tmp_path)):
+        try:
+            assert importlib.import_module("tosca_repositories.pkg").value == 1
+        finally:
+            tosca.loader._clear_private_modules()
+
+
+def test_threads_see_their_own_resolver_scopes(tmp_path):
+    both_set = threading.Barrier(2, timeout=10)
+    both_read = threading.Barrier(2, timeout=10)
+    seen: Dict[str, bool] = {}
+
+    def in_scope(name: str) -> None:
+        resolver = object()
+        with tosca.loader.using_resolver(resolver, str(tmp_path)):
+            both_set.wait()
+            seen[name] = tosca.loader.current_resolver() is resolver
+            both_read.wait()
+
+    with tosca.loader.preserve_modules():
+        threads = [threading.Thread(target=in_scope, args=(name,)) for name in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert seen == {"a": True, "b": True}
+    assert tosca.loader.current_resolver() is None
+
+
+def test_a_nested_scope_restores_the_outer_scopes_modules(tmp_path):
+    outer_dir, inner_dir = str(tmp_path / "outer"), str(tmp_path / "inner")
+    outer_module = ModuleType("tosca_repositories.outer_lib")
+    with tosca.loader.preserve_modules():
+        with tosca.loader.using_resolver(None, outer_dir):
+            sys.modules["tosca_repositories.outer_lib"] = outer_module
+            with tosca.loader.using_resolver(None, inner_dir):
+                assert "tosca_repositories.outer_lib" not in sys.modules
+                sys.modules["tosca_repositories.inner_lib"] = ModuleType("inner_lib")
+            assert sys.modules.get("tosca_repositories.outer_lib") is outer_module
+            assert "tosca_repositories.inner_lib" not in sys.modules
+            assert tosca.loader.current_base_dir() == outer_dir
+            assert tosca.loader._modules_basedir == outer_dir
 
 
 def _denial_failure(src: str, expected: Type[Exception]) -> Optional[str]:
@@ -3943,30 +3954,30 @@ def test_sandbox_private_package_imports(tmp_path):
         )
         return namespace
 
-    tosca.loader.install(None, str(tmp_path))
-    try:
-        for package in ("direct", "late"):
-            with pytest.raises(ImportError, match="__name__"):
-                convert(f"from tosca_repositories.{package} import *\n")
-        with pytest.raises(ImportError, match="__package__"):
-            convert(
-                "import tosca_repositories.cached\n"
-                "from tosca_repositories.cached import *\n"
-            )
-        with pytest.raises(ImportError, match="_globals"):
-            convert("from tosca_repositories.early import *\n")
-        assert convert("from tosca_repositories.fine import *\n")["value"] == 1
+    with tosca.loader.using_resolver(None, str(tmp_path)):
+        try:
+            for package in ("direct", "late"):
+                with pytest.raises(ImportError, match="__name__"):
+                    convert(f"from tosca_repositories.{package} import *\n")
+            with pytest.raises(ImportError, match="__package__"):
+                convert(
+                    "import tosca_repositories.cached\n"
+                    "from tosca_repositories.cached import *\n"
+                )
+            with pytest.raises(ImportError, match="_globals"):
+                convert("from tosca_repositories.early import *\n")
+            assert convert("from tosca_repositories.fine import *\n")["value"] == 1
 
-        namespace = convert(
-            "import tosca\n"
-            "from tosca_repositories.other import nodes as theirs\n"
-            "class nodes(tosca.Namespace):\n"
-            "    Plain = theirs.Plain\n"
-        )
-        # the qualnames match, but the other module declared it
-        assert "_namespace" not in namespace["theirs"].Plain.__dict__
-    finally:
-        tosca.loader._clear_private_modules()
+            namespace = convert(
+                "import tosca\n"
+                "from tosca_repositories.other import nodes as theirs\n"
+                "class nodes(tosca.Namespace):\n"
+                "    Plain = theirs.Plain\n"
+            )
+            # the qualnames match, but the other module declared it
+            assert "_namespace" not in namespace["theirs"].Plain.__dict__
+        finally:
+            tosca.loader._clear_private_modules()
 
 
 def test_conversion_leaves_shared_classes_scope(tmp_path):
@@ -4001,59 +4012,59 @@ def test_conversion_leaves_shared_classes_scope(tmp_path):
         "import tosca\nclass Mine(tosca.nodes.Root):\n    pass\n"
     )
     namespace: dict = {}
-    tosca.loader.install(None, str(tmp_path))
-    try:
-        for cls in saved:
-            del cls._globals
-        host._type_info = None  # so this conversion resolves it
-        python_src_to_yaml_obj(
-            "import tosca\n"
-            "from tosca import TopologyInputs\n"
-            "from tosca_repositories.lib import Mine\n"
-            "from unfurl.tosca_plugins import k8s\n"
-            "class relationships:\n"
-            "    class HostedOn(tosca.relationships.HostedOn):\n"
-            "        _type_name = 'FromTheConvertedModule'\n"
-            "db = tosca.nodes.Database('db', host=tosca.nodes.DBMS('dbms'))\n"
-            "mine = Mine('mine')\n"
-            "k8s_namespace = k8s.unfurl_nodes_K8sNamespace('k8s_namespace')\n"
-            "artifact = tosca.artifacts.Root(file='f.txt')\n",
-            namespace,
-            str(tmp_path),
-            safe_mode=True,
-            modules=get_allowed_modules(),
-        )
-        _to_python(
-            "topology_template:\n"
-            "  node_templates:\n"
-            "    db:\n"
-            "      type: tosca.nodes.Database\n"
-        )
-        for cls in shared:
-            assert "_globals" not in cls.__dict__, cls
-        assert tosca.relationships.HostedOn in host.get_type_info().types
-        assert namespace["Mine"]._globals is namespace
-        # safe mode loads its own copy of this module
-        copy = namespace["k8s"].unfurl_nodes_K8sNamespace
-        assert copy is not unfurl.tosca_plugins.k8s.unfurl_nodes_K8sNamespace
-        assert copy._globals is namespace
-        # outside safe mode the private module is in sys.modules
-        namespace = {}
-        python_src_to_yaml_obj(
-            "from tosca_repositories.lib import Mine\nmine = Mine('mine')\n",
-            namespace,
-            str(tmp_path),
-        )
-        assert namespace["Mine"]._globals is namespace
-    finally:
-        tosca.loader._clear_private_modules()
-        for cls in shared:
-            if cls in saved:
-                cls._globals = saved[cls]
-            elif "_globals" in cls.__dict__:
+    with tosca.loader.using_resolver(None, str(tmp_path)):
+        try:
+            for cls in saved:
                 del cls._globals
-        for field, type_info in type_infos:
-            field._type_info = type_info
+            host._type_info = None  # so this conversion resolves it
+            python_src_to_yaml_obj(
+                "import tosca\n"
+                "from tosca import TopologyInputs\n"
+                "from tosca_repositories.lib import Mine\n"
+                "from unfurl.tosca_plugins import k8s\n"
+                "class relationships:\n"
+                "    class HostedOn(tosca.relationships.HostedOn):\n"
+                "        _type_name = 'FromTheConvertedModule'\n"
+                "db = tosca.nodes.Database('db', host=tosca.nodes.DBMS('dbms'))\n"
+                "mine = Mine('mine')\n"
+                "k8s_namespace = k8s.unfurl_nodes_K8sNamespace('k8s_namespace')\n"
+                "artifact = tosca.artifacts.Root(file='f.txt')\n",
+                namespace,
+                str(tmp_path),
+                safe_mode=True,
+                modules=get_allowed_modules(),
+            )
+            _to_python(
+                "topology_template:\n"
+                "  node_templates:\n"
+                "    db:\n"
+                "      type: tosca.nodes.Database\n"
+            )
+            for cls in shared:
+                assert "_globals" not in cls.__dict__, cls
+            assert tosca.relationships.HostedOn in host.get_type_info().types
+            assert namespace["Mine"]._globals is namespace
+            # safe mode loads its own copy of this module
+            copy = namespace["k8s"].unfurl_nodes_K8sNamespace
+            assert copy is not unfurl.tosca_plugins.k8s.unfurl_nodes_K8sNamespace
+            assert copy._globals is namespace
+            # outside safe mode the private module is in sys.modules
+            namespace = {}
+            python_src_to_yaml_obj(
+                "from tosca_repositories.lib import Mine\nmine = Mine('mine')\n",
+                namespace,
+                str(tmp_path),
+            )
+            assert namespace["Mine"]._globals is namespace
+        finally:
+            tosca.loader._clear_private_modules()
+            for cls in shared:
+                if cls in saved:
+                    cls._globals = saved[cls]
+                elif "_globals" in cls.__dict__:
+                    del cls._globals
+            for field, type_info in type_infos:
+                field._type_info = type_info
 
 
 def test_tosca_and_unfurl_classes_count_as_shared():

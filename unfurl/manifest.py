@@ -82,7 +82,7 @@ import toscaparser.imports
 from toscaparser.repositories import Repository
 from toscaparser.nodetemplate import NodeTemplate
 import tosca
-from tosca.loader import install
+from tosca.loader import using_resolver
 
 if TYPE_CHECKING:
     from .localenv import LocalEnv
@@ -1215,8 +1215,7 @@ class Manifest(AttributeManager):
                 # in that case, repository_root to the base_dir
                 # this prevents visiting a parent directory but it is safe if we have gotten this far already
                 repository_root = base_dir
-        try:
-            install(resolver, repository_root)
+        with using_resolver(resolver, repository_root):
             loader = toscaparser.imports.ImportsLoader(
                 None,
                 base_dir,
@@ -1232,8 +1231,6 @@ class Manifest(AttributeManager):
                 logger.warning(
                     f"document include {templatePath} does not exist (base: {baseDir})"
                 )
-        finally:
-            install(None, repository_root)
         return path, doc
 
     def get_import_resolver(

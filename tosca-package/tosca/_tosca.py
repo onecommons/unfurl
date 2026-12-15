@@ -3311,9 +3311,10 @@ class ToscaType(_ToscaType):
         obj = self
         name = self._name or name
         if not global_state.safe_mode:
-            if loader.import_resolver and current_module in global_state.modules:
+            import_resolver = loader.current_resolver()
+            if import_resolver and current_module in global_state.modules:
                 # used patched version if set
-                patched = loader.import_resolver.patch_template(
+                patched = import_resolver.patch_template(
                     global_state.modules[current_module], name
                 )
                 if patched:
