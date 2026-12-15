@@ -127,10 +127,12 @@ class unfurl_nodes_Container_Application_Docker(tosca.nodes.Root):
     {%endif%}
     # filter out env vars set to none
     env: <% SELF.container.environment | map_value | dict2items | rejectattr("value", "none") | list | items2dict | to_json %>
-    # merge container dict after stripping out "container_name" and "environment" keys
-    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | to_json %>
-    {%endif%}
+    # one merge key, as YAML keys must be unique: the container dict without
+    # "container_name", "environment" and "pull_policy", then the configuration over it
+    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | combine(inputs.configuration | default({}) | map_value) | to_json %>
+    {%else%}
     <<: <% inputs.configuration | default({}) | map_value | to_json %>
+    {%endif%}
     # XXX :
     # api_version: max(set(capabilities.versions) | set(host::versions))
 {% endfilter %}
@@ -207,10 +209,12 @@ readyState:
     {%endif%}
     # filter out env vars set to none
     env: <% SELF.container.environment | map_value | dict2items | rejectattr("value", "none") | list | items2dict | to_json %>
-    # merge container dict after stripping out "container_name" and "environment" keys
-    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | to_json %>
-    {%endif%}
+    # one merge key, as YAML keys must be unique: the container dict without
+    # "container_name", "environment" and "pull_policy", then the configuration over it
+    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | combine(inputs.configuration | default({}) | map_value) | to_json %>
+    {%else%}
     <<: <% inputs.configuration | default({}) | map_value | to_json %>
+    {%endif%}
     # XXX :
     # api_version: max(set(capabilities.versions) | set(host::versions))
 {% endfilter %}
@@ -285,10 +289,12 @@ readyState:
     {%endif%}
     # filter out env vars set to none
     env: <% SELF.container.environment | map_value | dict2items | rejectattr("value", "none") | list | items2dict | to_json %>
-    # merge container dict after stripping out "container_name" and "environment" keys
-    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | to_json %>
-    {%endif%}
+    # one merge key, as YAML keys must be unique: the container dict without
+    # "container_name", "environment" and "pull_policy", then the configuration over it
+    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | combine(inputs.configuration | default({}) | map_value) | to_json %>
+    {%else%}
     <<: <% inputs.configuration | default({}) | map_value | to_json %>
+    {%endif%}
     # XXX :
     # api_version: max(set(capabilities.versions) | set(host::versions))
 {% endfilter %}
@@ -363,10 +369,12 @@ readyState:
     {%endif%}
     # filter out env vars set to none
     env: <% SELF.container.environment | map_value | dict2items | rejectattr("value", "none") | list | items2dict | to_json %>
-    # merge container dict after stripping out "container_name" and "environment" keys
-    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | to_json %>
-    {%endif%}
+    # one merge key, as YAML keys must be unique: the container dict without
+    # "container_name", "environment" and "pull_policy", then the configuration over it
+    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | combine(inputs.configuration | default({}) | map_value) | to_json %>
+    {%else%}
     <<: <% inputs.configuration | default({}) | map_value | to_json %>
+    {%endif%}
     # XXX :
     # api_version: max(set(capabilities.versions) | set(host::versions))
 {% endfilter %}
@@ -441,10 +449,12 @@ readyState:
     {%endif%}
     # filter out env vars set to none
     env: <% SELF.container.environment | map_value | dict2items | rejectattr("value", "none") | list | items2dict | to_json %>
-    # merge container dict after stripping out "container_name" and "environment" keys
-    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | to_json %>
-    {%endif%}
+    # one merge key, as YAML keys must be unique: the container dict without
+    # "container_name", "environment" and "pull_policy", then the configuration over it
+    <<: <% SELF.container | map_value | dict2items | rejectattr("key", "equalto" , "container_name") | rejectattr("key", "equalto" , "environment") | rejectattr("key", "equalto" , "pull_policy") | list | items2dict | combine(inputs.configuration | default({}) | map_value) | to_json %>
+    {%else%}
     <<: <% inputs.configuration | default({}) | map_value | to_json %>
+    {%endif%}
     # XXX :
     # api_version: max(set(capabilities.versions) | set(host::versions))
 {% endfilter %}
