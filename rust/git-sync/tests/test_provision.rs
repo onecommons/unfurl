@@ -26,6 +26,15 @@ fn pg() -> Option<Pg> {
         return None;
     };
     let base = url::Url::parse(&base).expect("UNFURL_TEST_PG_URL");
+    // a URL without a host, such as a Unix socket's with its directory in
+    // `?host=`, can't take another role's name
+    if base.clone().set_username("probe").is_err() {
+        eprintln!(
+            "skip: UNFURL_TEST_PG_URL has no host to log in to as another role \
+             (a socket URL?); use one with a host, such as postgres://user:pw@127.0.0.1/db"
+        );
+        return None;
+    }
     Some(Pg {
         admin_user: base.username().to_string(),
         admin_password: base.password().unwrap_or_default().to_string(),
@@ -98,29 +107,87 @@ impl Pg {
         PgConnection::connect_with(&opts).await.is_ok()
     }
 
-    /// Drops `database`, if not empty, then `role`.
-    async fn drop_all(&self, role: &str, database: &str) {
-        let mut conn = self.admin("postgres").await;
-        let drops = [
-            ("DROP DATABASE IF EXISTS %I WITH (FORCE)", database),
-            ("DROP ROLE IF EXISTS %I", role),
-        ];
-        for (template, name) in drops.into_iter().filter(|(_, name)| !name.is_empty()) {
-            let sql: String = sqlx::query_scalar("SELECT format($1, $2)")
-                .bind(template)
-                .bind(name)
-                .fetch_one(&mut conn)
-                .await
-                .unwrap();
-            conn.execute(sql.as_str()).await.expect("drop");
+    /// A guard that drops `databases`, then `roles`, when the test ends,
+    /// passed or failed.
+    fn cleanup(&self, roles: &[&str], databases: &[&str]) -> Cleanup {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        Cleanup {
+            admin: self.base.clone(),
+            roles: names(roles),
+            databases: names(databases),
         }
     }
+}
+
+/// The roles and databases a test makes, dropped with the guard.
+struct Cleanup {
+    admin: url::Url,
+    roles: Vec<String>,
+    databases: Vec<String>,
+}
+
+impl Drop for Cleanup {
+    /// Drops them on a thread of its own with its own runtime: `drop` can't
+    /// await, and the test's runtime may be unwinding a panic.
+    fn drop(&mut self) {
+        let (mut admin, roles, databases) = (
+            self.admin.clone(),
+            std::mem::take(&mut self.roles),
+            std::mem::take(&mut self.databases),
+        );
+        admin.set_path("postgres");
+        let dropped = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            runtime.block_on(drop_all(admin, roles, databases))
+        })
+        .join()
+        .unwrap_or_else(|_| Err("the cleanup thread panicked".into()));
+        if let Err(e) = dropped {
+            // a second panic while one unwinds would abort the test binary
+            if std::thread::panicking() {
+                eprintln!("cleanup failed: {e}");
+            } else {
+                panic!("cleanup failed: {e}");
+            }
+        }
+    }
+}
+
+/// Drops `databases`, then `roles`, as the admin `admin` names.
+async fn drop_all(
+    admin: url::Url,
+    roles: Vec<String>,
+    databases: Vec<String>,
+) -> Result<(), String> {
+    let mut conn = PgConnection::connect(admin.as_str())
+        .await
+        .map_err(|e| e.to_string())?;
+    let drops = databases
+        .iter()
+        .map(|d| ("DROP DATABASE IF EXISTS %I WITH (FORCE)", d))
+        .chain(roles.iter().map(|r| ("DROP ROLE IF EXISTS %I", r)));
+    for (template, name) in drops {
+        let sql: String = sqlx::query_scalar("SELECT format($1, $2)")
+            .bind(template)
+            .bind(name)
+            .fetch_one(&mut conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        conn.execute(sql.as_str())
+            .await
+            .map_err(|e| format!("{sql}: {e}"))?;
+    }
+    conn.close().await.map_err(|e| e.to_string())
 }
 
 #[tokio::test]
 async fn a_first_run_creates_a_role_git_sync_can_migrate_as() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     let outcome = pg.run(&role, &database, "first-pw").await;
     assert_eq!(outcome.role_change, RoleChange::Created);
     assert_eq!(outcome.database_state, DatabaseState::Created);
@@ -146,7 +213,6 @@ async fn a_first_run_creates_a_role_git_sync_can_migrate_as() {
     conn.close().await.unwrap();
     assert!(!owners.is_empty());
     assert!(owners.iter().all(|o| *o == role), "{owners:?}");
-    pg.drop_all(&role, &database).await;
 }
 
 /// A new database is UTF-8, with collation `C` and the server's C-family
@@ -157,6 +223,7 @@ async fn a_first_run_creates_a_role_git_sync_can_migrate_as() {
 async fn a_new_database_is_utf8_with_c_collation() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("utf_role"), unique("utf_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.run(&role, &database, "pw").await;
     let mut conn = pg.admin(&database).await;
     let (encoding, collate, ctype): (String, String, String) = sqlx::query_as(
@@ -198,20 +265,19 @@ async fn a_new_database_is_utf8_with_c_collation() {
     let plan = plan.join("\n");
     assert!(plan.contains("Bitmap Index Scan"), "{plan}");
     assert!(!plan.contains("Rows Removed by Index Recheck"), "{plan}");
-    pg.drop_all(&role, &database).await;
 }
 
 #[tokio::test]
 async fn a_second_run_keeps_the_database_and_rotates_the_password() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.run(&role, &database, "old-pw").await;
     let outcome = pg.run(&role, &database, "new-pw").await;
     assert_eq!(outcome.role_change, RoleChange::PasswordSet);
     assert_eq!(outcome.database_state, DatabaseState::Existed);
     assert!(pg.can_log_in(&role, &database, "new-pw").await);
     assert!(!pg.can_log_in(&role, &database, "old-pw").await);
-    pg.drop_all(&role, &database).await;
 }
 
 #[tokio::test]
@@ -219,13 +285,13 @@ async fn names_that_need_quoting_work() {
     let Some(pg) = pg() else { return };
     let role = unique("it's a \"role\"");
     let database = unique("the 'db' \"x\"");
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     let outcome = pg.run(&role, &database, "pw 'quoted'").await;
     assert_eq!(outcome.role, role);
     assert_eq!(outcome.database, database);
     assert_eq!(outcome.database_state, DatabaseState::Created);
     pg.run(&role, &database, "pw2 'quoted'").await;
     assert!(pg.can_log_in(&role, &database, "pw2 'quoted'").await);
-    pg.drop_all(&role, &database).await;
 }
 
 impl Pg {
@@ -252,6 +318,7 @@ impl Pg {
 async fn a_password_logs_in_as_with_a_verifier_postgres_made() {
     let Some(pg) = pg() else { return };
     let (theirs, ours, database) = (unique("cdb_pg"), unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&theirs, &ours], &[&database]);
     let password = "pencil 'and' paper";
     pg.create_role_as_postgres_does(&theirs, password).await;
     pg.run(&ours, &database, password).await;
@@ -261,16 +328,12 @@ async fn a_password_logs_in_as_with_a_verifier_postgres_made() {
     // sqlx sends a password without saslprep, which Postgres applies to one
     // it's given as text: only our verifier lets this one in
     let (theirs2, ours2, database2) = (unique("cdb_pg"), unique("cdb_role"), unique("cdb_db"));
+    let _cleanup2 = pg.cleanup(&[&theirs2, &ours2], &[&database2]);
     let password = "\u{2168}\u{2168}";
     pg.create_role_as_postgres_does(&theirs2, password).await;
     pg.run(&ours2, &database2, password).await;
     assert!(!pg.can_log_in(&theirs2, &database2, password).await);
     assert!(pg.can_log_in(&ours2, &database2, password).await);
-
-    pg.drop_all(&theirs, "").await;
-    pg.drop_all(&theirs2, "").await;
-    pg.drop_all(&ours, &database).await;
-    pg.drop_all(&ours2, &database2).await;
 }
 
 impl Pg {
@@ -294,11 +357,11 @@ impl Pg {
 async fn a_role_without_login_is_given_it() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.create_role_with(&role, "NOLOGIN", None).await;
     let outcome = pg.run(&role, &database, "pw").await;
     assert_eq!(outcome.role_change, RoleChange::PasswordSet);
     assert!(pg.can_log_in(&role, &database, "pw").await);
-    pg.drop_all(&role, &database).await;
 }
 
 #[tokio::test]
@@ -306,13 +369,13 @@ async fn a_privileged_role_keeps_its_password() {
     let Some(pg) = pg() else { return };
     for attribute in ["SUPERUSER", "CREATEROLE"] {
         let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+        let _cleanup = pg.cleanup(&[&role], &[&database]);
         pg.create_role_with(&role, &format!("LOGIN {attribute}"), Some("orig"))
             .await;
         let err = pg.try_run(&role, &database, Some("new")).await.unwrap_err();
         assert!(err.to_string().contains(attribute), "{err}");
         assert!(pg.can_log_in(&role, "postgres", "orig").await);
         assert!(!pg.can_log_in(&role, "postgres", "new").await);
-        pg.drop_all(&role, &database).await;
     }
 }
 
@@ -320,6 +383,7 @@ async fn a_privileged_role_keeps_its_password() {
 async fn the_admin_can_connect_to_another_database() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     let admin = Admin {
         user: Some(&pg.admin_user),
         password: Some(&pg.admin_password),
@@ -329,13 +393,13 @@ async fn the_admin_can_connect_to_another_database() {
         .await
         .expect("provision");
     assert_eq!(outcome.database_state, DatabaseState::Created);
-    pg.drop_all(&role, &database).await;
 }
 
 #[tokio::test]
 async fn a_database_owned_by_another_role_is_left_alone() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     let mut conn = pg.admin("postgres").await;
     conn.execute(format!("CREATE DATABASE \"{database}\"").as_str())
         .await
@@ -363,7 +427,6 @@ async fn a_database_owned_by_another_role_is_left_alone() {
             .unwrap();
     there.close().await.unwrap();
     assert_eq!(trgm, 1);
-    pg.drop_all(&role, &database).await;
 }
 
 async fn refusal(url: &str, app_password: &str) -> String {
@@ -420,11 +483,11 @@ async fn without_a_password_a_new_role_gets_none() {
     let Some(pg) = pg() else { return };
     for password in [None, Some("")] {
         let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+        let _cleanup = pg.cleanup(&[&role], &[&database]);
         let outcome = pg.run_with(&role, &database, password).await;
         assert_eq!(outcome.role_change, RoleChange::CreatedWithoutPassword);
         assert_eq!(outcome.admin, pg.admin_user);
         assert_eq!(pg.stored_password(&role).await, None);
-        pg.drop_all(&role, &database).await;
     }
 }
 
@@ -432,28 +495,28 @@ async fn without_a_password_a_new_role_gets_none() {
 async fn without_a_password_an_existing_role_keeps_its_own() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.run(&role, &database, "kept").await;
     let stored = pg.stored_password(&role).await;
     let outcome = pg.run_with(&role, &database, None).await;
     assert_eq!(outcome.role_change, RoleChange::PasswordUnchanged);
     assert_eq!(pg.stored_password(&role).await, stored);
     assert!(pg.can_log_in(&role, &database, "kept").await);
-    pg.drop_all(&role, &database).await;
 }
 
 #[tokio::test]
 async fn without_a_password_a_role_is_still_given_login_and_checked() {
     let Some(pg) = pg() else { return };
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.create_role_with(&role, "NOLOGIN", Some("pw")).await;
     pg.run_with(&role, &database, None).await;
     assert!(pg.can_log_in(&role, &database, "pw").await);
-    pg.drop_all(&role, &database).await;
 
     let (role, database) = (unique("cdb_role"), unique("cdb_db"));
+    let _cleanup = pg.cleanup(&[&role], &[&database]);
     pg.create_role_with(&role, "LOGIN CREATEDB", Some("pw"))
         .await;
     let err = pg.try_run(&role, &database, None).await.unwrap_err();
     assert!(err.to_string().contains("CREATEDB"), "{err}");
-    pg.drop_all(&role, &database).await;
 }
