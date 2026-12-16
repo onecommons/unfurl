@@ -8,7 +8,7 @@ import unittest.mock
 from click.testing import CliRunner
 from git import GitCommandError, Repo
 from multiprocessing import Process
-from typing import Iterable, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo
 from unfurl.server import serve as server
@@ -1531,3 +1531,186 @@ def test_a_restored_manifest_resolves_for_the_restoring_request(tmp_path):
                 original.expand,
                 original.config,
             )
+
+
+def test_a_nested_relative_import_is_named_from_its_repositorys_root(
+    clone_root, monkeypatch, tmp_path
+):
+    """A type a repository's file imports through a path relative to that file
+    (``aws/compute.yaml`` importing ``../generic_types.yaml`` or ``storage.yaml``)
+    is named from the repository's root, so a patch of an environment that
+    uses it writes an import of that file the loader accepts."""
+    from unfurl.server import cache as server_cache
+    from unfurl.server.endpoints import _apply_environment_patch
+    from unfurl import to_json
+
+    lib = clone_root / "lib"
+    (lib / "aws").mkdir(parents=True)
+    (lib / "generic_types.yaml").write_text(
+        """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  Volume:
+    derived_from: tosca.nodes.Root
+  SMTPServer:
+    derived_from: tosca.nodes.Root
+"""
+    )
+    (lib / "aws" / "storage.yaml").write_text(
+        """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  Bucket:
+    derived_from: tosca.nodes.Root
+"""
+    )
+    (lib / "aws" / "compute.yaml").write_text(
+        """tosca_definitions_version: tosca_simple_unfurl_1_0_0
+imports:
+  - file: ../generic_types.yaml
+  - file: storage.yaml
+  - file: mail.py
+node_types:
+  EBSVolume:
+    derived_from: Volume
+"""
+    )
+    # a chain of modules in a subdirectory: mail.py imports smtp.py, which imports base.py
+    (lib / "aws" / "base.py").write_text(
+        "import tosca\n\n\nclass RelayBase(tosca.nodes.Root):\n    pass\n"
+    )
+    (lib / "aws" / "smtp.py").write_text(
+        "from .base import RelayBase\n\n\nclass SMTPRelay(RelayBase):\n    pass\n"
+    )
+    (lib / "aws" / "mail.py").write_text(
+        "from .smtp import SMTPRelay\n\n\nclass MailRelay(SMTPRelay):\n    pass\n"
+    )
+    _git(lib, "init", "-q", "-b", "main")
+    _git(lib, "add", ".")
+    _git(lib, "commit", "-q", "-m", "first")
+    monkeypatch.setitem(server.app.config, "CACHE_TYPE", "simple")
+    monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_PULL_TIMEOUT", 120)
+    monkeypatch.setitem(server.app.config, "UNFURL_GUI_MODE", None)
+    monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_PROJECTS", {})
+    monkeypatch.setattr(server_cache, "get_cache", server.get_cache)
+    monkeypatch.setenv("UNFURL_SKIP_UPSTREAM_CHECK", "1")
+    with server.app.app_context():
+        # the server's clone, which no repository of the project's holds
+        clone = server._get_project_repo_dir("org/lib", "main", {})
+    _git(clone_root, "clone", "-q", str(lib), clone)
+
+    project = tmp_path / "dashboard"
+    project.mkdir()
+    (project / "unfurl.yaml").write_text(
+        """apiVersion: unfurl/v1.0.0
+kind: Project
+environments:
+  defaults:
+    repositories:
+      lib:
+        url: https://unfurl.cloud/org/lib.git#main
+  both:
+    imports:
+      - file: generic_types.yaml
+        repository: lib
+        namespace_prefix: both
+      - file: aws/compute.yaml
+        repository: lib
+        namespace_prefix: both
+    instances:
+      mail:
+        type: both.SMTPServer
+      volume:
+        type: both.EBSVolume
+  nested:
+    imports:
+      - file: aws/compute.yaml
+        repository: lib
+        namespace_prefix: nested
+    instances:
+      mail:
+        type: nested.SMTPServer
+      bucket:
+        type: nested.Bucket
+      relay:
+        type: nested.MailRelay
+"""
+    )
+    _git(project, "init", "-q", "-b", "main")
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "first")
+
+    def request_env() -> LocalEnv:
+        entry = server.CacheEntry(
+            "org/dashboard", "main", "unfurl.yaml", "environments"
+        )
+        local_env = LocalEnv(str(project), homePath="", can_be_empty=True)
+        local_env.make_resolver = ServerCacheResolver.make_factory(entry)
+        return local_env
+
+    namespaces: Dict[str, List[str]] = {}
+    to_environment = to_json._to_environment
+
+    def record_namespaces(manifest, *args):
+        assert manifest.tosca and manifest.tosca.topology
+        custom_defs = manifest.tosca.topology.topology_template.custom_defs
+        namespaces[manifest.localEnv.manifest_environment_name] = list(
+            custom_defs.all_namespaces
+        )
+        return to_environment(manifest, *args)
+
+    monkeypatch.setattr(to_json, "_to_environment", record_namespaces)
+
+    def export() -> dict:
+        return to_json.to_environments(request_env())
+
+    with server.app.test_request_context():
+        exported = export()
+        types = exported["ResourceType"]
+        environments = exported["DeploymentEnvironment"]
+        assert (
+            "Volume@unfurl.cloud/org/lib:generic_types"
+            in types["EBSVolume@unfurl.cloud/org/lib:aws/compute"]["extends"]
+        )
+        for name in ["both", "nested"]:
+            mail = environments[name]["instances"]["mail"]
+            assert mail["type"] == "SMTPServer@unfurl.cloud/org/lib:generic_types"
+        bucket = environments["nested"]["instances"]["bucket"]
+        assert bucket["type"] == "Bucket@unfurl.cloud/org/lib:aws/storage"
+        relay = environments["nested"]["instances"]["relay"]
+        assert relay["type"] == "MailRelay@unfurl.cloud/org/lib:aws/mail"
+        assert types[relay["type"]]["_sourceinfo"]["file"] == "aws/mail.py"
+        # mail.py's import, and the converted smtp.yaml's, are named from the root too
+        assert types[relay["type"]]["extends"][1:3] == [
+            "SMTPRelay@unfurl.cloud/org/lib:aws/__pycache__/smtp",
+            "RelayBase@unfurl.cloud/org/lib:aws/__pycache__/base",
+        ]
+        # one namespace for generic_types.yaml, however it was imported
+        assert [n for n in namespaces["both"] if "generic_types" in n] == [
+            "unfurl.cloud/org/lib:generic_types"
+        ]
+
+        # as the client sends environments back: each template with its type's _sourceinfo
+        patch = []
+        for name in ["both", "nested"]:
+            env = dict(environments[name], __typename="DeploymentEnvironment")
+            for template in env["instances"].values():
+                template["_sourceinfo"] = types[template["type"]]["_sourceinfo"]
+            patch.append(env)
+        local_env = LocalEnv(str(project), homePath="", can_be_empty=True)
+        assert local_env.project
+        _apply_environment_patch(patch, local_env)
+        local_env.project.localConfig.config.save()
+        patched = local_env.project.localConfig.config.config["environments"]
+        assert [i["file"] for i in patched["both"]["imports"]] == [
+            "generic_types.yaml",
+            "aws/compute.yaml",
+        ]
+        assert patched["nested"]["imports"][1:] == [
+            dict(
+                file="generic_types.yaml", namespace_prefix="nested", repository="lib"
+            ),
+            dict(file="aws/storage.yaml", namespace_prefix="nested", repository="lib"),
+            dict(file="aws/mail.py", namespace_prefix="nested", repository="lib"),
+        ]
+        environments = export()["DeploymentEnvironment"]
+        assert "error" not in environments["both"]
+        assert "error" not in environments["nested"]

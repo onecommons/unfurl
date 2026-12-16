@@ -992,6 +992,9 @@ def test_imported_module_relative_imports(tmp_path, monkeypatch, variant):
             custom_defs = topology_template.custom_defs
             assert "CType" in custom_defs
             assert "BType" in custom_defs
+            # the converted b.yaml's imports are relative to b.py, not __pycache__
+            c_file = "c.yaml" if variant == "stale_yaml" else "__pycache__/c.yaml"
+            assert custom_defs["CType"]["_source"]["file"] == c_file
     finally:
         for name in (pkg_name, f"{pkg_name}.b", f"{pkg_name}.c"):
             sys.modules.pop(name, None)

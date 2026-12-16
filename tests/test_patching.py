@@ -197,6 +197,53 @@ def test_a_deployments_import_from_a_rewritten_url_reuses_the_repository():
         assert {"file": "k8s.py", "repository": "std"}.items() <= template["imports"][-1].items()
 
 
+@pytest.mark.parametrize("file", ["../generic_types.yaml", "/etc/types.yaml"])
+def test_an_import_outside_its_repository_is_refused(file):
+    """A patch whose template imports a file the loader would refuse, one
+    outside its repository, is refused instead of written."""
+    import copy
+    from unfurl.server import serve as server
+
+    patch = copy.deepcopy(create_k8s["patch"])
+    source = patch[0]["instances"]["k8sDefaultIngressController"]["_sourceinfo"]
+    source["file"] = file
+    runner = CliRunner()
+    with runner.isolated_filesystem(), server.app.app_context():
+        run_cmd(runner, ["init", "--skeleton", "dashboard"])
+        local_env = LocalEnv()
+        refused = _apply_environment_patch(patch, local_env)
+        assert refused is not None and refused.status_code == 400
+        assert file in refused.get_json()["message"]
+        environment = local_env.project.localConfig.config.config["environments"]["k8s"]
+        assert not [i for i in environment.get("imports") or [] if i["file"] == file]
+
+
+@pytest.mark.parametrize("file", ["../generic_types.yaml", "/etc/types.yaml"])
+def test_a_deployments_import_outside_its_repository_is_refused(file):
+    """The same, for a template patched into a deployment."""
+    from unfurl.server import serve as server
+
+    runner = CliRunner()
+    with runner.isolated_filesystem(), server.app.app_context():
+        run_cmd(
+            runner, ["--home", "", "init", "--mono", "--var", "VAULT_PASSWORD", "", "."]
+        )
+        manifest = LocalEnv("ensemble/ensemble.yaml", homePath="").get_manifest()
+        template = manifest.manifest.config["spec"]["service_template"]
+        tpl_patch = {
+            "name": "ingress",
+            "type": "KubernetesIngressController",
+            "__typename": "ResourceTemplate",
+            "_sourceinfo": {
+                "file": file,
+                "url": "https://unfurl.cloud/onecommons/std.git",
+            },
+        }
+        refused = _apply_ensemble_patch([tpl_patch], manifest)
+        assert refused is not None and refused.status_code == 400
+        assert not [i for i in template.get("imports") or [] if i["file"] == file]
+
+
 v2 = {
     "apiVersion": "unfurl/v1.0.0",
     "kind": "Project",

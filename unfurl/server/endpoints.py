@@ -375,12 +375,19 @@ def _apply_imports(
     skip_prefixes: List[str],
     package_specs: List[PackageSpec],
     repositories: Optional[Dict[str, Any]] = None,
-) -> None:
+) -> Optional[Response]:
     # use _sourceinfo to patch imports and repositories
     # imports:
     #   - file, repository, prefix
     # repositories:
     #     repo_name: url
+    for source_info in patch:
+        file = source_info["file"]
+        if os.path.isabs(file) or os.path.normpath(file).startswith(".."):
+            # the loader refuses it, so every load of the template would fail
+            return create_error_response(
+                "BAD_REQUEST", f'import "{file}" must be a path inside its repository'
+            )
     imports: List[dict] = []
     if not repositories:
         repositories = template.get("repositories") or {}
@@ -438,6 +445,7 @@ def _apply_imports(
                     continue
         imports.append(_import)
     _add_imports(imports, template, repositories, skip_prefixes)
+    return None
 
 
 def _add_imports(
@@ -1148,7 +1156,7 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                 # imports defined here can be included by multiple deployments so we can't specify its root file path
                 context = project.get_context(name)
                 repositories = relabel_dict(context, local_env, "repositories").copy()
-                _apply_imports(
+                refused = _apply_imports(
                     environment,
                     imports,
                     project.project_repoview.repo.url,
@@ -1157,6 +1165,8 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                     local_env.get_repositories_and_package_specs()[1],
                     repositories,
                 )
+                if refused:
+                    return refused
         elif typename == "DeploymentPath":
             update_deployment(
                 project,
@@ -1375,7 +1385,7 @@ def invalidate_cache(body: dict, format: str, project_id: str) -> bool:
     return False
 
 
-def _apply_ensemble_patch(patch: list, manifest: YamlManifest):
+def _apply_ensemble_patch(patch: list, manifest: YamlManifest) -> Optional[Response]:
     imports: List[ImportDef] = []
     for patch_inner in patch:
         assert isinstance(patch_inner, dict)
@@ -1418,7 +1428,7 @@ def _apply_ensemble_patch(patch: list, manifest: YamlManifest):
     skip_prefixes = ["defaults"]
     if manifest.localEnv and manifest.localEnv.manifest_environment_name:
         skip_prefixes.append(manifest.localEnv.manifest_environment_name)
-    _apply_imports(
+    return _apply_imports(
         manifest.manifest.config["spec"]["service_template"],
         imports,
         manifest.repo.url,
@@ -1815,7 +1825,9 @@ def _patch_ensemble(
     # logger.info("vault secrets %s", manifest.manifest.vault.secrets)
     # first, so a renamed import reaches the template
     _add_externals(patch, manifest)
-    _apply_ensemble_patch(patch, manifest)
+    refused = _apply_ensemble_patch(patch, manifest)
+    if refused:
+        return refused
     manifest.manifest.save()
     if was_dirty:
         logger.warning(
