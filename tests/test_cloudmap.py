@@ -4,6 +4,7 @@ tests that share test_create's project. The other cloudmap tests are in test_clo
 import json
 import os
 import io
+import re
 from click.testing import CliRunner
 import pytest
 from unfurl.util import change_cwd
@@ -231,18 +232,32 @@ def runner():
 TEST_NAMESPACE = "git://unfurl.cloud/feb20a/"
 
 
+UPSTREAM_IMAGE_PREFIXES = ("pkg:oci/", "https://registry-1.docker.io/")
+
+
 def _without_upstream_refs(cloudmap: str) -> str:
     """The cloudmap without the branches and tags of repositories outside the
-    test's namespace, which change as those repositories are developed."""
+    test's namespace, and the build of upstream container images, which change
+    as those repositories are developed and those images rebuilt."""
     yaml = YAML()
     doc = yaml.load(cloudmap)
     for url, repository in doc["repositories"].items():
         if not url.startswith(TEST_NAMESPACE):
             repository.pop("branches", None)
             repository.pop("tags", None)
+    for section in doc.values():
+        if not isinstance(section, dict):
+            continue
+        for key, entry in section.items():
+            if str(key).startswith(UPSTREAM_IMAGE_PREFIXES) and isinstance(entry, dict):
+                for field in ("digest", "source", "source_revision"):
+                    entry.pop(field, None)
+                for field in ("created", "source_url", "source_revision"):
+                    (entry.get("metadata") or {}).pop(field, None)
     out = io.StringIO()
     yaml.dump(doc, out)
-    return out.getvalue()
+    # only upstream images have sha256 digests, also in the keys that name their blobs
+    return re.sub(r"sha256:[0-9a-f]{64}", "sha256:<digest>", out.getvalue())
 
 
 # the commits the fixture's analyses of the repositories outside the test's
