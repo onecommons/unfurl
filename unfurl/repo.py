@@ -1659,7 +1659,17 @@ class GitRepo(Repo):
         if url:
             self.run_cmd(["push", url], with_exceptions=True, **kw)
         elif self.remote:
-            self.remote.push(**kw).raise_if_error()
+            pushed = self.remote.push(**kw)
+            # porcelain mode reports a rejected ref on stdout, not in the error's stderr
+            rejected = [
+                info.summary.strip() for info in pushed if info.flags & info.REJECTED
+            ]
+            error = pushed.error
+            if isinstance(error, git.exc.GitCommandError) and rejected:
+                raise git.exc.GitCommandError(
+                    error.command, error.status, "\n".join(rejected)
+                )
+            pushed.raise_if_error()
 
     def push(self, url: Optional[str] = None, pull_on_rejected=True, **kw) -> None:
         try:
@@ -1672,6 +1682,8 @@ class GitRepo(Repo):
             )
             if retry and "[rejected]" in e.stderr:
                 self.pull(
+                    # the pushed branch, not the remote's default ("HEAD")
+                    revision=self.active_branch or None,
                     ff_only=False,
                     no_rebase=True,
                     commit=True,

@@ -2057,7 +2057,8 @@ def _commit_and_push(
         credentials = repo.with_credentials(repo.url, username, password)
     try:
         with credentials:
-            repo.push()
+            # as in _push_changes: don't merge what the client hasn't seen
+            repo.push(pull_on_rejected=False)
         logger.info("pushed")
     except Exception as err:
         # Discard the commit we could not push -- mainly for security,

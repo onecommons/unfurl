@@ -3078,3 +3078,63 @@ def test_secret_files_decrypt_to_exact_copies():
 
         for name, text in SECRET_FILES.items():
             assert (secrets / name).read_text() == text, name
+
+
+@pytest.mark.parametrize("via_url", [False, True], ids=["remote", "url"])
+def test_a_rejected_push_pulls_and_pushes_again(tmp_path, via_url):
+    """`GitRepo.push` merges a branch that moved since the clone and pushes
+    again, whether it pushes to its remote or to a url."""
+    upstream = str(tmp_path / "upstream.git")
+    Repo.init(upstream, bare=True, initial_branch="main")
+    first = Repo.clone_from(upstream, tmp_path / "first")
+    (tmp_path / "first" / "a").write_text("a")
+    first.index.add(["a"])
+    first.index.commit("a")
+    first.git.push("origin", "HEAD:main")
+    second = Repo.clone_from(upstream, tmp_path / "second")
+    (tmp_path / "first" / "b").write_text("b")
+    first.index.add(["b"])
+    first.index.commit("b")
+    first.git.push()
+    (tmp_path / "second" / "c").write_text("c")
+    second.index.add(["c"])
+    mine = second.index.commit("c")
+
+    GitRepo(second).push(upstream if via_url else None, pull_on_rejected=True)
+
+    pushed = Repo(upstream).commit("main")
+    assert second.is_ancestor(mine, pushed)
+    assert second.is_ancestor(first.head.commit, pushed)
+
+
+def test_a_rejected_push_pulls_the_branch_it_pushes(tmp_path):
+    """The retry merges the pushed branch's upstream, not the remote's default branch."""
+    upstream = str(tmp_path / "upstream.git")
+    Repo.init(upstream, bare=True, initial_branch="main")
+    first = Repo.clone_from(upstream, tmp_path / "first")
+    (tmp_path / "first" / "a").write_text("a")
+    first.index.add(["a"])
+    first.index.commit("a")
+    first.git.push("origin", "HEAD:main")
+    first.git.checkout("-b", "dev")
+    first.git.push("origin", "dev")
+    second = Repo.clone_from(upstream, tmp_path / "second", branch="dev")
+    (tmp_path / "first" / "b").write_text("b")
+    first.index.add(["b"])
+    first.index.commit("b on dev")
+    first.git.push("origin", "dev")
+    first.git.checkout("main")
+    (tmp_path / "first" / "m").write_text("m")
+    first.index.add(["m"])
+    main_only = first.index.commit("main only")
+    first.git.push("origin", "main")
+    (tmp_path / "second" / "c").write_text("c")
+    second.index.add(["c"])
+    mine = second.index.commit("c")
+
+    GitRepo(second).push(pull_on_rejected=True, refspec="refs/heads/dev:refs/heads/dev")
+
+    remote = Repo(upstream)
+    pushed = remote.commit("dev")
+    assert remote.is_ancestor(mine, pushed)
+    assert not remote.is_ancestor(main_only, pushed)
