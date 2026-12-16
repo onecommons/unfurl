@@ -57,8 +57,6 @@ def _commit(remote: Path, deployments: list[str]) -> str:
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    monkeypatch.setenv("CACHE_TYPE", "simple")
-    server.configure_app()
     cache = SimpleCache()
     monkeypatch.setattr(server, "get_cache", lambda: cache)
     monkeypatch.setattr(server, "_cache", cache)
@@ -72,6 +70,8 @@ def served(monkeypatch, tmp_path):
     monkeypatch.setitem(server.app.config, "UNFURL_GUI_MODE", None)
     monkeypatch.setitem(server.app.config, "UNFURL_LOCAL_CLOUDMAP_URL", None)
     monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_PULL_TIMEOUT", 120)
+    monkeypatch.setitem(server.app.config, "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT", 300)
+    monkeypatch.setitem(server.app.config, "CACHE_CONTROL_SERVE_STALE", 0)
     monkeypatch.delenv("UNFURL_SERVE_PATH", raising=False)
     remote = tmp_path / "proj.git"
     remote.mkdir()
