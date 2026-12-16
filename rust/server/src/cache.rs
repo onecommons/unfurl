@@ -220,15 +220,22 @@ pub(crate) fn deserialize_cache_value(
     // 5-element CacheValue tuple without needing to call the Python class.
     // replace_unresolved_globals: replace unknown class refs with None instead
     // of erroring, needed for nested classes like CacheItemDependency in deps.
-    let opts = DeOptions::new()
-        .keep_restore_state()
-        .replace_unresolved_globals();
-    let pickle_val: serde_pickle::Value = match serde_pickle::from_slice(raw, opts) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("cache pickle parse error for {}: {:?}", key, e);
-            return None;
-        }
+    let opts = || {
+        DeOptions::new()
+            .keep_restore_state()
+            .replace_unresolved_globals()
+    };
+    // serde_pickle::Value's dicts are BTreeMaps, so read the response in its
+    // own key order first; fall back to Value for what JSON can't hold.
+    let (ordered, pickle_val) = match serde_pickle::from_slice::<OrderedCacheValue>(raw, opts()) {
+        Ok(v) => (Some(v.response), serde_pickle::Value::Tuple(v.fields)),
+        Err(_) => match serde_pickle::from_slice(raw, opts()) {
+            Ok(v) => (None, v),
+            Err(e) => {
+                tracing::warn!("cache pickle parse error for {}: {:?}", key, e);
+                return None;
+            }
+        },
     };
 
     let items = match &pickle_val {
@@ -286,8 +293,44 @@ pub(crate) fn deserialize_cache_value(
 
     // Field 0: the actual response value. Convert pickle -> JSON.
     tracing::info!("cache hit: {}", key);
-    let json_val = pickle_to_json(&items[0])?;
+    let json_val = match ordered {
+        Some(response) => response,
+        None => pickle_to_json(&items[0])?,
+    };
     Some((json_val, etag, has_deps))
+}
+
+/// A pickled CacheValue tuple: field 0, the response, as JSON in its pickled
+/// key order, and every field (field 0 as `None`) as a pickle value.
+struct OrderedCacheValue {
+    response: JsonValue,
+    fields: Vec<serde_pickle::Value>,
+}
+
+impl<'de> serde::Deserialize<'de> for OrderedCacheValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = OrderedCacheValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a CacheValue tuple")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<OrderedCacheValue, A::Error> {
+                let response = seq
+                    .next_element::<JsonValue>()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let mut fields = vec![serde_pickle::Value::None];
+                while let Some(field) = seq.next_element::<serde_pickle::Value>()? {
+                    fields.push(field);
+                }
+                Ok(OrderedCacheValue { response, fields })
+            }
+        }
+        deserializer.deserialize_seq(Fields)
+    }
 }
 
 /// Compute the ETag for a cached response, replicating Python's `CacheValue.make_etag()`.
@@ -566,6 +609,54 @@ mod tests {
         } else {
             raw
         }
+    }
+
+    /// Python's pickle of `({'zebra': {'yak': 1, 'ant': None}, 'apple':
+    /// [{'pear': 1, 'fig': 2}], 'mango': 'm'}, 'c1', 'c1', {}, 0)`.
+    const UNSORTED_PKL: &[u8] = &[
+        0x80, 0x5, 0x95, 0x5a, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x28, 0x7d, 0x94, 0x28, 0x8c,
+        0x5, 0x7a, 0x65, 0x62, 0x72, 0x61, 0x94, 0x7d, 0x94, 0x28, 0x8c, 0x3, 0x79, 0x61, 0x6b,
+        0x94, 0x4b, 0x1, 0x8c, 0x3, 0x61, 0x6e, 0x74, 0x94, 0x4e, 0x75, 0x8c, 0x5, 0x61, 0x70,
+        0x70, 0x6c, 0x65, 0x94, 0x5d, 0x94, 0x7d, 0x94, 0x28, 0x8c, 0x4, 0x70, 0x65, 0x61, 0x72,
+        0x94, 0x4b, 0x1, 0x8c, 0x3, 0x66, 0x69, 0x67, 0x94, 0x4b, 0x2, 0x75, 0x61, 0x8c, 0x5, 0x6d,
+        0x61, 0x6e, 0x67, 0x6f, 0x94, 0x8c, 0x1, 0x6d, 0x94, 0x75, 0x8c, 0x2, 0x63, 0x31, 0x94,
+        0x68, 0xc, 0x7d, 0x94, 0x4b, 0x0, 0x74, 0x94, 0x2e,
+    ];
+
+    /// Python's pickle of `({'zebra': b'hi', 'apple': 1}, 'c1', 'c1', {}, 0)`:
+    /// bytes, which a JSON value can't hold.
+    const BYTES_PKL: &[u8] = &[
+        0x80, 0x5, 0x95, 0x2a, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x28, 0x7d, 0x94, 0x28, 0x8c,
+        0x5, 0x7a, 0x65, 0x62, 0x72, 0x61, 0x94, 0x43, 0x2, 0x68, 0x69, 0x94, 0x8c, 0x5, 0x61,
+        0x70, 0x70, 0x6c, 0x65, 0x94, 0x4b, 0x1, 0x75, 0x8c, 0x2, 0x63, 0x31, 0x94, 0x68, 0x4,
+        0x7d, 0x94, 0x4b, 0x0, 0x74, 0x94, 0x2e,
+    ];
+
+    fn keys(value: &JsonValue) -> Vec<&str> {
+        value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn a_cached_response_keeps_its_key_order() {
+        let (json, _, has_deps) =
+            deserialize_cache_value(UNSORTED_PKL, Some("c1"), "unsorted", "").expect("a hit");
+        assert!(!has_deps);
+        assert_eq!(keys(&json), ["zebra", "apple", "mango"]);
+        assert_eq!(keys(&json["zebra"]), ["yak", "ant"]);
+        assert_eq!(keys(&json["apple"][0]), ["pear", "fig"]);
+        assert_eq!(json["zebra"]["ant"], JsonValue::Null);
+    }
+
+    #[test]
+    fn a_response_json_cant_hold_is_still_served() {
+        let (json, _, _) =
+            deserialize_cache_value(BYTES_PKL, Some("c1"), "bytes", "").expect("a hit");
+        assert_eq!(json, serde_json::json!({"apple": 1, "zebra": "hi"}));
     }
 
     #[test]
@@ -889,6 +980,80 @@ mod tests {
     /// a `BigInt` would require pulling `num-bigint` in as a dev-dep;
     /// that arm is a one-liner (`format!("{:?}", val)`) and a future
     /// change can pick it up cheaply if 100% coverage matters.
+    #[test]
+    fn pickle_to_json_covers_each_variant() {
+        use serde_pickle::Value;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        assert_eq!(pickle_to_json(&Value::None), Some(JsonValue::Null));
+        assert_eq!(
+            pickle_to_json(&Value::Bool(true)),
+            Some(JsonValue::Bool(true))
+        );
+        assert_eq!(pickle_to_json(&Value::I64(42)), Some(serde_json::json!(42)));
+        assert_eq!(
+            pickle_to_json(&Value::F64(1.5)),
+            Some(serde_json::json!(1.5))
+        );
+        assert_eq!(pickle_to_json(&Value::F64(f64::NAN)), None);
+        assert_eq!(
+            pickle_to_json(&Value::String("hi".into())),
+            Some(serde_json::json!("hi"))
+        );
+        assert_eq!(
+            pickle_to_json(&Value::Bytes(b"hi".to_vec())),
+            Some(serde_json::json!("hi"))
+        );
+        assert_eq!(pickle_to_json(&Value::Bytes(vec![0xff, 0xfe])), None);
+        assert_eq!(
+            pickle_to_json(&Value::List(vec![Value::I64(1), Value::None])),
+            Some(serde_json::json!([1, null]))
+        );
+        assert_eq!(
+            pickle_to_json(&Value::Tuple(vec![Value::Bool(false)])),
+            Some(serde_json::json!([false]))
+        );
+        assert_eq!(
+            pickle_to_json(&Value::List(vec![Value::F64(f64::NAN)])),
+            None,
+            "an item JSON can't hold fails the list"
+        );
+        let set: BTreeSet<HashableValue> = [HashableValue::I64(1)].into_iter().collect();
+        assert_eq!(
+            pickle_to_json(&Value::Set(set.clone())),
+            Some(serde_json::json!([1]))
+        );
+        assert_eq!(
+            pickle_to_json(&Value::FrozenSet(set)),
+            Some(serde_json::json!([1]))
+        );
+
+        let mut dict = BTreeMap::new();
+        dict.insert(HashableValue::String("a".into()), Value::I64(1));
+        dict.insert(HashableValue::Bytes(b"b".to_vec()), Value::None);
+        assert_eq!(
+            pickle_to_json(&Value::Dict(dict)),
+            Some(serde_json::json!({"a": 1, "b": null}))
+        );
+        for key in [HashableValue::I64(1), HashableValue::Bytes(vec![0xff])] {
+            let dict = BTreeMap::from([(key, Value::None)]);
+            assert_eq!(pickle_to_json(&Value::Dict(dict)), None);
+        }
+        let dict = BTreeMap::from([(HashableValue::String("a".into()), Value::F64(f64::NAN))]);
+        assert_eq!(pickle_to_json(&Value::Dict(dict)), None);
+
+        // Python's pickle of 2**70, too big for an i64
+        let big = serde_pickle::value_from_slice(
+            &[
+                0x80, 0x2, 0x8a, 0x9, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x40, 0x2e,
+            ],
+            DeOptions::new(),
+        )
+        .expect("pickle");
+        assert!(matches!(big, Value::Int(_)));
+        assert!(matches!(pickle_to_json(&big), Some(JsonValue::String(_))));
+    }
+
     #[test]
     fn hashable_to_json_covers_each_variant() {
         // Trivial-conversion arms.

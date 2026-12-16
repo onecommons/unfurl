@@ -187,6 +187,7 @@ def test_server_export_remote(server_env):
                     )
                     if msg == "cache miss for":
                         assert res.status_code == 200, res.text
+                        miss_body = res.text
                         etag = res.headers.get("Etag") or ""
                         assert etag
 
@@ -255,6 +256,25 @@ def test_server_export_remote(server_env):
                             },
                             expected=304,
                             timeout=15.0,
+                        )
+                        # a hit returns what the miss did, in the same key order
+                        hit = requests.get(
+                            f"http://{HOST}:{port}/export",
+                            params={
+                                "auth_project": project_id,
+                                "latest_commit": last_commit,
+                                "format": export_format,
+                                "branch": "main",
+                            },
+                            headers={
+                                "X-Git-Credentials": b64encode(
+                                    "username:token".encode()
+                                )
+                            },
+                        )
+                        assert hit.status_code == 200, hit.text
+                        assert json.dumps(hit.json()) == json.dumps(
+                            json.loads(miss_body)
                         )
                     with open(py_log_file) as _f:
                         py_log = _f.read()

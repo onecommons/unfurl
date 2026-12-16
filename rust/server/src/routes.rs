@@ -122,21 +122,12 @@ fn parse_query(uri: &axum::http::Uri) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-/// What `handle_cached_get` produced. Keeps the typed-vs-raw split
-/// out of [`handle_cached_get`] so per-route handlers can map each
-/// variant to their own typed response enum.
+/// What `handle_cached_get` produced, for each route to map to its response.
 enum CacheOutcome {
-    /// Cache hit + the payload deserialized cleanly into the strict
-    /// [`unfurl_types::ExportResponse`]. The accompanying `String` is the
-    /// `Etag` header to set. Boxed because `ExportResponse` is large
-    /// (~900B) and would otherwise dominate the enum's discriminant
-    /// size.
-    Typed(Box<unfurl_types::ExportResponse>, String),
+    /// Cache hit: the body to send and its `Etag`.
+    Hit(JsonValue, String),
     /// Cache hit + `If-None-Match` matched the stored etag.
     NotModified,
-    /// Cache hit but the typed deserialize failed (legacy entry,
-    /// schema drift) — pass the raw JSON through with the etag.
-    RawJson(JsonValue, String),
     /// Cache miss, no Redis, or any other reason to fall through to
     /// the Python backend. The contained [`Response`] is the proxy's
     /// raw response.
@@ -220,15 +211,10 @@ fn pulled_clone(
 /// miss (or when Redis is not configured, or there is no key) falls through
 /// to the Python backend.
 ///
-/// On a cache hit we attempt to deserialize the stored payload into the
-/// strict [`unfurl_types::ExportResponse`] type so the wire response is
-/// typed (matches the `ExportResponse` schema declared in
-/// `openapi.json` for both `/export` and `/types`). If deserialization
-/// fails — e.g. a legacy entry whose shape doesn't match the current
-/// schema — the [`CacheOutcome::RawJson`] variant lets the caller
-/// pass the raw [`JsonValue`] through. `ExportResponse` carries a
-/// `#[serde(flatten)] additional_properties` catch-all so unknown
-/// top-level keys don't fail the round-trip.
+/// A hit is served as the cached JSON, in the key order Python cached it
+/// in, with `latest_commit` and `branch` added as Python's `_export` adds
+/// them. It isn't round-tripped through [`unfurl_types::ExportResponse`]:
+/// its maps are `HashMap`s and would scramble the order the GUI shows.
 async fn handle_cached_get(
     state: AppState,
     req: Request,
@@ -271,23 +257,10 @@ async fn handle_cached_get(
                         if_none_match,
                         etag
                     );
-                    return match serde_json::from_value::<unfurl_types::ExportResponse>(
-                        json_val.clone(),
-                    ) {
-                        Ok(mut typed) => {
-                            // we don't know the `default_branch`, so we don't set it here.
-                            typed.latest_commit = latest_commit;
-                            typed.branch = branch;
-                            CacheOutcome::Typed(Box::new(typed), etag)
-                        }
-                        Err(e) => {
-                            tracing::debug!(
-                                "cache hit {key}: typed ExportResponse deserialize failed \
-                                 ({e}); falling back to raw JSON passthrough"
-                            );
-                            CacheOutcome::RawJson(json_val, etag)
-                        }
-                    };
+                    return CacheOutcome::Hit(
+                        with_request_fields(json_val, latest_commit, branch),
+                        etag,
+                    );
                 }
                 tracing::info!("cache miss, proxying to backend: {}", key);
             } else {
@@ -306,8 +279,24 @@ async fn handle_cached_get(
     )
 }
 
-/// Build the final HTTP response for a [`CacheOutcome::Typed`] /
-/// [`CacheOutcome::RawJson`] variant, attaching the `Etag` header.
+/// `body` with the non-empty `latest_commit` and `branch` set, as Python's
+/// `_export` sets them on every response. We don't know `default_branch`.
+fn with_request_fields(
+    mut body: JsonValue,
+    latest_commit: Option<String>,
+    branch: Option<String>,
+) -> JsonValue {
+    if let JsonValue::Object(map) = &mut body {
+        for (name, value) in [("latest_commit", latest_commit), ("branch", branch)] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                map.insert(name.to_string(), JsonValue::String(value));
+            }
+        }
+    }
+    body
+}
+
+/// Build the final HTTP response for a [`CacheOutcome::Hit`], attaching the `Etag` header.
 fn with_etag(mut response: Response, etag: &str) -> Response {
     if let Ok(hv) = HeaderValue::from_str(etag) {
         response.headers_mut().insert(header::ETAG, hv);
@@ -376,9 +365,8 @@ pub async fn handle_export(
     let key = export_cache_key(&state.config.cache_key_prefix, &params);
     let branch = params.branch.clone();
     match handle_cached_get(state, req, key, latest_commit, branch).await {
-        CacheOutcome::Typed(typed, etag) => Err(with_etag(Json(*typed).into_response(), &etag)),
         CacheOutcome::NotModified => Err(StatusCode::NOT_MODIFIED.into_response()),
-        CacheOutcome::RawJson(val, etag) => Err(with_etag(Json(val).into_response(), &etag)),
+        CacheOutcome::Hit(val, etag) => Err(with_etag(Json(val).into_response(), &etag)),
         CacheOutcome::Proxied(resp) => Err(resp),
     }
 }
@@ -643,17 +631,8 @@ pub async fn handle_types(
     let key = types_cache_key(&state.config.cache_key_prefix, &params);
     let branch = params.branch.clone();
     match handle_cached_get(state, req, key, latest_commit, branch).await {
-        CacheOutcome::Typed(typed, etag) => {
-            // The typed enum's `IntoResponse` impl handles status +
-            // body. We still want the `Etag` header on the wire, so
-            // route through `RawJson`'s helper to splice it on.
-            Err(with_etag(
-                unfurl_types::GetTypesResponse::Ok(*typed).into_response(),
-                &etag,
-            ))
-        }
         CacheOutcome::NotModified => Ok(unfurl_types::GetTypesResponse::NotModified),
-        CacheOutcome::RawJson(val, etag) => Err(with_etag(Json(val).into_response(), &etag)),
+        CacheOutcome::Hit(val, etag) => Err(with_etag(Json(val).into_response(), &etag)),
         CacheOutcome::Proxied(resp) => Err(resp),
     }
 }
@@ -1588,6 +1567,25 @@ fn ensure_leading_slash(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_cache_hit_gets_the_request_fields_after_its_own() {
+        let body = serde_json::json!({"ResourceType": {}, "DeploymentPath": {}});
+        let served = with_request_fields(body, Some("c1".into()), Some("main".into()));
+        let keys: Vec<&str> = served
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["ResourceType", "DeploymentPath", "latest_commit", "branch"]
+        );
+        let unset = with_request_fields(serde_json::json!({}), Some(String::new()), None);
+        assert_eq!(unset, serde_json::json!({}));
+    }
+
     use super::*;
 
     /// The clone and pull record python keeps for an export, and how stale
