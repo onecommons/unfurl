@@ -37,7 +37,7 @@ DIST_DIR = ".cache/unfurl_gui"
 TAG_FILE = "dist/RELEASE.txt"
 # URL prefixes that only ever contain build output, never project paths
 # Build output, never project paths. The directories webpack emits are fixed by
-# unfurl-gui's vue.config.js; the rest is whatever public/ ships, enumerated at
+# unfurl-gui's rspack.config.mjs; the rest is whatever public/ ships, enumerated at
 # startup so a new directory there (oc/, and whatever comes next) is covered
 # without being listed here -- a hand-written list silently turned /oc/assets
 # font requests into git clone attempts.
@@ -200,16 +200,24 @@ def get_head_contents(f) -> str:
         return _inner_html("head", file.read())
 
 
-def get_head_for_webpack(index_path: str) -> str:
-    return f"""
-        <head>
-          {get_head_contents(index_path)}
+def fetch_webpack_page(webpack_origin: str, page: str) -> Union[str, Response]:
+    """The page as the dev server builds it, whose <head> names that page's
+    entry and stylesheets; or a 502 if the dev server doesn't serve it.
 
-          <script defer src="/js/chunk-vendors.js"></script>
-          <script defer src="/js/chunk-common.js"></script>
-          <script defer src="/js/project.js"></script>
-        </head>
-        """
+    A plain GET: forwarding the browser's conditional headers could get a 304
+    with no markup to lift."""
+    url = urllib.parse.urljoin(webpack_origin, page)
+    try:
+        res = requests.get(url, timeout=30)
+    except requests.RequestException as e:
+        logger.error("could not reach the webpack dev server at %s: %s", url, e)
+        return make_response(f"Could not reach the webpack dev server at {url}", 502)
+    if res.status_code != 200:
+        logger.error("webpack dev server answered %s for %s", res.status_code, url)
+        return make_response(
+            f"The webpack dev server answered {res.status_code} for {url}", 502
+        )
+    return res.text
 
 
 def notfound_page(public_files_dir: str) -> Response:
@@ -315,7 +323,10 @@ def serve_project_page(
     project_name = os.path.basename(project_path)
 
     if webpack_origin:
-        head = get_head_for_webpack(os.path.join(public_files_dir, "index.html"))
+        html = fetch_webpack_page(webpack_origin, html_src_file)
+        if isinstance(html, Response):
+            return html
+        head = f"<head>{_inner_html('head', html)}</head>"
     else:
         head = f"<head>{get_head_contents(os.path.join(public_files_dir, html_src_file))}</head>"
 
@@ -343,9 +354,13 @@ def proxy_request(url: str) -> Response:
     res = requests.request(  # ref. https://stackoverflow.com/a/36601467/248616
         method=request.method,
         url=url,
+        # requests decodes the body and Content-Encoding is dropped below, so it
+        # must ask only for encodings it can decode, not the browser's "br"
         headers={
-            k: v for k, v in request.headers if k.lower() != "host"
-        },  # exclude 'host' header
+            k: v
+            for k, v in request.headers
+            if k.lower() not in ("host", "accept-encoding")
+        },
         data=request.get_data(),
         cookies=request.cookies,
         allow_redirects=False,
@@ -727,10 +742,9 @@ def create_routes(localenv: LocalEnv):
     @app.route("/cloud", strict_slashes=False)
     def public_cloud():
         if webpack_origin:
-            response = proxy_request(urllib.parse.urljoin(webpack_origin, CLOUD_PAGE))
-            if response.status_code != 200:
-                return response  # an error page is not markup to lift from
-            html = response.get_data(as_text=True)
+            html = fetch_webpack_page(webpack_origin, CLOUD_PAGE)
+            if isinstance(html, Response):
+                return html
         else:
             html_path = os.path.join(public_files_dir, CLOUD_PAGE)
             if not os.path.isfile(html_path):

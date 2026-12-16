@@ -356,3 +356,60 @@ def test_the_local_ui_tells_the_front_end_how_to_read_the_cloudmap(
     )
     (line,) = [line for line in page.splitlines() if "gon.cloudmap =" in line]
     assert json.loads(line.split("=", 1)[1]) == params
+
+
+@pytest.mark.parametrize(
+    "init_args, page", [(["init"], "dashboard"), (["init", "--empty"], "project")]
+)
+def test_dev_mode_page_takes_its_head_from_the_dev_server(
+    tmp_path, monkeypatch, init_args, page
+):
+    """With UNFURL_GUI_WEBPACK_ORIGIN set, each page's <head> is the dev
+    server's own build of that page, which alone names its entry and CSS."""
+    from types import SimpleNamespace
+
+    requested = []
+
+    def dev_server_get(url, **kwargs):
+        requested.append(url)
+        name = url.rsplit("/", 1)[1].removesuffix(".html")
+        return SimpleNamespace(
+            status_code=200,
+            text=f'<html><head><script src="/js/{name}.js"></script></head></html>',
+        )
+
+    monkeypatch.setattr(gui.requests, "get", dev_server_get)
+    runner = CliRunner()
+    with runner.isolated_filesystem(temp_dir=tmp_path):
+        init_project(runner, args=init_args + ["proj"], env=dict(UNFURL_HOME=""))
+        local_env = LocalEnv("proj", homePath="", can_be_empty=True)
+        ctx = _server_context()
+        try:
+            html = gui.serve_project_page(
+                "", local_env, "http://localhost:8080", str(tmp_path)
+            )
+        finally:
+            ctx.pop()
+    assert requested == [f"http://localhost:8080/{page}.html"]
+    assert f'<script src="/js/{page}.js"></script>' in html
+
+
+def test_dev_server_proxy_asks_only_for_encodings_requests_decodes(monkeypatch):
+    """requests decodes the body and the Content-Encoding header is dropped, so
+    forwarding the browser's "br" passed brotli bytes through as the body."""
+    from types import SimpleNamespace
+
+    sent = {}
+
+    def dev_server_request(**kwargs):
+        sent.update(kwargs)
+        return SimpleNamespace(
+            content=b"", status_code=200, raw=SimpleNamespace(headers={})
+        )
+
+    monkeypatch.setattr(gui.requests, "request", dev_server_request)
+    with app.test_request_context(
+        "/js/project.js", headers={"Accept-Encoding": "gzip, deflate, br, zstd"}
+    ):
+        gui.proxy_request("http://localhost:8080/js/project.js")
+    assert "accept-encoding" not in {k.lower() for k in sent["headers"]}
