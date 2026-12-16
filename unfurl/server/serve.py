@@ -2200,6 +2200,19 @@ def _export(
             derrors = False
             if request.args.get("include_all_deployments"):
                 deployments = []
+                if not args.get("parent_localenv"):
+                    # Otherwise _do_export shares the first deployment's LocalEnv with the
+                    # rest, and its cached project can predate their ensembles.
+                    lerr, project_localenv, _ = _localenv_from_cache(
+                        assert_not_none(get_cache()),
+                        project_id,
+                        branch,
+                        DefaultNames.LocalConfig,
+                        latest_commit,
+                        args,
+                    )
+                    if not lerr:
+                        args["parent_localenv"] = project_localenv
                 for manifest_path in json_summary["DeploymentPath"]:
                     # XXX if manifest_path in in separate repo, change project_id and branch to match, omit latest_commit
                     dcache_entry = CacheEntry(
