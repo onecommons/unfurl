@@ -839,9 +839,9 @@ class ShellConfigurator(TemplateConfigurator):
         task.logger.info("stdout is in %s", stdout.path)
         task.logger.info("stderr is in %s", stderr.path)
         try:
-            proc = subprocess.Popen(
-                popen_arg, **dict(popen_kwargs, stdout=stdout.file, stderr=stderr.file)
-            )
+            kwargs = dict(popen_kwargs)
+            kwargs.update(stdout=stdout.file, stderr=stderr.file)
+            proc = subprocess.Popen(popen_arg, **kwargs)
         except BaseException:
             stdout.close()
             stderr.close()

@@ -780,17 +780,15 @@ def _for_each(
     Break = object()
     Continue = object()
 
-    kv = False
-    if isinstance(results, Mapping):
-        results = results.items()
-        kv = True
+    kv = isinstance(results, Mapping)
+    items: Iterable[Any] = results.items() if isinstance(results, Mapping) else results
 
     def make_items() -> Iterable[MaybePairOrResultOrResultList]:
-        for i, v in enumerate(results):
+        for i, v in enumerate(items):
             # XXX stop setting any kind of value to currentResource
             # assert isinstance(v, ResourceRef)
             ictx.currentResource = v
-            ictx.vars["collection"] = results
+            ictx.vars["collection"] = items
             ictx.vars["index"] = i
             if kv:
                 ictx.vars["key"] = v[0]

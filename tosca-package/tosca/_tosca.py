@@ -1084,21 +1084,39 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
                 default = DEFAULT
             else:
                 default = REQUIRED
-        args = [
-            self,
-            default,
-            dataclasses.MISSING,  # always set factory to missing
-            field_type != ToscaFieldType.attribute,  # init
-            True,  # repr
-            None,  # hash
-            True,  # compare
-            metadata or {},
-        ]
-        if sys.version_info.minor > 9:
-            args.append(True)  # kw_only
-        if sys.version_info.minor > 13:
-            args.append(None)  # doc
-        dataclasses.Field.__init__(*args)
+        init = field_type != ToscaFieldType.attribute
+
+        # typeshed's Field.__init__ wrongly requires a callable default_factory,
+        # though dataclasses.field() passes MISSING; pass one, then set MISSING
+        def factory():
+            return default
+
+        if sys.version_info >= (3, 14):
+            dataclasses.Field.__init__(
+                self,
+                default=default,
+                default_factory=factory,
+                init=init,
+                repr=True,
+                hash=None,
+                compare=True,
+                metadata=metadata or {},
+                kw_only=True,
+                doc=None,
+            )
+        else:
+            dataclasses.Field.__init__(
+                self,
+                default=default,
+                default_factory=factory,
+                init=init,
+                repr=True,
+                hash=None,
+                compare=True,
+                metadata=metadata or {},
+                kw_only=True,
+            )
+        self.default_factory = dataclasses.MISSING
         self._default_factory = _default_factory
         self.owner = owner
         self._tosca_field_type = field_type
