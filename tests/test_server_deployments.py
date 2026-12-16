@@ -4,9 +4,13 @@ import time
 import pytest
 import requests
 import unittest.mock
+from typing import List
 from click.testing import CliRunner
 from git import Repo
+from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo
+from unfurl.server import endpoints as server_endpoints
+from unfurl.server import serve as server
 from unfurl.yamlloader import yaml
 from tests.server_utils import (
     RERUN_ON_SERVER_ERROR,
@@ -20,13 +24,18 @@ from tests.server_utils import (
     _variant_prefix,
     _wait_for_new_commit,
     _wait_for_queue,
+    ENSEMBLE_STUB,
     commit_foo,
+    delete_ensemble_in_process,
     delete_patch,
     deployment,
+    git_status,
+    init_ensembles_project,
     patch,
     runner,
     server_env,
     set_up_deployment,
+    tracked_files,
 )
 
 pytestmark = RERUN_ON_SERVER_ERROR
@@ -579,6 +588,74 @@ def test_delete_deployment(server_env):
 
 @unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
 @pytest.mark.parametrize("server_env", server_env)
+def test_delete_ensemble(server_env):
+    """POST /delete_ensemble removes the registration and the ensemble's files in one commit."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner,
+                deployment.format("initial"),
+                server_env=server_env,
+                name="delete-ensemble",
+            )
+            res = _post_write(
+                f"http://{HOST}:{port}/create_ensemble?auth_project=remote",
+                {
+                    "patch": [],
+                    "deployment_path": "deployments/new-app",
+                    "latest_commit": last_commit,
+                },
+                server_env,
+                queueid=0,
+            )
+            _assert_commit(res, last_commit, server_env)
+            if server_env == "queue-rust":
+                last_commit = _wait_for_new_commit("remote.git", last_commit)
+            else:
+                last_commit = res.json()["commit"]
+
+            # The proxy has no /delete_ensemble route yet, so this is sent
+            # unqueued: the proxy forwards it to Python.
+            res = requests.post(
+                f"http://{HOST}:{port}/delete_ensemble?auth_project=remote",
+                json={
+                    "branch": "main",
+                    "latest_commit": last_commit,
+                    "patch": [
+                        {
+                            "__typename": "DeploymentPath",
+                            "name": "deployments/new-app",
+                            "__deleted": True,
+                        }
+                    ],
+                },
+            )
+            assert res.status_code == 200, res.text
+            deleted = res.json()["deleted_ensembles"]
+            assert len(deleted) == 1 and deleted[0]["kept_reason"] == "", deleted
+            assert deleted[0]["files_deleted"] >= 1, deleted
+            assert res.json()["commit"] == _get_latest_commit("remote.git")
+
+            remote = Repo("remote")
+            remote.git.pull("-q", "../remote.git", "main")
+            changed = remote.git.show("--name-only", "--format=", "HEAD").split("\n")
+            assert "unfurl.yaml" in changed, changed
+            assert "deployments/new-app/ensemble.yaml" in changed, changed
+            assert not os.path.exists("remote/deployments/new-app")
+            with open("remote/unfurl.yaml") as f:
+                data = yaml.load(f.read())
+            files = [e.get("file", "") for e in data.get("ensembles") or []]
+            assert not any("new-app" in f for f in files), files
+        finally:
+            _dump_server_logs(p, "delete-ensemble")
+            if p:
+                _terminate_process(p)
+
+
+@unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+@pytest.mark.parametrize("server_env", server_env)
 def test_create_ensemble(server_env):
     """POST /create_ensemble creates a new ensemble at the given deployment path."""
     runner = CliRunner()
@@ -814,3 +891,439 @@ def test_connecting_to_a_service_commits_its_external_ensemble(server_env):
             _dump_server_logs(p, "importinfo")
             if p:
                 _terminate_process(p)
+
+
+# --- /delete_ensemble, in process ---------------------------------------------
+
+
+def _entry_files(project_dir: str) -> list:
+    with open(os.path.join(project_dir, "unfurl.yaml")) as f:
+        return [e.get("file") for e in yaml.load(f.read()).get("ensembles") or []]
+
+
+def _head_changes(project_dir: str) -> list:
+    """The paths the HEAD commit changed."""
+    return Repo(project_dir).git.show("--name-only", "--format=", "HEAD").split("\n")
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("hosted", [False, True])
+def test_delete_ensemble_commits_entry_and_files_together(
+    tmp_path, monkeypatch, hosted, batched
+):
+    """The entry and the folder's tracked files go in one commit; untracked
+    files go only on the hosted server."""
+    project = str(tmp_path / "project")
+    init_ensembles_project(
+        project,
+        [{"file": "dep1/ensemble.yaml"}, {"file": "dep2/ensemble.yaml"}],
+        {
+            "dep1/ensemble.yaml": ENSEMBLE_STUB,
+            "dep1/changes/job1.yaml": "changes\n",
+            "dep2/ensemble.yaml": ENSEMBLE_STUB,
+        },
+    )
+    start = Repo(project).head.commit.hexsha
+    local_file = os.path.join(project, "dep1", "local", "state.yaml")
+    os.makedirs(os.path.dirname(local_file))
+    with open(local_file, "w") as f:
+        f.write("local state\n")
+
+    res, _ = delete_ensemble_in_process(
+        monkeypatch, project, ["dep1"], hosted=hosted, batched=batched
+    )
+
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert res.json["deleted_ensembles"] == [
+        {"deployment_path": "dep1", "files_deleted": 2, "kept_reason": ""}
+    ]
+    assert Repo(project).head.commit.parents[0].hexsha == start, "one commit"
+    assert sorted(_head_changes(project)) == [
+        "dep1/changes/job1.yaml",
+        "dep1/ensemble.yaml",
+        "unfurl.yaml",
+    ]
+    assert _entry_files(project) == ["dep2/ensemble.yaml"]
+    assert "dep2/ensemble.yaml" in tracked_files(project)
+    if hosted:
+        assert not os.path.exists(os.path.join(project, "dep1"))
+        assert git_status(project) == ""
+    else:
+        assert os.path.exists(local_file), "gui and local servers keep untracked files"
+        assert git_status(project) == "?? dep1/local/state.yaml"
+
+
+@pytest.mark.parametrize("push_fails", [False, True])
+def test_a_batched_delete_removes_untracked_files_after_the_push(
+    tmp_path, monkeypatch, push_fails
+):
+    """A batch can still roll back until it pushes, and ``git clean`` can't be undone."""
+    from cachelib import SimpleCache
+
+    project = str(tmp_path / "project")
+    repo = init_ensembles_project(
+        project, [{"file": "dep1/ensemble.yaml"}], {"dep1/ensemble.yaml": ENSEMBLE_STUB}
+    )
+    local_file = os.path.join(project, "dep1", "local", "state.yaml")
+    os.makedirs(os.path.dirname(local_file))
+    with open(local_file, "w") as f:
+        f.write("local state\n")
+    cache = SimpleCache()
+    monkeypatch.setattr(server_endpoints, "get_cache", lambda: cache)
+    monkeypatch.setattr(server_endpoints, "_hosted", lambda: True)
+    monkeypatch.setitem(server.app.config, "UNFURL_GUI_MODE", None)
+    monkeypatch.setitem(server.app.config, "UNFURL_OPTIONS", {"home": ""})
+    at_push: List[bool] = []
+
+    def push(*args, **kw):
+        at_push.append(os.path.exists(local_file))
+        if push_fails:
+            return server_endpoints.create_error_response("INTERNAL_ERROR", "push failed")
+        return None
+
+    monkeypatch.setattr(server_endpoints, "_push_changes", push)
+    request = {
+        "endpoint": "delete_ensemble",
+        "branch": "main",
+        "patch": [{"__typename": "DeploymentPath", "name": "dep1", "__deleted": True}],
+    }
+    body = {"branch": "main", "requests": [request]}
+    with server.app.test_request_context():
+        server_endpoints._apply_batch_requests(
+            body, [request], "remote", LocalEnv(project, "", can_be_empty=True), repo, ""
+        )
+
+    assert at_push == [True]
+    assert os.path.exists(local_file) == push_fails
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_a_nested_clone_deeper_in_the_folder_stays(tmp_path, monkeypatch, hosted):
+    """Neither `git rm` nor the hosted `git clean -fdx` touches an untracked repository,
+    such as a module Terraform cloned."""
+    project = str(tmp_path / "project")
+    init_ensembles_project(
+        project,
+        [{"file": "dep1/ensemble.yaml"}, {"file": "dep2/ensemble.yaml"}],
+        {"dep1/ensemble.yaml": ENSEMBLE_STUB, "dep2/ensemble.yaml": ENSEMBLE_STUB},
+    )
+    module = os.path.join(project, "dep1", "tasks", ".terraform", "modules", "m")
+    init_ensembles_project(module, [], {"main.tf": "\n"})
+
+    res, _ = delete_ensemble_in_process(monkeypatch, project, ["dep1"], hosted=hosted)
+
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert res.json["deleted_ensembles"][0]["files_deleted"] == 1
+    assert os.path.exists(os.path.join(module, "main.tf"))
+    assert tracked_files(project) == ["dep2/ensemble.yaml", "unfurl.yaml"]
+
+
+def test_a_delete_refuses_a_deployment_written_into_its_folder(tmp_path, monkeypatch):
+    project = str(tmp_path / "project")
+    init_ensembles_project(
+        project,
+        [{"file": "dep1/ensemble.yaml"}, {"file": "dep2/ensemble.yaml"}],
+        {"dep1/ensemble.yaml": ENSEMBLE_STUB, "dep2/ensemble.yaml": ENSEMBLE_STUB},
+    )
+    head = Repo(project).head.commit.hexsha
+    readd = {"__typename": "DeploymentPath", "name": "dep1/sub"}
+
+    res, _ = delete_ensemble_in_process(
+        monkeypatch, project, ["dep1"], extra_patch=[readd]
+    )
+
+    assert res.status_code == 400, res.get_data(as_text=True)
+    assert "also writes the deployment" in res.json["message"]
+    assert Repo(project).head.commit.hexsha == head
+
+
+def test_remove_tracked_dir_takes_the_path_literally(tmp_path):
+    """As a pathspec, "dep*" matches dep1/ensemble.yaml as well."""
+    project = str(tmp_path / "project")
+    repo = init_ensembles_project(
+        project, [], {"dep1/ensemble.yaml": "1\n", "dep*/ensemble.yaml": "2\n"}
+    )
+    assert repo.remove_tracked_dir("dep*") == ["dep*/ensemble.yaml"]
+    repo.commit("rm")
+    assert tracked_files(project) == ["dep1/ensemble.yaml", "unfurl.yaml"]
+
+
+def _refusal_project(tmp_path, case: str):
+    """A project set up for ``case`` of test_delete_ensemble_refuses, and the key to delete."""
+    project = str(tmp_path / "project")
+    files = {
+        "dep/ensemble.yaml": ENSEMBLE_STUB,
+        "dep/changes/job.yaml": "job\n",
+        "other/ensemble.yaml": ENSEMBLE_STUB,
+    }
+    entries = [{"file": "dep/ensemble.yaml"}, {"file": "other/ensemble.yaml"}]
+    key = "dep"
+    if case == "root":
+        entries.append({"file": "ensemble.yaml"})
+        files["ensemble.yaml"] = ENSEMBLE_STUB
+        key = "."
+    elif case == "reserved":
+        entries.append({"file": "dep/jobs/ensemble.yaml"})
+        files["dep/jobs/ensemble.yaml"] = ENSEMBLE_STUB
+        key = "dep/jobs"
+    elif case == "glob":
+        entries.append({"file": "de?/ensemble.yaml"})
+        key = "de?"
+    elif case == "other_ensemble":
+        entries.append({"file": "dep/sub/ensemble.yaml"})
+        files["dep/sub/ensemble.yaml"] = ENSEMBLE_STUB
+    elif case == "other_project":
+        files["dep/vendored/unfurl.yaml"] = "kind: Project\n"
+    elif case == "outside":
+        entries.append({"file": "../x/ensemble.yaml"})
+        key = "../x"
+    elif case == "symlink":
+        files["real/ensemble.yaml"] = ENSEMBLE_STUB
+        entries.append({"file": "link/ensemble.yaml"})
+        key = "link"
+    init_ensembles_project(project, entries, files)
+    if case == "symlink":
+        # safe mode checks symlinks out as plain files
+        git_repo = Repo(project)
+        git_repo.git.config("core.symlinks", "true")
+        os.symlink("real", os.path.join(project, "link"))
+        git_repo.git.add("link")
+        git_repo.git.commit("-m", "link")
+    elif case == "nested_submodule":
+        upstream = str(tmp_path / "upstream")
+        init_ensembles_project(upstream, [], {"ensemble.yaml": ENSEMBLE_STUB})
+        git_repo = Repo(project)
+        git_repo.git.execute(
+            ["git", "-c", "protocol.file.allow=always", "submodule", "add", "-q"]
+            + [upstream, "dep/sub"]
+        )
+        git_repo.git.commit("-m", "submodule")
+    elif case == "dirty":
+        with open(os.path.join(project, "dep", "changes", "job.yaml"), "w") as f:
+            f.write("edited\n")
+    return project, key
+
+
+@pytest.mark.parametrize(
+    "case,status,message",
+    [
+        ("root", 400, "inside the project"),
+        ("reserved", 400, "reserved"),
+        ("glob", 400, "can't contain"),
+        ("other_ensemble", 400, "dep/sub/ensemble.yaml"),
+        ("other_project", 400, "dep/vendored/unfurl.yaml"),
+        ("nested_submodule", 400, "separate repository"),
+        ("outside", 400, "inside the project"),
+        ("symlink", 400, "symbolic link"),
+        ("dirty", 409, "uncommitted"),
+    ],
+)
+def test_delete_ensemble_refuses(tmp_path, monkeypatch, case, status, message):
+    """A refused delete changes nothing, in the repository or the shared project."""
+    project, key = _refusal_project(tmp_path, case)
+    head = Repo(project).head.commit.hexsha
+    status_before = git_status(project)
+    entries_before = _entry_files(project)
+    tracked_before = tracked_files(project)
+
+    res, readonly = delete_ensemble_in_process(monkeypatch, project, [key])
+
+    assert res.status_code == status, res.get_data(as_text=True)
+    assert message in res.json["message"], res.json
+    assert Repo(project).head.commit.hexsha == head
+    assert git_status(project) == status_before
+    assert tracked_files(project) == tracked_before
+    assert _entry_files(project) == entries_before
+    assert [e["file"] for e in readonly.project.localConfig.ensembles] == entries_before
+    if case == "symlink":
+        assert os.path.islink(os.path.join(project, "link"))
+        assert os.path.exists(os.path.join(project, "real", "ensemble.yaml"))
+
+
+OTHER_ENTRY = {"file": "other/ensemble.yaml"}
+
+
+def _submodule_project(tmp_path) -> str:
+    upstream = str(tmp_path / "upstream")
+    init_ensembles_project(upstream, [], {"ensemble.yaml": ENSEMBLE_STUB})
+    project = str(tmp_path / "project")
+    init_ensembles_project(project, [{"file": "dep/ensemble.yaml"}, OTHER_ENTRY], {})
+    git_repo = Repo(project)
+    git_repo.git.execute(
+        ["git", "-c", "protocol.file.allow=always", "submodule", "add", "-q"]
+        + [upstream, "dep"]
+    )
+    git_repo.git.commit("-m", "submodule")
+    return project
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("external", "the ensemble belongs to project shared"),
+        ("nested_clone", "the ensemble is in its own repository"),
+        ("submodule", "the ensemble is in its own repository"),
+        # a clone that never initialised the submodule: only the gitlink
+        ("uninitialized_submodule", "the ensemble is in its own repository"),
+        ("untracked", "no tracked files"),
+    ],
+)
+def test_delete_ensemble_keeps_files_it_doesnt_own(
+    tmp_path, monkeypatch, case, reason
+):
+    """The entry goes, the files stay, and the response says why."""
+    if case in ("submodule", "uninitialized_submodule"):
+        project = _submodule_project(tmp_path)
+        if case == "uninitialized_submodule":
+            Repo(project).git.submodule("deinit", "-q", "-f", "dep")
+            assert not os.path.lexists(os.path.join(project, "dep", ".git"))
+    else:
+        project = str(tmp_path / "project")
+        entry = {"file": "dep/ensemble.yaml"}
+        files = {}
+        if case == "external":
+            entry["project"] = "shared"
+            files["dep/ensemble.yaml"] = ENSEMBLE_STUB
+        # a second entry, so neither is the default ensemble LocalEnv loads
+        init_ensembles_project(project, [entry, OTHER_ENTRY], files)
+        if case == "nested_clone":
+            init_ensembles_project(
+                os.path.join(project, "dep"), [], {"ensemble.yaml": ENSEMBLE_STUB}
+            )
+        elif case == "untracked":
+            os.makedirs(os.path.join(project, "dep"))
+            with open(os.path.join(project, "dep", "ensemble.yaml"), "w") as f:
+                f.write(ENSEMBLE_STUB)
+    tracked_before = [f for f in tracked_files(project) if f != "unfurl.yaml"]
+    listing_before = sorted(os.listdir(os.path.join(project, "dep")))
+
+    # hosted, so the untracked files would go too if the folder were deleted
+    res, _ = delete_ensemble_in_process(monkeypatch, project, ["dep"], hosted=True)
+
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert res.json["deleted_ensembles"] == [
+        {"deployment_path": "dep", "files_deleted": 0, "kept_reason": reason}
+    ]
+    assert _entry_files(project) == [OTHER_ENTRY["file"]]
+    assert _head_changes(project) == ["unfurl.yaml"]
+    assert [f for f in tracked_files(project) if f != "unfurl.yaml"] == tracked_before
+    assert sorted(os.listdir(os.path.join(project, "dep"))) == listing_before
+
+
+def test_delete_ensemble_ignores_external_entries_in_its_folder(tmp_path, monkeypatch):
+    """Another project's ensemble registered under the folder doesn't live there."""
+    project = str(tmp_path / "project")
+    init_ensembles_project(
+        project,
+        [
+            {"file": "dep/ensemble.yaml"},
+            {"file": "dep/sub/ensemble.yaml", "project": "shared"},
+        ],
+        {"dep/ensemble.yaml": ENSEMBLE_STUB},
+    )
+    res, _ = delete_ensemble_in_process(monkeypatch, project, ["dep"])
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert res.json["deleted_ensembles"][0]["files_deleted"] == 1
+    assert _entry_files(project) == ["dep/sub/ensemble.yaml"]
+    assert "dep/ensemble.yaml" not in tracked_files(project)
+
+
+def test_delete_ensemble_removes_every_duplicate_entry(tmp_path, monkeypatch):
+    """`/delete_deployment` still removes only the first of two entries naming one file."""
+    entries = [
+        {"file": "dep/ensemble.yaml"},
+        {"file": "other/ensemble.yaml"},
+        {"file": "./dep/ensemble.yaml", "alias": "dup"},
+    ]
+    files = {"dep/ensemble.yaml": ENSEMBLE_STUB, "other/ensemble.yaml": ENSEMBLE_STUB}
+    for name, delete_files in (("delete_deployment", False), ("delete_ensemble", True)):
+        project = str(tmp_path / name)
+        init_ensembles_project(project, entries, files)
+        res, _ = delete_ensemble_in_process(
+            monkeypatch, project, ["dep"], delete_files=delete_files
+        )
+        assert res.status_code == 200, res.get_data(as_text=True)
+        if delete_files:
+            assert _entry_files(project) == ["other/ensemble.yaml"]
+        else:
+            assert _entry_files(project) == [
+                "other/ensemble.yaml",
+                "./dep/ensemble.yaml",
+            ]
+
+
+def test_delete_ensemble_deletes_nothing_when_the_patch_fails(tmp_path, monkeypatch):
+    """An invalid entry later in the patch fails it before any file goes."""
+    project, key = _refusal_project(tmp_path, "")
+    head = Repo(project).head.commit.hexsha
+    res, _ = delete_ensemble_in_process(
+        monkeypatch,
+        project,
+        [key],
+        extra_patch=[{"__typename": "DeploymentEnvironment", "name": "tasks"}],
+    )
+    assert res.status_code == 400, res.get_data(as_text=True)
+    assert "reserved" in res.json["message"]
+    assert Repo(project).head.commit.hexsha == head
+    assert git_status(project) == ""
+    assert "dep/ensemble.yaml" in tracked_files(project)
+
+
+@pytest.mark.parametrize("fails", ["commit", "second_remove"])
+def test_a_failed_delete_restores_folder_and_entry(tmp_path, monkeypatch, fails):
+    """A delete that fails before it commits leaves no staged removal, no
+    saved ``unfurl.yaml`` and no missing entry for the next write to find.
+
+    "second_remove" fails before ``unfurl.yaml`` is saved, so only a forced
+    reload puts the shared project's entries back."""
+    project = str(tmp_path / "project")
+    init_ensembles_project(
+        project,
+        [
+            {"file": "dep1/ensemble.yaml"},
+            {"file": "dep2/ensemble.yaml"},
+            {"file": "dep3/ensemble.yaml"},
+        ],
+        {
+            "dep1/ensemble.yaml": ENSEMBLE_STUB,
+            "dep2/ensemble.yaml": ENSEMBLE_STUB,
+            "dep3/ensemble.yaml": ENSEMBLE_STUB,
+        },
+    )
+    head = Repo(project).head.commit.hexsha
+    entries = _entry_files(project)
+
+    real_remove = GitRepo.remove_tracked_dir
+    if fails == "commit":
+
+        def commit_files(self, files, msg, author=None):
+            raise RuntimeError("commit failed")
+
+        monkeypatch.setattr(GitRepo, "commit_files", commit_files)
+    else:
+
+        def remove_tracked_dir(self, rel_path):
+            if rel_path == "dep2":
+                raise RuntimeError("rm failed")
+            return real_remove(self, rel_path)
+
+        monkeypatch.setattr(GitRepo, "remove_tracked_dir", remove_tracked_dir)
+
+    readonly = LocalEnv(project, "", can_be_empty=True)
+    with pytest.raises(RuntimeError):
+        delete_ensemble_in_process(
+            monkeypatch, project, ["dep1", "dep2"], readonly_localenv=readonly
+        )
+
+    assert Repo(project).head.commit.hexsha == head
+    assert git_status(project) == ""
+    assert _entry_files(project) == entries
+    assert [e["file"] for e in readonly.project.localConfig.ensembles] == entries
+
+    monkeypatch.undo()
+    res, _ = delete_ensemble_in_process(
+        monkeypatch, project, ["dep3"], readonly_localenv=readonly
+    )
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert sorted(_head_changes(project)) == ["dep3/ensemble.yaml", "unfurl.yaml"]
+    assert _entry_files(project) == ["dep1/ensemble.yaml", "dep2/ensemble.yaml"]

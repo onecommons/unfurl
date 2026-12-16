@@ -2237,7 +2237,7 @@
       },
       "PatchEnvironmentBody": {
         "additionalProperties": true,
-        "description": "JSON body for /delete_deployment, /update_environment, and /delete_environment.",
+        "description": "JSON body for /delete_deployment, /delete_ensemble, /update_environment, and /delete_environment.",
         "properties": {
           "branch": {
             "description": "Branch to write to. Required: a write is rejected rather than applied to ``main``, which needn't be the branch the client read.",
@@ -2393,6 +2393,22 @@
             },
             "type": "array"
           },
+          "deleted_ensembles": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PatchResponse.DeletedEnsembleRecord"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "/delete_ensemble only: each deleted deployment's folder.",
+            "title": "Deleted Ensembles"
+          },
           "queueid": {
             "anyOf": [
               {
@@ -2448,6 +2464,33 @@
           "version"
         ],
         "title": "AppliedRecord",
+        "type": "object"
+      },
+      "PatchResponse.DeletedEnsembleRecord": {
+        "description": "What /delete_ensemble did with one deleted deployment's folder.\n\nReturned in :attr:`PatchResponse.deleted_ensembles`.",
+        "properties": {
+          "deployment_path": {
+            "description": "The deleted ``DeploymentPath``'s name.",
+            "title": "Deployment Path",
+            "type": "string"
+          },
+          "files_deleted": {
+            "description": "How many tracked files it removed from its folder; staged but not committed when the repository had uncommitted changes.",
+            "title": "Files Deleted",
+            "type": "integer"
+          },
+          "kept_reason": {
+            "description": "Why its files were kept, or empty when they were deleted.",
+            "title": "Kept Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deployment_path",
+          "files_deleted",
+          "kept_reason"
+        ],
+        "title": "DeletedEnsembleRecord",
         "type": "object"
       },
       "PopulateCacheBody": {
@@ -3872,7 +3915,7 @@
   },
   "info": {
     "title": "Unfurl Server API",
-    "version": "1.3.0b5"
+    "version": "1.3.0b9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -5306,6 +5349,95 @@
           }
         },
         "summary": "Delete a deployment",
+        "tags": [
+          "Project"
+        ]
+      }
+    },
+    "/delete_ensemble": {
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "auth_project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Project ID for authorization and cache key scoping",
+              "title": "Auth Project"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchEnvironmentBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatchResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            },
+            "description": "Conflict (repository at wrong revision)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                }
+              }
+            },
+            "description": "Validation error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPError"
+                }
+              }
+            },
+            "description": "Internal error"
+          }
+        },
+        "summary": "Delete a deployment and its ensemble's files",
         "tags": [
           "Project"
         ]

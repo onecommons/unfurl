@@ -1059,10 +1059,10 @@ class LocalConfig:
         self.projects = self.config.expanded.get("projects") or {}
         self.localRepositories = self.config.expanded.get("localRepositories") or {}
 
-    def reload_if_changed(self, validate=False, readonly=None) -> bool:
+    def reload_if_changed(self, validate=False, readonly=None, force=False) -> bool:
         """Re-read the config file from disk if its size differs from when
         we loaded it (likely an earlier request in this process committed
-        a newer version). Returns True if a reload happened.
+        a newer version), or if ``force``. Returns True if a reload happened.
 
         Any uncommitted in-memory edits to ``self.config.config`` are
         discarded — callers should reload *before* applying their patch,
@@ -1070,8 +1070,10 @@ class LocalConfig:
         """
         # XXX save m_size in self.config._cachedDocIncludes and check if those files changed too
         # reload if we're changing readonly-ness
-        if not self.config.config_file_changed() and (
-            readonly is None or self.config.readonly == readonly
+        if (
+            not force
+            and not self.config.config_file_changed()
+            and (readonly is None or self.config.readonly == readonly)
         ):
             return False
         if readonly is None:

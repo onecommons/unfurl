@@ -6,6 +6,7 @@ import unittest.mock
 from click.testing import CliRunner
 from git import Repo
 from unfurl.repo import GitRepo
+from unfurl.yamlloader import yaml
 from unfurl.server import endpoints as server_endpoints, serve as server
 from tests.server_utils import (
     RERUN_ON_SERVER_ERROR,
@@ -239,6 +240,7 @@ def test_batch_patch_checks_every_request_branch(monkeypatch):
         "update_environment",
         "delete_environment",
         "delete_deployment",
+        "delete_ensemble",
         "create_provider",
         "batch_patch",
     ],
@@ -825,6 +827,79 @@ def test_batch_patch_refuses_an_endpoint_it_cant_apply():
             assert "staging" not in res.json()["DeploymentEnvironment"], res.text
         finally:
             _dump_server_logs(p, "batch-unknown")
+            if p:
+                _terminate_process(p)
+
+
+@unittest.skipIf("slow" in os.getenv("UNFURL_TEST_SKIP", ""), "UNFURL_TEST_SKIP set")
+def test_batch_patch_applies_delete_ensemble():
+    """A batched `/delete_ensemble` deletes the deployment's files with the
+    rest of the batch, and a refused one fails its batch."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        p = None
+        try:
+            p, port, last_commit = set_up_deployment(
+                runner, deployment.format("initial"), name="batch-delete-ensemble"
+            )
+            base = f"http://{HOST}:{port}"
+
+            def batch(*requests_):
+                return requests.post(
+                    f"{base}/batch_patch?auth_project=remote",
+                    json={
+                        "branch": "main",
+                        "latest_commit": last_commit,
+                        "requests": [
+                            {**req, "latest_commit": last_commit, "branch": "main"}
+                            for req in requests_
+                        ],
+                    },
+                )
+
+            def env_request(name):
+                return {
+                    "endpoint": "update_environment",
+                    "patch": [{"name": name, "__typename": "DeploymentEnvironment"}],
+                }
+
+            def delete_request(key):
+                return {
+                    "endpoint": "delete_ensemble",
+                    "patch": [
+                        {"__typename": "DeploymentPath", "name": key, "__deleted": True}
+                    ],
+                }
+
+            res = batch(
+                {
+                    "endpoint": "create_ensemble",
+                    "patch": [],
+                    "deployment_path": "deployments/x",
+                }
+            )
+            assert res.status_code == 200, res.text
+            last_commit = res.json()["commit"]
+
+            res = batch(env_request("staging"), delete_request("deployments/x"))
+            assert res.status_code == 200, res.text
+            last_commit = res.json()["commit"]
+
+            res = batch(env_request("prod"), delete_request("dep[1]"))
+            assert res.status_code == 400, res.text
+            assert res.json().get("rolled_back") is True, res.text
+            assert res.json()["failed_request"]["endpoint"] == "delete_ensemble"
+
+            Repo("remote").git.pull("-q", "../remote.git", "main")
+            assert not os.path.exists("remote/deployments/x")
+            with open("remote/unfurl.yaml") as f:
+                config = yaml.load(f.read())
+            assert "staging" in config["environments"]
+            assert "prod" not in config["environments"]
+            files = [e["file"] for e in config.get("ensembles") or []]
+            assert "deployments/x/ensemble.yaml" not in files, files
+        finally:
+            _dump_server_logs(p, "batch-delete-ensemble")
             if p:
                 _terminate_process(p)
 

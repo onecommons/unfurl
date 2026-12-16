@@ -41,6 +41,7 @@ from ..localenv import LocalEnv, Project
 from ..logs import getLogger
 from ..manifest import relabel_dict
 from ..packages import PackageSpec, get_package_from_url
+from ..delete_ensemble import DeleteRefused, EnsembleDeletion, remove_untracked
 from ..projectpaths import Folders
 from ..repo import (
     GitRepo,
@@ -260,9 +261,7 @@ def delete_deployment(
     query: ProjectAuthQuery, body_schema: PatchEnvironmentBody
 ) -> ResponseReturnValue:
     body = _get_body(request)
-    return _patch_environment(
-        body, get_project_id_or_abort(request), delete_deployment=True
-    )
+    return _patch_environment(body, get_project_id_or_abort(request))
 
 
 @app.post("/update_environment")
@@ -564,18 +563,21 @@ def _patch_node_template(
     return imports
 
 
-# XXX
-# @app.route("/delete_ensemble", methods=["POST"])
-# def delete_ensemble():
-#     body = request.json
-#     deployment_path = body.get("deployment_path")
-#     invalidate_cache(body, "environments")
-#     update_deployment(deployment_path)
-#     repo.delete_dir(deployment_path)
-#     localConfig.config.save()
-#     commit_msg = body.get("commit_msg", "Update environment")
-#     _commit_and_push(repo, localConfig.config.path, commit_msg)
-#     return "OK"
+@app.post("/delete_ensemble")
+@app.doc(
+    summary="Delete a deployment and its ensemble's files",
+    tags=["Project"],
+    responses=PATCH_RESPONSES,
+)
+@app.input(ProjectAuthQuery, location="query", arg_name="query")
+@app.input(PatchEnvironmentBody, location="json", arg_name="body_schema")
+@app.output(PatchResponse)
+@_holds_checkout_lock
+def delete_ensemble(
+    query: ProjectAuthQuery, body_schema: PatchEnvironmentBody
+) -> ResponseReturnValue:
+    body = _get_body(request)
+    return _patch_environment(body, get_project_id_or_abort(request), delete_files=True)
 
 
 @app.post("/update_ensemble")
@@ -898,6 +900,7 @@ _BATCHED_ENDPOINTS = frozenset(
         "update_environment",
         "delete_environment",
         "delete_deployment",
+        "delete_ensemble",
         "create_ensemble",
         "update_ensemble",
     )
@@ -927,8 +930,14 @@ def _apply_one_batch_request(
         "update_environment",
         "delete_environment",
         "delete_deployment",
+        "delete_ensemble",
     ):
-        result = _patch_environment(req_body, project_id, batched=readonly_localEnv)
+        result = _patch_environment(
+            req_body,
+            project_id,
+            batched=readonly_localEnv,
+            delete_files=endpoint == "delete_ensemble",
+        )
         if _is_error_response(result):
             return result
     if create or endpoint == "update_ensemble":
@@ -1028,6 +1037,8 @@ def _apply_batch_requests(
         )
         if err:
             return err
+    for pushed_repo, paths in g.pop("untracked_to_remove", []):
+        remove_untracked(pushed_repo, paths)
     # Update the Redis queue key so subsequent inc_queueid calls
     # redirect clients to the new commit.
     batch_queueid = body.get("queueid")
@@ -1064,8 +1075,18 @@ def update_deployment(project, key, patch_inner, save, deleted=False):
         localConfig.config.save()
 
 
-def _patch_response(repo: Optional[GitRepo]) -> Response:
-    return jsonify(dict(commit=repo and repo.revision or None))
+DeletedEnsemble = Dict[str, Union[str, int]]
+
+
+def _patch_response(
+    repo: Optional[GitRepo], deleted_ensembles: Optional[List[DeletedEnsemble]] = None
+) -> Response:
+    response: Dict[str, Union[Optional[str], List[DeletedEnsemble]]] = dict(
+        commit=repo and repo.revision or None
+    )
+    if deleted_ensembles is not None:
+        response["deleted_ensembles"] = deleted_ensembles
+    return jsonify(response)
 
 
 def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Response]:
@@ -1137,15 +1158,58 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                     repositories,
                 )
         elif typename == "DeploymentPath":
-            update_deployment(project, patch_inner["name"], patch_inner, False, deleted)
+            update_deployment(
+                project,
+                patch_inner["name"],
+                patch_inner,
+                False,
+                deleted,
+            )
     return None
+
+
+def _deleted_keys(patch: list) -> Union[List[str], Response]:
+    """The names of the ``DeploymentPath`` entries ``patch`` deletes."""
+    keys: List[str] = []
+    for patch_inner in patch:
+        if (
+            isinstance(patch_inner, dict)
+            and patch_inner.get("__typename") == "DeploymentPath"
+            and patch_inner.get("__deleted")
+        ):
+            key = patch_inner.get("name")
+            if not isinstance(key, str):
+                return create_error_response(
+                    "BAD_REQUEST", "a DeploymentPath needs a name"
+                )
+            keys.append(key)
+    for patch_inner in patch:
+        if (
+            isinstance(patch_inner, dict)
+            and patch_inner.get("__typename") == "DeploymentPath"
+            and not patch_inner.get("__deleted")
+        ):
+            name = os.path.normpath(str(patch_inner.get("name")))
+            for key in keys:
+                folder = os.path.normpath(key)
+                if name == folder or name.startswith(folder + os.sep):
+                    return create_error_response(
+                        "BAD_REQUEST",
+                        f'the request deletes "{key}" and also writes the deployment "{name}" in it',
+                    )
+    return keys
+
+
+def _refresh_gui_localenv() -> None:
+    if app.config.get("UNFURL_GUI_MODE"):
+        refresh_current_localenv()
 
 
 def _patch_environment(
     body: dict,
     project_id: str,
     batched: Optional[LocalEnv] = None,
-    delete_deployment=False,
+    delete_files: bool = False,
 ) -> ResponseReturnValue:
     patch = body.get("patch")
     assert isinstance(patch, list)
@@ -1194,6 +1258,15 @@ def _patch_environment(
     starting_revision = repo.revision
     localConfig = localEnv.project.localConfig
     localConfig.reload_if_changed(readonly=False)
+    deletion: Optional[EnsembleDeletion] = None
+    if delete_files:
+        keys = _deleted_keys(patch)
+        if isinstance(keys, Response):
+            return keys
+        try:
+            deletion = EnsembleDeletion(localEnv.project, repo, keys)
+        except DeleteRefused as refused:
+            return create_error_response(refused.code, str(refused))
     err = _apply_environment_patch(patch, localEnv)
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "environments", project_id)
@@ -1205,14 +1278,22 @@ def _patch_environment(
     )
     if err:
         return err
-    localConfig.config.save()
-    if not was_dirty:
+    config_path = cast(str, localConfig.config.path)
+    committed = False
+
+    def commit() -> bool:
+        nonlocal err, committed
+        if was_dirty:
+            logger.warning(
+                "local repository at %s was dirty, not committing or pushing",
+                localEnv.project and localEnv.project.projectRoot,
+            )
+            return True
         if repo.is_dirty():
-            commit_msg = _get_commit_msg(body, "Update environment")
             err = _commit_and_push(
                 repo,
-                cast(str, localConfig.config.path),
-                commit_msg,
+                config_path,
+                _get_commit_msg(body, "Update environment"),
                 username,
                 password,
                 starting_revision,
@@ -1221,21 +1302,61 @@ def _patch_environment(
                 batched=bool(batched),
                 author=_get_author(request),
             )
-            if err:
-                return err  # err will be an error response
+            committed = not err
+        return not err
+
+    if deletion:
+        for folder in deletion.folders:
+            invalidate_cache(
+                {"branch": branch, "deployment_path": folder.key},
+                "deployment",
+                project_id,
+            )
+        try:
+            deletion.run(commit)
+        except Exception:
+            _refresh_gui_localenv()
+            raise
     else:
-        logger.warning(
-            "local repository at %s was dirty, not committing or pushing",
-            localEnv.project.projectRoot,
-        )
+        localConfig.config.save()
+        commit()
+    if err:
+        if deletion:
+            _refresh_gui_localenv()
+        return err  # err will be an error response
+    if deletion and committed and _hosted():
+        paths = [f.rel_path for f in deletion.folders if not f.kept_reason]
+        if batched:
+            # a batch can still roll back until it pushes, and `git clean` can't be undone
+            g.setdefault("untracked_to_remove", []).append((repo, paths))
+        else:
+            remove_untracked(repo, paths)
 
     # Standalone gui mode answers /export from the LocalEnv in
     # app.config["UNFURL_GUI_MODE"], built when the server started -- the
     # environment we just wrote stays invisible to it until it is rebuilt, so
     # the page that saved it renders none of what it saved. Same refresh
     # _patch_ensemble does when it registers a new ensemble.
-    if app.config.get("UNFURL_GUI_MODE"):
-        refresh_current_localenv()
+    _refresh_gui_localenv()
+    if deletion:
+        for folder in deletion.folders:
+            if folder.kept_reason:
+                logger.info(
+                    "deleted deployment %s but kept its files: %s",
+                    folder.key,
+                    folder.kept_reason,
+                )
+        return _patch_response(
+            repo,
+            [
+                {
+                    "deployment_path": folder.key,
+                    "files_deleted": folder.files_deleted,
+                    "kept_reason": folder.kept_reason,
+                }
+                for folder in deletion.folders
+            ],
+        )
     return _patch_response(repo)
 
 

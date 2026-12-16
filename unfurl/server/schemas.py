@@ -1664,7 +1664,7 @@ class ClearProjectResponse(BaseModel):
 
 
 class PatchEnvironmentBody(BaseModel):
-    """JSON body for /delete_deployment, /update_environment, and /delete_environment."""
+    """JSON body for /delete_deployment, /delete_ensemble, /update_environment, and /delete_environment."""
 
     model_config = ConfigDict(extra="allow")  # allow extra fields added by _get_body
 
@@ -1858,6 +1858,21 @@ class ConflictBody(ErrorResponse):
     )
 
 
+class DeletedEnsembleRecord(BaseModel):
+    """What /delete_ensemble did with one deleted deployment's folder.
+
+    Returned in :attr:`PatchResponse.deleted_ensembles`.
+    """
+
+    deployment_path: str = Field(description="The deleted ``DeploymentPath``'s name.")
+    files_deleted: int = Field(
+        description="How many tracked files it removed from its folder; staged but not committed when the repository had uncommitted changes."
+    )
+    kept_reason: str = Field(
+        description="Why its files were kept, or empty when they were deleted."
+    )
+
+
 class PatchResponse(BaseModel):
     """Response from write endpoints.
 
@@ -1887,6 +1902,10 @@ class PatchResponse(BaseModel):
             "records that committed even though the batch reported a "
             "conflict."
         ),
+    )
+    deleted_ensembles: Optional[List[DeletedEnsembleRecord]] = Field(
+        default=None,
+        description="/delete_ensemble only: each deleted deployment's folder.",
     )
 
 

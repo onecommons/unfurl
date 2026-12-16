@@ -1,0 +1,90 @@
+"""`EnsembleDeletion` without the server, as a CLI command would run it."""
+
+import os
+
+import pytest
+from git import Repo
+
+from tests.server_utils import ENSEMBLE_STUB, init_ensembles_project, tracked_files
+from unfurl.delete_ensemble import DeleteRefused, EnsembleDeletion
+from unfurl.localenv import LocalEnv
+
+
+def _project(tmp_path):
+    path = str(tmp_path / "project")
+    repo = init_ensembles_project(
+        path,
+        [{"file": "dep1/ensemble.yaml"}, {"file": "dep2/ensemble.yaml"}],
+        {"dep1/ensemble.yaml": ENSEMBLE_STUB, "dep2/ensemble.yaml": ENSEMBLE_STUB},
+    )
+    project = LocalEnv(path, "", can_be_empty=True).project
+    assert project
+    return path, repo, project
+
+
+def test_a_local_commit_removes_the_entry_and_the_files(tmp_path):
+    path, repo, project = _project(tmp_path)
+    deletion = EnsembleDeletion(project, repo, ["dep1"])
+
+    assert deletion.run(lambda: bool(repo.commit("delete dep1")))
+
+    assert deletion.folders[0].files_deleted == 1
+    assert tracked_files(path) == ["dep2/ensemble.yaml", "unfurl.yaml"]
+    assert [e["file"] for e in project.localConfig.ensembles] == ["dep2/ensemble.yaml"]
+    assert Repo(path).git.status("--porcelain") == ""
+
+
+def test_a_failed_commit_restores_the_entry_and_the_files(tmp_path):
+    path, repo, project = _project(tmp_path)
+    start = Repo(path).head.commit.hexsha
+
+    assert not EnsembleDeletion(project, repo, ["dep1"]).run(lambda: False)
+
+    assert Repo(path).head.commit.hexsha == start
+    assert Repo(path).git.status("--porcelain") == ""
+    assert os.path.exists(os.path.join(path, "dep1", "ensemble.yaml"))
+    assert len(project.localConfig.ensembles) == 2
+
+
+def test_a_refusal_changes_nothing(tmp_path):
+    path, repo, project = _project(tmp_path)
+    with pytest.raises(DeleteRefused) as refused:
+        EnsembleDeletion(project, repo, ["dep*"])
+    assert refused.value.code == "BAD_REQUEST"
+    assert Repo(path).git.status("--porcelain") == ""
+
+
+def test_a_failed_commit_restores_an_untracked_unfurl_yaml(tmp_path):
+    """git refuses a checkout naming a path it doesn't know; the folders come back anyway."""
+    path, repo, project = _project(tmp_path)
+    git_repo = Repo(path)
+    git_repo.git.rm("-q", "--cached", "unfurl.yaml")
+    git_repo.git.commit("-q", "-m", "untrack unfurl.yaml")
+    with open(os.path.join(path, "unfurl.yaml")) as f:
+        before = f.read()
+
+    assert not EnsembleDeletion(project, repo, ["dep1"]).run(lambda: False)
+
+    assert os.path.exists(os.path.join(path, "dep1", "ensemble.yaml"))
+    assert git_repo.git.status("--porcelain") == "?? unfurl.yaml"
+    with open(os.path.join(path, "unfurl.yaml")) as f:
+        assert f.read() == before
+
+
+def test_a_failed_commit_in_a_dirty_repository_restores_unfurl_yaml(tmp_path):
+    path, repo, project = _project(tmp_path)
+    with open(os.path.join(path, "dep2", "ensemble.yaml"), "a") as f:
+        f.write("# edited\n")
+    with open(os.path.join(path, "unfurl.yaml")) as f:
+        before = f.read()
+
+    def commit() -> bool:
+        raise RuntimeError("commit failed")
+
+    with pytest.raises(RuntimeError):
+        EnsembleDeletion(project, repo, ["dep1"]).run(commit)
+
+    with open(os.path.join(path, "unfurl.yaml")) as f:
+        assert f.read() == before
+    assert len(project.localConfig.ensembles) == 2
+    assert Repo(path).git.status("--porcelain") == " M dep2/ensemble.yaml"

@@ -2030,7 +2030,7 @@ pub struct PatchEnsembleBody {
     #[serde(flatten)]
     pub additional_properties: std::collections::HashMap<String, serde_json::Value>,
 }
-/// JSON body for /delete_deployment, /update_environment, and /delete_environment.
+/// JSON body for /delete_deployment, /delete_ensemble, /update_environment, and /delete_environment.
 #[derive(Debug, Clone, PartialEq, Deserialize, validator::Validate, oas3_gen_support::Default)]
 pub struct PatchEnvironmentBody {
     /// Branch to write to. Required: a write is rejected rather than applied to ``main``, which needn't be the branch the client read.
@@ -2066,6 +2066,8 @@ pub struct PatchResponse {
     pub commit: Option<String>,
     /// Records this request wrote that the working tree disagrees with, grouped by the commit carrying the working tree's version. The writes were staged but will not reach the file until the conflict is settled -- re-send the record with ``unfurl.server.resolve: true`` to settle it in favour of the write. Absent when the request contested nothing.
     pub conflicts: Option<Vec<CloudMapResultConflict>>,
+    /// /delete_ensemble only: each deleted deployment's folder.
+    pub deleted_ensembles: Option<Vec<PatchResponseDeletedEnsembleRecord>>,
     /// Monotonic version assigned to this uncommitted write operation.
     pub queueid: Option<i64>,
 }
@@ -2083,6 +2085,18 @@ pub struct PatchResponseAppliedRecord {
     pub section: String,
     /// ``unfurl.server.version`` stamped on the row by this write.
     pub version: i64,
+}
+/// What /delete_ensemble did with one deleted deployment's folder.
+///
+/// Returned in :attr:`PatchResponse.deleted_ensembles`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, oas3_gen_support::Default)]
+pub struct PatchResponseDeletedEnsembleRecord {
+    /// The deleted ``DeploymentPath``'s name.
+    pub deployment_path: String,
+    /// How many tracked files it removed from its folder; staged but not committed when the repository had uncommitted changes.
+    pub files_deleted: i64,
+    /// Why its files were kept, or empty when they were deleted.
+    pub kept_reason: String,
 }
 /// JSON body for /populate_cache.
 ///
@@ -2363,6 +2377,19 @@ pub struct PostDeleteDeploymentRequest {
 impl PostDeleteDeploymentRequest {}
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, oas3_gen_support::Default)]
 pub struct PostDeleteDeploymentRequestQuery {
+    /// Project ID for authorization and cache key scoping
+    pub auth_project: Option<String>,
+}
+/// Delete a deployment and its ensemble's files
+#[derive(Debug, Clone, validator::Validate, oas3_gen_support::Default)]
+pub struct PostDeleteEnsembleRequest {
+    pub query: PostDeleteEnsembleRequestQuery,
+    #[validate(nested)]
+    pub body: Option<PatchEnvironmentBody>,
+}
+impl PostDeleteEnsembleRequest {}
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, oas3_gen_support::Default)]
+pub struct PostDeleteEnsembleRequestQuery {
     /// Project ID for authorization and cache key scoping
     pub auth_project: Option<String>,
 }

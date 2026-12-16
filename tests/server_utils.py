@@ -29,12 +29,14 @@ from multiprocessing import Process, set_start_method, get_context, Queue
 # assertion, the server exits before it binds, and the test fails with
 # "server process exited prematurely". Spawn re-imports serve.py, so the
 # child always gets a clean app.
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import requests
 from click.testing import CliRunner
 from git import Repo
 from werkzeug.exceptions import HTTPException
+from flask import g
+from unfurl.delete_ensemble import remove_untracked
 from unfurl.server import endpoints as server_endpoints
 from unfurl.server import cloudmap as server_cloudmap
 from unfurl.server import serve as server
@@ -43,6 +45,7 @@ from unfurl.packages import is_semver_compatible_with
 
 import pytest
 from tests.utils import init_project, run_cmd
+from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo, Repo as UnfurlRepo
 from unfurl.yamlloader import yaml
 from unfurl.util import change_cwd, get_package_digest, clean_output
@@ -896,3 +899,91 @@ def _missing_auth_project_client(monkeypatch, serve_path=None):
         monkeypatch.setenv("UNFURL_SERVE_PATH", serve_path)
     monkeypatch.setitem(server.app.config, "UNFURL_CLOUD_SERVER", "https://unfurl.cloud")
     return server.app.test_client()
+
+
+ENSEMBLE_STUB = """apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template: {}
+"""
+
+
+def init_ensembles_project(
+    path: str, entries: List[dict], files: Dict[str, str]
+) -> GitRepo:
+    """Commit a project at ``path`` whose ``unfurl.yaml`` lists ``entries``, with ``files``."""
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, "unfurl.yaml"), "w") as f:
+        yaml.dump(
+            {"apiVersion": "unfurl/v1.0.0", "kind": "Project", "ensembles": entries}, f
+        )
+    for name, content in files.items():
+        full = os.path.join(path, name)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(content)
+    git_repo = Repo.init(path)
+    git_repo.git.add(A=True)
+    git_repo.git.commit("-m", "the project")
+    return GitRepo(git_repo)
+
+
+def delete_ensemble_in_process(
+    monkeypatch,
+    project_dir: str,
+    keys: List[str],
+    hosted: bool = False,
+    readonly_localenv: Optional[LocalEnv] = None,
+    extra_patch: Optional[List[dict]] = None,
+    delete_files: bool = True,
+    batched: bool = True,
+):
+    """Run `/delete_ensemble`'s `_patch_environment` on ``project_dir`` without a
+    server, or `/delete_deployment`'s without ``delete_files``, as a batch runs it
+    or, without ``batched``, as a single request.
+
+    Returns the response and the read-only `LocalEnv` the request shared its project with.
+    """
+    from cachelib import SimpleCache
+
+    cache = SimpleCache()
+    monkeypatch.setattr(server_endpoints, "get_cache", lambda: cache)
+    monkeypatch.setattr(server_endpoints, "_hosted", lambda: hosted)
+    monkeypatch.setitem(server.app.config, "UNFURL_GUI_MODE", None)
+    monkeypatch.setitem(server.app.config, "UNFURL_OPTIONS", {"home": ""})
+    if readonly_localenv is None:
+        readonly_localenv = LocalEnv(project_dir, "", can_be_empty=True)
+    patch = [
+        {"__typename": "DeploymentPath", "name": key, "__deleted": True}
+        for key in keys
+    ] + (extra_patch or [])
+    body = {"branch": "main", "patch": patch}
+    if not batched:
+        monkeypatch.setattr(
+            server_endpoints,
+            "localenv_from_cache_checked",
+            lambda *args: (None, readonly_localenv),
+        )
+    with server.app.test_request_context():
+        res = server_endpoints._patch_environment(
+            body,
+            "remote",
+            batched=readonly_localenv if batched else None,
+            delete_files=delete_files,
+        )
+        # what the batch does once it has pushed
+        for pushed_repo, paths in g.pop("untracked_to_remove", []):
+            assert batched
+            remove_untracked(pushed_repo, paths)
+        response = server.app.make_response(res)
+    return response, readonly_localenv
+
+
+def git_status(path: str) -> str:
+    """``git status --porcelain`` of the repository at ``path``, untracked files included."""
+    return Repo(path).git.status("--porcelain", "--untracked-files=all")
+
+
+def tracked_files(path: str) -> List[str]:
+    """The files git tracks at HEAD in the repository at ``path``."""
+    return Repo(path).git.ls_tree("-r", "--name-only", "HEAD").split("\n")

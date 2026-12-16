@@ -4118,6 +4118,7 @@ async fn write_and_respond(
         queueid: result.last_version,
         applied: Some(result.applied),
         conflicts: None,
+        deleted_ensembles: None,
     })
     .map_err(|e| WriteError::Internal(format!("serialize response: {e}")))?;
     if !contested.is_empty() {

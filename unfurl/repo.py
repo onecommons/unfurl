@@ -1716,6 +1716,24 @@ class GitRepo(Repo):
         if commit:
             self.repo.index.commit(commit)
 
+    def list_tracked(self, rel_path: str) -> List[str]:
+        """The files git tracks under ``rel_path``, a literal path relative to the working directory."""
+        out = self.run_cmd(
+            ["--literal-pathspecs", "ls-files", "-z", "--", rel_path],
+            with_exceptions=True,
+        )[1]
+        return [name for name in out.split("\0") if name]
+
+    def remove_tracked_dir(self, rel_path: str) -> List[str]:
+        """Stage removal of the files git tracks under rel_path; return them."""
+        tracked = self.list_tracked(rel_path)
+        if tracked:
+            self.run_cmd(
+                ["--literal-pathspecs", "rm", "-r", "-q", "--", rel_path],
+                with_exceptions=True,
+            )
+        return tracked
+
     def is_lfs_enabled(self, url=None) -> bool:
         if self.repo.remotes:
             status, out, err = self.run_cmd(["lfs", "locks"], remote=url)
