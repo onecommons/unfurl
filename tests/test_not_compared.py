@@ -98,6 +98,23 @@ def test_the_plan_says_what_wasnt_compared(monkeypatch: pytest.MonkeyPatch) -> N
     assert "not_compared" not in str(json_plan)
 
 
+def test_the_json_plan_marks_skipped_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rendering skips unchanged tasks; the JSON plan keeps them, marked with why."""
+    saved, ran = deploy(ENSEMBLE % PLAIN)
+    text, json_plan, job = plan(saved)
+    assert text.endswith("Nothing to do.")
+    items = {node["instance"]: item for node in json_plan for item in node["plan"]}
+    assert {name: item.get("skipped") for name, item in items.items()} == {
+        "app": "no change detected",
+        "other": "no change detected",
+    }
+
+    monkeypatch.setenv("TEST_IMAGE", "v2")
+    text, json_plan, job = plan(saved)
+    items = {node["instance"]: item for node in json_plan for item in node["plan"]}
+    assert "skipped" not in items["app"]
+
+
 def test_a_sensitive_attribute_of_another_node_is_named() -> None:
     saved, ran = deploy(ENSEMBLE % "{url: {eval: '::other::secret_attribute'}}")
     text, json_plan, job = plan(saved)

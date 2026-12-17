@@ -262,6 +262,17 @@ def plan(project: Path, caplog: pytest.LogCaptureFixture) -> Tuple[str, List[Any
     ]
 
 
+def plan_tasks(plan: Any) -> List[Dict[str, Any]]:
+    """The tasks in a JSON plan, however its groups nest them."""
+    if isinstance(plan, dict):
+        if "task_id" in plan:
+            return [plan]
+        plan = list(plan.values())
+    if isinstance(plan, list):
+        return [task for item in plan for task in plan_tasks(item)]
+    return []
+
+
 def warnings(caplog: pytest.LogCaptureFixture, text: str) -> List[str]:
     """The WARNING messages that contain ``text``."""
     return [
@@ -298,6 +309,10 @@ def test_warns_when_the_check_fails(
     assert reason.endswith(". If it should run, run it with --instance n --force")
     assert warnings(caplog, reason) == [f'Skipping "configure" on "n": {reason}']
     assert f"Skipped:\n  n:configure: {reason}" in output
+    # the JSON plan keeps the task, marked with why it won't run
+    events = [json.loads(line) for line in (project / "events.jsonl").read_text().splitlines()]
+    (planned,) = [e for e in events if e["event"] == "planned"]
+    assert reason in [task.get("skipped") for task in plan_tasks(planned["plan"])]
     monkeypatch.setenv("TEST_ONE", "y")  # m runs
     caplog.clear()
     with caplog.at_level("INFO"):

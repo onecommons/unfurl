@@ -511,6 +511,8 @@ class TaskRequest(PlanRequest):
         self.not_compared: List[str] = []
         # set if its task was skipped because changes couldn't be checked: the skip's reason
         self.not_checked = ""
+        # set if rendering skipped its task: why
+        self.skipped = ""
         self._completed = False
 
     def __completed():  # type: ignore
@@ -708,6 +710,8 @@ class TaskRequest(PlanRequest):
         )
         if self.pending_step:
             summary["pending_step"] = self.pending_step
+        if self.skipped:
+            summary["skipped"] = self.skipped
         if self.not_compared:
             summary["not_compared"] = self.not_compared
         if self.unchanged_reads:
@@ -1053,6 +1057,7 @@ def skip_request(job: "Job", req: TaskRequest, msg: str, note: str = "") -> None
         logger.warning(
             'Skipping "%s" on "%s": %s', req.configSpec.operation, name, msg
         )
+    req.skipped = msg
     reassigned = req.reassign_final_for_workflow()
     logger.debug(
         "skipping task %s for instance %s with state %s and status %s (reassigned: %s): %s",
@@ -1078,6 +1083,7 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
         return True
     req.unchanged_reads = {}
     req.may_run_after = []
+    req.skipped = ""
     if req.task:
         task = req.task
         from .dsl import DslMethodConfigurator
