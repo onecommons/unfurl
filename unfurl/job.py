@@ -84,6 +84,7 @@ from .configurator import (
 from .projectpaths import Folders, move_dirs
 from .events import EventLog, failed_output, status_tree
 from .planrequests import (
+    skip_unneeded_temporary,
     ConfigurationSpec,
     PlanRequest,
     TaskRequest,
@@ -1282,6 +1283,7 @@ class Job(ConfigChange):
             return [], [], []
 
         ready, notReady, errors = do_render_requests(self, ready)
+        ready, notReady = skip_unneeded_temporary(self, ready, notReady)
         for req in errors:
             if isinstance(req, TaskRequest) and req.render_failed:
                 self.emit_task("render_failed", req, errors=req.render_error_messages())

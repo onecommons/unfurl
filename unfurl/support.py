@@ -211,6 +211,8 @@ class Reason(str, Enum):
     repair = "repair"
     degraded = "degraded"
     prune = "prune"
+    temporary = "temporary"
+    """Deleted at the end of the job because its template has the "temporary" directive."""
     run = "run"
     check = "check"
     undeploy = "undeploy"

@@ -452,7 +452,9 @@ class Plan:
                     )
 
         # note: filter logic should have already been applied by generate_delete_configurations()
-        if resource.created or self.jobOptions.destroyunmanaged:
+        # should_delete() only lets through a temporary instance this ensemble created
+        # or this job is creating
+        if resource.created or reason == Reason.temporary or self.jobOptions.destroyunmanaged:
             nodeState = NodeState.deleting
             op = "Standard.delete"
         else:  # XXX filter logic filters out this case so this never happens
@@ -543,6 +545,11 @@ class Plan:
             return None
         # NB: the order of these tests is important!
         no_cancel = False
+        # a temporary instance this deploy creates is deleted after it, so it doesn't exist yet
+        created_by_this_job = reason == Reason.temporary and resource.local_status in [
+            Status.absent,
+            Status.pending,
+        ]
         if "protected" in resource.template.directives:
             skip = 'instance with "protected" directive'
         elif resource.protected:
@@ -556,6 +563,8 @@ class Plan:
         elif resource.shadow or resource.template.abstract:
             # XXX substitution nodes should only cancel if an instance in the nested topology cancelled
             skip = "read-only instance"
+        elif created_by_this_job:
+            pass
         elif resource.local_status in [Status.absent, Status.pending]:
             skip = "instance doesn't exist"
         elif not resource.created:
@@ -616,7 +625,9 @@ class Plan:
         if resource.template.aggregate_only():
             resource._localStatus = Status.absent
         if isinstance(resource, NodeInstance):
-            workflow = "undeploy" if reason == Reason.prune else self.workflow
+            workflow = (
+                "undeploy" if reason in (Reason.prune, Reason.temporary) else self.workflow
+            )
             yield from self._generate_configurations(resource, reason, workflow)
 
     def _get_default_generator(
@@ -884,6 +895,7 @@ class Plan:
             "checking for tasks for templates %s", [t.nested_name for t in templates]
         )
         visited = set()
+        temporary = set()
         for template in templates:
             found = False
             resource: Optional[NodeInstance]
@@ -891,6 +903,8 @@ class Plan:
             for resource in list(self.find_resources_from_template(template)):
                 found = True
                 visited.add(id(resource))
+                if "temporary" in template.directives:
+                    temporary.add(id(resource))
                 yield from self._generate_workflow_configurations(resource, template)
 
             if not found:
@@ -907,16 +921,25 @@ class Plan:
                             f'could not create instance from template "{template.nested_name}"'
                         )
                     visited.add(id(resource))
+                    if "temporary" in template.directives:
+                        temporary.add(id(resource))
                     if abstract != "substitute":
                         yield from self._generate_workflow_configurations(
                             resource, None
                         )
 
-        if opts.prune:
-            # XXX warn or error if prune used with a filter option
-            test = lambda resource: (
-                Reason.prune if id(resource) not in visited else None
-            )
+        if self.workflow != "deploy":
+            temporary.clear()  # only a deploy job deletes them
+
+        def test(resource: EntityInstance) -> Optional[str]:
+            if opts.prune and id(resource) not in visited:
+                # XXX warn or error if prune used with a filter option
+                return Reason.prune
+            if id(resource) in temporary:
+                return Reason.temporary
+            return None
+
+        if opts.prune or temporary:
             yield from self.generate_delete_configurations(test)
 
 
@@ -1156,6 +1179,9 @@ class DeployPlan(Plan):
             )
 
     def is_last_workflow_op(self, taskrequest: TaskRequest) -> str:
+        if taskrequest.group and taskrequest.group.workflow == "undeploy":
+            # an instance this deploy deletes (pruned or temporary)
+            return _last_undeploy_op(taskrequest, stopping=False)
         interface = taskrequest.configSpec.interface
         if interface == "Standard":
             order = ["create", "configure", "start"]
@@ -1180,6 +1206,26 @@ class DeployPlan(Plan):
         return ""
 
 
+def _last_undeploy_op(taskrequest: TaskRequest, stopping: bool) -> str:
+    """The name of ``taskrequest``'s operation if it's the last one that undeploys
+    (or, if ``stopping``, stops) its target, else ""."""
+    interface = taskrequest.configSpec.interface
+    if interface == "Standard":
+        order = ["stop"] if stopping else ["stop", "delete"]
+    elif interface == "Configure":
+        order = ["remove_target", "remove_source"]
+    else:
+        return ""
+    implemented = [
+        op for op in order if _find_implementation(interface, op, taskrequest.target.template)
+    ]
+    if taskrequest.configSpec.operation in implemented:
+        index = implemented.index(taskrequest.configSpec.operation)
+        if len(implemented) == index + 1:
+            return implemented[index]
+    return ""
+
+
 class UndeployPlan(Plan):
     def execute_plan(self) -> Iterator[Union[TaskRequest, TaskRequestGroup]]:
         """
@@ -1195,26 +1241,7 @@ class UndeployPlan(Plan):
         return self.workflow
 
     def is_last_workflow_op(self, taskrequest: TaskRequest) -> str:
-        interface = taskrequest.configSpec.interface
-        if interface == "Standard":
-            if self.workflow == "stop":
-                order = ["stop"]
-            else:
-                order = ["stop", "delete"]
-        elif interface == "Configure":
-            order = ["remove_target", "remove_source"]
-        else:
-            return ""
-        implemented = [
-            op
-            for op in order
-            if _find_implementation(interface, op, taskrequest.target.template)
-        ]
-        if taskrequest.configSpec.operation in implemented:
-            index = implemented.index(taskrequest.configSpec.operation)
-            if len(implemented) == index + 1:
-                return implemented[index]
-        return ""
+        return _last_undeploy_op(taskrequest, stopping=self.workflow == "stop")
 
 
 class ReadOnlyPlan(Plan):

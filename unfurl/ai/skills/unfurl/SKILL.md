@@ -58,7 +58,7 @@ Two things in a plan need care:
 
 `plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
 
-Some options change what a job is allowed to destroy or publish: `--prune`, `--destroyunmanaged`, `--force`, `--commit`, `--push`. Use them only when the user asked for that outcome, and mention them when you show the plan.
+Some options change what a job is allowed to destroy or publish: `--prune`, `--destroyunmanaged`, `--force`, `--commit`, `--push`. Use them only when the user asked for that outcome, and mention them when you show the plan. A deploy that needs an instance whose template has the `temporary` directive creates it and deletes it at the end (reason `temporary`); point those deletes out too.
 
 ## Read the job result
 

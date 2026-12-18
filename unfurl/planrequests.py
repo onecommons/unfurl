@@ -1341,6 +1341,55 @@ def _reevaluate_not_required(
 
 RenderRequests = Tuple[List[PlanRequest], List[PlanRequest], List[PlanRequest]]
 
+UNNEEDED_TEMPORARY = "no other task in the job needs this temporary instance"
+
+
+def _is_temporary(req: PlanRequest) -> bool:
+    return "temporary" in req.target.template.directives
+
+
+def _requires(source: EntitySpec, template: EntitySpec) -> bool:
+    """Whether ``source`` requires ``template``, directly or through its requirements."""
+    from .plan import get_ancestor_templates
+
+    if not isinstance(source, NodeSpec):
+        return False
+    return any(t is template for t in get_ancestor_templates([source], {}) if t is not source)
+
+
+def skip_unneeded_temporary(
+    job: "Job", ready: List[PlanRequest], notReady: List[PlanRequest]
+) -> Tuple[List[PlanRequest], List[PlanRequest]]:
+    """Skip the tasks that would create, then delete, a temporary instance no other task needs.
+
+    Without a topology root, any other task needs it; with one, a task on an
+    instance that depends on it does."""
+    requests = [r for r in ready + notReady if isinstance(r, TaskRequest)]
+    others = [r for r in requests if not _is_temporary(r)]
+    unneeded: Set[int] = set()
+    for req in requests:
+        target = req.target
+        if not _is_temporary(req) or id(target) in unneeded:
+            continue
+        if target.local_status not in [Status.absent, Status.pending]:
+            continue  # it exists, so it's deleted whatever else runs
+        template = target.template
+        if template.topology.substitution_node:
+            needed = any(_requires(r.target.template, template) for r in others)
+        else:
+            needed = bool(others)
+        if not needed:
+            unneeded.add(id(target))
+    if not unneeded:
+        return ready, notReady
+    for req in requests:
+        if id(req.target) in unneeded:
+            skip_request(job, req, UNNEEDED_TEMPORARY)
+    return (
+        [r for r in ready if id(r.target) not in unneeded],
+        [r for r in notReady if id(r.target) not in unneeded],
+    )
+
 
 def do_render_requests(
     job,
