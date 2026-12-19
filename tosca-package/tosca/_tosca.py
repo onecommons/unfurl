@@ -588,7 +588,7 @@ class NodeTemplateDirective(str, Enum):
     "Block instance from deletion."
 
     temporary = "temporary"
-    "Create the instance only when a deploy job needs it, and delete it at the end of that job."
+    "Create the instance only when a deploy job needs it, and delete it at the end of that job if the rest of the job succeeded."
 
     def __str__(self) -> str:
         return self.value

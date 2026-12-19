@@ -680,6 +680,8 @@ Temporary instances
 
 A node template with the `"temporary" directive <tosca.NodeTemplateDirective.temporary>` is created only when a deploy job needs it, and deleted at the end of that job: after the job's other tasks, it runs the template's ``delete`` operation, with ``temporary`` as the task's reason, and the instance's status becomes ``absent``.
 
+Unfurl deletes it only if the rest of the job succeeded. If a task failed, couldn't run, or is waiting for a result, or the job stopped early, the job skips the delete and keeps the instance. The skipped task's reason says why. The next deploy that succeeds deletes it. To delete it sooner, run ``unfurl teardown --instance <name>``.
+
 A deploy job needs a temporary instance if another task in it will run, one that isn't skipped as unchanged. If the topology has a root (its ``substitution_mappings`` node), only a task on an instance that depends on the temporary one counts. Otherwise the instance's tasks are skipped, and a deploy where nothing else changed has nothing to do.
 
 An instance that already exists, such as one created before its template had the directive, is deleted by the next deploy whatever else runs. The rules above still apply, so a protected instance, or one this ensemble didn't create, is kept. Check and discover jobs don't delete it.

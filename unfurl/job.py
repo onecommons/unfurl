@@ -1341,13 +1341,53 @@ class Job(ConfigChange):
         if timeout > 0:
             self._deadline = time.time() + timeout
 
+        temporary = [
+            r
+            for r in ready + notReady
+            if isinstance(r, TaskRequest) and r.reason == Reason.temporary
+        ]
+        ready = [r for r in ready if r not in temporary]
+        notReady = [r for r in notReady if r not in temporary]
+        if not self._run_until_done(ready, notReady, failed):
+            return self.rootResource
+        if temporary:
+            kept = self._why_temporary_is_kept()
+            if kept:
+                for req in temporary:
+                    skip_request(
+                        self,
+                        req,
+                        f"{kept}, so the temporary instance is kept: "
+                        f"run `unfurl teardown --instance {req.target.nested_name}` to delete it",
+                    )
+            elif not self._run_until_done(list[PlanRequest](temporary), [], []):
+                return self.rootResource
+
+        # force outputs to be evaluated now and commit the changes
+        # so any attributes that were evaluated computing the outputs are saved in the manifest.
+        outputs = serialize_value(self.get_outputs())
+        if outputs:
+            logger.info("Job outputs: %s", outputs)
+        if self.rootResource.attributeManager:
+            self.rootResource.attributeManager.commit_changes()
+        return self.rootResource
+
+    def _run_until_done(
+        self,
+        ready: List[PlanRequest],
+        notReady: List[PlanRequest],
+        failed: List[PlanRequest],
+    ) -> bool:
+        """Run the requests until none can run. False if the job timed out."""
         while ready or notReady or self.jobRequestQueue:
             if self._deadline and time.time() >= self._deadline:
                 self._cancel_resume_tasks([r.task for r in ready if r.task])
-                logger.error("Aborting job: timeout of %g seconds exceeded", timeout)
+                logger.error(
+                    "Aborting job: timeout of %g seconds exceeded", self.jobOptions.timeout
+                )
                 self.aborted = True
                 self.local_status = Status.error
-                return self.rootResource
+                return False
 
             # XXX need to call self.run_external() here if update_plan() adds external job
             # create and run tasks for requests that have their dependencies fulfilled
@@ -1483,14 +1523,21 @@ class Job(ConfigChange):
                     req.task.blocked = True
                 self._add_unrendered_task(req, req.get_notready_message())
 
-        # force outputs to be evaluated now and commit the changes
-        # so any attributes that were evaluated computing the outputs are saved in the manifest.
-        outputs = serialize_value(self.get_outputs())
-        if outputs:
-            logger.info("Job outputs: %s", outputs)
-        if self.rootResource.attributeManager:
-            self.rootResource.attributeManager.commit_changes()
-        return self.rootResource
+        return True
+
+    def _why_temporary_is_kept(self) -> str:
+        """Why the job doesn't delete its temporary instances, or "" if it succeeded."""
+        if self.aborted or self._stopping:
+            return "the job stopped"
+        stats = self.stats()
+        for key, why in (
+            ("error", "a task failed"),
+            ("blocked", "a task couldn't run"),
+            ("waiting", "a task is waiting for a result"),
+        ):
+            if stats.get(key):
+                return why
+        return ""
 
     def lock_path(self, task: "ConfigTask", path: str) -> bool:
         """Try to acquire an exclusive lock on ``path`` for ``task``.
