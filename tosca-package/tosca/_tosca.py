@@ -430,6 +430,10 @@ class DeploymentBlueprint(Namespace):
 F = TypeVar("F", bound=Callable[..., Any], covariant=False)
 
 
+# an expression: the operation's task is skipped if it evaluates to false or to a message
+PreConditions: TypeAlias = Union[bool, str, "EvalData", Dict[str, JsonType], None]
+
+
 class OperationFunc(Protocol):
     __name__: str
     operation_name: str
@@ -442,6 +446,7 @@ class OperationFunc(Protocol):
     entry_state: Optional[str]
     invoke: Optional[str]
     metadata: Optional[Dict[str, JsonType]]
+    pre_conditions: "PreConditions"
 
 
 @overload
@@ -458,6 +463,7 @@ def operation(
     entry_state: Optional[str] = None,
     invoke: Optional[str] = None,
     metadata: Optional[Dict[str, JsonType]] = None,
+    pre_conditions: "PreConditions" = None,
 ) -> Callable: ...
 
 
@@ -478,6 +484,7 @@ def operation(
     entry_state: Optional[str] = None,
     invoke: Optional[str] = None,
     metadata: Optional[Dict[str, JsonType]] = None,
+    pre_conditions: "PreConditions" = None,
 ) -> Union[F, Callable[[F], F]]:
     """Function decorator that marks a function or methods as a TOSCA operation.
 
@@ -492,6 +499,7 @@ def operation(
         entry_state (str, optional): Node state required to invoke this operation. Defaults to None.
         invoke (str, optional): Name of operation to delegate this operation to. Defaults to None.
         metadata (Dict[str, JSON], optional): Dictionary of metadata to associate with the operation. Defaults to None.
+        pre_conditions (optional): An expression evaluated before the operation's task is rendered; if it evaluates to false, or to a message saying why, the task is skipped. Defaults to None.
 
     This example marks a method a implementing the ``create`` and ``delete`` operations on the ``Standard`` TOSCA interface.
 
@@ -531,6 +539,7 @@ def operation(
         func.entry_state = entry_state
         func.invoke = invoke
         func.metadata = metadata
+        func.pre_conditions = pre_conditions
         return func_
 
     if isinstance(func, ArtifactEntity):

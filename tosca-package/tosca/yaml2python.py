@@ -1506,13 +1506,15 @@ class Convert:
             "dependencies",
             "entry_state",
             "invoke",
+            "preConditions",
         ):
             imp_val = kw.get(imp_key)
             if imp_val is not None:
                 if (
                     imp_key != "dependencies" or imp_val
                 ):  # dependencies is always a list, skip if empty
-                    decorator.append(f"{imp_key}={self.value2python_repr(imp_val)}")
+                    arg = "pre_conditions" if imp_key == "preConditions" else imp_key
+                    decorator.append(f"{arg}={self.value2python_repr(imp_val)}")
         if not configurator_decl:
             self.imports.add_tosca_from("operation")
             src += f"{indent}{func_name} = operation({', '.join(decorator)})\n"

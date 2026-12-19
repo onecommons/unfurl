@@ -153,10 +153,6 @@ node_types:
           # Downloads key to {instance-name}/secretes/{seed-service-account-credentials.json
           implementation:
             primary: gcloud
-            preConditions:
-              properties:
-                account_id:
-                  type: string
           inputs:
             command: >
               gcloud iam service-accounts keys create "{{ SELF.filepath }}"

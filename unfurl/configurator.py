@@ -1033,7 +1033,7 @@ class TaskView:
                     )
         return artifact
 
-    def _to_resultsmap(self, ctx) -> ResultsMap:
+    def _to_resultsmap(self, ctx: RefContext) -> ResultsMap:
         inputs: MutableMapping = self.configSpec.inputs
         artifact = self._artifact
         if artifact:

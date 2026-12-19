@@ -5170,3 +5170,52 @@ dns.prefix = "x"
         src + 'Dns = type(dns)\nlocal = Dns("local", policy="upsert-only")\n'
     )
     assert "properties" not in tpl["topology_template"]["node_templates"]["local"]
+
+
+pre_conditions_yaml = """
+node_types:
+  Guarded:
+    derived_from: tosca.nodes.Root
+    interfaces:
+      Standard:
+        operations:
+          configure:
+            implementation:
+              className: unfurl.configurators.TemplateConfigurator
+              preConditions:
+                eval:
+                  if: .::ready
+                  then: true
+                  else:
+                    q: not ready yet
+"""
+
+pre_conditions_python = """
+import unfurl
+import tosca
+from tosca import operation, Eval
+from unfurl.configurators import TemplateConfigurator
+
+class Guarded(tosca.nodes.Root):
+    @operation(
+        pre_conditions=Eval(
+            {"eval": {"if": ".::ready", "then": True, "else": {"q": "not ready yet"}}}
+        )
+    )
+    def configure(self, **kw):
+        return TemplateConfigurator()
+"""
+
+
+def test_an_operations_pre_conditions_convert_both_ways() -> None:
+    src, src_tpl = _to_python(pre_conditions_yaml)
+    assert "pre_conditions=" in src
+    assert _to_yaml(src, False)["node_types"] == src_tpl["node_types"]
+
+    tosca_tpl = _to_yaml(pre_conditions_python, False)
+    implementation = tosca_tpl["node_types"]["Guarded"]["interfaces"]["Standard"][
+        "operations"
+    ]["configure"]["implementation"]
+    assert implementation["preConditions"] == {
+        "eval": {"if": ".::ready", "then": True, "else": {"q": "not ready yet"}}
+    }

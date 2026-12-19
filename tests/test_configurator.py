@@ -49,10 +49,11 @@ spec:
                   implementation:
                     className: Test
                     preConditions:
-                      properties:
-                        meetsTheRequirement:
-                          type: string
-                      required: ['meetsTheRequirement']
+                      eval:
+                        if: .::meetsTheRequirement
+                        then: true
+                        else:
+                          q: meetsTheRequirement isn't set
     test2:
         attributes:
           meetsTheRequirement: false
@@ -135,9 +136,9 @@ class ConfiguratorTest(unittest.TestCase):
         jobOptions2 = JobOptions(instance="test2", startTime=2)
         run2 = runner.run(jobOptions2)
         assert not run2.unexpectedAbort, run2.unexpectedAbort.get_stack_trace()
-        assert run2.status == Status.error, run2.status
-        # XXX better error reporting
-        # self.assertEqual(str(run2.problems), "can't run required configuration: resource test2 doesn't meet requirement")
+        # the precondition isn't met, so the task is skipped
+        assert run2.status == Status.ok, run2.status
+        assert "copyOfMeetsTheRequirement" not in test2.attributes
 
         # print(run2.out.getvalue())
         # don't re-run the failed configurations so nothing will have changed

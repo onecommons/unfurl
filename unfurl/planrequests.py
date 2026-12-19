@@ -92,10 +92,14 @@ def interface_requirements_ok(root: TopologyInstance, template: EntitySpec) -> b
     return True
 
 
+# an expression: the task is skipped if it evaluates to false or to a message saying why
+PreConditions = Union[bool, str, Dict[str, Any], None]
+
+
 class ConfigurationSpecKeywords(TypedDict, total=False):
     operation: str
     className: Optional[str]
-    preConditions: Optional[dict]
+    preConditions: PreConditions
     primary: Optional["ArtifactSpec"]
     inputs: Optional[Dict[str, Any]]
     input_defs: Dict[str, Property]
@@ -128,7 +132,7 @@ class ConfigurationSpec:
         environment: Optional[Dict[str, str]] = None,
         inputs: Optional[Dict[str, Any]] = None,
         inputSchema=None,
-        preConditions: Optional[dict] = None,
+        preConditions: PreConditions = None,
         postConditions=None,
         primary: Optional[ArtifactSpec] = None,
         dependencies: Optional[List[ArtifactSpec]] = None,
@@ -170,14 +174,6 @@ class ConfigurationSpec:
         if not self.inputSchema:
             return None
         return find_schema_errors(serialize_value(inputs), self.inputSchema)
-
-    # XXX same for postConditions
-    def find_invalid_preconditions(self, target) -> Optional[Tuple[str, List[object]]]:
-        if not self.preConditions:
-            return None
-        # XXX this should be like a Dependency object
-        expanded = serialize_value(target.attributes)
-        return find_schema_errors(expanded, self.preConditions)
 
     def create(self, module_roots: Optional[Mapping[str, str]] = None) -> "Configurator":
         """Create the configurator; ``module_roots`` names the directory each converted ``service_template.*`` module was named relative to."""
