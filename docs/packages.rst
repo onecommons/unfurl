@@ -111,6 +111,7 @@ You can use version requirements to check the version compatibility of these ite
 
 * When importing `External ensembles`, you can validate the service template's version.
 * When selecting and matching node templates, version requirements can be checked using a ``node_filter`` with a ``version`` constraint.
+* In an expression, the :std:ref:`semver_match` function checks a value against a version requirement.
 
 Version requirements can have the following syntax:
 

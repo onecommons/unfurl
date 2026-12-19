@@ -965,6 +965,27 @@ SUB: '1'
             "{{ __unfurl.to_dns_label('_foo/_bar'.split('/')) }}", ctx
         )
 
+    def test_semver_match(self):
+        ctx = SafeRefContext(self._getTestResource())
+
+        def match(requirement, version):
+            return map_value({"eval": {"semver_match": [requirement, version]}}, ctx)
+
+        assert match("<2.0", "1.10.0")  # not compared as strings
+        assert not match("<1.9", "1.10.0")
+        assert match(">=1.2, <1.5", "1.4.9")
+        assert not match(">=1.2, <1.5", "1.5.0")
+        assert match("^1.2", "1.9.0")
+        assert not match("~1.2", "1.3.0")
+        assert not match("<2.0", "2.0.0-rc.1")
+        assert not match("<2.0", None)
+        assert not match("<2.0", "latest")
+        assert match("latest", "latest")  # not a version: must be equal
+        with self.assertRaises(UnfurlEvalError):
+            match("<two", "1.0.0")
+        with self.assertRaises(UnfurlEvalError):
+            map_value({"eval": {"semver_match": "<2.0"}}, ctx)
+
     def test_escape_chars(self):
         ctx = SafeRefContext(self._getTestResource())
         assert map_value("{{ 'pa$word ${X} $$' | escape_chars }}", ctx) == "pa$$word $${X} $$$$"

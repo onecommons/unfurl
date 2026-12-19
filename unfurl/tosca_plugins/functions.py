@@ -41,6 +41,8 @@ from tosca import (
     Size,
 )
 import tosca
+from toscaparser.common.exception import InvalidTOSCAVersionPropertyException
+from toscaparser.utils.validateutils import validate_version
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -650,8 +652,25 @@ class ContainerImageParts(NamedTuple):
         return ContainerImageParts(name.lower(), tag, digest, hostname)
 
 
+@eval_func
+def semver_match(requirement: str, version: Optional[str]) -> bool:
+    """
+    Return true if ``version`` satisfies the `version requirement <Version Requirements>`,
+    as the ``version`` constraint checks it, for example ``semver_match("<2.0", "1.10.0")``.
+    If ``version`` is null, return false.
+    Raises ValueError if ``requirement`` is malformed.
+    """
+    if version is None:
+        return False
+    try:
+        return validate_version(requirement, version)
+    except InvalidTOSCAVersionPropertyException as e:
+        raise ValueError(str(e))
+
+
 __all__ = [
     "urljoin",
+    "semver_match",
     "to_label",
     "to_dns_label",
     "to_kubernetes_label",

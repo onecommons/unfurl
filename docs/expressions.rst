@@ -174,6 +174,7 @@ Expression Functions
   :std:ref:`scalar`                string or scalar
   :std:ref:`scalar_value`          (see below)
   `secret`                         name
+  :std:ref:`semver_match`          [requirement, version]
    :std:ref:`sensitive`            any
   `sub`                            [a, b]
   :std:ref:`tempfile`              (see below)
@@ -677,6 +678,22 @@ secret
 ^^^^^^
 
   Return the value of the given :std:ref:`secret <secrets>` declared in the current environment. It will be marked as sensitive.
+
+semver_match
+^^^^^^^^^^^^
+
+  True if the version satisfies the `version requirement <Version Requirements>`, as the ``version`` constraint checks it.
+  Plain comparisons like `lt` compare versions as strings, so "1.10.0" sorts before "1.9.0".
+  If the version is null, the result is false.
+  A malformed requirement is an error.
+  This example is true if the instance's ``version`` attribute is below 2.0:
+
+  .. code-block:: YAML
+
+    eval:
+      semver_match: ["<2.0", {eval: .::version}]
+
+  In the Python DSL, import ``semver_match`` from ``unfurl.tosca_plugins.functions``.
 
 sensitive
 ^^^^^^^^^

@@ -81,3 +81,39 @@ def test_true_runs_it() -> None:
     assert skipped(json_plan) == [None]
     job, ran = deploy(ENSEMBLE % ("true", NOT_READY))
     assert ran == [("configure", "add")]
+
+
+VERSIONED = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Versioned:
+        derived_from: tosca:Root
+        attributes:
+          version: {type: version, default: %s}
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation:
+                  className: unfurl.configurators.TemplateConfigurator
+                  preConditions:
+                    eval:
+                      if:
+                        semver_match: ["<2.0", {eval: .::version}]
+                      then: true
+                      else:
+                        q: needs a version below 2.0
+    topology_template:
+      node_templates:
+        node: {type: Versioned}
+"""
+
+
+def test_semver_match_compares_an_attributes_version() -> None:
+    job, json_plan = plan(VERSIONED % "1.10.0")
+    assert skipped(json_plan) == [None]
+    job, json_plan = plan(VERSIONED % "2.1.0")
+    assert skipped(json_plan) == ["needs a version below 2.0"]

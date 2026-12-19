@@ -2355,3 +2355,17 @@ def test_an_ensemble_importing_a_type_from_its_spec_repository_loads_again(
         for name in list(sys.modules):
             if name.startswith(("service_template", "tosca_repositories.spec")):
                 sys.modules.pop(name, None)
+
+
+def test_semver_match_in_a_template_is_an_expression() -> None:
+    tosca.global_state.mode = "parse"
+    try:
+        check = functions.semver_match("<2.0", expr.get_input("version"))
+        assert check == tosca.EvalData(
+            {"eval": {"semver_match": ["<2.0", {"get_input": "version"}]}}
+        )
+        assert functions.semver_match("<2.0", "1.10.0") is True
+        with pytest.raises(ValueError):
+            functions.semver_match("<two", "1.0.0")
+    finally:
+        tosca.global_state.mode = "runtime"
