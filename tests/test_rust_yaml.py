@@ -482,3 +482,38 @@ def test_a_build_without_the_loader_warns_once(monkeypatch, caplog):
             assert doc == {"a": "yes"}  # ruamel, as without the variable
     warnings = [r for r in caplog.records if "has no effect" in r.getMessage()]
     assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
+
+
+def test_a_replaced_mapping_saves_in_its_new_key_order(monkeypatch):
+    """A job replaces `lastJob` wholesale; patch_dict keeps an existing key
+    where it was, so the save puts the keys back in the working tree's order,
+    as a ruamel-only save writes them, keeping the comments on the keys."""
+    from unfurl.yamlloader import YamlConfig
+
+    text = (
+        "apiVersion: unfurl/v1.0.0\n"
+        "kind: Ensemble\n"
+        "lastJob:  # the last job\n"
+        "  readyState:  # its ready state\n"
+        "    local: ok\n"
+        "  workDone: 1\n"
+        "items:\n"
+        "- b: 1\n"
+        "  a: 2\n"
+    )
+
+    def save(rust: bool) -> str:
+        monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "0")
+        config = YamlConfig(text, validate=False)
+        assert (config._source_text is not None) == rust
+        config.config["lastJob"]["readyState"] = {"effective": "ok", "local": "ok"}
+        # equal to the old item, so patch_dict keeps the old one, in its order
+        config.config["items"] = [{"a": 2, "b": 1}]
+        out = io.StringIO()
+        config.dump(out)
+        return out.getvalue()
+
+    saved = save(True)
+    assert saved == save(False)
+    assert "  readyState:  # its ready state\n    effective: ok\n    local: ok\n" in saved
+    assert saved.endswith("items:\n- a: 2\n  b: 1\n")

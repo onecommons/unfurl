@@ -277,6 +277,23 @@ def _parse_for_save(text: str) -> CommentedMap:
     return doc
 
 
+def _reorder_like(tree: object, model: object) -> None:
+    """Put each mapping's keys in ``tree`` in the order of ``model``'s, as a
+    tree replaced wholesale would have them; patch_dict keeps a key where it
+    was and appends new ones. Moving a key keeps its comments: ruamel keeps
+    them by key in ``ca.items``."""
+    if isinstance(tree, CommentedMap) and isinstance(model, Mapping):
+        order = [key for key in model if key in tree]
+        if list(tree)[: len(order)] != order:
+            for key in order:
+                tree.move_to_end(key)
+        for key in order:
+            _reorder_like(tree[key], model[key])
+    elif isinstance(tree, list) and isinstance(model, list):
+        for item, model_item in zip(tree, model):
+            _reorder_like(item, model_item)
+
+
 def _parse_in_background(text: str) -> "Future[CommentedMap]":
     """``_parse_for_save(text)`` on a daemon thread."""
     future: "Future[CommentedMap]" = Future()
@@ -1902,6 +1919,7 @@ class YamlConfig:
             future, self._save_parse = self._save_parse, None
             tree = future.result() if future else _parse_for_save(self._source_text)
         patch_dict(tree, self.config)  # in place
+        _reorder_like(tree, self.config)
         self._save_tree = tree
         return tree
 
