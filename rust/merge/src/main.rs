@@ -3,16 +3,25 @@
 //! `unfurl-yaml` — covert YAML/JSON in markdown and YAML with merge directives into plain YAML/JSON.
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use unfurl_merge::{LoadOptions, MergeError, Node, YamlVersion};
 
 const USAGE: &str = "\
-usage: unfurl-yaml [--extract | --expand] [--json] <path>
+usage: unfurl-yaml [--extract | --expand | --parse] [--json]
+                   [--yaml-version 1.1|1.2] <path>
 
 Extract or expands the given file to stdout.
 
   --extract   take the yaml out of a literate markdown document's
               fenced code blocks
   --expand    resolve merge directives in a yaml document
-  --json      print the expanded document as JSON instead of YAML
+  --parse     load a yaml document without resolving merge directives
+  --json      print the loaded document as JSON instead of YAML
+  --yaml-version
+              1.1 (default) reads YAML as Unfurl's readonly (PyYAML)
+              loader does; 1.2 as its writable (ruamel) loader does,
+              failing with exit status 3 on a document that loader would
+              read differently (with --json, a JSON object
+              with keys `unsupported` (why) and `detail`, on stdout)
 
 Both `--extract --expand` reads a literate
 markdown document and resolves the includes in the yaml it holds.
@@ -20,15 +29,43 @@ markdown document and resolves the includes in the yaml it holds.
 Neither: files .md and .markdown extensions are extracted, anything else is expanded.
 ";
 
+/// The exit status for a document the YAML 1.2 mode declines.
+const EXIT_UNSUPPORTED: u8 = 3;
+
 fn main() -> ExitCode {
-    match parse_args(std::env::args().skip(1)).and_then(run) {
+    let result = parse_args(std::env::args().skip(1))
+        .map_err(Failure::from)
+        .and_then(run);
+    match result {
         Ok(out) => {
             print!("{out}");
             ExitCode::SUCCESS
         }
-        Err(message) => {
-            eprintln!("unfurl-yaml: {message}");
-            ExitCode::FAILURE
+        Err(failure) => {
+            eprintln!("unfurl-yaml: {}", failure.message);
+            if let Some(json) = failure.json {
+                println!("{json}");
+            }
+            ExitCode::from(failure.status)
+        }
+    }
+}
+
+/// Why a run failed: the message for stderr, and for a declined document a
+/// JSON object for stdout and its own exit status.
+#[derive(Debug)]
+struct Failure {
+    message: String,
+    json: Option<String>,
+    status: u8,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure {
+            message,
+            json: None,
+            status: 1,
         }
     }
 }
@@ -42,6 +79,7 @@ enum Command {
         stages: Stages,
         path: PathBuf,
         json: bool,
+        version: YamlVersion,
     },
 }
 
@@ -51,6 +89,8 @@ enum Command {
 struct Stages {
     extract: bool,
     expand: bool,
+    /// Load the document but leave its merge directives alone.
+    parse: bool,
 }
 
 impl Stages {
@@ -66,26 +106,29 @@ impl Stages {
         match ext.as_deref() {
             Some("md" | "markdown") => Stages {
                 extract: true,
-                expand: false,
+                ..Stages::default()
             },
             _ => Stages {
-                extract: false,
                 expand: true,
+                ..Stages::default()
             },
         }
     }
 }
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut asked = Stages::default();
     let mut path: Option<PathBuf> = None;
     let mut json = false;
-    for arg in args {
+    let mut version = YamlVersion::default();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--extract" => asked.extract = true,
             "--expand" => asked.expand = true,
+            "--parse" => asked.parse = true,
             "--json" => json = true,
+            "--yaml-version" => version = yaml_version(args.next())?,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -102,23 +145,41 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     } else {
         asked
     };
-    if json && !stages.expand {
-        return Err(format!("--json needs the expand stage\n\n{USAGE}"));
+    if stages.expand && stages.parse {
+        return Err(format!("--expand and --parse are alternatives\n\n{USAGE}"));
     }
-    Ok(Command::Run { stages, path, json })
+    if json && !(stages.expand || stages.parse) {
+        return Err(format!("--json needs the expand or parse stage\n\n{USAGE}"));
+    }
+    Ok(Command::Run {
+        stages,
+        path,
+        json,
+        version,
+    })
 }
 
-fn run(command: Command) -> Result<String, String> {
-    let (stages, path, json) = match command {
+fn yaml_version(value: Option<String>) -> Result<YamlVersion, String> {
+    match value.as_deref() {
+        Some("1.1") => Ok(YamlVersion::V1_1),
+        Some("1.2") => Ok(YamlVersion::V1_2),
+        other => Err(format!(
+            "--yaml-version takes 1.1 or 1.2, not {other:?}\n\n{USAGE}"
+        )),
+    }
+}
+
+fn run(command: Command) -> Result<String, Failure> {
+    let (stages, path, json, version) = match command {
         Command::Help => return Ok(USAGE.to_string()),
-        Command::Run { stages, path, json } => (stages, path, json),
+        Command::Run {
+            stages,
+            path,
+            json,
+            version,
+        } => (stages, path, json, version),
     };
-    let named = |e: unfurl_merge::MergeError| match e {
-        // Every other variant names the file it is about; the io one
-        // cannot, and "which file?" is the first thing you want.
-        unfurl_merge::MergeError::Io(io) => format!("{}: {io}", path.display()),
-        other => other.to_string(),
-    };
+    let named = |e: MergeError| failure(e, &path, json);
     let text = if stages.extract {
         // A path typed by hand is sometimes not the one meant. One line
         // settles whether this is a literate document, so an accident
@@ -131,29 +192,56 @@ fn run(command: Command) -> Result<String, String> {
                 "{}: not a literate markdown document; it needs front matter \
                  naming a format under `literate-yaml`",
                 path.display()
-            ));
+            )
+            .into());
         }
         unfurl_merge::extract_file(&path).map_err(named)?
     } else {
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
     };
-    if !stages.expand {
+    if !(stages.expand || stages.parse) {
         return Ok(text);
     }
-    // Expanded as though it were `path`, so includes resolve relative
+    // Loaded as though it were `path`, so includes resolve relative
     // to the document they came out of rather than the process's cwd.
-    if json {
-        expand_to_json(&text, &path).map_err(named)
+    let doc =
+        unfurl_merge::load_text_with(&text, &path, &LoadOptions { version }).map_err(named)?;
+    let doc = if stages.expand {
+        unfurl_merge::expand_with(&doc, &unfurl_merge::FileResolver)
+            .map_err(named)?
+            .1
     } else {
-        unfurl_merge::expand_text(&text, &path).map_err(named)
+        doc
+    };
+    print_node(&doc, &path, json).map_err(named)
+}
+
+/// A failure for `e`; a declined document gets its own status, and with
+/// `--json` a JSON object naming why.
+fn failure(e: MergeError, path: &Path, json: bool) -> Failure {
+    match e {
+        // Every other variant names the file it is about; the io one
+        // cannot, and "which file?" is the first thing you want.
+        MergeError::Io(io) => format!("{}: {io}", path.display()).into(),
+        MergeError::Unsupported {
+            reason, ref detail, ..
+        } => Failure {
+            json: json.then(|| {
+                serde_json::json!({"unsupported": reason.code(), "detail": detail}).to_string()
+            }),
+            message: e.to_string(),
+            status: EXIT_UNSUPPORTED,
+        },
+        other => other.to_string().into(),
     }
 }
 
-fn expand_to_json(text: &str, path: &Path) -> unfurl_merge::Result<String> {
-    let doc = unfurl_merge::load_text(text, path)?;
-    let (_, expanded) = unfurl_merge::expand_with(&doc, &unfurl_merge::FileResolver)?;
-    let mut out = serde_json::to_string_pretty(&expanded.to_json_value())
-        .expect("a JSON value always serializes");
+fn print_node(node: &Node, path: &Path, json: bool) -> unfurl_merge::Result<String> {
+    let value = node.to_json_value();
+    if !json {
+        return unfurl_merge::template::to_yaml(&value, &path.display().to_string());
+    }
+    let mut out = serde_json::to_string_pretty(&value).expect("a JSON value always serializes");
     out.push('\n');
     Ok(out)
 }
@@ -176,14 +264,17 @@ mod tests {
     const EXTRACT: Stages = Stages {
         extract: true,
         expand: false,
+        parse: false,
     };
     const EXPAND: Stages = Stages {
         extract: false,
         expand: true,
+        parse: false,
     };
     const BOTH: Stages = Stages {
         extract: true,
         expand: true,
+        parse: false,
     };
 
     #[test]
@@ -232,7 +323,7 @@ mod tests {
     fn run_on(args: &[&str], rel: &str) -> Result<String, String> {
         let mut argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         argv.push(fixture(rel).display().to_string());
-        run(parse_args(argv.into_iter()).expect("parses"))
+        run(parse_args(argv.into_iter()).expect("parses")).map_err(|f| f.message)
     }
 
     #[test]
@@ -288,6 +379,57 @@ mod tests {
         assert!(parse(&["--extract", "--json", "doc.md"])
             .unwrap_err()
             .contains("--json"));
+    }
+
+    /// `--parse` loads without expanding, so a directive stays.
+    #[test]
+    fn parse_loads_without_expanding() {
+        let out = run_on(&["--parse", "--json"], "expand_file_include/parent.yaml").expect("parse");
+        assert!(out.contains("+include"), "{out}");
+        assert!(parse(&["--parse", "--expand", "doc.yaml"])
+            .unwrap_err()
+            .contains("alternatives"));
+    }
+
+    #[test]
+    fn yaml_version_selects_the_loader() {
+        let one_two = run_on(
+            &["--parse", "--json", "--yaml-version", "1.2"],
+            "yaml12/scalars.yaml",
+        )
+        .expect("1.2");
+        let one_one = run_on(&["--parse", "--json"], "yaml12/scalars.yaml").expect("1.1");
+        let first = |out: &str| {
+            serde_json::from_str::<serde_json::Value>(out).expect("json")["bools"][0].clone()
+        };
+        assert_eq!(first(&one_two), serde_json::json!("yes"));
+        assert_eq!(first(&one_one), serde_json::json!(true));
+        assert!(parse(&["--yaml-version", "2", "a.yaml"])
+            .unwrap_err()
+            .contains("1.1 or 1.2"));
+        assert!(parse(&["--yaml-version"])
+            .unwrap_err()
+            .contains("1.1 or 1.2"));
+    }
+
+    /// A document the 1.2 mode declines exits 3 and, with `--json`, says
+    /// why as JSON on stdout.
+    #[test]
+    fn a_declined_document_has_its_own_status_and_json() {
+        let argv = ["--parse", "--json", "--yaml-version", "1.2"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain([fixture("yaml12/declined_anchor.yaml").display().to_string()]);
+        let failure = run(parse_args(argv).expect("parses")).expect_err("declined");
+        assert_eq!(failure.status, 3, "the documented status");
+        let json: serde_json::Value =
+            serde_json::from_str(failure.json.as_deref().expect("json")).expect("valid");
+        assert_eq!(json["unsupported"], "anchor");
+        assert!(
+            failure.message.starts_with("unsupported: anchor"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

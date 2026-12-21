@@ -1,0 +1,14 @@
+bools: [yes, No, on, true, FALSE, y]
+ints: [010, 09, 0o10, 0x1F, 0b101, 1_000, +12, -07]
+floats: [1e3, 1.0e3, 1.e3, .5, -.5, 1_0.5]
+strings: [1:30, _1, 0b, 0o, nUll]
+nulls: [~, null, NULL, ]
+dates: [2024-01-02, 2001-12-14t21:59:43.10-05:00, "2024-01-02"]
+quoted: ["yes", '010', "~"]
+block: |
+  yes
+tagged: [!!str 123, !!bool "on", !!timestamp 2024-01-03]
+secret: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  6162
+keys: {"010": string, name: n}

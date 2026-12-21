@@ -1153,3 +1153,74 @@ fn file_include_fragment_into_an_empty_document_includes_it_whole() {
     let (_includes, expanded) = expand_with(&doc, &FileResolver).expect("expand");
     assert_eq!(json_text(&expanded), r#"{"x":{"keep":1}}"#);
 }
+
+// ----------------------------------------------------------------------
+// YAML 1.2 mode: values equal to what Unfurl's writable (ruamel) loader
+// gives, from `make_yaml()`. Expected files were written from ruamel's
+// output; timestamps and vault values are `{tag: text}`.
+// ----------------------------------------------------------------------
+
+fn load_12(rel: &str) -> unfurl_merge::Result<Node> {
+    unfurl_merge::load_file_with(
+        &fixtures_root().join(rel),
+        &unfurl_merge::LoadOptions {
+            version: unfurl_merge::YamlVersion::V1_2,
+        },
+    )
+}
+
+#[test]
+fn yaml_12_mode_reads_scalars_as_ruamel_does() {
+    let node = load_12("yaml12/scalars.yaml").expect("load");
+    assert_eq!(
+        json_text(&node),
+        expected_json("yaml12/scalars.expected.json")
+    );
+}
+
+/// ruamel reads a document under `%YAML 1.1` with its own 1.1 rules
+/// (`y` is true, `1e3` a float), not PyYAML's.
+#[test]
+fn yaml_12_mode_honours_a_yaml_11_directive() {
+    let node = load_12("yaml12/yaml11_directive.yaml").expect("load");
+    assert_eq!(
+        json_text(&node),
+        expected_json("yaml12/yaml11_directive.expected.json")
+    );
+}
+
+/// Each fixture uses one thing ruamel reads differently (or refuses), and
+/// the mode declines it with that reason.
+#[test]
+fn yaml_12_mode_declines_what_it_does_not_reproduce() {
+    for reason in [
+        "anchor",
+        "complex-key",
+        "duplicate-key",
+        "merge-key",
+        "multiple-documents",
+        "non-string-key",
+        "tag",
+        "value",
+        "yaml-version",
+    ] {
+        let err = load_12(&format!("yaml12/declined_{reason}.yaml")).expect_err(reason);
+        match err {
+            MergeError::Unsupported { reason: got, .. } => assert_eq!(got.code(), reason),
+            other => panic!("{reason}: {other}"),
+        }
+    }
+}
+
+/// The 1.1 mode keeps loading what the 1.2 mode declines.
+#[test]
+fn yaml_11_mode_is_unchanged_by_the_declines() {
+    for rel in [
+        "yaml12/declined_anchor.yaml",
+        "yaml12/declined_merge-key.yaml",
+        "yaml12/declined_tag.yaml",
+        "yaml12/declined_non-string-key.yaml",
+    ] {
+        load_file(&fixtures_root().join(rel)).expect(rel);
+    }
+}

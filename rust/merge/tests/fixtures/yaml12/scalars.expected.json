@@ -1,0 +1,11 @@
+{"bools": ["yes", "No", "on", true, false, "y"],
+ "ints": [10, 9, 8, 31, 5, 1000, 12, -7],
+ "floats": [1000.0, 1000.0, 1000.0, 0.5, -0.5, 10.5],
+ "strings": ["1:30", "_1", "0b", "0o", "nUll"],
+ "nulls": [null, null, null],
+ "dates": [{"!!timestamp": "2024-01-02"}, {"!!timestamp": "2001-12-14t21:59:43.10-05:00"}, "2024-01-02"],
+ "quoted": ["yes", "010", "~"],
+ "block": "yes\n",
+ "tagged": ["123", true, {"!!timestamp": "2024-01-03"}],
+ "secret": {"!vault": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"},
+ "keys": {"010": "string", "name": "n"}}

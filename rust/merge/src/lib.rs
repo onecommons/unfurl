@@ -22,12 +22,13 @@
 pub mod dict_merge;
 pub mod emit;
 pub mod error;
+mod events;
 pub mod expand;
 pub mod include;
 pub mod markdown;
 pub mod node;
+mod scalars;
 pub mod template;
-mod yaml11;
 
 #[doc(inline)]
 pub use dict_merge::{
@@ -35,7 +36,7 @@ pub use dict_merge::{
     patch, MergeOptions, MERGE_STRATEGY_KEY,
 };
 #[doc(inline)]
-pub use error::{MergeError, Result};
+pub use error::{MergeError, Result, Unsupported};
 #[doc(inline)]
 pub use expand::{
     expand, expand_bytes, expand_file, expand_text, expand_with, IncludeEntry, Includes,
@@ -48,6 +49,9 @@ pub use include::{
 #[doc(inline)]
 pub use markdown::{extract_bytes, extract_file, find_literate_directive, Applied, Markdown};
 #[doc(inline)]
-pub use node::{load_file, load_text, Node, Source};
+pub use node::{
+    load_file, load_file_with, load_text, load_text_with, LoadOptions, Node, Source, YamlVersion,
+    TIMESTAMP_TAG, VAULT_TAGS,
+};
 #[doc(inline)]
 pub use template::Template;

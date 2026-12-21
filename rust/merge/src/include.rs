@@ -326,6 +326,7 @@ fn is_truthy(doc: &Node) -> bool {
         Node::String(s) => !s.is_empty(),
         Node::Sequence(items) => !items.is_empty(),
         Node::Mapping { entries, .. } => !entries.is_empty(),
+        Node::Tagged { .. } => true,
     }
 }
 
