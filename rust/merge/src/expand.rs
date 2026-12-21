@@ -8,7 +8,7 @@
 //! points. Recursion detection and the post-expand
 //! whiteout/nullout cleanup pass live here.
 
-use crate::dict_merge::{merge, MERGE_STRATEGY_KEY};
+use crate::dict_merge::{merge, strip_append_directives, MERGE_STRATEGY_KEY};
 use crate::include::{
     find_template, parse_merge_key, IncludeResolver, IncludeTarget, MergeKey, NullResolver,
 };
@@ -107,7 +107,8 @@ pub fn expand_text(text: &str, path: &std::path::Path) -> Result<String> {
 /// the missing-include count stabilizes; if any required includes
 /// remain missing, returns `Err`. Optional missing includes are
 /// silently dropped. Finally runs a cleanup pass that removes
-/// mappings whose `+%` value is `whiteout` or `nullout`.
+/// mappings whose `+%` value is `whiteout` or `nullout` and drops
+/// `+%: append` from list items.
 ///
 /// The returned [`Includes`] map records every directive seen and
 /// is consumed by `restore_includes` (later commit) to reconstruct
@@ -128,6 +129,7 @@ pub fn expand_with<R: IncludeResolver>(doc: &Node, resolver: &R) -> Result<(Incl
         let missing_count = count_missing(&includes);
         if missing_count == 0 {
             delete_deleted_keys(&mut expanded);
+            strip_append_directives(&mut expanded);
             return Ok((includes, expanded));
         }
         if missing_count == last_missing {
@@ -158,6 +160,7 @@ pub fn expand_with<R: IncludeResolver>(doc: &Node, resolver: &R) -> Result<(Incl
                 drop_directive_key(&mut expanded, &path, &key);
             }
             delete_deleted_keys(&mut expanded);
+            strip_append_directives(&mut expanded);
             return Ok((includes, expanded));
         }
         last_missing = missing_count;

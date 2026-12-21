@@ -910,3 +910,135 @@ fn find_literate_directive_gives_up_on_a_block_that_never_closes() {
     );
     std::fs::remove_file(&path).ok();
 }
+
+// ----------------------------------------------------------------------
+// Parity with merge.py: list items by key, `+%: append`, replace-key lists.
+// Each expected value is what `unfurl.merge.merge_dicts` / `expand_doc`
+// return for the same input.
+// ----------------------------------------------------------------------
+
+fn yaml(text: &str) -> Node {
+    unfurl_merge::load_text(text, std::path::Path::new("inline.yaml")).expect("yaml")
+}
+
+fn assert_merged(base: &str, overlay: &str, expected: &str, opts: &MergeOptions) {
+    let result = merge_with(&yaml(base), &yaml(overlay), opts).expect("merge");
+    assert_eq!(
+        result.to_json_value(),
+        yaml(expected).to_json_value(),
+        "base: {base}\noverlay: {overlay}"
+    );
+}
+
+/// `_merge_lists` merges a single-key item only when the base list has one
+/// item with that key; with two, it appends.
+#[test]
+fn list_item_key_repeated_in_base_is_appended_not_merged() {
+    assert_merged(
+        "l: [{a: {x: 1}}, {a: {y: 2}}]",
+        "l: [{a: {z: 3}}]",
+        "l: [{a: {x: 1}}, {a: {y: 2}}, {a: {z: 3}}]",
+        &MergeOptions::default(),
+    );
+}
+
+/// ... and only when the overlay list has one item with that key.
+#[test]
+fn list_item_key_repeated_in_overlay_is_appended_not_merged() {
+    assert_merged(
+        "l: [{a: {x: 1}}]",
+        "l: [{a: {y: 2}}, {a: {z: 3}}]",
+        "l: [{a: {x: 1}}, {a: {y: 2}}, {a: {z: 3}}]",
+        &MergeOptions::default(),
+    );
+}
+
+/// A unique key on both sides still merges, and other base items stay.
+#[test]
+fn list_item_key_unique_on_both_sides_merges() {
+    assert_merged(
+        "l: [{a: {x: 1}}, {b: 1}]",
+        "l: [{a: {y: 2}}]",
+        "l: [{a: {y: 2, x: 1}}, {b: 1}]",
+        &MergeOptions::default(),
+    );
+}
+
+/// The base side is counted in the list as merged so far: the appended
+/// `{a: {y: 2}}` makes `a` ambiguous for the next item.
+#[test]
+fn list_item_key_counts_items_appended_earlier_in_the_merge() {
+    assert_merged(
+        "l: [{a: {x: 1}}]",
+        "l: [{a: {y: 2}, +%: append}, {a: {z: 3}}]",
+        "l: [{a: {x: 1}}, {a: {y: 2}}, {a: {z: 3}}]",
+        &MergeOptions::default(),
+    );
+}
+
+/// `+%: append` appends the item without the directive, and an item equal
+/// to one already there is not appended twice.
+#[test]
+fn append_directive_appends_without_the_directive() {
+    assert_merged(
+        "l: [{a: {x: 1}}]",
+        "l: [{a: {x: 1}, +%: append}, {a: {z: 3}, +%: append}]",
+        "l: [{a: {x: 1}}, {a: {z: 3}}]",
+        &MergeOptions::default(),
+    );
+}
+
+/// merge_dicts leaves the directive on a list with no base list to merge
+/// into; expand_doc's final pass removes it.
+#[test]
+fn merge_keeps_an_unused_append_directive() {
+    assert_merged(
+        "k: 1",
+        "l: [{a: 1, +%: append}]",
+        "{l: [{a: 1, +%: append}], k: 1}",
+        &MergeOptions::default(),
+    );
+}
+
+/// `expand_doc` strips `+%: append` from list items at any depth, but not
+/// from a mapping outside a list.
+#[test]
+fn expand_strips_unused_append_directives_from_list_items() {
+    let doc = yaml("l: [{a: 1, +%: append}, {m: [{b: 2, +%: append}]}]\nn: {+%: append, c: 3}\n");
+    let (_includes, expanded) = expand(&doc).expect("expand");
+    assert_eq!(
+        expanded.to_json_value(),
+        yaml("l: [{a: 1}, {m: [{b: 2}]}]\nn: {+%: append, c: 3}\n").to_json_value()
+    );
+}
+
+/// A list under a replace key replaces the base's list; other lists merge.
+#[test]
+fn list_under_replace_key_replaces_base_list() {
+    let opts = MergeOptions {
+        replace_keys: vec!["env".into()],
+        ..Default::default()
+    };
+    assert_merged(
+        "{env: [1, 2], o: [1]}",
+        "{env: [3], o: [2]}",
+        "{env: [3], o: [1, 2]}",
+        &opts,
+    );
+}
+
+/// The rule is about the list's own key: a list nested below a replace key
+/// still merges.
+#[test]
+fn list_nested_below_replace_key_still_merges() {
+    let opts = MergeOptions {
+        replace_keys: vec!["env".into()],
+        ..Default::default()
+    };
+    assert_merged(
+        "env: {l: [1, 2]}",
+        "env: {l: [3]}",
+        "env: {l: [1, 2, 3]}",
+        &opts,
+    );
+}

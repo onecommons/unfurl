@@ -19,6 +19,8 @@ use indexmap::IndexMap;
 /// - `"whiteout"` — drop the key from the result
 /// - `"nullout"` — set the key's value to `Null`
 /// - `"error"` — refuse the merge with [`MergeError::MergeRejected`]
+/// - `"append"` — on a list item: append it (without the directive)
+///   instead of merging it with a base item
 pub const MERGE_STRATEGY_KEY: &str = "+%";
 
 /// Tunables for [`merge_with`].
@@ -82,10 +84,12 @@ pub fn merge_list_append_unique(base: &[Node], overlay: &[Node]) -> Result<Vec<N
 /// with `listStrategy == "append_unique"`.
 ///
 /// For each overlay item:
+/// - If the item is a mapping with `+%: append`, drop the directive and
+///   append it unless an equal item is there.
 /// - If the item is a mapping with `+%: merge`, merge it
 ///   positionally with `base[i]` (or append if past base's end).
-/// - Else if the item is a single-key mapping, find a single-key
-///   mapping in base with the same key and merge into it.
+/// - Else if the item is a single-key mapping whose key is on exactly one
+///   single-key mapping in the result so far and in `overlay`, merge into it.
 /// - Otherwise append the item only if no structurally-equal copy
 ///   is already in the base.
 pub fn merge_list_append_unique_with(
@@ -114,8 +118,12 @@ impl<'a> MergeCtx<'a> {
     /// is in `replace_keys`, the child default flips to `"replace"`;
     /// otherwise `"merge"`. This matches `merge.py:112-113`'s
     /// `childStrategy` computation.
+    fn is_replace_key(&self, key: &str) -> bool {
+        self.replace_keys.iter().any(|k| k == key)
+    }
+
     fn child_default(&self, key: &str) -> &'static str {
-        if self.replace_keys.iter().any(|k| k == key) {
+        if self.is_replace_key(key) {
             "replace"
         } else {
             "merge"
@@ -167,9 +175,12 @@ fn merge_mappings(
         let child_default = ctx.child_default(key);
         let child_ctx = ctx.with_default(child_default);
 
-        // Sequence-vs-sequence: delegate to list merger.
+        // Sequence-vs-sequence: delegate to list merger, unless `key` is a
+        // replace key, whose list replaces the base's (merge.py:157-160).
         if let Node::Sequence(overlay_items) = overlay_value {
-            if let Some(Node::Sequence(base_items)) = base.get(key) {
+            if let (false, Some(Node::Sequence(base_items))) =
+                (ctx.is_replace_key(key), base.get(key))
+            {
                 out.insert(
                     key.clone(),
                     Node::Sequence(merge_list_append_unique_ctx(
@@ -297,37 +308,95 @@ fn merge_list_append_unique_ctx(
 ) -> Result<Vec<Node>> {
     let mut out: Vec<Node> = base.to_vec();
     for (i, item) in overlay.iter().enumerate() {
-        if let Node::Mapping { entries, .. } = item {
-            let strategy = entries.get(MERGE_STRATEGY_KEY).and_then(node_as_str);
-            if strategy == Some("merge") {
-                if i >= out.len() {
-                    out.push(item.clone());
-                } else if matches!(out[i], Node::Mapping { .. }) {
-                    out[i] = merge_ctx(&out[i], item, ctx)?;
-                } else {
-                    out[i] = item.clone();
-                }
-                continue;
-            }
-            if entries.len() == 1 {
-                let key = entries.keys().next().expect("len == 1");
-                if let Some(idx) = find_single_key_map_in_list(&out, key) {
+        let Node::Mapping { entries, .. } = item else {
+            push_unique(&mut out, item.clone());
+            continue;
+        };
+        match entries.get(MERGE_STRATEGY_KEY).and_then(node_as_str) {
+            Some("append") => push_unique(&mut out, without_directive(item)),
+            Some("merge") => merge_at_index(&mut out, i, item, ctx)?,
+            _ => {
+                if let Some(idx) = unique_key_match(&out, overlay, entries) {
                     out[idx] = merge_ctx(&out[idx], item, ctx)?;
-                    continue;
+                } else {
+                    push_unique(&mut out, item.clone());
                 }
             }
-        }
-        if !out.iter().any(|existing| existing == item) {
-            out.push(item.clone());
         }
     }
     Ok(out)
 }
 
-fn find_single_key_map_in_list(seq: &[Node], key: &str) -> Option<usize> {
-    seq.iter().position(|item| {
+/// `+%: merge` on a list item: merge it with the base item at the same index.
+fn merge_at_index(out: &mut Vec<Node>, i: usize, item: &Node, ctx: &MergeCtx<'_>) -> Result<()> {
+    if i >= out.len() {
+        out.push(item.clone());
+    } else if matches!(out[i], Node::Mapping { .. }) {
+        out[i] = merge_ctx(&out[i], item, ctx)?;
+    } else {
+        out[i] = item.clone();
+    }
+    Ok(())
+}
+
+/// For a single-key item, the index of the one item in `out` with only that
+/// key, provided the key is also unique in `overlay` (merge.py:234-237).
+fn unique_key_match(
+    out: &[Node],
+    overlay: &[Node],
+    entries: &IndexMap<String, Node>,
+) -> Option<usize> {
+    if entries.len() != 1 {
+        return None;
+    }
+    let key = entries.keys().next()?;
+    let mut matches = single_key_maps(out, key);
+    let idx = matches.next()?;
+    if matches.next().is_some() || single_key_maps(overlay, key).count() != 1 {
+        return None;
+    }
+    Some(idx)
+}
+
+fn single_key_maps<'s>(seq: &'s [Node], key: &'s str) -> impl Iterator<Item = usize> + 's {
+    seq.iter().enumerate().filter_map(move |(i, item)| {
         matches!(item, Node::Mapping { entries, .. } if entries.len() == 1 && entries.contains_key(key))
+            .then_some(i)
     })
+}
+
+fn push_unique(out: &mut Vec<Node>, item: Node) {
+    if !out.contains(&item) {
+        out.push(item);
+    }
+}
+
+/// A copy of the mapping `item` without its `+%` key.
+fn without_directive(item: &Node) -> Node {
+    let mut item = item.clone();
+    if let Node::Mapping { entries, .. } = &mut item {
+        entries.shift_remove(MERGE_STRATEGY_KEY);
+    }
+    item
+}
+
+/// Remove `+%: append` from every list item no merge consumed
+/// (merge.py `_strip_append_directives`).
+pub(crate) fn strip_append_directives(value: &mut Node) {
+    match value {
+        Node::Mapping { entries, .. } => entries.values_mut().for_each(strip_append_directives),
+        Node::Sequence(items) => {
+            for item in items {
+                if let Node::Mapping { entries, .. } = item {
+                    if entries.get(MERGE_STRATEGY_KEY).and_then(node_as_str) == Some("append") {
+                        entries.shift_remove(MERGE_STRATEGY_KEY);
+                    }
+                }
+                strip_append_directives(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn node_as_str(n: &Node) -> Option<&str> {

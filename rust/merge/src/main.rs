@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: unfurl-yaml [--extract | --expand] <path>
+usage: unfurl-yaml [--extract | --expand] [--json] <path>
 
 Extract or expands the given file to stdout.
 
   --extract   take the yaml out of a literate markdown document's
               fenced code blocks
   --expand    resolve merge directives in a yaml document
+  --json      print the expanded document as JSON instead of YAML
 
 Both `--extract --expand` reads a literate
 markdown document and resolves the includes in the yaml it holds.
@@ -40,6 +41,7 @@ enum Command {
     Run {
         stages: Stages,
         path: PathBuf,
+        json: bool,
     },
 }
 
@@ -77,11 +79,13 @@ impl Stages {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut asked = Stages::default();
     let mut path: Option<PathBuf> = None;
+    let mut json = false;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--extract" => asked.extract = true,
             "--expand" => asked.expand = true,
+            "--json" => json = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -98,13 +102,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     } else {
         asked
     };
-    Ok(Command::Run { stages, path })
+    if json && !stages.expand {
+        return Err(format!("--json needs the expand stage\n\n{USAGE}"));
+    }
+    Ok(Command::Run { stages, path, json })
 }
 
 fn run(command: Command) -> Result<String, String> {
-    let (stages, path) = match command {
+    let (stages, path, json) = match command {
         Command::Help => return Ok(USAGE.to_string()),
-        Command::Run { stages, path } => (stages, path),
+        Command::Run { stages, path, json } => (stages, path, json),
     };
     let named = |e: unfurl_merge::MergeError| match e {
         // Every other variant names the file it is about; the io one
@@ -135,7 +142,20 @@ fn run(command: Command) -> Result<String, String> {
     }
     // Expanded as though it were `path`, so includes resolve relative
     // to the document they came out of rather than the process's cwd.
-    unfurl_merge::expand_text(&text, &path).map_err(named)
+    if json {
+        expand_to_json(&text, &path).map_err(named)
+    } else {
+        unfurl_merge::expand_text(&text, &path).map_err(named)
+    }
+}
+
+fn expand_to_json(text: &str, path: &Path) -> unfurl_merge::Result<String> {
+    let doc = unfurl_merge::load_text(text, path)?;
+    let (_, expanded) = unfurl_merge::expand_with(&doc, &unfurl_merge::FileResolver)?;
+    let mut out = serde_json::to_string_pretty(&expanded.to_json_value())
+        .expect("a JSON value always serializes");
+    out.push('\n');
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -257,6 +277,17 @@ mod tests {
             let err = run_on(&args, "literate/nope.md").expect_err("missing");
             assert!(err.contains("nope.md"), "{err}");
         }
+    }
+
+    #[test]
+    fn json_prints_the_expanded_document_as_json() {
+        let out = run_on(&["--json"], "expand_file_include/parent.yaml").expect("expand");
+        let value: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert!(out.contains("DATABASE_URL"), "{out}");
+        assert!(value.is_object(), "{out}");
+        assert!(parse(&["--extract", "--json", "doc.md"])
+            .unwrap_err()
+            .contains("--json"));
     }
 
     #[test]
