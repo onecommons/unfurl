@@ -44,6 +44,12 @@ class LockDict(TypedDict, total=False):
     ensembles: Dict[str, EnsembleLockDict]
 
 
+def _repository_sort_key(record: RepoLockDict) -> Tuple[str, str, str]:
+    url = record.get("url") or ""
+    name = record.get("name") or ""
+    return (record.get("package_id") or url or name, url, name)
+
+
 class Lock:
     def __init__(self, ensemble: "YamlManifest") -> None:
         self.ensemble = ensemble
@@ -162,7 +168,8 @@ class Lock:
             if repo_view.repo and id(repo_view.repo) not in repos:
                 repos.add(id(repo_view.repo))
                 repositories.append(repo_view.lock())
-        return repositories
+        # packages can be resolved during a job, in an order that varies by run
+        return sorted(repositories, key=_repository_sort_key)
 
     def lock_runtime(self) -> RuntimeDict:
         ensemble = self.ensemble
@@ -172,7 +179,7 @@ class Lock:
         )
         if ensemble.localEnv and ensemble.localEnv.toolVersions:
             record["toolVersions"] = {
-                n: list(v) for n, v in ensemble.localEnv.toolVersions.items()
+                n: sorted(v) for n, v in ensemble.localEnv.toolVersions.items()
             }
         # XXX Pipfile.lock: _meta.hash, python version
         return record
