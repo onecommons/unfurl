@@ -48,7 +48,7 @@ spec:
                 configure:
                   implementation:
                     className: Test
-                    preConditions:
+                    preconditions:
                       eval:
                         if: .::meetsTheRequirement
                         then: true
@@ -98,7 +98,7 @@ class ConfiguratorTest(unittest.TestCase):
         assert not run1.unexpectedAbort, run1.unexpectedAbort.get_stack_trace()
         assert len(run1.workDone) == 1, run1.summary()
 
-    def test_preConditions(self):
+    def test_preconditions(self):
         """test that the configuration only runs if the resource meets the requirements"""
         runner = Runner(YamlManifest(manifest))
         test1 = runner.manifest.get_root_resource().find_resource("test1")

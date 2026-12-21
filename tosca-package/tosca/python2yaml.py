@@ -804,9 +804,9 @@ class PythonToYaml(YamlVisitor):
         if outputs:
             op_def["outputs"] = outputs
 
-        pre_conditions = getattr(operation, "pre_conditions", None)
-        if pre_conditions is not None:
-            implementation["preConditions"] = pre_conditions
+        preconditions = getattr(operation, "preconditions", None)
+        if preconditions is not None:
+            implementation["preconditions"] = preconditions
         for key in ("operation_host", "environment", "timeout", "dependencies"):
             impl_val = getattr(operation, key, None)
             if impl_val is not None:

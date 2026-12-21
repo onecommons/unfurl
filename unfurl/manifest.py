@@ -559,8 +559,8 @@ class Manifest(AttributeManager):
     #         workflow=spec.get("workflow", Defaults.workflow),
     #         inputs=spec.get("inputs"),
     #         inputSchema=spec.get("inputSchema"),
-    #         preConditions=spec.get("preConditions"),
-    #         postConditions=spec.get("postConditions"),
+    #         preconditions=spec.get("preconditions"),
+    #         postconditions=spec.get("postconditions"),
     #     )
 
     def _create_requirement(

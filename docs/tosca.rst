@@ -138,7 +138,7 @@ Relationship templates can be declared to provide specific information about the
 
 When Unfurl runs a node's ``configure`` operation, it also runs the ``Configure`` operations of the node's relationships in this order: ``pre_configure_target`` and ``pre_configure_source``, then ``configure``, then ``post_configure_source`` and ``post_configure_target``. It runs them both when it adds the node and when it reconfigures it. On a reconfigure, a relationship operation runs only when the node's ``configure`` runs, and is skipped when that is skipped.
 
-A requirement can have a relationship with no target node, if its definition allows zero ``occurrences``. Use this to run an operation as part of a node's configure sequence, for example a manual step before an upgrade, with ``preConditions`` deciding when it's needed. The relationship must be a named template in ``relationship_templates``: an inline relationship with no ``node`` is ignored.
+A requirement can have a relationship with no target node, if its definition allows zero ``occurrences``. Use this to run an operation as part of a node's configure sequence, for example a manual step before an upgrade, with ``preconditions`` deciding when it's needed. The relationship must be a named template in ``relationship_templates``: an inline relationship with no ``node`` is ignored.
 
 Examples
 --------

@@ -13,7 +13,7 @@ Extensions
 * add "sensitive" property and datatype metadata field
 * add "immutable" property metadata field
 * add "environment" keyword to ``implementation`` definition
-* add "preConditions" keyword to ``implementation`` definition: an expression that skips the operation's task if it evaluates to false or to a message
+* add "preconditions" keyword to ``implementation`` definition: an expression that skips the operation's task if it evaluates to false or to a message
 * add "eval" function
 * add "type" in capability assignment
 * allow workflows to be imported

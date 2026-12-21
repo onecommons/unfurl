@@ -52,7 +52,7 @@ spec:
                 pre_configure_source:
                   implementation:
                     className: tests.test_steps.ManualStepConfigurator
-                    preConditions:
+                    preconditions:
                       eval:
                         if:
                           semver_match: [">=19.5", {eval: .source::version}]
@@ -106,7 +106,7 @@ def test_an_upgrade_runs_its_stop_first_and_waits_for_it() -> None:
     with runner.isolated_filesystem():
         _project(runner, "19.4.0")
         job, summary = _deploy(runner, 1)
-        # below 19.5 the stop's preConditions skip it
+        # below 19.5 the stop's preconditions skip it
         assert _ran(job) == [("configure", "ok", "add")]
 
         _set_version("19.4.0", "19.6.0")

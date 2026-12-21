@@ -631,10 +631,10 @@ If the ``configure`` operation hasn't run before, for example because the templa
 If a configure operation `waits<Waiting for a result>`, Unfurl doesn't record that it applied the new configuration.
 The next job detects the change again and runs the operation again.
 
-Skipping an operation with preConditions
+Skipping an operation with preconditions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-An operation's ``implementation`` can set ``preConditions`` to an expression. Unfurl evaluates it before rendering the operation's task. If it evaluates to false, the task is skipped; if it evaluates to a string, the task is skipped and the plan gives the string as the reason. Any other value lets the task run.
+An operation's ``implementation`` can set ``preconditions`` to an expression. Unfurl evaluates it before rendering the operation's task. If it evaluates to false, the task is skipped; if it evaluates to a string, the task is skipped and the plan gives the string as the reason. Any other value lets the task run.
 
 .. code-block:: YAML
 
@@ -644,14 +644,14 @@ An operation's ``implementation`` can set ``preConditions`` to an expression. Un
         configure:
           implementation:
             className: unfurl.configurators.TemplateConfigurator
-            preConditions:
+            preconditions:
               eval:
                 if: .::ready
                 then: true
                 else:
                   q: not ready yet
 
-``if`` evaluates ``then`` and ``else`` as expressions, so quote a literal message with ``q``. In the Python DSL, pass the expression as the ``pre_conditions`` argument of `tosca.operation`.
+``if`` evaluates ``then`` and ``else`` as expressions, so quote a literal message with ``q``. In the Python DSL, pass the expression as the ``preconditions`` argument of `tosca.operation`.
 
 Undeploy (teardown)
 =====================

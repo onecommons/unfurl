@@ -396,16 +396,16 @@ class ConfigTask(TaskView, ConfigChange):
             if cast(Dependency, d).target != self.target:
                 yield d
 
-    PRECONDITIONS_FALSE = "the operation's preConditions are false"
+    PRECONDITIONS_FALSE = "the operation's preconditions are false"
 
     def should_run(self) -> Union[bool, str, Priority]:
         """The configurator's `Configurator.should_run`, unless the operation's
-        ``preConditions`` evaluate to false or to a message saying why not to run it."""
+        ``preconditions`` evaluate to false or to a message saying why not to run it."""
         priority = self.configurator.should_run(self)
-        pre_conditions = self.configSpec.preConditions
+        preconditions = self.configSpec.preconditions
         # no inputs means creating the task failed, which it reports
-        if priority and pre_conditions is not None and self._inputs is not None:
-            result = map_value(pre_conditions, self.inputs.context)
+        if priority and preconditions is not None and self._inputs is not None:
+            result = map_value(preconditions, self.inputs.context)
             if result is False:
                 return self.PRECONDITIONS_FALSE
             if isinstance(result, str):
@@ -2004,7 +2004,7 @@ class Job(ConfigChange):
             return False, "unexpected failure"
 
         if isinstance(priority, str):
-            return False, priority  # why the operation's preConditions skip it
+            return False, priority  # why the operation's preconditions skip it
         if isinstance(priority, bool):
             priority = priority and Priority.required or Priority.ignore
         else:

@@ -1,4 +1,4 @@
-"""An operation's preConditions expression can skip its task."""
+"""An operation's preconditions expression can skip its task."""
 
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -22,7 +22,7 @@ spec:
               configure:
                 implementation:
                   className: unfurl.configurators.TemplateConfigurator
-                  preConditions: %s
+                  preconditions: %s
     topology_template:
       node_templates:
         node: {type: Guarded}
@@ -66,7 +66,7 @@ def skipped(json_plan: Any) -> List[Optional[str]]:
 
 def test_false_skips_the_task() -> None:
     job, json_plan = plan(ENSEMBLE % ("true", "false"))
-    assert skipped(json_plan) == ["the operation's preConditions are false"]
+    assert skipped(json_plan) == ["the operation's preconditions are false"]
 
 
 def test_a_message_skips_the_task_and_says_why() -> None:
@@ -99,7 +99,7 @@ spec:
               configure:
                 implementation:
                   className: unfurl.configurators.TemplateConfigurator
-                  preConditions:
+                  preconditions:
                     eval:
                       if:
                         semver_match: ["<2.0", {eval: .::version}]

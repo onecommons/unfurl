@@ -2002,7 +2002,7 @@
               "type": "object",
               "description": "Unfurl extension for specifying environment variables to set when executing the operation."
             },
-            "preConditions": {
+            "preconditions": {
               "description": "Unfurl extension: an expression evaluated before the operation's task is rendered. If it evaluates to false, or to a message saying why, the task is skipped."
             },
             "_source": {

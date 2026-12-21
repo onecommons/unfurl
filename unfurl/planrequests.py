@@ -94,13 +94,13 @@ def interface_requirements_ok(root: TopologyInstance, template: EntitySpec) -> b
 
 
 # an expression: the task is skipped if it evaluates to false or to a message saying why
-PreConditions = Union[bool, str, Dict[str, Any], None]
+Preconditions = Union[bool, str, Dict[str, Any], None]
 
 
 class ConfigurationSpecKeywords(TypedDict, total=False):
     operation: str
     className: Optional[str]
-    preConditions: PreConditions
+    preconditions: Preconditions
     primary: Optional["ArtifactSpec"]
     inputs: Optional[Dict[str, Any]]
     input_defs: Dict[str, Property]
@@ -133,8 +133,8 @@ class ConfigurationSpec:
         environment: Optional[Dict[str, str]] = None,
         inputs: Optional[Dict[str, Any]] = None,
         inputSchema=None,
-        preConditions: PreConditions = None,
-        postConditions=None,
+        preconditions: Preconditions = None,
+        postconditions=None,
         primary: Optional[ArtifactSpec] = None,
         dependencies: Optional[List[ArtifactSpec]] = None,
         outputs: Optional[Dict[str, Any]] = None,
@@ -159,8 +159,8 @@ class ConfigurationSpec:
         self.inputs: Dict[str, Any] = inputs or {}
         self.inputSchema = inputSchema
         self.outputs: Dict[str, Any] = outputs or {}
-        self.preConditions = preConditions
-        self.postConditions = postConditions
+        self.preconditions = preconditions
+        self.postconditions = postconditions
         self.artifact = primary
         self.dependencies = dependencies
         self.interface = interface
@@ -243,8 +243,8 @@ class ConfigurationSpec:
             and self.inputs == other.inputs
             and self.inputSchema == other.inputSchema
             and self.outputs == other.outputs
-            and self.preConditions == other.preConditions
-            and self.postConditions == other.postConditions
+            and self.preconditions == other.preconditions
+            and self.postconditions == other.postconditions
             and self.interface == other.interface
         )
 
