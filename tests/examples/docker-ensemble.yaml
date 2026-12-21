@@ -42,5 +42,5 @@ spec:
                 configuration:
                   # need the sleep for lifecyle test to pass consistently
                   command: ["sleep", "300"]
-                  detach: yes
-                  output_logs: yes
+                  detach: true
+                  output_logs: true

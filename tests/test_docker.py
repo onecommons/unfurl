@@ -39,8 +39,8 @@ spec:
               inputs:
                 configuration:
                   command: ["echo", "hello"]
-                  detach:  no
-                  output_logs: yes
+                  detach: false
+                  output_logs: true
 
         test1:
           type: unfurl.nodes.Container.Application.Docker

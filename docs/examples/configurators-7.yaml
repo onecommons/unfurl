@@ -18,5 +18,5 @@ spec:
               inputs:
                 configuration:
                   command: ["echo", "hello world"]
-                  detach: no
-                  output_logs: yes
+                  detach: false
+                  output_logs: true
