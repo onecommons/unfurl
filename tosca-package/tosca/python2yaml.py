@@ -11,6 +11,7 @@ import os.path
 import types
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -21,6 +22,7 @@ from typing import (
     Type,
     Union,
     Set,
+    TextIO,
 )
 from typing_extensions import Self
 import logging
@@ -1335,21 +1337,47 @@ def _write_yaml(
     dest_path: Optional[str] = None,
     module_name: str = "",
 ):
-    try:
-        from unfurl import yamlloader
-    except ImportError:
-        import yaml as _yaml
-    else:
-        _yaml = yamlloader.yaml
+    dump = _conversion_dumper()
     prologue = write_policy.generate_comment(
         "tosca.python2yaml", src_path, module_name
     )
     if dest_path:
         output = io.StringIO()
-        _yaml.dump(tosca_tpl, output)
+        dump(tosca_tpl, output)
         with open(dest_path, "w") as f:
             f.write(prologue)
             f.write(output.getvalue())
     else:
         print(prologue)
-        _yaml.dump(tosca_tpl, sys.stdout)
+        dump(tosca_tpl, sys.stdout)
+
+
+_conversion_dump: Optional[Callable[[dict, TextIO], None]] = None
+
+
+def _conversion_dumper() -> Callable[[dict, TextIO], None]:
+    """Dumps a conversion as Unfurl's YAML instance does (PyYAML's without
+    Unfurl), but writes an object that appears twice in full both times
+    instead of as an anchor and alias, so loading the file needs no anchors."""
+    global _conversion_dump
+    if _conversion_dump is None:
+        try:
+            from unfurl import yamlloader
+        except ImportError:
+            import yaml as pyyaml
+
+            class NoAliasDumper(pyyaml.Dumper):
+                def ignore_aliases(self, data: object) -> bool:
+                    return True
+
+            def dump_pyyaml(doc: dict, out: TextIO) -> None:
+                pyyaml.dump(doc, out, Dumper=NoAliasDumper)
+
+            _conversion_dump = dump_pyyaml
+        else:
+            # not the shared instance: it re-emits the anchors of documents
+            # it loaded and saves
+            converter = yamlloader.make_yaml()
+            converter.representer.ignore_aliases = lambda data: True
+            _conversion_dump = converter.dump
+    return _conversion_dump

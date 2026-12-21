@@ -388,6 +388,22 @@ def test_imports_with_anchors_load_with_rust(monkeypatch):
     assert load_yaml(yaml, text, "ensemble.yaml")["env"].yaml_anchor().value == "env"
 
 
+def test_conversions_are_written_without_anchors():
+    from tosca import python2yaml
+    from unfurl.yamlloader import yaml
+
+    shared = ["a", "b"]
+    doc = {"x": {"requirements": shared}, "y": {"requirements": shared}}
+    out = io.StringIO()
+    python2yaml._conversion_dumper()(doc, out)
+    assert "&" not in out.getvalue() and "*" not in out.getvalue()
+    assert ruamel_load(out.getvalue()) == doc
+    # the shared instance still writes the anchors of documents it saves
+    out = io.StringIO()
+    yaml.dump(doc, out)
+    assert "&id001" in out.getvalue()
+
+
 def test_an_included_conversion_loads_with_rust(monkeypatch):
     """A `+include` of a Python file loads its generated YAML, which is never
     written back, so the Rust loader takes it although includes may be saved."""
