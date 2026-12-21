@@ -12,3 +12,14 @@ members = [
 # of 10+ templates, and dev builds of unfurl._rust then fail to export them.
 [profile.dev.package.tosca-solver]
 opt-level = 3
+
+# Unoptimized, the YAML loader is about 9x slower, and tox builds
+# unfurl._rust with --debug.
+[profile.dev.package.unfurl-merge]
+opt-level = 3
+
+[profile.dev.package.saphyr]
+opt-level = 3
+
+[profile.dev.package.saphyr-parser]
+opt-level = 3

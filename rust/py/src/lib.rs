@@ -7,6 +7,8 @@ use pyo3::prelude::*;
 
 #[cfg(feature = "cloudmap-sync")]
 mod cloudmap;
+#[cfg(feature = "yaml")]
+mod yaml;
 
 /// Adds one feature's functions and classes to the module.
 type AddPart = fn(&Bound<'_, PyModule>) -> PyResult<()>;
@@ -17,6 +19,8 @@ const PARTS: &[AddPart] = &[
     add_solver,
     #[cfg(feature = "cloudmap-sync")]
     cloudmap::add,
+    #[cfg(feature = "yaml")]
+    yaml::add,
 ];
 
 // PyO3 0.28 made modules GIL-free by default; nobody has checked this one on
