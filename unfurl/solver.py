@@ -735,11 +735,27 @@ def solve_topology(
         f"in {(perf_counter() - t0) * 1000:.1f}ms."
     )
     # print("SOLVED", solved)
-    for (source_name, req), targets in solved.items():
+    # the solver's map order varies per process and _set_target appends in call order
+    template_order = {
+        name: index for index, name in enumerate(topology_template.node_templates)
+    }
+    req_order = {
+        (name, req): (node_index, req_index)
+        for node_index, (name, node) in enumerate(nodes.items())
+        for req_index, req in enumerate(node._reqs)
+    }
+    unordered = (len(nodes), 0)
+    for source_name, req in sorted(
+        solved, key=lambda key: (req_order.get(key, unordered), key)
+    ):
+        targets = solved[(source_name, req)]
         # XXX if in_referenced_topology(source_name): continue
         source: NodeTemplate = topology_template.node_templates[source_name]
         target_nodes = [
-            (topology_template.node_templates[node], cap) for (node, cap) in targets
+            (topology_template.node_templates[node], cap)
+            for (node, cap) in sorted(
+                targets, key=lambda target: (template_order[target[0]], target[1])
+            )
         ]
         # XXX if in_referenced_topology(target_node): use substitution mapping if found or add "!namespace-node" to req_dict
         if len(targets) > 1:
