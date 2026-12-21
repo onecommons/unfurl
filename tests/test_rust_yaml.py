@@ -8,9 +8,10 @@ anything. Vault values go through fake constructors: nothing is decrypted.
 import datetime
 import io
 import os
+import re
 import warnings
 from collections.abc import Mapping, Sequence
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Tuple
 
 import pytest
 
@@ -239,3 +240,120 @@ def test_a_failing_or_missing_tag_constructor_declines():
     with pytest.raises(_rust.YamlUnsupported) as caught:
         _rust.load_yaml("a: !vault x\n", "doc.yaml", CommentedMap, None, {})
     assert caught.value.args[0] == "tag"
+
+
+# ----------------------------------------------------------------------
+# Saved documents (UNFURL_RUST_YAML=1): the working tree is Rust's, and a
+# save patches ruamel's tree of the loaded text, so the file comes out as a
+# ruamel-only run writes it.
+# ----------------------------------------------------------------------
+
+ENSEMBLE = """\
+# an ensemble with comments and formatting a save has to keep
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+metadata:
+  uri: 'https://example.com/ensemble'  # single quotes
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        node1:
+          type: tosca.nodes.Root
+          properties:
+            hex: 0x1F
+            big: 1_000
+            note: |
+              a block
+              scalar
+          interfaces:
+            Standard:
+              configure:
+                implementation:
+                  className: unfurl.configurators.TemplateConfigurator
+"""
+
+ALIASED = ENSEMBLE.replace(
+    "            hex: 0x1F\n", "            hex: &hex 0x1F\n            same: *hex\n"
+)
+
+
+def clock_free(saved: str) -> str:
+    """``saved`` with the job's wall-clock times masked: the only bytes two
+    runs of the same job differ in."""
+    return re.sub(r"\b\d{4}(-\d{2}){5}-\d{6}\b", "<time>", saved)
+
+
+def deploy(text: str, rust: bool, monkeypatch) -> Tuple[str, bool]:
+    """The ensemble a deploy job saves, loaded with or without the Rust loader."""
+    from unfurl.job import JobOptions, Runner
+    from unfurl.yamlmanifest import YamlManifest
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "")
+    manifest = YamlManifest(text)
+    job = Runner(manifest).run(JobOptions(startTime=1, skip_save="never"))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    return clock_free(job.out.getvalue()), manifest.manifest._source_text is not None
+
+
+def test_a_rust_loaded_deploy_saves_what_ruamel_saves(monkeypatch):
+    ruamel_out, rust_used = deploy(ENSEMBLE, False, monkeypatch)
+    assert not rust_used
+    rust_out, rust_used = deploy(ENSEMBLE, True, monkeypatch)
+    assert rust_used
+    assert "status:" in rust_out  # the job saved something
+    assert rust_out == ruamel_out
+    for kept in ("# an ensemble with comments", "'https://example.com/ensemble'  # single quotes", "0x1F", "1_000", "note: |"):
+        assert kept in rust_out, kept
+
+
+def test_an_aliased_ensemble_falls_back_to_ruamel(monkeypatch):
+    ruamel_out, _ = deploy(ALIASED, False, monkeypatch)
+    rust_out, rust_used = deploy(ALIASED, True, monkeypatch)
+    assert not rust_used  # anchors decline: ruamel keeps the shared object
+    assert rust_out == ruamel_out
+    assert "&hex 0x1F" in rust_out and "*hex" in rust_out
+
+
+def test_a_job_parses_for_its_save_in_the_background(monkeypatch):
+    import unfurl.yamlloader as yamlloader
+
+    started: List[str] = []
+    real = yamlloader._parse_in_background
+
+    def recording(text: str):
+        started.append(text)
+        return real(text)
+
+    monkeypatch.setattr(yamlloader, "_parse_in_background", recording)
+    saved, rust_used = deploy(ENSEMBLE, True, monkeypatch)
+    assert rust_used
+    assert started == [ENSEMBLE]  # once, from the job, before its save
+    assert "# an ensemble with comments" in saved
+
+
+def test_a_config_restored_from_the_cache_saves_the_same_bytes(monkeypatch):
+    """The manifest cache drops the save tree; the next save rebuilds it from
+    the kept text and writes what a save without the cache writes."""
+    import pickle
+
+    from unfurl.yamlloader import YamlConfig
+
+    def edited_save(config: YamlConfig) -> str:
+        config.config["metadata"]["aliases"] = ["edited"]
+        out = io.StringIO()
+        config.dump(out)
+        return out.getvalue()
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "")
+    expected = edited_save(YamlConfig(ENSEMBLE, validate=False))
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    config = YamlConfig(ENSEMBLE, validate=False)
+    assert config._source_text is not None
+    config.dump(io.StringIO())  # a save before the cache is written
+    assert config._save_tree is not None
+    restored = pickle.loads(pickle.dumps(config))
+    assert restored._save_tree is None and restored._source_text == ENSEMBLE
+    assert edited_save(restored) == expected
+    assert edited_save(config) == expected

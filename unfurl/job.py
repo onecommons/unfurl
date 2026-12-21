@@ -1623,10 +1623,13 @@ class Job(ConfigChange):
                                 repo.working_dir,
                             )
                             return None
+                will_save = not jobOptions.skip_save or jobOptions.skip_save == "never"
+                if will_save:
+                    manifest.prepare_to_save()
                 self._run(ready, notReady, errors)
                 self.warn_unapplied_steps()
                 self.warn_run_until()
-                if not jobOptions.skip_save or jobOptions.skip_save == "never":
+                if will_save:
                     manifest.commit_job(self)
             finally:
                 self._time_elapsed = perf_counter() - start_counter

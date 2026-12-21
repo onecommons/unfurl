@@ -1299,6 +1299,10 @@ class YamlManifest(ReadOnlyManifest):
                     changed = True
         return changed
 
+    def prepare_to_save(self) -> None:
+        # the ruamel parse a save needs runs while the job waits on its tasks
+        self.manifest.start_save_parse()
+
     def save_lock(self) -> None:
         # modify original to preserve structure and comments
         lock = Lock(self).lock()

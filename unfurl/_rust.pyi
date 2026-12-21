@@ -1,9 +1,9 @@
 # Types for `unfurl._rust`, the extension module built from `rust/py`, kept by
 # hand: the solver's from `rust/solver`, the git-sync binding's from
-# `rust/py/src/cloudmap.rs`.
+# `rust/py/src/cloudmap.rs`, the YAML loader's from `rust/py/src/yaml.rs`.
 
 import builtins
-from typing import Dict, List, Optional, Tuple, TypedDict
+from typing import Callable, Dict, List, Optional, Tuple, TypedDict
 
 from .solver import Node
 from .util import JsonValue
@@ -204,3 +204,14 @@ class GitSyncDB:
 class GitSyncError(Exception): ...
 class GitSyncConflict(GitSyncError): ...
 class CommitMissing(GitSyncError): ...
+
+def load_yaml(
+    text: str,
+    path: Optional[str],
+    mapping: type,
+    sequence: Optional[type],
+    tags: Dict[str, Callable[[str], object]],
+) -> object: ...
+
+class YamlUnsupported(ValueError):
+    """``args`` is ``(reason, detail)``."""

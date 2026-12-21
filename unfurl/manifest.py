@@ -393,6 +393,9 @@ class Manifest(AttributeManager):
     def save_job(self, job) -> Any:
         pass
 
+    def prepare_to_save(self) -> None:
+        """Called when a job starts running tasks that it will save."""
+
     def load_error(self, msg: str, exc_info=None) -> None:
         self._load_errors = True
         logger.error(msg, exc_info=exc_info)

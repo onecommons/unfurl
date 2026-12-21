@@ -3,6 +3,8 @@
 import fnmatch
 from functools import partial
 import io
+import threading
+from concurrent.futures import Future
 import os.path
 from pathlib import Path
 import sys
@@ -33,7 +35,8 @@ import ssl
 import certifi
 import git
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RepresenterError, SafeRepresenter
 from ruamel.yaml.constructor import ConstructorError
 
@@ -56,6 +59,7 @@ from .util import (
     get_base_dir,
 )
 from .merge import (
+    patch_dict,
     expand_doc,
     make_map_with_base,
     find_anchor,
@@ -175,9 +179,89 @@ def is_inside(path: str, root: str) -> bool:
     return False
 
 
-def load_yaml(yaml, stream, path=None, readonly: bool = False):
+_DECLINED = object()
+
+
+def _rust_tags(constructor) -> Dict[str, Callable[[str], object]]:
+    """The functions the Rust loader calls for tagged scalars: today's vault
+    constructors and ruamel's timestamp constructor, on ``constructor``."""
+
+    def node(tag: str, text: str) -> ScalarNode:
+        return ScalarNode(tag, text)
+
+    return {
+        "!vault": lambda text: construct_vault(constructor, node("!vault", text)),
+        "!vault-json": lambda text: construct_vaultjson(
+            constructor, node("!vault-json", text)
+        ),
+        "!vault-binary": lambda text: construct_vaultbinary(
+            constructor, node("!vault-binary", text)
+        ),
+        "!!timestamp": lambda text: constructor.construct_yaml_timestamp(
+            node("tag:yaml.org,2002:timestamp", text)
+        ),
+    }
+
+
+def _load_with_rust(yaml, text: str, path: Optional[str]) -> object:
+    """``text`` loaded by the Rust loader, as ruamel would load it, or
+    ``_DECLINED`` when it isn't enabled (``UNFURL_RUST_YAML=1``) or declines
+    the document."""
+    if os.getenv("UNFURL_RUST_YAML") != "1":
+        return _DECLINED
+    try:
+        from ._rust import YamlUnsupported, load_yaml as rust_load_yaml
+    except ImportError:
+        return _DECLINED
+    try:
+        return rust_load_yaml(
+            text, path, CommentedMap, CommentedSeq, _rust_tags(yaml.constructor)
+        )
+    except YamlUnsupported as e:
+        logger.debug(
+            "loading %s with ruamel: the Rust loader declined (%s)", path, e.args[0]
+        )
+        return _DECLINED
+
+
+def _parse_for_save(text: str) -> CommentedMap:
+    """ruamel's round-trip tree for ``text``, with vault values left redacted
+    rather than decrypted a second time."""
+    vault = UnfurlVaultLib(secrets=None)
+    vault.skip_decode = True
+    doc = make_yaml(vault).load(io.StringIO(text))
+    if not isinstance(doc, CommentedMap):
+        # the Rust loader gave a mapping for this text, so ruamel should too
+        raise UnfurlError(
+            f"expected a mapping parsing for a save, found {type(doc).__name__}"
+        )
+    return doc
+
+
+def _parse_in_background(text: str) -> "Future[CommentedMap]":
+    """``_parse_for_save(text)`` on a daemon thread."""
+    future: "Future[CommentedMap]" = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(_parse_for_save(text))
+        except BaseException as e:
+            future.set_exception(e)
+
+    threading.Thread(target=run, name="unfurl-save-parse", daemon=True).start()
+    return future
+
+
+def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = True):
+    """Parse ``stream``. ``may_save=False`` says the document is never written
+    back, so it can be loaded without ruamel's round-trip tree."""
     global yaml_perf
     start_time = perf_counter()
+    if not readonly and not may_save and isinstance(stream, str):
+        doc = _load_with_rust(yaml, stream, path)
+        if doc is not _DECLINED:
+            yaml_perf += perf_counter() - start_time
+            return doc
     if not readonly:
         if path and isinstance(stream, str):
             stream = io.StringIO(stream)
@@ -1456,7 +1540,9 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                     if self.manifest:
                         module_name = WritePolicy.generated_module_name(contents)
                         record_module_root(self.manifest, module_name, base_dir)
-                    return load_yaml(yaml, contents, path, self.readonly)
+                    return load_yaml(
+                        yaml, contents, path, self.readonly, may_save=not self.expand
+                    )
                 logger.debug(
                     "What %s was generated from changed after it, regenerating it",
                     path,
@@ -1483,7 +1569,11 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         if doc is not None:
             return doc
         else:
-            return load_yaml(yaml, contents, path, self.readonly)
+            # self.expand is set for TOSCA imports, which are never saved; a
+            # document include (`+include`) is loaded unexpanded and may be
+            return load_yaml(
+                yaml, contents, path, self.readonly, may_save=not self.expand
+            )
 
     def _really_load_yaml(
         self,
@@ -1651,6 +1741,13 @@ class LoadIncludeAction:
 
 
 class YamlConfig:
+    # set when the Rust loader loaded the document: its text, parsed with
+    # ruamel only to save (see `_tree_to_dump()`); class defaults so cached
+    # instances pickled before these existed still load
+    _source_text: Optional[str] = None
+    _save_tree: Optional[CommentedMap] = None
+    _save_parse: "Optional[Future[CommentedMap]]" = None
+
     def __init__(
         self,
         config=None,
@@ -1689,9 +1786,7 @@ class YamlConfig:
                 self.path = None
 
             if isinstance(config, str):
-                self.config: dict = load_yaml(
-                    self.yaml, config, self.path, self.readonly
-                )
+                self.config: dict = self._load_text(config)
             elif isinstance(config, dict):
                 self.config = CommentedMap(config.items())
             else:
@@ -1730,6 +1825,39 @@ class YamlConfig:
             raise
         except Exception:
             raise UnfurlBadDocumentError(err_msg, saveStack=True)
+
+    def _load_text(self, text: str) -> dict:
+        """The document in ``text``. A writable one the Rust loader takes keeps
+        ``text`` for ruamel to parse when it's saved."""
+        if not self.readonly:
+            doc = _load_with_rust(self.yaml, text, self.path)
+            if isinstance(doc, CommentedMap):
+                self._source_text = text
+                return doc
+        return load_yaml(self.yaml, text, self.path, self.readonly)
+
+    def start_save_parse(self) -> None:
+        """Start ruamel's parse of the kept text on a thread, for a save to come."""
+        if (
+            self._source_text is not None
+            and self._save_tree is None
+            and not self._save_parse
+        ):
+            self._save_parse = _parse_in_background(self._source_text)
+
+    def _tree_to_dump(self) -> dict:
+        """The tree to dump: the loaded one, or for a document the Rust loader
+        took, ruamel's tree of its text patched to match it, so comments and
+        formatting survive where nothing changed."""
+        if self._source_text is None:
+            return self.config
+        tree = self._save_tree
+        if tree is None:
+            future, self._save_parse = self._save_parse, None
+            tree = future.result() if future else _parse_for_save(self._source_text)
+        patch_dict(tree, self.config)  # in place
+        self._save_tree = tree
+        return tree
 
     def clone(self, validate: bool = True) -> "YamlConfig":
         # reloads the config
@@ -1807,7 +1935,7 @@ class YamlConfig:
 
     def dump(self, out=sys.stdout) -> None:
         try:
-            self.yaml.dump(self.config, out)
+            self.yaml.dump(self._tree_to_dump(), out)
         except Exception:
             raise UnfurlError(f"Error saving {self.path}", True)
 
@@ -1849,6 +1977,8 @@ class YamlConfig:
         state["_yaml"] = None
         state["loadHook"] = None
         state["vault"] = None  # VaultLib can't be pickled
+        state["_save_parse"] = None  # a thread's future
+        state["_save_tree"] = None  # rebuilt from the kept text by the next save
         return state
 
     def validate(self, config):
