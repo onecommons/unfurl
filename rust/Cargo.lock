@@ -4863,6 +4863,7 @@ dependencies = [
  "proptest",
  "regex",
  "saphyr",
+ "saphyr-parser",
  "serde",
  "serde-saphyr",
  "serde_json",

@@ -1,0 +1,13 @@
+db:
+  +include: data.json#/templates/db
+  port: 6543
+slash:
+  +include: data.json#templates/a~1b
+tilde:
+  +include: "data.json#//templates/t~0x"
+encoded:
+  +include: data.json#/templates%2Fdb
+last:
+  +include: data.json#/list/-1
+whole:
+  +include: data.json#/

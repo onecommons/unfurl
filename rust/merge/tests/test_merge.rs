@@ -1042,3 +1042,114 @@ fn list_nested_below_replace_key_still_merges() {
         &opts,
     );
 }
+
+// ----------------------------------------------------------------------
+// YAML 1.1 loading, `<<` merge keys and include fragments, as
+// Unfurl's readonly path (AnsibleLoader + expand_doc) reads them.
+// Each expected file is what Python returns for the fixture, written as
+// `json.dumps` would, except that timestamps keep their source text.
+// ----------------------------------------------------------------------
+
+/// The JSON text of `node`, so key order is compared too.
+fn json_text(node: &Node) -> String {
+    serde_json::to_string(&node.to_json_value()).expect("json")
+}
+
+fn expected_json(rel: &str) -> String {
+    let text = std::fs::read_to_string(fixtures_root().join(rel)).expect("expected");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    serde_json::to_string(&value).expect("json")
+}
+
+/// Plain scalars resolve by PyYAML's YAML 1.1 resolvers; quoted, block
+/// and `!unsafe` scalars stay strings; `!!int` and friends force the
+/// type; keys are written as `json.dumps` writes Python's.
+#[test]
+fn load_resolves_scalars_as_yaml_1_1() {
+    let node = load_file(&fixtures_root().join("yaml11/scalars.yaml")).expect("load");
+    assert_eq!(
+        json_text(&node),
+        expected_json("yaml11/scalars.expected.json")
+    );
+}
+
+/// `<<` merges a mapping or a list of mappings under the mapping's own
+/// keys; a later merged mapping wins; a quoted `"<<"` is an ordinary key.
+#[test]
+fn load_applies_merge_keys_as_pyyaml_does() {
+    let node = load_file(&fixtures_root().join("yaml11/merge_keys.yaml")).expect("load");
+    assert_eq!(
+        json_text(&node),
+        expected_json("yaml11/merge_keys.expected.json")
+    );
+}
+
+#[test]
+fn load_rejects_a_merge_key_on_a_scalar() {
+    let err = load_file(&fixtures_root().join("yaml11/merge_scalar.yaml")).expect_err("scalar");
+    assert!(err.to_string().contains("for merging"), "{err}");
+}
+
+/// JSON numbers can't hold `.inf`, `.nan` or ints past 64 bits, which
+/// Python loads; the loader says so rather than guessing.
+#[test]
+fn load_rejects_numbers_json_cannot_hold() {
+    for text in [
+        "v: .inf\n",
+        "v: -.Inf\n",
+        "v: .nan\n",
+        "v: 123456789012345678901234\n",
+    ] {
+        let err = unfurl_merge::load_text(text, std::path::Path::new("n.yaml")).expect_err(text);
+        assert!(err.to_string().contains("can't hold"), "{text}: {err}");
+    }
+}
+
+/// `+include: file#fragment` selects part of the file as
+/// `yamlloader.py::_resolve_fragment` does: leading slashes dropped,
+/// percent-decoding before the split, `~1`/`~0` escapes, negative list
+/// indexes, and `#/` for the whole document.
+#[test]
+fn file_include_resolves_a_fragment() {
+    let doc =
+        load_file(&fixtures_root().join("expand_include_fragment/parent.yaml")).expect("load");
+    let (_includes, expanded) = expand_with(&doc, &FileResolver).expect("expand");
+    assert_eq!(
+        json_text(&expanded),
+        expected_json("expand_include_fragment/expected.json")
+    );
+}
+
+/// Python raises on a fragment that resolves to nothing, even for an
+/// optional include.
+#[test]
+fn file_include_with_an_unresolvable_fragment_fails_even_if_optional() {
+    let doc =
+        load_file(&fixtures_root().join("expand_include_fragment/missing.yaml")).expect("load");
+    let err = expand_with(&doc, &FileResolver).expect_err("unresolvable");
+    assert!(err.to_string().contains("templates/nope"), "{err}");
+}
+
+#[test]
+fn resolve_fragment_reads_sequences_by_python_int() {
+    let doc =
+        unfurl_merge::load_text("l: [a, b, c]\n", std::path::Path::new("f.yaml")).expect("load");
+    let at =
+        |fragment: &str| unfurl_merge::resolve_fragment(&doc, fragment).map(Node::to_json_value);
+    assert_eq!(at("l/ 1"), Some(serde_json::json!("b")));
+    assert_eq!(at("/l/-3"), Some(serde_json::json!("a")));
+    assert_eq!(at("/l/-4"), None);
+    assert_eq!(at("/l/x"), None);
+    assert_eq!(at("/l/%31"), Some(serde_json::json!("b")));
+    assert_eq!(at("l/0/deeper"), None);
+}
+
+/// Python applies a fragment only to a non-empty document; an empty one
+/// is included whole.
+#[test]
+fn file_include_fragment_into_an_empty_document_includes_it_whole() {
+    let doc =
+        load_file(&fixtures_root().join("expand_include_fragment/empty_doc.yaml")).expect("load");
+    let (_includes, expanded) = expand_with(&doc, &FileResolver).expect("expand");
+    assert_eq!(json_text(&expanded), r#"{"x":{"keep":1}}"#);
+}

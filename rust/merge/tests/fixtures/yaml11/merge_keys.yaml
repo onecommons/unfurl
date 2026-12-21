@@ -1,0 +1,12 @@
+base: &base {host: a, port: 1}
+other: &other {port: 5, user: u}
+one:
+  <<: *base
+  port: 3
+list:
+  name: n
+  <<: [*base, *other]
+quoted:
+  "<<": {q: 1}
+tagged:
+  !!merge <<: *base

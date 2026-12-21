@@ -61,7 +61,7 @@ def classify_scalar(py: object, rs: Json) -> str:
     if "Vault" in type_name or "Unsafe" in type_name:
         return f"tag dropped ({type_name})"
     if isinstance(py, (datetime.date, datetime.datetime)):
-        return "date/timestamp stays a string in Rust"
+        return "timestamp text reads back as a different value"
     if isinstance(rs, str) and isinstance(py, (bool, int, float)):
         text = rs.strip().lower()
         if isinstance(py, bool) and text in YAML11_BOOLS:
@@ -94,10 +94,22 @@ def same_scalar(py: object, rs: Json) -> bool:
     if isinstance(py, bool) or isinstance(rs, bool):
         return type(py) is bool and type(rs) is bool and py == rs
     if isinstance(py, (int, float)) and isinstance(rs, (int, float)):
-        return py == rs
+        return type(py) is type(rs) and py == rs
+    if isinstance(py, (datetime.date, datetime.datetime)) and isinstance(rs, str):
+        return same_timestamp(py, rs)
     if isinstance(py, str) and isinstance(rs, str):
         return str(py) == rs
     return py is None and rs is None
+
+
+def same_timestamp(py: datetime.date, rs: str) -> bool:
+    """Rust keeps a timestamp's source text; read it as PyYAML would."""
+    import yaml
+
+    try:
+        return yaml.safe_load(rs) == py
+    except yaml.YAMLError:
+        return False
 
 
 def short(value: object) -> str:

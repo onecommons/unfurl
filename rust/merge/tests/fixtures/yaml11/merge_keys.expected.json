@@ -1,0 +1,5 @@
+{"base": {"host": "a", "port": 1}, "other": {"port": 5, "user": "u"},
+ "one": {"host": "a", "port": 3},
+ "list": {"host": "a", "port": 5, "user": "u", "name": "n"},
+ "quoted": {"<<": {"q": 1}},
+ "tagged": {"host": "a", "port": 1}}

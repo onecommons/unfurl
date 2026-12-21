@@ -1,0 +1,2 @@
+{"templates": {"db": {"engine": "postgres", "port": 5432}, "a/b": {"slash": true}, "t~x": {"tilde": true}},
+ "list": [{"first": 1}, {"second": 2}, {"last": 3}]}

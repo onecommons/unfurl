@@ -1,0 +1,4 @@
+{"db": {"port": 6543, "engine": "postgres"}, "slash": {"slash": true}, "tilde": {"tilde": true},
+ "encoded": {"engine": "postgres", "port": 5432}, "last": {"last": 3},
+ "whole": {"templates": {"db": {"engine": "postgres", "port": 5432}, "a/b": {"slash": true}, "t~x": {"tilde": true}},
+           "list": [{"first": 1}, {"second": 2}, {"last": 3}]}}

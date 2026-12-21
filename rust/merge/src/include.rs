@@ -282,6 +282,9 @@ pub trait IncludeResolver {
 /// Resolves `+include` targets as filesystem paths relative to the
 /// current document's directory using [`crate::load_file`].
 ///
+/// A `#fragment` after the path selects part of the loaded document, as
+/// `yamlloader.py::_resolve_fragment` does: see [`resolve_fragment`].
+///
 /// Missing files return `Ok(None)` (the caller's `maybe` flag
 /// decides whether to error). Other I/O errors and YAML parse
 /// errors propagate as `Err(MergeError)`. The `repository` hint on
@@ -290,13 +293,98 @@ pub struct FileResolver;
 
 impl IncludeResolver for FileResolver {
     fn load(&self, current: &Source, target: &IncludeTarget<'_>) -> Result<Option<Node>> {
-        let resolved: PathBuf = current.base_dir().join(target.file);
+        let (file, fragment) = target.file.split_once('#').unwrap_or((target.file, ""));
+        let resolved: PathBuf = current.base_dir().join(file);
         match std::fs::metadata(&resolved) {
-            Ok(_) => Ok(Some(crate::load_file(&resolved)?)),
+            Ok(_) => {
+                let doc = crate::load_file(&resolved)?;
+                if fragment.is_empty() || !is_truthy(&doc) {
+                    return Ok(Some(doc));
+                }
+                resolve_fragment(&doc, fragment)
+                    .cloned()
+                    .map(Some)
+                    .ok_or_else(|| {
+                        MergeError::MergeRejected(format!(
+                            "unresolvable JSON pointer {fragment:?} in {}",
+                            resolved.display()
+                        ))
+                    })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(MergeError::Io(e)),
         }
     }
+}
+
+/// Python's truth value of a loaded document.
+fn is_truthy(doc: &Node) -> bool {
+    match doc {
+        Node::Null => false,
+        Node::Bool(b) => *b,
+        Node::Number(n) => n.as_f64() != Some(0.0),
+        Node::String(s) => !s.is_empty(),
+        Node::Sequence(items) => !items.is_empty(),
+        Node::Mapping { entries, .. } => !entries.is_empty(),
+    }
+}
+
+/// The part of `doc` a URL fragment points at, as
+/// `yamlloader.py::_resolve_fragment` reads it: leading `/`s are
+/// dropped, the rest is percent-decoded, split on `/`, and each part
+/// has `~1` and `~0` unescaped. A part indexing a sequence is read as
+/// an integer, negative from the end. An empty fragment is `doc`.
+pub fn resolve_fragment<'a>(doc: &'a Node, fragment: &str) -> Option<&'a Node> {
+    let fragment = fragment.trim_start_matches('/');
+    if fragment.is_empty() {
+        return Some(doc);
+    }
+    percent_decode(fragment)
+        .split('/')
+        .try_fold(doc, |node, part| {
+            let part = part.replace("~1", "/").replace("~0", "~");
+            match node {
+                Node::Mapping { entries, .. } => entries.get(&part),
+                Node::Sequence(items) => sequence_item(items, &part),
+                _ => None,
+            }
+        })
+}
+
+fn sequence_item<'a>(items: &'a [Node], part: &str) -> Option<&'a Node> {
+    let index: isize = part.trim().replace('_', "").parse().ok()?;
+    let index = if index < 0 {
+        items.len().checked_sub(index.unsigned_abs())?
+    } else {
+        index.unsigned_abs()
+    };
+    items.get(index)
+}
+
+/// `urllib.parse.unquote`: `%XX` escapes decoded as UTF-8, invalid
+/// sequences replaced.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Resolver that never finds anything. Useful as the default for

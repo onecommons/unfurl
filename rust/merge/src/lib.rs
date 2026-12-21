@@ -27,6 +27,7 @@ pub mod include;
 pub mod markdown;
 pub mod node;
 pub mod template;
+mod yaml11;
 
 #[doc(inline)]
 pub use dict_merge::{
@@ -41,8 +42,8 @@ pub use expand::{
 };
 #[doc(inline)]
 pub use include::{
-    find_template, lookup_path, parse_merge_key, FileResolver, IncludeResolver, IncludeTarget,
-    MergeKey, NullResolver,
+    find_template, lookup_path, parse_merge_key, resolve_fragment, FileResolver, IncludeResolver,
+    IncludeTarget, MergeKey, NullResolver,
 };
 #[doc(inline)]
 pub use markdown::{extract_bytes, extract_file, find_literate_directive, Applied, Markdown};

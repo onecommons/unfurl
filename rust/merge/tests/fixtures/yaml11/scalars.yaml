@@ -1,0 +1,10 @@
+bools: [yes, No, ON, off, True, y, n, yEs]
+ints: [010, -010, 0b101, 0x_1F, 1_000, 1:30, 09, 0o10]
+floats: [1.5, .5, 1., 1_0.5, 1.0e+3, 190:20:30.15, 1e3, -.5]
+nulls: [~, null, NULL, nUll, ]
+dates: [2024-01-02, 2001-12-14t21:59:43.10-05:00]
+quoted: ["yes", '010', "~"]
+block: |
+  yes
+tagged: [!!str 123, !!int "12", !!float 1, !!bool "on", !unsafe "{{ x }}", !unsafe yes]
+keys: {010: octal, yes: bool, ~: null, 2.5: float, "010": string}

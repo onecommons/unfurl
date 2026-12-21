@@ -1,0 +1,9 @@
+{"bools": [true, false, true, false, true, "y", "n", "yEs"],
+ "ints": [8, -8, 5, 31, 1000, 90, "09", "0o10"],
+ "floats": [1.5, 0.5, 1.0, 10.5, 1000.0, 685230.15, "1e3", "-.5"],
+ "nulls": [null, null, null, "nUll"],
+ "dates": ["2024-01-02", "2001-12-14t21:59:43.10-05:00"],
+ "quoted": ["yes", "010", "~"],
+ "block": "yes\n",
+ "tagged": ["123", 12, 1.0, true, "{{ x }}", "yes"],
+ "keys": {"8": "octal", "true": "bool", "null": null, "2.5": "float", "010": "string"}}

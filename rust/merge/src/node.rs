@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 //! Source-tracking YAML node tree and loader.
 
+use crate::yaml11::{self, yaml_error};
 use crate::MergeError;
 use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
@@ -125,11 +126,13 @@ pub fn load_text(text: &str, path: &Path) -> Result<Node, MergeError> {
 }
 
 fn load_str(text: &str, file: &Arc<PathBuf>, path: &Path) -> Result<Node, MergeError> {
-    use saphyr::LoadableYamlNode;
-    let mut docs = saphyr::MarkedYaml::load_from_str(text).map_err(|e| MergeError::Yaml {
-        path: path.display().to_string(),
-        message: e.to_string(),
-    })?;
+    // Scalars stay as text so they can be resolved by YAML 1.1 rules.
+    let mut loader = saphyr::YamlLoader::<saphyr::MarkedYaml<'_>>::default();
+    loader.early_parse(false);
+    saphyr_parser::Parser::new_from_str(text)
+        .load(&mut loader, true)
+        .map_err(|e| yaml_error(path, e.to_string()))?;
+    let mut docs = loader.into_documents();
     if docs.is_empty() {
         return Ok(Node::Null);
     }
@@ -142,78 +145,132 @@ fn from_marked(
     path: &Path,
 ) -> Result<Node, MergeError> {
     let start = y.span.start;
-    let line = start.line();
-    let col = start.col();
     match y.data {
-        saphyr::YamlData::Value(scalar) => scalar_to_node(scalar, path),
-        saphyr::YamlData::Representation(cow, _style, _tag) => {
-            // `early_parse` defaults on, so this branch should be rare
-            // in practice; treat the raw text as a string scalar.
-            Ok(Node::String(cow.into_owned()))
+        saphyr::YamlData::Representation(text, style, tag) => {
+            let scalar = resolve_scalar(&text, style, tag.as_deref())
+                .map_err(|message| yaml_error(path, message))?;
+            Ok(scalar_node(scalar, text.into_owned()))
         }
-        saphyr::YamlData::Sequence(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(from_marked(item, file, path)?);
-            }
-            Ok(Node::Sequence(out))
-        }
-        saphyr::YamlData::Mapping(map) => {
-            let mut entries = IndexMap::with_capacity(map.len());
-            for (k, v) in map {
-                let key = scalar_key(k, path)?;
-                entries.insert(key, from_marked(v, file, path)?);
-            }
-            Ok(Node::Mapping {
-                entries,
-                source: Source {
-                    file: file.clone(),
-                    line,
-                    col,
-                },
-            })
-        }
+        saphyr::YamlData::Sequence(items) => items
+            .into_iter()
+            .map(|item| from_marked(item, file, path))
+            .collect::<Result<_, _>>()
+            .map(Node::Sequence),
+        saphyr::YamlData::Mapping(map) => Ok(Node::Mapping {
+            entries: mapping_entries(map, file, path)?,
+            source: Source {
+                file: file.clone(),
+                line: start.line(),
+                col: start.col(),
+            },
+        }),
         saphyr::YamlData::Tagged(_tag, inner) => from_marked(*inner, file, path),
-        saphyr::YamlData::Alias(_) => Err(MergeError::Yaml {
-            path: path.display().to_string(),
-            message: "unresolved YAML alias (anchors not supported)".into(),
-        }),
-        saphyr::YamlData::BadValue => Err(MergeError::Yaml {
-            path: path.display().to_string(),
-            message: "invalid YAML value".into(),
-        }),
+        // An alias to an unknown anchor loads as `BadValue`; `Value` and
+        // `Alias` don't occur with `early_parse` off.
+        other => Err(yaml_error(path, format!("invalid YAML value: {other:?}"))),
     }
 }
 
-fn scalar_to_node(scalar: saphyr::Scalar<'_>, path: &Path) -> Result<Node, MergeError> {
+/// A scalar's value under YAML 1.1: plain untagged scalars by PyYAML's
+/// implicit resolvers, core-schema tags by their constructors, and
+/// everything else (quoted, block, other tags) as a string.
+fn resolve_scalar(
+    text: &str,
+    style: saphyr::ScalarStyle,
+    tag: Option<&saphyr::Tag>,
+) -> Result<yaml11::Scalar, String> {
+    match tag {
+        Some(tag) if tag.is_yaml_core_schema() => yaml11::construct_tagged(&tag.suffix, text),
+        Some(_) => Ok(yaml11::Scalar::Str),
+        None if style == saphyr::ScalarStyle::Plain => {
+            yaml11::construct(yaml11::resolve(text), text)
+        }
+        None => Ok(yaml11::Scalar::Str),
+    }
+}
+
+fn scalar_node(scalar: yaml11::Scalar, text: String) -> Node {
     match scalar {
-        saphyr::Scalar::Null => Ok(Node::Null),
-        saphyr::Scalar::Boolean(b) => Ok(Node::Bool(b)),
-        saphyr::Scalar::Integer(i) => Ok(Node::Number(i.into())),
-        saphyr::Scalar::FloatingPoint(of) => serde_json::Number::from_f64(of.0)
-            .map(Node::Number)
-            .ok_or_else(|| MergeError::Yaml {
-                path: path.display().to_string(),
-                message: format!("non-finite float: {}", of.0),
-            }),
-        saphyr::Scalar::String(s) => Ok(Node::String(s.into_owned())),
+        yaml11::Scalar::Null => Node::Null,
+        yaml11::Scalar::Bool(b) => Node::Bool(b),
+        yaml11::Scalar::Number(n) => Node::Number(n),
+        yaml11::Scalar::Str => Node::String(text),
     }
 }
 
-fn scalar_key(y: saphyr::MarkedYaml<'_>, path: &Path) -> Result<String, MergeError> {
-    let make_err = |msg: String| MergeError::Yaml {
-        path: path.display().to_string(),
-        message: msg,
+/// A mapping's entries, with `<<` merge keys applied as PyYAML's
+/// `flatten_mapping` does: merged entries come first, in source order,
+/// and the mapping's own keys override them. Where two merged mappings
+/// share a key, the later one wins (PyYAML's rule for keys longer than
+/// one character; it dedups by string identity).
+fn mapping_entries(
+    map: saphyr::AnnotatedMapping<'_, saphyr::MarkedYaml<'_>>,
+    file: &Arc<PathBuf>,
+    path: &Path,
+) -> Result<IndexMap<String, Node>, MergeError> {
+    let mut merged: Vec<(String, Node)> = Vec::new();
+    let mut own: Vec<(String, Node)> = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        if is_merge_key(&k) {
+            merged.extend(merge_sources(from_marked(v, file, path)?, path)?);
+        } else {
+            own.push((scalar_key(k, path)?, from_marked(v, file, path)?));
+        }
+    }
+    let mut entries = IndexMap::with_capacity(merged.len() + own.len());
+    entries.extend(merged);
+    entries.extend(own);
+    Ok(entries)
+}
+
+fn is_merge_key(key: &saphyr::MarkedYaml<'_>) -> bool {
+    match &key.data {
+        saphyr::YamlData::Representation(text, saphyr::ScalarStyle::Plain, None) => text == "<<",
+        saphyr::YamlData::Representation(_, _, Some(tag)) => {
+            tag.is_yaml_core_schema() && tag.suffix == "merge"
+        }
+        _ => false,
+    }
+}
+
+/// The entries a `<<` value contributes: a mapping's, or those of each
+/// mapping in a sequence.
+fn merge_sources(value: Node, path: &Path) -> Result<Vec<(String, Node)>, MergeError> {
+    let not_a_mapping = || {
+        yaml_error(
+            path,
+            "expected a mapping or list of mappings for merging".into(),
+        )
     };
+    match value {
+        Node::Mapping { entries, .. } => Ok(entries.into_iter().collect()),
+        Node::Sequence(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Node::Mapping { entries, .. } = item else {
+                    return Err(not_a_mapping());
+                };
+                out.extend(entries);
+            }
+            Ok(out)
+        }
+        _ => Err(not_a_mapping()),
+    }
+}
+
+/// A mapping key as a string: scalars resolve as values do, then
+/// non-strings are written as `json.dumps` writes Python's keys.
+fn scalar_key(y: saphyr::MarkedYaml<'_>, path: &Path) -> Result<String, MergeError> {
     match y.data {
-        saphyr::YamlData::Value(saphyr::Scalar::String(s)) => Ok(s.into_owned()),
-        saphyr::YamlData::Value(saphyr::Scalar::Integer(i)) => Ok(i.to_string()),
-        saphyr::YamlData::Value(saphyr::Scalar::Boolean(b)) => Ok(b.to_string()),
-        saphyr::YamlData::Value(saphyr::Scalar::Null) => Ok(String::new()),
-        saphyr::YamlData::Value(saphyr::Scalar::FloatingPoint(of)) => Ok(of.0.to_string()),
-        saphyr::YamlData::Representation(cow, _, _) => Ok(cow.into_owned()),
-        other => Err(make_err(format!(
-            "non-scalar mapping key not supported: {other:?}"
-        ))),
+        saphyr::YamlData::Representation(text, style, tag) => {
+            let scalar = resolve_scalar(&text, style, tag.as_deref())
+                .map_err(|message| yaml_error(path, message))?;
+            Ok(yaml11::key_text(&scalar, &text))
+        }
+        saphyr::YamlData::Tagged(_tag, inner) => scalar_key(*inner, path),
+        other => Err(yaml_error(
+            path,
+            format!("non-scalar mapping key not supported: {other:?}"),
+        )),
     }
 }
