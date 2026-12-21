@@ -599,7 +599,9 @@ def expand_dict(
         accum = templates.pop(0)
         while templates:
             cls = getattr(templates[0], "mapCtor", cls)
-            accum = merge_dicts(accum, templates.pop(0), cls, mergeStrategyKey)
+            accum = merge_dicts(
+                accum, templates.pop(0), cls, mergeStrategyKey=mergeStrategyKey
+            )
     else:
         accum = cp
     return accum

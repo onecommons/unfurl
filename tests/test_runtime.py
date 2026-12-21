@@ -133,6 +133,12 @@ class ExpandDocTest(unittest.TestCase):
         patch_dict(old, new)
         self.assertEqual(old, new)
 
+    def test_merge_key_isnt_a_replace_key(self):
+        # a key named like a character of the merge strategy key still merges its list
+        doc = CommentedMap([("a", {"+/b": None, "%": [2]}), ("b", {"%": [1]})])
+        includes, expanded = expand_doc(doc, cls=CommentedMap)
+        self.assertEqual(expanded["a"]["%"], [1, 2])
+
     def test_missingInclude(self):
         doc1 = CommentedMap(
             [("+/a/c", None), ("a", {"+/b": None}), ("b", {"c": {"d": 1}})]
