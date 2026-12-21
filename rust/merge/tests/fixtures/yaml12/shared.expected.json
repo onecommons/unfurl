@@ -1,0 +1,1 @@
+{"base": {"host": "a", "port": 1}, "other": {"port": 5, "user": "u"}, "env": {"A": 1, "B": "two"}, "op1": {"environment": {"A": 1, "B": "two"}}, "op2": {"environment": {"A": 1, "B": "two"}}, "one": {"y": 0, "port": 3, "host": "a"}, "list": {"name": "n", "host": "a", "port": 1, "user": "u"}, "seq": [1, 2], "again": [1, 2], "quoted": {"<<": {"q": 1}}}

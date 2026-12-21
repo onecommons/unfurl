@@ -1,0 +1,20 @@
+base: &base {host: a, port: 1}
+other: &other {port: 5, user: u}
+env: &env
+  A: 1
+  B: two
+op1:
+  environment: *env
+op2:
+  environment: *env
+one:
+  y: 0
+  <<: *base
+  port: 3
+list:
+  name: n
+  <<: [*base, *other]
+seq: &seq [1, 2]
+again: *seq
+quoted:
+  "<<": {q: 1}

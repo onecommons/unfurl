@@ -138,10 +138,14 @@ pub enum YamlVersion {
 }
 
 /// How to load a document.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadOptions {
     /// Which loader's rules to follow.
     pub version: YamlVersion,
+    /// [`YamlVersion::V1_2`] only: the document is never written back, so
+    /// anchors, aliases and `<<` load (aliases as copies, `<<` in ruamel's
+    /// key order) instead of declining it.
+    pub never_saved: bool,
 }
 
 /// The tag of a timestamp in [`YamlVersion::V1_2`], kept as
@@ -193,7 +197,7 @@ pub fn load_text_with(text: &str, path: &Path, opts: &LoadOptions) -> Result<Nod
         parse(text, path, &mut loader)?;
         loader.into_documents()
     } else {
-        let mut checker = events::Checker::new(loader, schema);
+        let mut checker = events::Checker::new(loader, schema, opts.never_saved);
         parse(text, path, &mut checker)?;
         checker
             .into_documents()
@@ -342,8 +346,17 @@ impl Ctx<'_> {
             }
         }
         let mut entries = IndexMap::with_capacity(merged.len() + own.len());
-        entries.extend(merged);
-        entries.extend(own);
+        if self.schema == Schema::PyYaml11 {
+            entries.extend(merged);
+            entries.extend(own);
+        } else {
+            // ruamel: the mapping's own keys, then each merged key it lacks,
+            // the first merged mapping that has it winning
+            entries.extend(own);
+            for (key, value) in merged {
+                entries.entry(key).or_insert(value);
+            }
+        }
         Ok(entries)
     }
 

@@ -22,6 +22,9 @@ Extract or expands the given file to stdout.
               failing with exit status 3 on a document that loader would
               read differently (with --json, a JSON object
               with keys `unsupported` (why) and `detail`, on stdout)
+  --never-saved
+              with --yaml-version 1.2: load anchors, aliases and `<<` as a
+              document that is never written back may, instead of failing
 
 Both `--extract --expand` reads a literate
 markdown document and resolves the includes in the yaml it holds.
@@ -79,7 +82,7 @@ enum Command {
         stages: Stages,
         path: PathBuf,
         json: bool,
-        version: YamlVersion,
+        load: LoadOptions,
     },
 }
 
@@ -120,7 +123,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     let mut asked = Stages::default();
     let mut path: Option<PathBuf> = None;
     let mut json = false;
-    let mut version = YamlVersion::default();
+    let mut load = LoadOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
@@ -128,7 +131,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--expand" => asked.expand = true,
             "--parse" => asked.parse = true,
             "--json" => json = true,
-            "--yaml-version" => version = yaml_version(args.next())?,
+            "--yaml-version" => load.version = yaml_version(args.next())?,
+            "--never-saved" => load.never_saved = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{other}`\n\n{USAGE}"))
             }
@@ -155,7 +159,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         stages,
         path,
         json,
-        version,
+        load,
     })
 }
 
@@ -170,14 +174,14 @@ fn yaml_version(value: Option<String>) -> Result<YamlVersion, String> {
 }
 
 fn run(command: Command) -> Result<String, Failure> {
-    let (stages, path, json, version) = match command {
+    let (stages, path, json, load) = match command {
         Command::Help => return Ok(USAGE.to_string()),
         Command::Run {
             stages,
             path,
             json,
-            version,
-        } => (stages, path, json, version),
+            load,
+        } => (stages, path, json, load),
     };
     let named = |e: MergeError| failure(e, &path, json);
     let text = if stages.extract {
@@ -204,8 +208,7 @@ fn run(command: Command) -> Result<String, Failure> {
     }
     // Loaded as though it were `path`, so includes resolve relative
     // to the document they came out of rather than the process's cwd.
-    let doc =
-        unfurl_merge::load_text_with(&text, &path, &LoadOptions { version }).map_err(named)?;
+    let doc = unfurl_merge::load_text_with(&text, &path, &load).map_err(named)?;
     let doc = if stages.expand {
         unfurl_merge::expand_with(&doc, &unfurl_merge::FileResolver)
             .map_err(named)?

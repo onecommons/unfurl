@@ -211,6 +211,7 @@ def load_yaml(
     mapping: type,
     sequence: Optional[type],
     tags: Dict[str, Callable[[str], object]],
+    never_saved: bool = False,
 ) -> object: ...
 
 class YamlUnsupported(ValueError):

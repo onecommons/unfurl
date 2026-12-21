@@ -203,10 +203,13 @@ def _rust_tags(constructor) -> Dict[str, Callable[[str], object]]:
     }
 
 
-def _load_with_rust(yaml, text: str, path: Optional[str]) -> object:
+def _load_with_rust(
+    yaml, text: str, path: Optional[str], never_saved: bool = False
+) -> object:
     """``text`` loaded by the Rust loader, as ruamel would load it, or
     ``_DECLINED`` when it isn't enabled (``UNFURL_RUST_YAML=1``) or declines
-    the document."""
+    the document. ``never_saved`` also takes anchors, aliases (as copies) and
+    ``<<``, which a document that's saved can't have."""
     if os.getenv("UNFURL_RUST_YAML") != "1":
         return _DECLINED
     try:
@@ -215,7 +218,12 @@ def _load_with_rust(yaml, text: str, path: Optional[str]) -> object:
         return _DECLINED
     try:
         return rust_load_yaml(
-            text, path, CommentedMap, CommentedSeq, _rust_tags(yaml.constructor)
+            text,
+            path,
+            CommentedMap,
+            CommentedSeq,
+            _rust_tags(yaml.constructor),
+            never_saved,
         )
     except YamlUnsupported as e:
         logger.debug(
@@ -258,7 +266,7 @@ def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = 
     global yaml_perf
     start_time = perf_counter()
     if not readonly and not may_save and isinstance(stream, str):
-        doc = _load_with_rust(yaml, stream, path)
+        doc = _load_with_rust(yaml, stream, path, never_saved=True)
         if doc is not _DECLINED:
             yaml_perf += perf_counter() - start_time
             return doc
@@ -1540,9 +1548,8 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                     if self.manifest:
                         module_name = WritePolicy.generated_module_name(contents)
                         record_module_root(self.manifest, module_name, base_dir)
-                    return load_yaml(
-                        yaml, contents, path, self.readonly, may_save=not self.expand
-                    )
+                    # a conversion is regenerated, never written back
+                    return load_yaml(yaml, contents, path, self.readonly, may_save=False)
                 logger.debug(
                     "What %s was generated from changed after it, regenerating it",
                     path,

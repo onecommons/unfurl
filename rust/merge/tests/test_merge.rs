@@ -1165,6 +1165,7 @@ fn load_12(rel: &str) -> unfurl_merge::Result<Node> {
         &fixtures_root().join(rel),
         &unfurl_merge::LoadOptions {
             version: unfurl_merge::YamlVersion::V1_2,
+            ..Default::default()
         },
     )
 }
@@ -1222,5 +1223,59 @@ fn yaml_11_mode_is_unchanged_by_the_declines() {
         "yaml12/declined_non-string-key.yaml",
     ] {
         load_file(&fixtures_root().join(rel)).expect(rel);
+    }
+}
+
+fn load_never_saved(rel: &str) -> unfurl_merge::Result<Node> {
+    unfurl_merge::load_file_with(
+        &fixtures_root().join(rel),
+        &unfurl_merge::LoadOptions {
+            version: unfurl_merge::YamlVersion::V1_2,
+            never_saved: true,
+        },
+    )
+}
+
+/// A never-saved load takes anchors, aliases (as copies) and `<<`, with
+/// ruamel's key order: the mapping's own keys, then the merged keys it
+/// lacks, the first merged mapping winning. Expected file from ruamel.
+#[test]
+fn never_saved_loads_shared_nodes_as_ruamel_reads_them() {
+    let node = load_never_saved("yaml12/shared.yaml").expect("load");
+    assert_eq!(
+        json_text(&node),
+        expected_json("yaml12/shared.expected.json")
+    );
+    // A saved load still declines it.
+    let err = load_12("yaml12/shared.yaml").expect_err("declined");
+    assert!(matches!(err, MergeError::Unsupported { .. }), "{err}");
+}
+
+/// What ruamel refuses stays declined: two `<<` in one mapping is a
+/// duplicate key there.
+#[test]
+fn never_saved_still_declines_what_ruamel_refuses() {
+    let err = load_never_saved("yaml12/declined_two_merge_keys.yaml").expect_err("declined");
+    match err {
+        MergeError::Unsupported { reason, .. } => assert_eq!(reason.code(), "duplicate-key"),
+        other => panic!("{other}"),
+    }
+    for reason in [
+        "duplicate-key",
+        "tag",
+        "non-string-key",
+        "multiple-documents",
+    ] {
+        let err = load_never_saved(&format!("yaml12/declined_{reason}.yaml")).expect_err(reason);
+        assert!(
+            matches!(err, MergeError::Unsupported { .. }),
+            "{reason}: {err}"
+        );
+    }
+    for rel in [
+        "yaml12/declined_anchor.yaml",
+        "yaml12/declined_merge-key.yaml",
+    ] {
+        load_never_saved(rel).expect(rel);
     }
 }

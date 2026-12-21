@@ -33,16 +33,19 @@ enum Frame {
 pub(crate) struct Checker<'input> {
     loader: Loader<'input>,
     schema: Schema,
+    /// Accept anchors, aliases and `<<` ([`crate::LoadOptions::never_saved`]).
+    shared: bool,
     frames: Vec<Frame>,
     documents: usize,
     declined: Option<(Unsupported, String)>,
 }
 
 impl<'input> Checker<'input> {
-    pub(crate) fn new(loader: Loader<'input>, schema: Schema) -> Self {
+    pub(crate) fn new(loader: Loader<'input>, schema: Schema, shared: bool) -> Self {
         Self {
             loader,
             schema,
+            shared,
             frames: Vec::new(),
             documents: 0,
             declined: None,
@@ -68,16 +71,24 @@ impl<'input> Checker<'input> {
                     return Err((Unsupported::MultipleDocuments, at()));
                 }
             }
-            Event::Alias(_) => return Err((Unsupported::Alias, at())),
+            Event::Alias(_) if !self.shared => return Err((Unsupported::Alias, at())),
+            Event::Alias(_) => {
+                if self.take_key_slot() {
+                    return Err((
+                        Unsupported::ComplexKey,
+                        format!("an alias as a key at {}", at()),
+                    ));
+                }
+            }
             Event::Scalar(text, style, anchor, tag) => {
-                no_anchor(*anchor, &at)?;
+                self.no_anchor(*anchor, &at)?;
                 check_scalar_tag(tag.as_deref(), &at)?;
                 if self.take_key_slot() {
                     self.check_key(text, *style, tag.as_deref(), &at)?;
                 }
             }
             Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
-                no_anchor(*anchor, &at)?;
+                self.no_anchor(*anchor, &at)?;
                 if let Some(tag) = tag.as_deref().filter(|t| !t.is_yaml_core_schema()) {
                     return Err((Unsupported::Tag, format!("{tag} at {}", at())));
                 }
@@ -123,10 +134,11 @@ impl<'input> Checker<'input> {
         let is_string = match tag {
             Some(tag) => tag.is_yaml_core_schema() && tag.suffix == "str",
             None if style == ScalarStyle::Plain => {
-                if text == "<<" {
+                if text == "<<" && !self.shared {
                     return Err((Unsupported::MergeKey, at()));
                 }
-                self.schema.resolve(text) == Implicit::Str
+                // a merge key isn't a string, but has to be unique like one
+                text == "<<" || self.schema.resolve(text) == Implicit::Str
             }
             None => true,
         };
@@ -143,11 +155,17 @@ impl<'input> Checker<'input> {
     }
 }
 
-fn no_anchor(anchor: usize, at: &impl Fn() -> String) -> Result<(), (Unsupported, String)> {
-    if anchor == 0 {
-        Ok(())
-    } else {
-        Err((Unsupported::Anchor, at()))
+impl Checker<'_> {
+    fn no_anchor(
+        &self,
+        anchor: usize,
+        at: &impl Fn() -> String,
+    ) -> Result<(), (Unsupported, String)> {
+        if anchor == 0 || self.shared {
+            Ok(())
+        } else {
+            Err((Unsupported::Anchor, at()))
+        }
     }
 }
 

@@ -26,11 +26,13 @@ create_exception!(
 /// Mappings are instances of `mapping`, sequences of `sequence` (plain lists
 /// if it's None). A timestamp or vault value calls the function `tags` holds
 /// for its tag (`"!!timestamp"`, `"!vault"`, ...) with the scalar's text.
+/// `never_saved` loads anchors, aliases (as copies) and `<<` for a document
+/// that is never written back, instead of declining it.
 /// Raises `YamlUnsupported` with the reason when the document uses
 /// something the loader doesn't reproduce, has a YAML error, or has a tag
 /// without a function in `tags` or whose function raises.
 #[pyfunction]
-#[pyo3(signature = (text, path, mapping, sequence, tags))]
+#[pyo3(signature = (text, path, mapping, sequence, tags, never_saved = false))]
 fn load_yaml<'py>(
     py: Python<'py>,
     text: &str,
@@ -38,10 +40,12 @@ fn load_yaml<'py>(
     mapping: &Bound<'py, PyType>,
     sequence: Option<&Bound<'py, PyType>>,
     tags: &Bound<'py, PyDict>,
+    never_saved: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let path = Path::new(path.unwrap_or("<string>"));
     let opts = LoadOptions {
         version: YamlVersion::V1_2,
+        never_saved,
     };
     let node = py
         .detach(|| load_text_with(text, path, &opts))

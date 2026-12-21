@@ -357,3 +357,59 @@ def test_a_config_restored_from_the_cache_saves_the_same_bytes(monkeypatch):
     assert restored._save_tree is None and restored._source_text == ENSEMBLE
     assert edited_save(restored) == expected
     assert edited_save(config) == expected
+
+
+# ----------------------------------------------------------------------
+# Never-saved loads (TOSCA imports, generated conversions): anchors and
+# aliases load as copies and `<<` merges in ruamel's key order.
+# ----------------------------------------------------------------------
+
+
+def test_never_saved_loads_shared_nodes_as_ruamel_does():
+    text = read(os.path.join(FIXTURES, "shared.yaml"))
+    yaml = ruamel_loader()
+    theirs = _rust.load_yaml(text, "doc.yaml", CommentedMap, CommentedSeq, tags_for(yaml, []), True)
+    assert_same(ruamel_load(text), theirs)
+    # copies, not shared: an edit through one alias doesn't reach the other
+    theirs["op1"]["environment"]["A"] = 2
+    assert theirs["op2"]["environment"]["A"] == 1
+    with pytest.raises(_rust.YamlUnsupported):
+        rust_load(text)  # a load that may be saved still declines
+
+
+def test_imports_with_anchors_load_with_rust(monkeypatch):
+    from unfurl.yamlloader import load_yaml, yaml
+
+    text = "env: &env {A: 1}\nop: {environment: *env}\n"
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    doc = load_yaml(yaml, text, "import.yaml", may_save=False)
+    assert doc == {"env": {"A": 1}, "op": {"environment": {"A": 1}}}
+    assert doc["env"].yaml_anchor() is None  # built by Rust, not ruamel
+    assert load_yaml(yaml, text, "ensemble.yaml")["env"].yaml_anchor().value == "env"
+
+
+def test_an_included_conversion_loads_with_rust(monkeypatch):
+    """A `+include` of a Python file loads its generated YAML, which is never
+    written back, so the Rust loader takes it although includes may be saved."""
+    from unfurl.localenv import LocalEnv
+
+    loaded: List[str] = []
+    real = _rust.load_yaml
+
+    def recording(text, path, *args):
+        result = real(text, path, *args)
+        loaded.append(str(path))
+        return result
+
+    def expanded_template(rust: bool) -> object:
+        monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "")
+        local = LocalEnv(os.path.join(EXAMPLES, "dsl-ensemble.yaml"))
+        manifest = local.get_manifest(skip_validation=True, safe_mode=True)
+        return manifest.manifest.expanded["spec"]["service_template"]
+
+    expected = expanded_template(False)
+    monkeypatch.setattr(_rust, "load_yaml", recording)
+    assert expanded_template(True) == expected
+    assert any(
+        os.path.join("__pycache__", "dsl_relationships.yaml") in path for path in loaded
+    ), loaded
