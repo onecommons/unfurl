@@ -33,19 +33,19 @@ enum Frame {
 pub(crate) struct Checker<'input> {
     loader: Loader<'input>,
     schema: Schema,
-    /// Accept anchors, aliases and `<<` ([`crate::LoadOptions::never_saved`]).
-    shared: bool,
+    /// Accept anchors, aliases and `<<` ([`crate::LoadOptions::expand_aliases`]).
+    expand_aliases: bool,
     frames: Vec<Frame>,
     documents: usize,
     declined: Option<(Unsupported, String)>,
 }
 
 impl<'input> Checker<'input> {
-    pub(crate) fn new(loader: Loader<'input>, schema: Schema, shared: bool) -> Self {
+    pub(crate) fn new(loader: Loader<'input>, schema: Schema, expand_aliases: bool) -> Self {
         Self {
             loader,
             schema,
-            shared,
+            expand_aliases,
             frames: Vec::new(),
             documents: 0,
             declined: None,
@@ -71,7 +71,7 @@ impl<'input> Checker<'input> {
                     return Err((Unsupported::MultipleDocuments, at()));
                 }
             }
-            Event::Alias(_) if !self.shared => return Err((Unsupported::Alias, at())),
+            Event::Alias(_) if !self.expand_aliases => return Err((Unsupported::Alias, at())),
             Event::Alias(_) => {
                 if self.take_key_slot() {
                     return Err((
@@ -134,7 +134,7 @@ impl<'input> Checker<'input> {
         let is_string = match tag {
             Some(tag) => tag.is_yaml_core_schema() && tag.suffix == "str",
             None if style == ScalarStyle::Plain => {
-                if text == "<<" && !self.shared {
+                if text == "<<" && !self.expand_aliases {
                     return Err((Unsupported::MergeKey, at()));
                 }
                 // a merge key isn't a string, but has to be unique like one
@@ -161,7 +161,7 @@ impl Checker<'_> {
         anchor: usize,
         at: &impl Fn() -> String,
     ) -> Result<(), (Unsupported, String)> {
-        if anchor == 0 || self.shared {
+        if anchor == 0 || self.expand_aliases {
             Ok(())
         } else {
             Err((Unsupported::Anchor, at()))

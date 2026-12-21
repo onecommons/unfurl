@@ -142,10 +142,11 @@ pub enum YamlVersion {
 pub struct LoadOptions {
     /// Which loader's rules to follow.
     pub version: YamlVersion,
-    /// [`YamlVersion::V1_2`] only: the document is never written back, so
-    /// anchors, aliases and `<<` load (aliases as copies, `<<` in ruamel's
-    /// key order) instead of declining it.
-    pub never_saved: bool,
+    /// [`YamlVersion::V1_2`] only: copy each alias's value in place and apply
+    /// `<<` merge keys in ruamel's key order, instead of declining the
+    /// document. Only for documents that won't be written back: saving one
+    /// needs ruamel's own anchors and merge keys.
+    pub expand_aliases: bool,
 }
 
 /// The tag of a timestamp in [`YamlVersion::V1_2`], kept as
@@ -197,7 +198,7 @@ pub fn load_text_with(text: &str, path: &Path, opts: &LoadOptions) -> Result<Nod
         parse(text, path, &mut loader)?;
         loader.into_documents()
     } else {
-        let mut checker = events::Checker::new(loader, schema, opts.never_saved);
+        let mut checker = events::Checker::new(loader, schema, opts.expand_aliases);
         parse(text, path, &mut checker)?;
         checker
             .into_documents()

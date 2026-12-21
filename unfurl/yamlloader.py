@@ -233,12 +233,12 @@ def _rust_tags(constructor) -> Dict[str, Callable[[str], object]]:
 
 
 def _load_with_rust(
-    yaml, text: str, path: Optional[str], never_saved: bool = False
+    yaml, text: str, path: Optional[str], expand_aliases: bool = False
 ) -> object:
     """``text`` loaded by the Rust loader, as ruamel would load it, or
     ``_DECLINED`` when it isn't enabled (``UNFURL_RUST_YAML=1``) or declines
-    the document. ``never_saved`` also takes anchors, aliases (as copies) and
-    ``<<``, which a document that's saved can't have."""
+    the document. ``expand_aliases`` copies each alias's value in place and
+    applies ``<<``, instead of declining; a document that's saved can't use it."""
     if not rust_yaml_enabled():
         return _DECLINED
     from ._rust import YamlUnsupported, load_yaml as rust_load_yaml
@@ -250,7 +250,7 @@ def _load_with_rust(
             CommentedMap,
             CommentedSeq,
             _rust_tags(yaml.constructor),
-            never_saved,
+            expand_aliases,
         )
     except YamlUnsupported as e:
         reason, detail = (list(e.args) + ["", ""])[:2]
@@ -306,7 +306,9 @@ def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = 
             stream = stream.read()  # a file or a url's response
             if isinstance(stream, bytes):
                 stream = stream.decode("utf-8")
-        doc = _load_with_rust(yaml, stream, path, never_saved=True)
+        doc = _load_with_rust(
+            yaml, stream, path, expand_aliases=readonly or not may_save
+        )
     if doc is _DECLINED and (not readonly or rust_first):
         if path and isinstance(stream, str):
             stream = io.StringIO(stream)

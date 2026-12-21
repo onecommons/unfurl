@@ -22,9 +22,11 @@ Extract or expands the given file to stdout.
               failing with exit status 3 on a document that loader would
               read differently (with --json, a JSON object
               with keys `unsupported` (why) and `detail`, on stdout)
-  --never-saved
-              with --yaml-version 1.2: load anchors, aliases and `<<` as a
-              document that is never written back may, instead of failing
+  --expand-aliases
+              with --yaml-version 1.2: copy each alias's value in place and
+              apply `<<` merge keys in ruamel's key order, instead of declining
+              the document. Use it only for documents that won't be written
+              back: saving one needs ruamel's own anchors and merge keys.
 
 Both `--extract --expand` reads a literate
 markdown document and resolves the includes in the yaml it holds.
@@ -132,7 +134,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             "--parse" => asked.parse = true,
             "--json" => json = true,
             "--yaml-version" => load.version = yaml_version(args.next())?,
-            "--never-saved" => load.never_saved = true,
+            "--expand-aliases" => load.expand_aliases = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option `{other}`\n\n{USAGE}"))
             }

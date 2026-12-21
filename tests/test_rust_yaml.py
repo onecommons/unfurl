@@ -365,7 +365,7 @@ def test_a_config_restored_from_the_cache_saves_the_same_bytes(monkeypatch):
 # ----------------------------------------------------------------------
 
 
-def test_never_saved_loads_shared_nodes_as_ruamel_does():
+def test_expand_aliases_loads_shared_nodes_as_ruamel_does():
     text = read(os.path.join(FIXTURES, "shared.yaml"))
     yaml = ruamel_loader()
     theirs = _rust.load_yaml(text, "doc.yaml", CommentedMap, CommentedSeq, tags_for(yaml, []), True)
