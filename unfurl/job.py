@@ -352,6 +352,8 @@ class ConfigTask(TaskView, ConfigChange):
         self.target_state: Optional[NodeState] = target.state
         self.blocked: bool = False
         self.waiting: bool = False
+        # a relationship operation that runs when its node's configure does
+        self.follows_configure = False
         self._suspended: bool = False
         self._suspended_subtask_reqs: List[PlanRequest] = []
         # has_inputs_changed() found no record to compare with
@@ -2016,7 +2018,11 @@ class Job(ConfigChange):
         if not priority > Priority.ignore:
             return False, "configurator cancelled"
 
-        if task.reason == Reason.reconfigure and not self._has_reported_result(task):
+        if (
+            task.reason == Reason.reconfigure
+            and not task.follows_configure
+            and not self._has_reported_result(task)
+        ):
             error_count = len(task._errors)
             task.not_checked_error = ""
             try:
@@ -2878,7 +2884,7 @@ def create_job(
 def pending_steps(
     root: TopologyInstance, include_paused: bool = False
 ) -> List[ListedStep]:
-    """The steps waiting operations have handed out, on ``root``, its descendants and their artifacts.
+    """The steps waiting operations have handed out, on ``root``, its descendants, their artifacts and their requirements.
 
     Each names its target, interface and operation, which the stored step leaves to where it is.
     """
@@ -2887,7 +2893,11 @@ def pending_steps(
         for instance in root.get_self_and_descendants()
         for entity in [
             instance,
-            *(instance._artifacts if isinstance(instance, NodeInstance) else []),
+            *(
+                [*instance._artifacts, *instance._requirements]
+                if isinstance(instance, NodeInstance)
+                else []
+            ),
         ]
         for key, step in (entity.pending_steps or {}).items()
         if include_paused or step.get("kind") != "pause"

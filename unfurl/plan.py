@@ -1159,20 +1159,21 @@ class DeployPlan(Plan):
     def _generate_reconfigure(self, instance, reason):
         # XXX generate configurations: may need to stop, start, etc.
         if "discover" in instance.template.directives:
-            op = "Install.discover"
-            startState = None
+            req = create_task_request(
+                self.jobOptions, "Install.discover", instance, reason
+            )
+            requests = [req] if req else []
         else:
-            op = "Standard.configure"
-            startState = NodeState.configuring
-        req = create_task_request(
-            self.jobOptions,
-            op,
-            instance,
-            reason,
-            startState=startState,
-        )
-        if req:
-            yield req
+            # the relationship operations run with configure, as when it was added
+            requests = list(self._execute_default_configure(instance, reason))
+        if len(requests) > 1:
+            # a sequence, not a workflow: no workflow's entry test or final status
+            group = TaskRequestGroup(instance, "")
+            for req in requests:
+                group.add_request(req)
+            yield group
+        elif requests:
+            yield requests[0]
         else:
             logger.verbose(
                 f'No operation for "reconfigure" defined for instance "{instance.nested_name}" (type "{instance.type}")'

@@ -1100,7 +1100,7 @@ class YamlManifest(ReadOnlyManifest):
             return self._save_entity_if_instantiated(resource)
 
     def save_requirement(self, resource) -> Optional[Dict[str, Dict]]:
-        if not resource.last_change and (
+        if not resource.last_change and not resource.pending_steps and (
             not resource.local_status
             or resource.local_status <= Status.ok
             or resource.local_status == Status.pending

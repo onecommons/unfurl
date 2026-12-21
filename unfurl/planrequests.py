@@ -57,7 +57,7 @@ from .result import (
     attribute_ref,
     serialize_value,
 )
-from .support import Defaults, NodeState, Priority, Status, DEBUG_EX
+from .support import Defaults, NodeState, Priority, Reason, Status, DEBUG_EX
 from .runtime import (
     ListedStep,
     EntityInstance,
@@ -65,6 +65,7 @@ from .runtime import (
     HasInstancesInstance,
     TopologyInstance,
     NodeInstance,
+    RelationshipInstance,
 )
 from .logs import getLogger
 import logging
@@ -1074,7 +1075,13 @@ def skip_request(job: "Job", req: TaskRequest, msg: str, note: str = "") -> None
     )
 
 
-def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) -> bool:
+def _prepare_request(
+    job: "Job",
+    req: PlanRequest,
+    errors: List[PlanRequest],
+    configure: Optional["TaskRequest"] = None,
+) -> bool:
+    """Check whether ``req`` should run. ``configure`` is its node's configure, if ``req`` follows it."""
     if not isinstance(req, TaskRequest):
         return True
     req.unchanged_reads = {}
@@ -1092,17 +1099,20 @@ def _prepare_request(job: "Job", req: PlanRequest, errors: List[PlanRequest]) ->
         task.target.root.set_attribute_manager(task._attributeManager)
     else:
         task = req.task = job.create_task(req.configSpec, req.target, reason=req.reason)
+    task.follows_configure = configure is not None
     error = None
     try:
         task._rendering = True
         task.set_envvars()
         proceed, msg = job.should_run_task(task)
+        if proceed and configure:
+            proceed, msg = _follow_configure(req, configure)
         if not proceed:
             if task._errors:
                 error = task._errors[0]
             else:
                 job.clear_pause(req)
-                if msg == NO_CHANGE:
+                if msg == NO_CHANGE and not req.unchanged_reads:  # set if it follows configure
                     req.unchanged_reads = {
                         key: deps
                         for key, deps in task._attributeManager.find_live_dependencies().items()
@@ -1273,6 +1283,37 @@ def _is_required(job: "Job", request: PlanRequest) -> bool:
     return job.jobOptions.workflow != "deploy" or job.is_filtered() or request.include_in_plan()
 
 
+def _reconfigured_with(req: PlanRequest) -> Optional[TaskRequest]:
+    """The node's configure task that a relationship operation planned with a reconfigure runs with."""
+    if not (
+        isinstance(req, TaskRequest)
+        and req.reason == Reason.reconfigure
+        and req.configSpec.interface == "Configure"
+        and req.group
+    ):
+        return None
+    for sibling in req.group.children:
+        if (
+            isinstance(sibling, TaskRequest)
+            and sibling.configSpec.interface == "Standard"
+            and sibling.configSpec.operation == "configure"
+        ):
+            return sibling
+    return None
+
+
+def _follow_configure(req: TaskRequest, configure: TaskRequest) -> Tuple[bool, str]:
+    """Skip or defer ``req`` with its node's configure."""
+    if configure.unchanged_reads:  # deferred until what it reads may have changed
+        req.unchanged_reads = configure.unchanged_reads
+        return False, NO_CHANGE
+    if configure.skipped:
+        return False, configure.skipped
+    if configure.error or (configure.task and configure.task._errors):
+        return False, f"{configure.target.nested_name}'s configure won't run"
+    return True, "its node's configure runs"
+
+
 def _prepare_requests(
     job: "Job",
     requests: Sequence[PlanRequest],
@@ -1281,7 +1322,13 @@ def _prepare_requests(
 ) -> List[PlanRequest]:
     """Return the requests that will run, and those that will if a task they read from makes a change."""
     prepared = list(get_render_requests(requests))
-    included = {id(r) for r in prepared if _prepare_request(job, r, errors)}
+    configures = {id(r): c for r in prepared if (c := _reconfigured_with(r))}
+    # check each configure before the relationship operations that follow it
+    included = {
+        id(r)
+        for r in sorted(prepared, key=lambda r: id(r) in configures)
+        if _prepare_request(job, r, errors, configures.get(id(r)))
+    }
     may_change = {
         r.target.key
         for r in (*(r for r in prepared if id(r) in included), *get_render_requests(future_requests))
@@ -1448,15 +1495,15 @@ def filter_config(opts: "JobOptions", workflow: str, target: EntityInstance):
         return "read only"
     # if opts.requiredOnly and not config.required:
     #     return None, "required"
-    outer_name = ""
-    if ":" in target.nested_name:
-        outer_name = target.nested_name.partition(":")[0]
-    if opts.instance and target.nested_name != opts.instance:
+    names = [target.nested_name]
+    if isinstance(target, RelationshipInstance):
+        # its operations run in the configure sequence of the node on either end
+        names += [node.nested_name for node in (target.source, target.target) if node]
+    outer_names = [name.partition(":")[0] for name in names if ":" in name]
+    if opts.instance and opts.instance not in names:
         return f"instance {opts.instance}"
-    if (
-        opts.instances
-        and target.nested_name not in opts.instances
-        and outer_name not in opts.instances
+    if opts.instances and not any(
+        name in opts.instances for name in names + outer_names
     ):
         return f"instances {opts.instances}"
     return ""
