@@ -141,8 +141,37 @@ yaml_perf = 0.0
 CLEARTEXT_VAULT = VaultLib(secrets=[("cleartext", b"")])
 
 
+_warned_no_rust_loader = False
+
+
+def rust_yaml_enabled() -> bool:
+    """Whether loads go through the Rust loader: ``UNFURL_RUST_YAML=1`` and an
+    ``unfurl._rust`` built with it. Warns once per process when the variable
+    is set but the extension lacks the loader."""
+    global _warned_no_rust_loader
+    if os.getenv("UNFURL_RUST_YAML") != "1":
+        return False
+    try:
+        from . import _rust
+
+        present = hasattr(_rust, "load_yaml")
+    except ImportError:
+        present = False
+    if not present:
+        if not _warned_no_rust_loader:
+            _warned_no_rust_loader = True
+            logger.warning(
+                "UNFURL_RUST_YAML=1 has no effect: the unfurl._rust extension lacks "
+                "the Rust YAML loader; rebuild it (python setup.py build_rust)"
+            )
+        return False
+    return True
+
+
 def yaml_dict_type(readonly: bool) -> type:
-    if readonly:
+    """The mapping type loads give: AnsibleLoader's for readonly loads, unless
+    the Rust loader takes those too, then ruamel's, as for writable loads."""
+    if readonly and not rust_yaml_enabled():
         return AnsibleMapping
     else:
         return CommentedMap
@@ -210,12 +239,10 @@ def _load_with_rust(
     ``_DECLINED`` when it isn't enabled (``UNFURL_RUST_YAML=1``) or declines
     the document. ``never_saved`` also takes anchors, aliases (as copies) and
     ``<<``, which a document that's saved can't have."""
-    if os.getenv("UNFURL_RUST_YAML") != "1":
+    if not rust_yaml_enabled():
         return _DECLINED
-    try:
-        from ._rust import YamlUnsupported, load_yaml as rust_load_yaml
-    except ImportError:
-        return _DECLINED
+    from ._rust import YamlUnsupported, load_yaml as rust_load_yaml
+
     try:
         return rust_load_yaml(
             text,
@@ -226,8 +253,12 @@ def _load_with_rust(
             never_saved,
         )
     except YamlUnsupported as e:
+        reason, detail = (list(e.args) + ["", ""])[:2]
         logger.debug(
-            "loading %s with ruamel: the Rust loader declined (%s)", path, e.args[0]
+            "loading %s with ruamel: the Rust loader declined it (%s: %s)",
+            path,
+            reason,
+            detail,
         )
         return _DECLINED
 
@@ -262,20 +293,26 @@ def _parse_in_background(text: str) -> "Future[CommentedMap]":
 
 def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = True):
     """Parse ``stream``. ``may_save=False`` says the document is never written
-    back, so it can be loaded without ruamel's round-trip tree."""
+    back, so it can be loaded without ruamel's round-trip tree. With the Rust
+    loader enabled, readonly loads are never-saved loads, read with the
+    writable path's YAML 1.2 rules and falling back to ruamel, so both paths
+    give the same values."""
     global yaml_perf
     start_time = perf_counter()
-    if not readonly and not may_save and isinstance(stream, str):
+    rust_first = (readonly or not may_save) and rust_yaml_enabled()
+    doc: object = _DECLINED
+    if rust_first:
+        if not isinstance(stream, str):
+            stream = stream.read()  # a file or a url's response
+            if isinstance(stream, bytes):
+                stream = stream.decode("utf-8")
         doc = _load_with_rust(yaml, stream, path, never_saved=True)
-        if doc is not _DECLINED:
-            yaml_perf += perf_counter() - start_time
-            return doc
-    if not readonly:
+    if doc is _DECLINED and (not readonly or rust_first):
         if path and isinstance(stream, str):
             stream = io.StringIO(stream)
             stream.name = path
         doc = yaml.load(stream)
-    else:
+    elif doc is _DECLINED:
         loader = AnsibleLoader(stream, path, yaml.constructor.vault.secrets)
         loader.vault = yaml.constructor.vault
         doc = loader.get_single_data()

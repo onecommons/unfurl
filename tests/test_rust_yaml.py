@@ -429,3 +429,56 @@ def test_an_included_conversion_loads_with_rust(monkeypatch):
     assert any(
         os.path.join("__pycache__", "dsl_relationships.yaml") in path for path in loaded
     ), loaded
+
+
+def test_readonly_loads_read_what_writable_loads_read(monkeypatch):
+    """With the Rust loader on, a readonly load gives the writable path's
+    YAML 1.2 values and ruamel's types; off, it's AnsibleLoader's (YAML 1.1)."""
+    from unfurl.yamlloader import load_yaml, yaml, yaml_dict_type
+
+    text = "a: yes\nb: 010\nc: &x {k: 1}\nd: *x\n"
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    readonly = load_yaml(yaml, text, "r.yaml", readonly=True)
+    assert readonly == ruamel_load(text) == {"a": "yes", "b": 10, "c": {"k": 1}, "d": {"k": 1}}
+    assert type(readonly) is CommentedMap is yaml_dict_type(True)
+    assert readonly["c"].yaml_anchor() is None  # Rust's tree: aliases are copies
+    # a file or url response may give bytes
+    assert load_yaml(yaml, io.BytesIO(b"a: yes\n"), "r.yaml", readonly=True) == {"a": "yes"}
+    # a document Rust declines falls back to ruamel, not AnsibleLoader
+    tagged = load_yaml(yaml, "a: !custom x\n", "r.yaml", readonly=True)
+    assert type(tagged) is CommentedMap
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "0")
+    readonly = load_yaml(yaml, text, "r.yaml", readonly=True)
+    assert readonly["a"] is True and readonly["b"] == 8
+    assert type(readonly).__name__ == "AnsibleMapping" and yaml_dict_type(True) is type(readonly)
+
+
+def test_a_decline_logs_its_reason_and_detail_at_debug(monkeypatch, caplog):
+    import logging
+
+    from unfurl.yamlloader import load_yaml, yaml
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    with caplog.at_level(logging.DEBUG, logger="unfurl"):
+        load_yaml(yaml, "a: !custom x\n", "declined.yaml", may_save=False)
+    declines = [r for r in caplog.records if "declined it" in r.getMessage()]
+    assert len(declines) == 1 and declines[0].levelno == logging.DEBUG
+    assert "declined.yaml" in declines[0].getMessage()
+    assert "tag: !custom" in declines[0].getMessage()  # reason and detail
+
+
+def test_a_build_without_the_loader_warns_once(monkeypatch, caplog):
+    import logging
+
+    import unfurl.yamlloader as yamlloader
+
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    monkeypatch.delattr(_rust, "load_yaml")
+    monkeypatch.setattr(yamlloader, "_warned_no_rust_loader", False)
+    with caplog.at_level(logging.WARNING, logger="unfurl"):
+        for _ in range(2):
+            doc = yamlloader.load_yaml(yamlloader.yaml, "a: yes\n", "x.yaml", may_save=False)
+            assert doc == {"a": "yes"}  # ruamel, as without the variable
+    warnings = [r for r in caplog.records if "has no effect" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
