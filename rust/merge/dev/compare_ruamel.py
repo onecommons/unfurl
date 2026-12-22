@@ -13,12 +13,17 @@ and checked three ways:
 - ``unfurl.merge.patch_dict(second_ruamel_parse, rust_tree)`` changes
   nothing: no value is replaced, so a save would rewrite nothing.
 
+With ``--binding``, Rust's tree comes from ``unfurl._rust.load_yaml`` (the
+Python binding Unfurl loads with) instead of the binary, and each value must
+have exactly ruamel's type (``DoubleQuotedScalarString``, ``ScalarFloat``,
+...) and its formatting attributes, not just its kind.
+
 Prints counts, timings and the key paths of mismatches, never values, so it
 can run on files holding secrets.
 
 Usage (from the repository root)::
 
-    .tox/py314/bin/python rust/merge/dev/compare_ruamel.py [--bin PATH] PATH ...
+    .tox/py314/bin/python rust/merge/dev/compare_ruamel.py [--bin PATH | --binding] PATH ...
 
 Build the binary first: ``cargo build -p unfurl-merge --bin unfurl-yaml``.
 """
@@ -41,6 +46,23 @@ DEFAULT_BIN = os.path.join(REPO, "rust", "target", "debug", "unfurl-yaml")
 VAULT_TAGS = ("!vault", "!vault-json", "!vault-binary")
 TIMESTAMP_TAG = "!!timestamp"
 UNSUPPORTED_STATUS = 3
+# What ruamel keeps on its ScalarString, ScalarInt and ScalarFloat values
+FORMAT_ATTRIBUTES = (
+    "_width",
+    "_underscore",
+    "_prec",
+    "_m_sign",
+    "_m_lead0",
+    "_exp",
+    "_e_width",
+    "_e_sign",
+    "fold_pos",
+    "comment",
+)
+
+
+def format_attributes(value: object) -> dict[str, object]:
+    return {a: getattr(value, a) for a in FORMAT_ATTRIBUTES if hasattr(value, a)}
 
 
 @dataclass(frozen=True)
@@ -119,23 +141,36 @@ def kind(value: object) -> str:
 
 
 def compare(
-    ours: object, theirs: object, path: str, out: list[tuple[str, str]]
+    ours: object,
+    theirs: object,
+    path: str,
+    out: list[tuple[str, str]],
+    exact: bool = False,
 ) -> None:
-    """Record where `theirs` (Rust) differs from `ours` (ruamel)."""
+    """Record where `theirs` (Rust) differs from `ours` (ruamel); with
+    `exact`, also where its type or formatting attributes do."""
     ours_kind, theirs_kind = kind(ours), kind(theirs)
     if ours_kind != theirs_kind:
         out.append((path, f"{ours_kind} vs {theirs_kind}"))
+    elif exact and type(ours) is not type(theirs):
+        out.append((path, f"{type(ours).__name__} vs {type(theirs).__name__}"))
+    elif exact and format_attributes(ours) != format_attributes(theirs):
+        out.append((path, f"{type(ours).__name__} attributes"))
     elif ours_kind == "mapping":
         if list(ours) != list(theirs):
             out.append((path, "keys or key order"))
         for key in ours:
             if key in theirs:
-                compare(ours[key], theirs[key], f"{path}/{key}", out)
+                compare(ours[key], theirs[key], f"{path}/{key}", out, exact)
+        if exact:
+            for key, other in zip(ours, theirs):
+                if type(key) is not type(other):
+                    out.append((f"{path}/{key}", "key type"))
     elif ours_kind == "list":
         if len(ours) != len(theirs):
             out.append((path, "list length"))
         for i, (a, b) in enumerate(zip(ours, theirs)):
-            compare(a, b, f"{path}/{i}", out)
+            compare(a, b, f"{path}/{i}", out, exact)
     elif ours != theirs:
         out.append((path, f"{ours_kind} value"))
 
@@ -174,6 +209,22 @@ def run_rust(binary: str, path: str) -> tuple[object, str]:
     return json.loads(proc.stdout), ""
 
 
+def run_binding(yaml, text: str, path: str) -> tuple[object, str]:
+    """The binding's load of `text`, or None and the decline reason."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+    from unfurl import _rust
+
+    tags: dict[str, object] = {
+        tag: (lambda value, tag=tag: Vault(tag, value)) for tag in VAULT_TAGS
+    }
+    tags[TIMESTAMP_TAG] = lambda value: timestamp(yaml, value)
+    try:
+        return _rust.load_yaml(text, path, CommentedMap, CommentedSeq, tags), ""
+    except _rust.YamlUnsupported as exc:
+        return None, exc.args[0]
+
+
 def compare_file(yaml, binary: str, path: str) -> Result:
     from ruamel.yaml.error import YAMLError
 
@@ -189,11 +240,14 @@ def compare_file(yaml, binary: str, path: str) -> Result:
         result.ruamel_error = type(exc).__name__
         return result
     result.ruamel_seconds = time.perf_counter() - start
-    rust, result.declined = run_rust(binary, path)
+    if binary:
+        rust, result.declined = run_rust(binary, path)
+    else:
+        rust, result.declined = run_binding(yaml, text, path)
     if result.declined:
         return result
-    theirs = rebuild(yaml, rust)
-    compare(ours, theirs, "", result.mismatches)
+    theirs = rebuild(yaml, rust) if binary else rust
+    compare(ours, theirs, "", result.mismatches, exact=not binary)
     if isinstance(ours, Mapping) and isinstance(theirs, Mapping):
         # A second parse, not a deep copy: deepcopy changes some of ruamel's
         # types (TimeStamp), which would read as replacements.
@@ -251,8 +305,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("paths", nargs="+")
     parser.add_argument("--bin", default=DEFAULT_BIN, help="the unfurl-yaml binary")
+    parser.add_argument(
+        "--binding",
+        action="store_true",
+        help="load with unfurl._rust.load_yaml and compare exact types",
+    )
     args = parser.parse_args()
-    if not os.path.exists(args.bin):
+    if args.binding:
+        args.bin = ""
+    elif not os.path.exists(args.bin):
         print(
             f"{args.bin} not found; build it with cargo build -p unfurl-merge --bin unfurl-yaml",
             file=sys.stderr,

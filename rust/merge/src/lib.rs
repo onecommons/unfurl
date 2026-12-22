@@ -24,6 +24,7 @@ pub mod emit;
 pub mod error;
 mod events;
 pub mod expand;
+pub mod formats;
 pub mod include;
 pub mod markdown;
 pub mod node;

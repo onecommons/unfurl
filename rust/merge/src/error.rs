@@ -74,6 +74,9 @@ pub enum Unsupported {
     YamlVersion,
     /// A scalar this loader can't build as ruamel does.
     Value,
+    /// A key ruamel loads as a `ScalarString` that can't be carried here
+    /// ([`crate::LoadOptions::keep_formats`]).
+    QuotedKey,
 }
 
 impl Unsupported {
@@ -90,6 +93,7 @@ impl Unsupported {
             Unsupported::MultipleDocuments => "multiple-documents",
             Unsupported::YamlVersion => "yaml-version",
             Unsupported::Value => "value",
+            Unsupported::QuotedKey => "quoted-key",
         }
     }
 }

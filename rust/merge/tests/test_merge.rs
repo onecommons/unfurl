@@ -1232,6 +1232,7 @@ fn load_expanding_aliases(rel: &str) -> unfurl_merge::Result<Node> {
         &unfurl_merge::LoadOptions {
             version: unfurl_merge::YamlVersion::V1_2,
             expand_aliases: true,
+            ..Default::default()
         },
     )
 }
@@ -1279,4 +1280,39 @@ fn expand_aliases_still_declines_what_ruamel_refuses() {
     ] {
         load_expanding_aliases(rel).expect(rel);
     }
+}
+
+/// Scalars after non-ASCII text get their formats from their own source:
+/// saphyr's spans count characters, not bytes.
+#[test]
+fn formats_read_the_source_after_non_ascii_text() {
+    use unfurl_merge::formats::{Format, IntBase};
+    let text = "é: \"ü\"\nf: >\n  ä\n  b\nn: 1_0\n";
+    let node = unfurl_merge::load_text_with(
+        text,
+        std::path::Path::new("doc.yaml"),
+        &unfurl_merge::LoadOptions {
+            version: unfurl_merge::YamlVersion::V1_2,
+            keep_formats: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let Node::Mapping { entries, .. } = node else {
+        panic!("not a mapping: {node:?}");
+    };
+    let format = |key: &str| match &entries[key] {
+        Node::Formatted { format, .. } => format.clone(),
+        other => panic!("{key} not formatted: {other:?}"),
+    };
+    assert_eq!(format("é"), Format::DoubleQuoted);
+    assert_eq!(format("f"), Format::Folded { fold_pos: vec![1] });
+    assert_eq!(
+        format("n"),
+        Format::Int {
+            base: IntBase::Decimal,
+            width: None,
+            underscore: Some((1, false, false))
+        }
+    );
 }

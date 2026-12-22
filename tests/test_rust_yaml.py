@@ -5,13 +5,12 @@ one can be patched into a tree loaded by the other without rewriting
 anything. Vault values go through fake constructors: nothing is decrypted.
 """
 
-import datetime
 import io
 import os
 import re
 import subprocess
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Callable, Dict, List, Tuple
 
 import pytest
@@ -89,42 +88,41 @@ def ruamel_load(text: str):
         return ruamel_loader().load(io.StringIO(text))
 
 
-def kind(value: object) -> str:
-    """A value's kind, ignoring ruamel's subclasses (ScalarInt is an int)."""
-    for name, types in (
-        ("bool", bool),
-        ("int", int),
-        ("float", float),
-        ("str", str),
-        ("datetime", datetime.datetime),
-        ("date", datetime.date),
-        ("vault", Vault),
-        ("mapping", Mapping),
-    ):
-        if isinstance(value, types):
-            return name
-    if value is None:
-        return "null"
-    if isinstance(value, Sequence):
-        return "list"
-    return type(value).__name__
+# What ruamel keeps on its ScalarString, ScalarInt and ScalarFloat values
+FORMAT_ATTRIBUTES = (
+    "_width",
+    "_underscore",
+    "_prec",
+    "_m_sign",
+    "_m_lead0",
+    "_exp",
+    "_e_width",
+    "_e_sign",
+    "fold_pos",
+    "comment",
+)
+
+
+def format_attributes(value: object) -> Dict[str, object]:
+    return {a: getattr(value, a) for a in FORMAT_ATTRIBUTES if hasattr(value, a)}
 
 
 def assert_same(ours: object, theirs: object, path: str = "") -> None:
-    """`theirs` (Rust) holds the values, kinds and key order of `ours` (ruamel)."""
-    assert kind(ours) == kind(theirs), path
+    """`theirs` (Rust) holds the values, exact types, formatting and key
+    order of `ours` (ruamel)."""
+    assert type(theirs) is type(ours), (path, type(ours), type(theirs))
     if isinstance(ours, Mapping):
-        assert type(theirs) is type(ours), path
         assert list(ours) == list(theirs), path
+        assert [type(k) for k in ours] == [type(k) for k in theirs], path
         for key in ours:
             assert_same(ours[key], theirs[key], f"{path}/{key}")
     elif isinstance(ours, list):
-        assert type(theirs) is type(ours), path
         assert len(ours) == len(theirs), path
         for i, (a, b) in enumerate(zip(ours, theirs)):
             assert_same(a, b, f"{path}/{i}")
     else:
         assert ours == theirs, path
+        assert format_attributes(ours) == format_attributes(theirs), path
 
 
 def read(path: str) -> str:
@@ -194,6 +192,84 @@ def test_sequences_are_plain_lists_without_a_sequence_type():
     loaded = rust_load("a: [1, [2]]\n", sequence=None)
     assert type(loaded["a"]) is list and type(loaded["a"][1]) is list
     assert type(rust_load("a: [1]\n")["a"]) is CommentedSeq
+
+
+FORMATTED = """\
+"q": "Foo@example.com/types:foo.py"
+'k': 'single'
+plain: x
+lit: |-
+  a
+   b
+fold: >
+  one
+  two
+
+  three
+   four
+  five
+ints: [007, 1_000, 0x1f, 0x1F, 0o17, 0b0101, 10]
+floats: [-1.50e+3, 01.5, 1E3, .5, 2.0]
+flow: {"k1": 1, 'k2': "v", k3: '3'}
+"""
+
+
+def test_formatted_scalars_have_ruamels_types():
+    ours, theirs = ruamel_load(FORMATTED), rust_load(FORMATTED)
+    assert_same(ours, theirs)
+    assert type(theirs["fold"]).__name__ == "FoldedScalarString"
+    assert type(theirs["ints"][2]).__name__ == "HexInt"
+    assert type(list(theirs)[0]).__name__ == "DoubleQuotedScalarString"
+
+
+NUMBER_SPELLINGS = """
+0x1F -0x1F +0x1f 0x_1f 0x1f_ 0x0f 0o7 +0o7 -0o17 0o07 0b1_0_ 0b_1 -0b101
+0b0011 +1 -1 1_000_ 1_000 -1_0 007 -007 +007 0_7 00 0_0 -0 1. -.5 +.5e1 1e3
+1.5E-03 0.0 -0.0 00.50 1_0.5 1.5_0 .5 +1.0 -1.e5 1.0e+10 0.000_1
+6.8523015e+5 685.230_15e+03 1:30 1:30.5
+""".split()
+
+
+@pytest.mark.parametrize("directive", ["", "%YAML 1.1\n---\n"])
+def test_number_spellings_have_ruamels_types(directive):
+    for spelling in NUMBER_SPELLINGS:
+        text = f"{directive}v: {spelling}\n"
+        assert_same(ruamel_load(text), rust_load(text), spelling)
+
+
+def test_a_copied_quoted_key_saves_as_valid_yaml(monkeypatch):
+    """A key or value of a JSON cloud map copied into its flow mapping (as
+    the cloud map's record `name`) stays quoted when saved: written plain,
+    `{name: Foo@example.com/types:foo.py}` doesn't load with libyaml."""
+    from ruamel.yaml import YAML
+
+    from unfurl.yamlloader import YamlConfig
+
+    name = "Foo@example.com/types:foo.py"
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    source = "git://example.com/types.git#v1:foo.py"
+    config = YamlConfig(
+        '{"types": {"%s": {"kind": "component", "source": "%s"}}}' % (name, source),
+        validate=False,
+    )
+    assert config._source_text is not None
+    for key, record in config.config["types"].items():
+        record["name"] = key
+        record["url"] = record["source"]
+    out = io.StringIO()
+    config.dump(out)
+    saved = out.getvalue()
+    assert saved.startswith("{"), "the save keeps the flow style"
+    expected = {
+        "types": {
+            name: {"kind": "component", "source": source, "name": name, "url": source}
+        }
+    }
+    assert YAML(typ="safe").load(saved) == expected
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    assert yaml.load(saved, Loader=loader) == expected
 
 
 @pytest.mark.parametrize(
