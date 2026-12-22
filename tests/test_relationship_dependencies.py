@@ -7,9 +7,8 @@ target's for ``pre_configure_target``, ``post_configure_target`` and
 None of these may deadlock a job: every job here either completes, or leaves
 only tasks that wait on a manual step or are blocked by a failed node.
 
-Once one of a relationship's operations succeeds, Unfurl skips its others in
-the same job (the relationship already has the desired status), so these
-tests give a relationship type the operations of one side only.
+Every one of a relationship's operations runs in its node's sequence, though
+the first to succeed sets the relationship's status.
 """
 
 import io
@@ -43,6 +42,13 @@ MANUAL = "tests.test_steps.ManualStepConfigurator"
 
 SOURCE_SIDE = ("pre_configure_source", "post_configure_source", "remove_source")
 TARGET_SIDE = ("pre_configure_target", "post_configure_target", "remove_target")
+SET_UP = (
+    "pre_configure_target",
+    "post_configure_target",
+    "pre_configure_source",
+    "post_configure_source",
+)
+ALL_OPS = SET_UP + ("remove_source", "remove_target")
 
 
 def relationship_ops(ops: Tuple[str, ...]) -> str:
@@ -55,7 +61,7 @@ def relationship_ops(ops: Tuple[str, ...]) -> str:
 
 def ensemble(
     templates: str,
-    ops: Tuple[str, ...] = SOURCE_SIDE,
+    ops: Tuple[str, ...] = ALL_OPS,
     relationship_templates: str = "",
     install: bool = False,
 ) -> str:
@@ -175,11 +181,6 @@ def relationship_tasks(tasks: Ran) -> Ran:
     return [task for task in tasks if task[1].endswith(("_source", "_target"))]
 
 
-SIDES = pytest.mark.parametrize(
-    "ops", [SOURCE_SIDE, TARGET_SIDE], ids=["source-side", "target-side"]
-)
-
-
 # 1. A target-less relationship whose source has no other requirements: the
 # source's only requirement is the relationship whose operation is running.
 STANDALONE = ensemble(
@@ -194,24 +195,40 @@ STANDALONE = ensemble(
 
 
 def test_a_targetless_relationship_still_runs() -> None:
-    tasks = assert_completes(run(STANDALONE))
-    assert tasks == [("dep", "pre_configure_source", "ok"), ("a", "configure", "ok")]
+    job = run(STANDALONE)
+    assert assert_completes(job) == [
+        ("dep", "pre_configure_source", "ok"),
+        ("a", "configure", "ok"),
+        ("dep", "post_configure_source", "ok"),
+    ]
+    assert assert_completes(undeploy(job)) == [
+        ("dep", "remove_source", "ok"),
+        ("a", "delete", "ok"),
+    ]
 
 
-# 2. A requires B: a fresh deploy, then a reconfigure of both (033bf5a0's path).
-@SIDES
-def test_an_edge_runs_on_a_fresh_deploy_and_a_reconfigure(
-    ops: Tuple[str, ...], monkeypatch
-) -> None:
-    job = run(ensemble(node("a", "b") + node("b"), ops))
-    tasks = assert_completes(job)
-    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0]]
+# 2. A requires B: both sides' operations on one relationship, on a fresh
+# deploy, on a reconfigure of both (033bf5a0's path) and on a teardown.
+def test_all_of_a_relationships_operations_run(monkeypatch) -> None:
+    job = run(ensemble(node("a", "b") + node("b")))
+    assert assert_completes(job) == [
+        ("dep", "pre_configure_target", "ok"),
+        ("b", "configure", "ok"),
+        ("dep", "post_configure_target", "ok"),
+        ("dep", "pre_configure_source", "ok"),
+        ("a", "configure", "ok"),
+        ("dep", "post_configure_source", "ok"),
+    ]
+    assert assert_completes(undeploy(job)) == [
+        ("dep", "remove_source", "ok"),
+        ("a", "delete", "ok"),
+        ("dep", "remove_target", "ok"),
+        ("b", "delete", "ok"),
+    ]
 
     monkeypatch.setenv("VERSION", "2")
     tasks = assert_completes(run(job.out.getvalue(), start=2))
-    # a reconfigure runs both of the side's set-up operations
-    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0], ops[1]]
-    assert ("a", "configure", "ok") in tasks and ("b", "configure", "ok") in tasks
+    assert [op for _, op, _ in relationship_tasks(tasks)] == list(SET_UP)
 
 
 # 3. A chain A→B→C and a diamond (A→B, A→C, B→D, C→D); 5. their teardown.
@@ -219,51 +236,44 @@ CHAIN = node("a", "b") + node("b", "c") + node("c")
 DIAMOND = node("a", "b", "c") + node("b", "d") + node("c", "d") + node("d")
 
 
-@SIDES
 @pytest.mark.parametrize(
     "templates,edges", [(CHAIN, 2), (DIAMOND, 4)], ids=["chain", "diamond"]
 )
-def test_chains_and_diamonds_deploy_and_tear_down(
-    templates: str, edges: int, ops: Tuple[str, ...]
-) -> None:
-    job = run(ensemble(templates, ops))
+def test_chains_and_diamonds_deploy_and_tear_down(templates: str, edges: int) -> None:
+    job = run(ensemble(templates))
     tasks = assert_completes(job)
-    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0]] * edges, tasks
+    ops = [op for _, op, _ in relationship_tasks(tasks)]
+    for op in SET_UP:
+        assert ops.count(op) == edges, (op, tasks)
 
     tasks = assert_completes(undeploy(job))
-    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[2]] * edges, tasks
+    ops = [op for _, op, _ in relationship_tasks(tasks)]
+    assert ops.count("remove_source") == ops.count("remove_target") == edges, tasks
     deletes = [name for name, op, _ in tasks if op == "delete"]
     assert len(deletes) == templates.count("type: test.Node")
 
 
-@SIDES
-def test_a_teardown_removes_a_relationship_whose_node_failed(
-    ops: Tuple[str, ...]
-) -> None:
+def test_a_teardown_removes_a_relationship_whose_node_failed() -> None:
     """A removal doesn't wait on its node's requirements: here one of them
     failed to deploy, and the teardown completes anyway."""
     manifest = ensemble(
         node("a", "b", "broken")
         + node("b")
-        + node("broken", extra=configured_by(FAILING)),
-        ops,
+        + node("broken", extra=configured_by(FAILING))
     )
     job = run(manifest)
     assert ("broken", "configure", "error") in ran(job)
     tasks = ran(undeploy(job))
-    removals = relationship_tasks(tasks)
+    removals = [task for task in relationship_tasks(tasks) if task[1].startswith("remove")]
     assert removals and all(outcome == "ok" for _, _, outcome in removals), tasks
-    assert ("b", "delete", "ok") in tasks
+    assert ("a", "delete", "ok") in tasks and ("b", "delete", "ok") in tasks
 
 
 # 4. Two nodes that require each other.
-@SIDES
-def test_a_mutual_requirement_waits_no_more_than_without_relationship_operations(
-    ops: Tuple[str, ...]
-) -> None:
+def test_a_mutual_requirement_waits_no_more_than_without_relationship_operations() -> None:
     """The planner can't order the pair, so one node's configure is blocked
     whatever the relationships do; their operations add no waiting."""
-    with_ops = ran(run(ensemble(node("a", "b") + node("b", "a"), ops)))
+    with_ops = ran(run(ensemble(node("a", "b") + node("b", "a"))))
     without_ops = ran(run(ensemble(node("a", "b") + node("b", "a"), ())))
     configures = [task for task in with_ops if task[1] == "configure"]
     assert configures == [task for task in without_ops if task[1] == "configure"]
@@ -271,24 +281,23 @@ def test_a_mutual_requirement_waits_no_more_than_without_relationship_operations
 
 
 # 6. A requirement that waits on a manual step in the same job.
-@SIDES
-def test_a_relationship_waits_for_a_requirement_waiting_on_a_step(
-    ops: Tuple[str, ...]
-) -> None:
+def test_a_relationship_waits_for_a_requirement_waiting_on_a_step() -> None:
     waiting = configured_by(
         MANUAL, "                  inputs:\n                    instructions: do it\n"
     )
-    job = run(ensemble(node("a", "w") + node("w", extra=waiting), ops))
+    job = run(ensemble(node("a", "w") + node("w", extra=waiting)))
     tasks = ran(job)
     assert ("w", "configure", "waiting") in tasks
-    # nothing on a's side of the edge runs or is blocked: it waits
-    on_a = [task for task in tasks if task[0] == "a" or task[1] == ops[0] and ops is SOURCE_SIDE]
+    # a's side of the edge, and a, wait; nothing is blocked or failed
+    on_a = [task for task in tasks if task[0] == "a" or task[1].endswith("_source")]
     assert on_a and all(outcome == "waiting" for _, _, outcome in on_a), tasks
+    assert not [task for task in tasks if task[2] in ("error", "blocked")], tasks
 
     (step,) = job.rootResource.find_instance("w").pending_steps.values()
     result = f'{step["step_id"]}={{"outputs": {{"ticket": "T-1"}}}}'
     tasks = assert_completes(run(job.out.getvalue(), start=2, step_result=[result]))
     assert ("a", "configure", "ok") in tasks
+    assert [op for _, op, _ in relationship_tasks(tasks)].count("pre_configure_source") == 1
 
 
 # 7. The release and its temporary maintenance page (the bug this fixes).
