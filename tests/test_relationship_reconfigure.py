@@ -165,3 +165,100 @@ def test_deploying_just_the_release_runs_its_stop() -> None:
                 runner, ["deploy", "--approve", *options], starttime
             )
             assert _ran(job)[0][:2] == ("pre_configure_source", "waiting"), options
+
+
+PAGE_TYPE = """\
+      Page:
+        derived_from: tosca:Root
+        interfaces:
+          Standard:
+            operations:
+              configure:
+                implementation: Template
+                inputs:
+                  done:
+                    status: ok
+              delete:
+                implementation: Template
+                inputs:
+                  done:
+                    status: absent
+"""
+FAILING_CONFIGURE = """\
+              configure:
+                implementation:
+                  className: unfurl.configurators.shell.ShellConfigurator
+                inputs:
+                  command: "false"
+"""
+# a temporary maintenance page the release depends on: absent between jobs
+WITH_PAGE = (
+    MANIFEST.replace("    node_types:\n", "    node_types:\n" + PAGE_TYPE, 1)
+    .replace(
+        "      node_templates:\n",
+        "      node_templates:\n        page:\n          type: Page\n"
+        "          directives: [temporary]\n",
+        1,
+    )
+    .replace(
+        "                relationship: upgrade_stop\n",
+        "                relationship: upgrade_stop\n            - dependency: page\n",
+        1,
+    )
+)
+
+
+def _counts(summary: Dict[str, Any]) -> Dict[str, int]:
+    return {
+        key: summary["job"][key]
+        for key in ("ok", "error", "blocked", "changed")
+        if summary["job"].get(key)
+    }
+
+
+def test_blocked_tasks_dont_count_as_changes() -> None:
+    """A task that couldn't run hasn't changed its target, whether it is the
+    release's own task or one of its relationship's."""
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(WITH_PAGE.replace("VERSION", "19.4.0"))
+        args = ["deploy", "--approve", "--output", "json"]
+        result, job, summary = run_job_cmd(runner, args, 1)
+        assert _counts(summary) == {"ok": 3, "changed": 3}
+
+        # the page isn't deployed: the stop and the release are blocked
+        _set_version("19.4.0", "19.6.0")
+        result, job, summary = run_job_cmd(
+            runner, args + ["--instance", "release"], 2
+        )
+        assert _counts(summary) == {"blocked": 2}
+        assert str(job.rootResource.find_instance("release").local_status) == "Status.ok"
+
+        # without a stop, only the release's own task is blocked
+        _set_version("19.6.0", "19.4.1")
+        result, job, summary = run_job_cmd(
+            runner, args + ["--instance", "release"], 3
+        )
+        assert _counts(summary) == {"blocked": 1}
+
+
+def test_a_failed_dependency_counts_only_its_own_change() -> None:
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner)
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(WITH_PAGE.replace("VERSION", "19.4.0"))
+        args = ["deploy", "--approve", "--output", "json"]
+        run_job_cmd(runner, args, 1)
+        with open("ensemble/ensemble.yaml") as f:
+            manifest = f.read()
+        configure = PAGE_TYPE.split("              delete:")[0].split("operations:\n")[1]
+        assert manifest.count(configure) == 1
+        with open("ensemble/ensemble.yaml", "w") as f:
+            f.write(manifest.replace(configure, FAILING_CONFIGURE))
+        _set_version("19.4.0", "19.6.0")
+        result, job, summary = run_job_cmd(runner, args, 2)
+        # the page's failed configure is the only change
+        assert _counts(summary) == {"error": 1, "blocked": 2, "changed": 1}

@@ -1380,3 +1380,99 @@ def test_a_failed_create_blocks_its_dependents(monkeypatch: pytest.MonkeyPatch) 
     job, tasks, statuses = _deploy_failed_dependency(failed_dependency_manifest)
     assert tasks == [("config", "error"), ("container", "error")]
     assert statuses == dict(config="pending", container="pending")
+
+
+SEQUENCE_MANIFEST = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Seq:
+        derived_from: tosca:Root
+        attributes:
+          attr:
+            type: string
+            required: false
+        interfaces:
+          Standard:
+            operations:
+              create: echo create
+              configure: echo configure
+    topology_template:
+      node_templates:
+%s
+"""
+FAILING_CREATE = """\
+          interfaces:
+            Standard:
+              operations:
+                create: exit 1
+"""
+
+
+def _sequence_outcomes(templates: str):
+    job = Runner(YamlManifest(SEQUENCE_MANIFEST % templates)).run(
+        JobOptions(startTime=1, out=io.StringIO())
+    )
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    tasks = [
+        (
+            task.target.name,
+            task.configSpec.operation,
+            "blocked" if task.blocked else str(task.local_status.name),
+        )
+        for task in job.workDone.values()
+    ]
+    return job, tasks
+
+
+def test_a_blocked_create_blocks_the_rest_of_the_sequence():
+    """a's create is blocked by its failed dependency, so its configure is
+    blocked too, and a stays pending: nothing failed on a."""
+    job, tasks = _sequence_outcomes(
+        "        b:\n          type: Seq\n"
+        + FAILING_CREATE
+        + "        a:\n          type: Seq\n          requirements:\n            - dependency: b\n"
+    )
+    assert ("a", "create", "blocked") in tasks and ("a", "configure", "blocked") in tasks, tasks
+    assert job.rootResource.find_instance("a").local_status.name == "pending"
+    a_tasks = [t for t in job.workDone.values() if t.target.name == "a"]
+    assert not any(t.modified_target for t in a_tasks)
+
+
+def test_a_create_blocked_on_a_live_attribute_blocks_configure():
+    """a's create reads an attribute of c, which failed; a's configure
+    doesn't read it, but mustn't run on an instance that wasn't created."""
+    job, tasks = _sequence_outcomes(
+        "        c:\n          type: Seq\n"
+        + FAILING_CREATE
+        + "        a:\n          type: Seq\n"
+        "          interfaces:\n            Standard:\n              operations:\n"
+        "                create:\n                  implementation:\n"
+        "                    className: unfurl.configurators.shell.ShellConfigurator\n"
+        "                  inputs:\n"
+        '                    command: "echo {{ inputs.attr }}"\n'
+        "                    attr:\n"
+        '                      eval: "::c::attr"\n'
+    )
+    assert ("a", "create", "blocked") in tasks, tasks
+    assert ("a", "configure", "blocked") in tasks, tasks
+    assert job.rootResource.find_instance("a").local_status.name == "pending"
+
+
+def test_a_create_blocked_by_its_entry_state_blocks_configure():
+    """a's create waits for b to be started, which it never is; a's configure
+    has no entry_state, but mustn't run on an instance that wasn't created."""
+    job, tasks = _sequence_outcomes(
+        "        b:\n          type: Seq\n"
+        "        a:\n          type: Seq\n"
+        "          requirements:\n            - dependency: b\n"
+        "          interfaces:\n            Standard:\n              operations:\n"
+        "                create:\n                  implementation: echo create\n"
+        "                  entry_state: started\n"
+    )
+    assert ("b", "configure", "ok") in tasks, tasks
+    assert ("a", "create", "blocked") in tasks, tasks
+    assert ("a", "configure", "blocked") in tasks, tasks
+    assert job.rootResource.find_instance("a").local_status.name == "pending"

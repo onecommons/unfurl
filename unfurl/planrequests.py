@@ -796,7 +796,20 @@ class TaskRequestGroup(PlanRequest):
 
     def has_errors(self) -> bool:
         for req in self.children:
-            if req.error or req.task and req.task.local_status == Status.error:
+            # a blocked task didn't run, so it can't have failed the sequence
+            if req.error or (
+                req.task
+                and not req.task.blocked
+                and req.task.local_status == Status.error
+            ):
+                return True
+        return False
+
+    def has_blocked(self) -> bool:
+        """Whether a task finished without running (not one deferred behind a
+        suspended task)."""
+        for req in self.children:
+            if req.task and req.task.blocked and req.task.completed:
                 return True
         return False
 

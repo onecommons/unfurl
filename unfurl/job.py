@@ -1934,6 +1934,12 @@ class Job(ConfigChange):
                     self.add_work(req.task)
                 logger.debug("Skipping task %s because previous operation failed", req)
                 continue
+            if req.group and req.group.has_blocked():
+                # nothing failed, so the target keeps its status
+                if req.task:
+                    req.task.blocked = True
+                self._add_unrendered_task(req, "an earlier operation couldn't run")
+                continue
             if isinstance(req, SetStateRequest):
                 logger.debug("Setting state with %s", req)
                 self._set_state(req)

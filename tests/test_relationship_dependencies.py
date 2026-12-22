@@ -18,6 +18,7 @@ import pytest
 
 from unfurl.configurator import Configurator, TaskView
 from unfurl.job import Job, JobOptions, Runner
+from unfurl.support import Status
 from unfurl.yamlmanifest import YamlManifest
 
 
@@ -263,10 +264,13 @@ def test_a_teardown_removes_a_relationship_whose_node_failed() -> None:
     )
     job = run(manifest)
     assert ("broken", "configure", "error") in ran(job)
+    # a's operations were blocked, so it was never deployed and has nothing
+    # to delete
+    assert job.rootResource.find_instance("a").local_status == Status.pending
     tasks = ran(undeploy(job))
     removals = [task for task in relationship_tasks(tasks) if task[1].startswith("remove")]
     assert removals and all(outcome == "ok" for _, _, outcome in removals), tasks
-    assert ("a", "delete", "ok") in tasks and ("b", "delete", "ok") in tasks
+    assert ("b", "delete", "ok") in tasks and "a" not in [t[0] for t in tasks]
 
 
 # 4. Two nodes that require each other.
