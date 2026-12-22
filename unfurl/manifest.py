@@ -73,7 +73,6 @@ from .yamlloader import (
     YamlConfig,
     yaml,
     ImportResolver,
-    yaml_dict_type,
     SimpleCacheResolver,
 )
 from .logs import getLogger, get_console_log_level
@@ -86,7 +85,7 @@ from tosca.loader import using_resolver
 
 if TYPE_CHECKING:
     from .localenv import LocalEnv
-    from ansible.parsing.yaml.loader import AnsibleLoader
+    from ansible.parsing.dataloader import DataLoader
     from .yamlmanifest import YamlManifest
 
 logger = getLogger("unfurl")
@@ -316,9 +315,8 @@ class Manifest(AttributeManager):
                 replaceKeys=["node_templates", "relationship_templates"],
                 replaceStrategy=replaceStrategy,
             )
-        yaml_dict_cls = yaml_dict_type(bool(self.localEnv and self.localEnv.readonly))
-        if not isinstance(toscaDef, yaml_dict_cls):
-            toscaDef = yaml_dict_cls(toscaDef.items())
+        if not isinstance(toscaDef, CommentedMap):
+            toscaDef = CommentedMap(toscaDef.items())
         if getattr(toscaDef, "base_dir", None) and (
             not path or toscaDef.base_dir != os.path.dirname(path)  # type: ignore
         ):
@@ -383,7 +381,7 @@ class Manifest(AttributeManager):
         return os.path.basename(os.path.dirname(self.path)) if self.path else ""
 
     @property
-    def loader(self) -> Optional["AnsibleLoader"]:
+    def loader(self) -> Optional["DataLoader"]:
         return (
             self.rootResource
             and self.rootResource.templar

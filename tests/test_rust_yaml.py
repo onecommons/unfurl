@@ -367,7 +367,7 @@ def deploy(text: str, rust: bool, monkeypatch) -> Tuple[str, bool]:
     from unfurl.job import JobOptions, Runner
     from unfurl.yamlmanifest import YamlManifest
 
-    monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "")
+    monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "0")
     manifest = YamlManifest(text)
     job = Runner(manifest).run(JobOptions(startTime=1, skip_save="never"))
     assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
@@ -423,7 +423,7 @@ def test_a_config_restored_from_the_cache_saves_the_same_bytes(monkeypatch):
         config.dump(out)
         return out.getvalue()
 
-    monkeypatch.setenv("UNFURL_RUST_YAML", "")
+    monkeypatch.setenv("UNFURL_RUST_YAML", "0")
     expected = edited_save(YamlConfig(ENSEMBLE, validate=False))
 
     monkeypatch.setenv("UNFURL_RUST_YAML", "1")
@@ -496,7 +496,7 @@ def test_an_included_conversion_loads_with_rust(monkeypatch):
         return result
 
     def expanded_template(rust: bool) -> object:
-        monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "")
+        monkeypatch.setenv("UNFURL_RUST_YAML", "1" if rust else "0")
         local = LocalEnv(os.path.join(EXAMPLES, "dsl-ensemble.yaml"))
         manifest = local.get_manifest(skip_validation=True, safe_mode=True)
         return manifest.manifest.expanded["spec"]["service_template"]
@@ -510,26 +510,42 @@ def test_an_included_conversion_loads_with_rust(monkeypatch):
 
 
 def test_readonly_loads_read_what_writable_loads_read(monkeypatch):
-    """With the Rust loader on, a readonly load gives the writable path's
-    YAML 1.2 values and ruamel's types; off, it's AnsibleLoader's (YAML 1.1)."""
-    from unfurl.yamlloader import load_yaml, yaml, yaml_dict_type
+    """A readonly load gives the writable path's YAML 1.2 values and ruamel's
+    types, through the Rust loader by default and ruamel with it off."""
+    from unfurl.yamlloader import load_yaml, yaml
 
     text = "a: yes\nb: 010\nc: &x {k: 1}\nd: *x\n"
-    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    monkeypatch.delenv("UNFURL_RUST_YAML", raising=False)
     readonly = load_yaml(yaml, text, "r.yaml", readonly=True)
     assert readonly == ruamel_load(text) == {"a": "yes", "b": 10, "c": {"k": 1}, "d": {"k": 1}}
-    assert type(readonly) is CommentedMap is yaml_dict_type(True)
+    assert type(readonly) is CommentedMap
     assert readonly["c"].yaml_anchor() is None  # Rust's tree: aliases are copies
     # a file or url response may give bytes
     assert load_yaml(yaml, io.BytesIO(b"a: yes\n"), "r.yaml", readonly=True) == {"a": "yes"}
-    # a document Rust declines falls back to ruamel, not AnsibleLoader
+    # a document Rust declines falls back to ruamel
     tagged = load_yaml(yaml, "a: !custom x\n", "r.yaml", readonly=True)
     assert type(tagged) is CommentedMap
 
     monkeypatch.setenv("UNFURL_RUST_YAML", "0")
     readonly = load_yaml(yaml, text, "r.yaml", readonly=True)
-    assert readonly["a"] is True and readonly["b"] == 8
-    assert type(readonly).__name__ == "AnsibleMapping" and yaml_dict_type(True) is type(readonly)
+    assert readonly == {"a": "yes", "b": 10, "c": {"k": 1}, "d": {"k": 1}}
+    assert type(readonly) is CommentedMap
+    assert readonly["c"].yaml_anchor() is not None  # ruamel's tree
+
+
+def test_ansible_loads_its_own_vault_values():
+    """Unfurl doesn't replace the ``!vault`` constructor of Ansible's loader,
+    which Ansible uses for the inventories and playbooks Unfurl hands it."""
+    import unfurl.yamlloader  # noqa: F401
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.parsing.vault import VaultLib, VaultSecret
+
+    secrets = [("default", VaultSecret(b"password"))]
+    ciphertext = VaultLib(secrets).encrypt("hello").decode()
+    loader = DataLoader()
+    loader.set_vault_secrets(secrets)
+    doc = loader.load("a: !vault |\n" + "".join(f"  {line}\n" for line in ciphertext.splitlines()))
+    assert str(doc["a"]) == "hello"
 
 
 def test_a_decline_logs_its_reason_and_detail_at_debug(monkeypatch, caplog):
@@ -551,14 +567,14 @@ def test_a_build_without_the_loader_warns_once(monkeypatch, caplog):
 
     import unfurl.yamlloader as yamlloader
 
-    monkeypatch.setenv("UNFURL_RUST_YAML", "1")
+    monkeypatch.delenv("UNFURL_RUST_YAML", raising=False)
     monkeypatch.delattr(_rust, "load_yaml")
     monkeypatch.setattr(yamlloader, "_warned_no_rust_loader", False)
     with caplog.at_level(logging.WARNING, logger="unfurl"):
         for _ in range(2):
             doc = yamlloader.load_yaml(yamlloader.yaml, "a: yes\n", "x.yaml", may_save=False)
-            assert doc == {"a": "yes"}  # ruamel, as without the variable
-    warnings = [r for r in caplog.records if "has no effect" in r.getMessage()]
+            assert doc == {"a": "yes"}  # ruamel
+    warnings = [r for r in caplog.records if "lacks the Rust YAML loader" in r.getMessage()]
     assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
 
 

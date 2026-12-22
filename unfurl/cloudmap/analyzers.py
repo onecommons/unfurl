@@ -142,7 +142,6 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
         digest: str = "",
     ) -> None:
         super().__init__(folder, file, digest)
-        # XXX set readonly=True after adding representers for AnsibleUnicode etc.
 
     def analyze(
         self, context: AnalyzerContext, repo_info: Repository, root_path: str
@@ -158,6 +157,7 @@ class UnfurlAnalyzer(RepositoryAnalyzer):
             can_be_empty=True,
             parent=self.local_env,
             overrides=overrides,
+            readonly=True,
         )
         artifact: Optional[Artifact] = None
         analyze: Literal["yes", "no"] = "yes" if context.do_analysis else "no"

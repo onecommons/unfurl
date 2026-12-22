@@ -380,7 +380,9 @@ def convert_to_yaml(
     yaml_path: str,
     yaml_dict=dict,
 ) -> dict:
-    from .yamlloader import yaml_dict_type, yaml
+    from ruamel.yaml.comments import CommentedMap
+
+    from .yamlloader import yaml
 
     tosca._tosca.yaml_cls = yaml_dict
     path = os.path.abspath(path)
@@ -401,8 +403,7 @@ def convert_to_yaml(
             namespace,
             base_dir,
             module_name,
-            # can't use readonly yaml since we might write out yaml files with it
-            yaml_dict_type(False),
+            CommentedMap,
             safe_mode,
             # if not safe_mode then __import__ is used, which updates sys.modules
             import_resolver.manifest.modules if safe_mode else sys.modules,

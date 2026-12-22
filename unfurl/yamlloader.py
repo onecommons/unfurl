@@ -103,7 +103,6 @@ from toscaparser.elements.interfaces import OperationDef
 
 from ansible.parsing.vault import VaultLib, VaultSecret
 from ansible.parsing.yaml.objects import AnsibleMapping, AnsibleUnicode, AnsibleSequence
-from ansible.parsing.yaml.loader import AnsibleLoader, AnsibleConstructor
 from ansible.parsing.yaml.dumper import AnsibleDumper
 from ruamel.yaml.scalarstring import (
     DoubleQuotedScalarString,
@@ -145,11 +144,11 @@ _warned_no_rust_loader = False
 
 
 def rust_yaml_enabled() -> bool:
-    """Whether loads go through the Rust loader: ``UNFURL_RUST_YAML=1`` and an
-    ``unfurl._rust`` built with it. Warns once per process when the variable
-    is set but the extension lacks the loader."""
+    """Whether loads go through the Rust loader: unless ``UNFURL_RUST_YAML=0``,
+    when ``unfurl._rust`` is built with it. Warns once per process when the
+    extension lacks the loader."""
     global _warned_no_rust_loader
-    if os.getenv("UNFURL_RUST_YAML") != "1":
+    if os.getenv("UNFURL_RUST_YAML") == "0":
         return False
     try:
         from . import _rust
@@ -161,20 +160,11 @@ def rust_yaml_enabled() -> bool:
         if not _warned_no_rust_loader:
             _warned_no_rust_loader = True
             logger.warning(
-                "UNFURL_RUST_YAML=1 has no effect: the unfurl._rust extension lacks "
-                "the Rust YAML loader; rebuild it (python setup.py build_rust)"
+                "Loading YAML with ruamel: the unfurl._rust extension lacks the Rust "
+                "YAML loader; rebuild it (python setup.py build_rust)"
             )
         return False
     return True
-
-
-def yaml_dict_type(readonly: bool) -> type:
-    """The mapping type loads give: AnsibleLoader's for readonly loads, unless
-    the Rust loader takes those too, then ruamel's, as for writable loads."""
-    if readonly and not rust_yaml_enabled():
-        return AnsibleMapping
-    else:
-        return CommentedMap
 
 
 def _is_generated(path: str) -> bool:
@@ -310,10 +300,9 @@ def _parse_in_background(text: str) -> "Future[CommentedMap]":
 
 def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = True):
     """Parse ``stream``. ``may_save=False`` says the document is never written
-    back, so it can be loaded without ruamel's round-trip tree. With the Rust
-    loader enabled, readonly loads are never-saved loads, read with the
-    writable path's YAML 1.2 rules and falling back to ruamel, so both paths
-    give the same values."""
+    back, so it can be loaded without ruamel's round-trip tree, as a
+    ``readonly`` load is. Those go through the Rust loader when it's enabled;
+    everything else, and anything it declines, through ruamel."""
     global yaml_perf
     start_time = perf_counter()
     rust_first = (readonly or not may_save) and rust_yaml_enabled()
@@ -326,15 +315,11 @@ def load_yaml(yaml, stream, path=None, readonly: bool = False, may_save: bool = 
         doc = _load_with_rust(
             yaml, stream, path, expand_aliases=readonly or not may_save
         )
-    if doc is _DECLINED and (not readonly or rust_first):
+    if doc is _DECLINED:
         if path and isinstance(stream, str):
             stream = io.StringIO(stream)
             stream.name = path
         doc = yaml.load(stream)
-    elif doc is _DECLINED:
-        loader = AnsibleLoader(stream, path, yaml.constructor.vault.secrets)
-        loader.vault = yaml.constructor.vault
-        doc = loader.get_single_data()
     yaml_perf += perf_counter() - start_time
     return doc
 
@@ -425,9 +410,6 @@ def construct_vaultbinary(constructor, node):
     return sensitive_bytes(cleartext)
 
 
-AnsibleConstructor.add_constructor("!vault", construct_vault)
-AnsibleConstructor.add_constructor("!vault-json", construct_vaultjson)
-AnsibleConstructor.add_constructor("!vault-binary", construct_vaultbinary)
 
 
 def _represent_string(style: Optional[str]) -> Callable[[AnsibleDumper, str], pyyaml.ScalarNode]:
@@ -1690,7 +1672,7 @@ class ImportResolver(toscaparser.imports.ImportResolver):
             base_path = get_base_dir(yaml_path or path)
             with f:
                 contents = f.read()
-                yaml_dict = yaml_dict_type(self.readonly)
+                yaml_dict = CommentedMap
                 if toscaparser.imports.is_url(base_dir):
                     base_dir = base_path
                 doc = self._convert_to_yaml(
@@ -1939,10 +1921,9 @@ class YamlConfig:
     def _expand(self) -> Tuple[Includes, Mapping]:
         find_anchor(self.config, None)  # create _anchorCache
         self._cachedDocIncludes: Dict[str, Tuple[str, dict, str]] = {}
-        yaml_dict = yaml_dict_type(self.readonly)
         return expand_doc(
             self.config,
-            cls=make_map_with_base(self.config, self.baseDirs[0], yaml_dict),
+            cls=make_map_with_base(self.config, self.baseDirs[0], CommentedMap),
         )
 
     def load_yaml(

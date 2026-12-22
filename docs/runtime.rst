@@ -209,6 +209,9 @@ The following environment variables can be set to enable debugging features, tes
 **UNFURL_RAW_LOGS**
   If set, don't redact sensitive values in log files. Log files are redacted by default, but redaction can miss secrets, so only their owner can read them.
 
+**UNFURL_RUST_YAML**
+  Unfurl reads YAML files with a parser written in Rust, which gives the same values as ruamel.yaml, the Python parser it uses to write them. It follows YAML 1.2, so ``yes``, ``no`` and ``on`` are strings and ``010`` is the number 10. Unfurl reads a file the Rust parser doesn't handle, such as one with anchors that Unfurl may write back, with ruamel.yaml. Set this variable to "0" to read every file with ruamel.yaml.
+
 **UNFURL_SKIP_VAULT_DECRYPT** Disable checking decrypting vault encrypted YAML and ``.secrets`` folders.
 
 **UNFURL_USE_CACHE** Unfurl saves each ensemble it loads in a cache file (``local/ensemble.yaml.pkl``) and loads the ensemble from it when its files and the installed version of Unfurl haven't changed. The cache file can contain decrypted secrets, so only its owner can read it. Set this variable to disable the cache or change how it handles errors. It can contain any of the following strings:

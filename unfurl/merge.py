@@ -8,7 +8,6 @@ from collections.abc import Mapping, MutableSequence, Sequence
 
 from ruamel.yaml.comments import CommentedMap, CommentedBase
 from ruamel.yaml.scalarstring import ScalarString
-from ansible.parsing.yaml.objects import AnsibleMapping
 
 from .logs import sensitive
 from .util import UnfurlError
@@ -43,15 +42,6 @@ def __deepcopy__(self, memo):
 
 if CommentedMap.__deepcopy__ is not __deepcopy__:
     CommentedMap.__deepcopy__ = __deepcopy__  # type: ignore
-
-
-def _mapCtor2(self):
-    if hasattr(self, "base_dir"):
-        return make_map_with_base(self, self.base_dir, AnsibleMapping)
-    return AnsibleMapping
-
-
-AnsibleMapping.mapCtor = property(_mapCtor2)  # type: ignore
 
 
 def copy(src):
