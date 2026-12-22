@@ -762,8 +762,7 @@ def apply_template(value: str, ctx: RefContext, overrides=None) -> Any:
     vars.ctx = ctx
 
     # replaces current vars
-    # don't use setter to avoid isinstance(dict) check
-    templar._available_variables = vars
+    templar.available_variables = vars
 
     oldvalue = value
     ctx.trace("evaluating template", value)
@@ -946,7 +945,7 @@ def run_lookup(name, templar, *args, **kw):
     #           run(['https://toshio.fedorapeople.org/one.txt'], variables=available_variables, validate_certs=True)
     instance = lookup_loader.get(name, loader=templar._loader, templar=templar)
     # ansible_search_path = []
-    result = instance.run(args, variables=templar._available_variables, **kw)
+    result = instance.run(args, variables=templar.available_variables, **kw)
     # XXX check for wantList
     if not result:
         return None
