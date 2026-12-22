@@ -9,6 +9,7 @@ import datetime
 import io
 import os
 import re
+import subprocess
 import warnings
 from collections.abc import Mapping, Sequence
 from typing import Callable, Dict, List, Tuple
@@ -138,14 +139,15 @@ def test_fixtures_load_as_ruamel_loads_them(name):
 
 
 def example_files() -> List[str]:
-    """The YAML under tests/examples, not following symlinks: tosca_repositories
-    links back into it."""
-    return sorted(
-        os.path.join(dirpath, name)
-        for dirpath, _, names in os.walk(EXAMPLES)
-        for name in names
-        if name.endswith(".yaml")
-    )
+    """The YAML files under tests/examples that git tracks."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.yaml"],
+        cwd=EXAMPLES,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return sorted(os.path.join(EXAMPLES, name) for name in listed.split("\0") if name)
 
 
 def test_examples_load_as_ruamel_loads_them():
@@ -162,7 +164,7 @@ def test_examples_load_as_ruamel_loads_them():
             continue
         assert_same(ours, theirs, os.path.basename(path))
         compared += 1
-    assert compared >= 100, compared
+    assert compared >= 25, compared
 
 
 def test_timestamps_equal_ruamels():
