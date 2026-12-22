@@ -475,7 +475,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 6
+    CACHE_VERSION = 7
 
     def __init__(
         self,
@@ -1447,6 +1447,7 @@ class YamlManifest(ReadOnlyManifest):
 
         vault = local_env.get_vault()
         self.manifest.vault = vault
+        self.manifest.readonly = bool(local_env.readonly)
         self.manifest.loadHook = self.load_yaml_include
         # as _set_spec() does on a load from YAML
         global_state.mode = "runtime"

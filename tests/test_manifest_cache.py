@@ -13,6 +13,7 @@ from unfurl.job import JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.planrequests import TaskRequest, create_task_request
 from unfurl.testing import init_project
+from unfurl.util import UnfurlError
 from unfurl.yamlmanifest import YamlManifest
 
 # like a project made with `unfurl init`: its root is the "spec" repository, the
@@ -145,10 +146,13 @@ def restored(monkeypatch: pytest.MonkeyPatch) -> List[Optional[YamlManifest]]:
     return results
 
 
-def _load(ensemble: Path) -> YamlManifest:
+def _load(ensemble: Path, readonly: bool = False) -> YamlManifest:
     _forget_modules()
     return LocalEnv(
-        str(ensemble), homePath="", overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True)
+        str(ensemble),
+        homePath="",
+        overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
+        readonly=readonly,
     ).get_manifest()
 
 
@@ -227,6 +231,37 @@ def test_an_invalidated_cache_is_saved_again_by_a_load_that_doesnt_save(
     manifest = _load(project)
     assert manifest is restored[-1], "the next load should use the cache the last one saved"
     assert _values(manifest)["more"] == "two"
+
+
+@pytest.mark.parametrize("anchors", [False, True])
+def test_a_cache_saved_by_a_readonly_load_can_be_deployed(
+    project: Path, restored: List[Optional[YamlManifest]], anchors: bool
+) -> None:
+    text = "# the ensemble\n" + ENSEMBLE_YAML.replace(
+        "in_ensemble: one", "in_ensemble: one  # a comment"
+    )
+    if anchors:
+        text += "dsl:\n  base: &base\n    a: 1\n  same: *base\n"
+    project.write_text(text)
+    _load(project)._save_cache()
+    _edit(project.parent.parent / "more.py", project.parent.parent)
+    assert _load(project, readonly=True).manifest.readonly  # saves the cache again
+    assert restored[-1] is None
+
+    manifest = _load(project)
+    assert manifest is restored[-1], "the deploy should use the cache"
+    job = Runner(manifest).run(JobOptions(skip_save=False, startTime=1))
+    assert job and not job.unexpectedAbort, job and job.unexpectedAbort
+    saved = project.read_text()
+    assert "status:" in saved and saved != text
+    for line in text.splitlines():
+        assert line in saved.splitlines()
+
+    # and the cache the deploy saved is readonly for a readonly command
+    manifest = _load(project, readonly=True)
+    assert manifest is restored[-1]
+    with pytest.raises(UnfurlError, match="set to readonly"):
+        manifest.manifest.save()
 
 
 OTHER_ENSEMBLE = """\

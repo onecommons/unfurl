@@ -1872,14 +1872,14 @@ class YamlConfig:
             raise UnfurlBadDocumentError(err_msg, saveStack=True)
 
     def _load_text(self, text: str) -> dict:
-        """The document in ``text``. A writable one the Rust loader takes keeps
-        ``text`` for ruamel to parse when it's saved."""
-        if not self.readonly:
-            doc = _load_with_rust(self.yaml, text, self.path)
-            if isinstance(doc, CommentedMap):
-                self._source_text = text
-                return doc
-        return load_yaml(self.yaml, text, self.path, self.readonly)
+        """The document in ``text``. One the Rust loader takes keeps ``text`` for
+        ruamel to parse when it's saved. A readonly config loads the same way:
+        a cached manifest can be restored as writable."""
+        doc = _load_with_rust(self.yaml, text, self.path)
+        if isinstance(doc, CommentedMap):
+            self._source_text = text
+            return doc
+        return load_yaml(self.yaml, text, self.path)
 
     def start_save_parse(self) -> None:
         """Start ruamel's parse of the kept text on a thread, for a save to come."""
