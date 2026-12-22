@@ -36,6 +36,14 @@ class RecordingConfigurator(Configurator):
         yield task.done(True, True)
 
 
+class MarkingConfigurator(Configurator):
+    """Records its relationship's source in an attribute."""
+
+    def run(self, task: TaskView):
+        task.target.attributes["marked_by"] = task.target.source.name
+        yield task.done(True, True)
+
+
 class FailingConfigurator(Configurator):
     def run(self, task: TaskView):
         yield task.done(False)
@@ -43,6 +51,7 @@ class FailingConfigurator(Configurator):
 
 RECORDING = "tests.test_relationship_dependencies.RecordingConfigurator"
 FAILING = "tests.test_relationship_dependencies.FailingConfigurator"
+MARKING = "tests.test_relationship_dependencies.MarkingConfigurator"
 MANUAL = "tests.test_steps.ManualStepConfigurator"
 
 SET_UP = (
@@ -145,9 +154,8 @@ def undeploy(job: Job) -> Job:
     """Tear down what ``job`` deployed, with the same manifest object.
 
     Reloading the saved ensemble fails when a node has two requirements of
-    the same name, or two nodes' same-named requirements target one node:
-    their relationship instances get the same key (an existing bug, in
-    Manifest's loading of requirements), so this doesn't reload.
+    the same name: their relationship instances get the same key (see
+    plans/RELATIONSHIP_IDENTITY_PLAN.md), so this doesn't reload.
     """
     return Runner(job.manifest).run(
         JobOptions(workflow="undeploy", startTime=2, out=io.StringIO())
@@ -438,3 +446,84 @@ def test_a_teardown_notifies_each_end_that_the_other_is_going() -> None:
         if "remove_source" in ops:
             expected.insert(-1, ("dep", "remove_source", "ok"))
         assert tasks == expected, ops
+
+
+# Reloading relationships into one capability (RELATIONSHIP_IDENTITY_PLAN.md, A)
+def node_requiring(name: str, **requirements: str) -> str:
+    """A node whose requirements are named (``dep`` or ``other``)."""
+    text = f"        {name}:\n          type: test.Node\n          requirements:\n"
+    return text + "".join(
+        f"            - {req}: {target}\n" for req, target in requirements.items()
+    )
+
+
+def two_requirement_ensemble(templates: str) -> str:
+    """``ensemble`` with an ``other`` requirement beside ``dep``, and
+    relationship operations that set an attribute."""
+    manifest = ensemble(templates).replace(
+        "          - dep:\n              relationship: test.Rel\n"
+        "              occurrences: [0, UNBOUNDED]\n",
+        "          - dep:\n              relationship: test.Rel\n"
+        "              occurrences: [0, UNBOUNDED]\n"
+        "          - other:\n              relationship: test.Rel\n"
+        "              occurrences: [0, UNBOUNDED]\n",
+        1,
+    )
+    return manifest.replace(f"                  className: {RECORDING}\n", f"                  className: {MARKING}\n")
+
+
+def assert_reloads(job: Job, sources: List[str]) -> YamlManifest:
+    """Each source's requirements are the loaded instances, in their
+    targets' capabilities, with their saved status and attributes."""
+    reloaded = YamlManifest(job.out.getvalue())
+    for name in sources:
+        source = reloaded.rootResource.find_instance(name)
+        assert source and source.requirements, name
+        for rel in source.requirements:
+            assert rel in rel.capability.relationships
+            assert rel.local_status == Status.ok, rel
+            assert rel.created, rel
+            assert rel.attributes["marked_by"] == name
+    return reloaded
+
+
+@pytest.mark.parametrize("first", ["a", "c"])
+def test_two_sources_relationships_into_one_capability_reload(first: str, monkeypatch) -> None:
+    sources = {
+        "a": node_requiring("a", dep="d"),
+        "c": node_requiring("c", other="d"),
+    }
+    second = "c" if first == "a" else "a"
+    templates = sources[first] + sources[second] + node("d")
+    job = run(two_requirement_ensemble(templates))
+    assert_completes(job)
+    reloaded = assert_reloads(job, ["a", "c"])
+    d = reloaded.rootResource.find_instance("d")
+    assert sorted(len(cap.relationships) for cap in d.capabilities if cap.relationships) == [2]
+
+    # a reconfigure of the reloaded ensemble runs the relationships' operations again
+    monkeypatch.setenv("VERSION", "2")
+    again = run(job.out.getvalue(), start=2)
+    tasks = assert_completes(again)
+    assert len(relationship_tasks(tasks)) == 2 * len(SET_UP), tasks
+    assert_reloads(again, ["a", "c"])
+
+
+def test_a_diamond_with_distinct_requirement_names_reloads() -> None:
+    """A->B, A->C, B->D, C->D. With one requirement name on each node (as
+    DIAMOND has) a has two ``dep``s, which still doesn't reload (case B)."""
+    templates = (
+        node_requiring("a", dep="b", other="c")
+        + node_requiring("b", dep="d")
+        + node_requiring("c", other="d")
+        + node("d")
+    )
+    job = run(two_requirement_ensemble(templates))
+    assert_completes(job)
+    reloaded = assert_reloads(job, ["a", "b", "c"])
+    tasks = assert_completes(undeploy_manifest(reloaded))
+    assert sorted(name for name, op, _ in tasks if op == "delete") == ["a", "b", "c", "d"]
+
+
+def undeploy_manifest(manifest: YamlManifest) -> Job:
+    return Runner(manifest).run(JobOptions(workflow="undeploy", startTime=3, out=io.StringIO()))

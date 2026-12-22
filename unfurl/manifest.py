@@ -585,6 +585,14 @@ class Manifest(AttributeManager):
                     return None
                 if capability._relationships is None:
                     capability._relationships = []
+                # resolving a node's requirements may have instantiated this
+                # template's relationship already (CapabilityInstance.relationships
+                # instantiates them all), so replace that one with the loaded one
+                template = self.load_template(val.get("template", key), capability)
+                for rel in capability._relationships:
+                    if template is not None and rel.template is template:
+                        capability._relationships.remove(rel)
+                        break
             return self._create_entity_instance(
                 RelationshipInstance, key, val, capability
             )
@@ -659,6 +667,11 @@ class Manifest(AttributeManager):
                 if requirement.parent is root:
                     resource._requirements.append(requirement)
                 else:
+                    # and the one it replaced in the capability
+                    resource._requirements = [
+                        requirement if r.template is requirement.template else r
+                        for r in resource._requirements
+                    ]
                     assert requirement in resource.requirements, (
                         f"{requirement} not in {resource.requirements} for {rname}"
                     )
