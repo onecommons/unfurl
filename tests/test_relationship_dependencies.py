@@ -1,8 +1,12 @@
 """An operation that sets a relationship up waits for the requirements of the
 node whose configure or install sequence runs it: the source's for
-``pre_configure_source``, ``post_configure_source`` and ``add_source``, the
+``pre_configure_source``, ``post_configure_source`` and ``add_target``, the
 target's for ``pre_configure_target``, ``post_configure_target`` and
-``add_target``, this relationship's target included. Removals don't wait.
+``add_source``, this relationship's target included. Removals don't wait.
+
+As in the TOSCA spec, ``add_target`` and ``remove_target`` notify the source
+of its target, so they run in the source's sequence, and ``add_source`` and
+``remove_source`` notify the target, in the target's.
 
 None of these may deadlock a job: every job here either completes, or leaves
 only tasks that wait on a manual step or are blocked by a failed node.
@@ -41,8 +45,6 @@ RECORDING = "tests.test_relationship_dependencies.RecordingConfigurator"
 FAILING = "tests.test_relationship_dependencies.FailingConfigurator"
 MANUAL = "tests.test_steps.ManualStepConfigurator"
 
-SOURCE_SIDE = ("pre_configure_source", "post_configure_source", "remove_source")
-TARGET_SIDE = ("pre_configure_target", "post_configure_target", "remove_target")
 SET_UP = (
     "pre_configure_target",
     "post_configure_target",
@@ -203,7 +205,7 @@ def test_a_targetless_relationship_still_runs() -> None:
         ("dep", "post_configure_source", "ok"),
     ]
     assert assert_completes(undeploy(job)) == [
-        ("dep", "remove_source", "ok"),
+        ("dep", "remove_target", "ok"),
         ("a", "delete", "ok"),
     ]
 
@@ -220,10 +222,11 @@ def test_all_of_a_relationships_operations_run(monkeypatch) -> None:
         ("a", "configure", "ok"),
         ("dep", "post_configure_source", "ok"),
     ]
+    # each node's teardown notifies it that the other end is going
     assert assert_completes(undeploy(job)) == [
-        ("dep", "remove_source", "ok"),
-        ("a", "delete", "ok"),
         ("dep", "remove_target", "ok"),
+        ("a", "delete", "ok"),
+        ("dep", "remove_source", "ok"),
         ("b", "delete", "ok"),
     ]
 
@@ -386,29 +389,52 @@ def discover(manifest: str) -> Job:
     return run(deployed.out.getvalue(), "discover", start=2)
 
 
-def test_add_source_runs_in_the_sources_install_sequence() -> None:
-    """The source's Install sequence runs add_source, which waits for the
+def test_add_target_runs_in_the_sources_install_sequence() -> None:
+    """The source's Install sequence runs add_target, which waits for the
     source's requirements, the target included."""
-    manifest = ensemble(node("a", "b") + node("b"), ("add_source",), install=True)
-    assert edges(discover(manifest), "add_source") == [("a->b", "ok")]
+    manifest = ensemble(node("a", "b") + node("b"), ("add_target",), install=True)
+    assert edges(discover(manifest), "add_target") == [("a->b", "ok")]
 
     failing = ensemble(
-        node("a", "b") + node("b", extra=discovered_by(FAILING)), ("add_source",), install=True
+        node("a", "b") + node("b", extra=discovered_by(FAILING)), ("add_target",), install=True
     )
-    assert edges(discover(failing), "add_source") == [("a->b", "blocked")]
+    assert edges(discover(failing), "add_target") == [("a->b", "blocked")]
 
 
-def test_add_target_runs_in_the_targets_install_sequence() -> None:
-    """The target's Install sequence runs add_target, which waits for the
+def test_each_install_sequence_runs_its_own_ends_add() -> None:
+    manifest = ensemble(node("a", "b") + node("b"), ("add_source", "add_target"), install=True)
+    assert ran(discover(manifest)) == [
+        ("b", "discover", "ok"),
+        ("dep", "add_source", "ok"),
+        ("a", "discover", "ok"),
+        ("dep", "add_target", "ok"),
+    ]
+
+
+def test_add_source_runs_in_the_targets_install_sequence() -> None:
+    """The target's Install sequence runs add_source, which waits for the
     target's requirements, not the source's: c's other requirement f fails,
-    and the add_target for c->d still runs in d's sequence."""
+    and the add_source for c->d still runs in d's sequence."""
     # f first, so it has failed by the time d's sequence runs
     manifest = ensemble(
         node("f", extra=discovered_by(FAILING)) + node("d") + node("c", "f", "d"),
-        ("add_target",),
+        ("add_source",),
         install=True,
     )
     job = discover(manifest)
     assert ("f", "discover", "error") in ran(job)
-    assert ("c->d", "ok") in edges(job, "add_target"), ran(job)
+    assert ("c->d", "ok") in edges(job, "add_source"), ran(job)
 
+
+def test_a_teardown_notifies_each_end_that_the_other_is_going() -> None:
+    """remove_target runs before the source is deleted and remove_source
+    before the target is, whichever operations the relationship has."""
+    for ops in (("remove_target",), ("remove_source",), ("remove_source", "remove_target")):
+        job = run(ensemble(node("a", "b") + node("b"), ops))
+        tasks = assert_completes(undeploy(job))
+        expected = [("a", "delete", "ok"), ("b", "delete", "ok")]
+        if "remove_target" in ops:
+            expected.insert(0, ("dep", "remove_target", "ok"))
+        if "remove_source" in ops:
+            expected.insert(-1, ("dep", "remove_source", "ok"))
+        assert tasks == expected, ops

@@ -997,10 +997,10 @@ def _has_failed(dep: Operational, failed: AbstractSet[str]) -> bool:
 
 # the operations each side's configure or install sequence runs (plan.py)
 _SOURCE_SIDE_OPERATIONS = frozenset(
-    ["pre_configure_source", "post_configure_source", "add_source"]
+    ["pre_configure_source", "post_configure_source", "add_target"]
 )
 _TARGET_SIDE_OPERATIONS = frozenset(
-    ["pre_configure_target", "post_configure_target", "add_target"]
+    ["pre_configure_target", "post_configure_target", "add_source"]
 )
 
 

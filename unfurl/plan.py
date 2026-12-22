@@ -402,9 +402,7 @@ class Plan:
                 f'unable to find a deploy operation on node "{resource.template.name}"'
             )
             logger.debug(errorMsg)
-        # XXX these are only called when adding instances
-        # add_source: Operation to notify the target node of a source node which is now available via a relationship.
-        # add_target: Operation to notify source some property or attribute of the target changed
+        # XXX add_target and add_source only run when adding instances
 
     def execute_default_undeploy(
         self, resource: NodeInstance, reason: Optional[str] = None, inputs=None
@@ -431,10 +429,10 @@ class Plan:
             # if there are relationships targeting us we need to remove them first
             for capability in resource.capabilities:
                 for relationship in capability.relationships:
-                    # we're the target that is about to be deleted
+                    # we're the target: remove_source notifies us that the source is gone
                     yield from self._run_operation(
                         NodeState.configuring,
-                        "Configure.remove_target",
+                        "Configure.remove_source",
                         relationship,
                         reason,
                     )
@@ -444,9 +442,10 @@ class Plan:
             # before we are deleted, remove any relationships we have
             if template.get_requirement_interfaces():
                 for relationship in resource.requirements:
+                    # we're the source: remove_target notifies us the target is gone
                     yield from self._run_operation(
                         NodeState.configuring,
-                        "Configure.remove_source",
+                        "Configure.remove_target",
                         relationship,
                         reason,
                     )
@@ -487,11 +486,11 @@ class Plan:
             sourceConfigOps = template.get_requirement_interfaces()
             if sourceConfigOps:
                 if template.get_requirement_interfaces():
-                    # we're the source
+                    # we're the source: add_target notifies us of the target
                     for relationship in resource.requirements:
                         req = create_task_request(
                             self.jobOptions,
-                            "Configure.add_source",
+                            "Configure.add_target",
                             relationship,
                             reason,
                             inputs,
@@ -504,10 +503,10 @@ class Plan:
             if targetConfigOps:
                 for capability in resource.capabilities:
                     for relationship in capability.relationships:
-                        # we're the target
+                        # we're the target: add_source notifies us of the source
                         req = create_task_request(
                             self.jobOptions,
-                            "Configure.add_target",
+                            "Configure.add_source",
                             relationship,
                             reason,
                             inputs,
