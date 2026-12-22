@@ -1,0 +1,401 @@
+"""An operation that sets a relationship up waits for the requirements of the
+node whose configure or install sequence runs it: the source's for
+``pre_configure_source``, ``post_configure_source`` and ``add_source``, the
+target's for ``pre_configure_target``, ``post_configure_target`` and
+``add_target``, this relationship's target included. Removals don't wait.
+
+None of these may deadlock a job: every job here either completes, or leaves
+only tasks that wait on a manual step or are blocked by a failed node.
+
+Once one of a relationship's operations succeeds, Unfurl skips its others in
+the same job (the relationship already has the desired status), so these
+tests give a relationship type the operations of one side only.
+"""
+
+import io
+from typing import List, Tuple
+
+import pytest
+
+from unfurl.configurator import Configurator, TaskView
+from unfurl.job import Job, JobOptions, Runner
+from unfurl.yamlmanifest import YamlManifest
+
+
+class RecordingConfigurator(Configurator):
+    """Reads its inputs, so changing one reconfigures the node."""
+
+    def render(self, task: TaskView):
+        return {name: task.inputs[name] for name in task.inputs}
+
+    def run(self, task: TaskView):
+        yield task.done(True, True)
+
+
+class FailingConfigurator(Configurator):
+    def run(self, task: TaskView):
+        yield task.done(False)
+
+
+RECORDING = "tests.test_relationship_dependencies.RecordingConfigurator"
+FAILING = "tests.test_relationship_dependencies.FailingConfigurator"
+MANUAL = "tests.test_steps.ManualStepConfigurator"
+
+SOURCE_SIDE = ("pre_configure_source", "post_configure_source", "remove_source")
+TARGET_SIDE = ("pre_configure_target", "post_configure_target", "remove_target")
+
+
+def relationship_ops(ops: Tuple[str, ...]) -> str:
+    return "".join(
+        f"              {op}:\n                implementation:\n"
+        f"                  className: {RECORDING}\n"
+        for op in ops
+    )
+
+
+def ensemble(
+    templates: str,
+    ops: Tuple[str, ...] = SOURCE_SIDE,
+    relationship_templates: str = "",
+    install: bool = False,
+) -> str:
+    """An ensemble whose nodes run RecordingConfigurator, reading the VERSION
+    environment variable, and whose relationships have ``ops``."""
+    interfaces = (
+        "        interfaces:\n          Configure:\n            operations:\n"
+        + relationship_ops(ops)
+        if ops
+        else ""
+    )
+    return f"""\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      test.Node:
+        derived_from: tosca:Root
+        requirements:
+          - dep:
+              relationship: test.Rel
+              occurrences: [0, UNBOUNDED]
+        interfaces:
+          defaults:
+            implementation:
+              className: {RECORDING}
+          Standard:
+            operations:
+              configure:
+                inputs:
+                  version:
+                    eval:
+                      get_env: [VERSION, "1"]
+              delete:
+{"          Install:" + chr(10) + "            operations:" + chr(10) + "              discover:" + chr(10) if install else ""}    relationship_types:
+      test.Rel:
+        derived_from: tosca.relationships.DependsOn
+{interfaces}
+    topology_template:
+      node_templates:
+{templates}
+{relationship_templates}"""
+
+
+def node(name: str, *requires: str, extra: str = "") -> str:
+    text = f"        {name}:\n          type: test.Node\n"
+    if requires:
+        text += "          requirements:\n" + "".join(
+            f"            - dep: {target}\n" for target in requires
+        )
+    return text + extra
+
+
+def configured_by(configurator: str, inputs: str = "") -> str:
+    return (
+        "          interfaces:\n            Standard:\n              operations:\n"
+        "                configure:\n                  implementation:\n"
+        f"                    className: {configurator}\n" + inputs
+    )
+
+
+def discovered_by(configurator: str) -> str:
+    return (
+        "          interfaces:\n            Install:\n              operations:\n"
+        "                discover:\n                  implementation:\n"
+        f"                    className: {configurator}\n"
+    )
+
+
+def run(manifest: str, workflow: str = "deploy", start: int = 1, **options) -> Job:
+    return Runner(YamlManifest(manifest)).run(
+        JobOptions(workflow=workflow, startTime=start, out=io.StringIO(), **options)
+    )
+
+
+def undeploy(job: Job) -> Job:
+    """Tear down what ``job`` deployed, with the same manifest object.
+
+    Reloading the saved ensemble fails when a node has two requirements of
+    the same name, or two nodes' same-named requirements target one node:
+    their relationship instances get the same key (an existing bug, in
+    Manifest's loading of requirements), so this doesn't reload.
+    """
+    return Runner(job.manifest).run(
+        JobOptions(workflow="undeploy", startTime=2, out=io.StringIO())
+    )
+
+
+Ran = List[Tuple[str, str, str]]
+
+
+def ran(job: Job) -> Ran:
+    """(target, operation, outcome) for each task: ok, error, waiting or blocked."""
+    out = []
+    for task in job.workDone.values():
+        if task.waiting:
+            outcome = "waiting"
+        elif task.blocked:
+            outcome = "blocked"
+        else:
+            outcome = task.local_status.name if task.local_status else "none"
+        out.append((task.target.name, task.configSpec.operation, outcome))
+    return out
+
+
+def assert_completes(job: Job) -> Ran:
+    """The job ran every task it planned; none waited or was blocked."""
+    tasks = ran(job)
+    assert tasks, "nothing ran"
+    assert all(outcome == "ok" for _, _, outcome in tasks), tasks
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    return tasks
+
+
+def relationship_tasks(tasks: Ran) -> Ran:
+    return [task for task in tasks if task[1].endswith(("_source", "_target"))]
+
+
+SIDES = pytest.mark.parametrize(
+    "ops", [SOURCE_SIDE, TARGET_SIDE], ids=["source-side", "target-side"]
+)
+
+
+# 1. A target-less relationship whose source has no other requirements: the
+# source's only requirement is the relationship whose operation is running.
+STANDALONE = ensemble(
+    node(
+        "a",
+        extra="          requirements:\n            - dep:\n"
+        "                relationship: standalone\n",
+    ),
+    relationship_templates="      relationship_templates:\n"
+    "        standalone:\n          type: test.Rel\n",
+)
+
+
+def test_a_targetless_relationship_still_runs() -> None:
+    tasks = assert_completes(run(STANDALONE))
+    assert tasks == [("dep", "pre_configure_source", "ok"), ("a", "configure", "ok")]
+
+
+# 2. A requires B: a fresh deploy, then a reconfigure of both (033bf5a0's path).
+@SIDES
+def test_an_edge_runs_on_a_fresh_deploy_and_a_reconfigure(
+    ops: Tuple[str, ...], monkeypatch
+) -> None:
+    job = run(ensemble(node("a", "b") + node("b"), ops))
+    tasks = assert_completes(job)
+    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0]]
+
+    monkeypatch.setenv("VERSION", "2")
+    tasks = assert_completes(run(job.out.getvalue(), start=2))
+    # a reconfigure runs both of the side's set-up operations
+    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0], ops[1]]
+    assert ("a", "configure", "ok") in tasks and ("b", "configure", "ok") in tasks
+
+
+# 3. A chain A→B→C and a diamond (A→B, A→C, B→D, C→D); 5. their teardown.
+CHAIN = node("a", "b") + node("b", "c") + node("c")
+DIAMOND = node("a", "b", "c") + node("b", "d") + node("c", "d") + node("d")
+
+
+@SIDES
+@pytest.mark.parametrize(
+    "templates,edges", [(CHAIN, 2), (DIAMOND, 4)], ids=["chain", "diamond"]
+)
+def test_chains_and_diamonds_deploy_and_tear_down(
+    templates: str, edges: int, ops: Tuple[str, ...]
+) -> None:
+    job = run(ensemble(templates, ops))
+    tasks = assert_completes(job)
+    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[0]] * edges, tasks
+
+    tasks = assert_completes(undeploy(job))
+    assert [op for _, op, _ in relationship_tasks(tasks)] == [ops[2]] * edges, tasks
+    deletes = [name for name, op, _ in tasks if op == "delete"]
+    assert len(deletes) == templates.count("type: test.Node")
+
+
+@SIDES
+def test_a_teardown_removes_a_relationship_whose_node_failed(
+    ops: Tuple[str, ...]
+) -> None:
+    """A removal doesn't wait on its node's requirements: here one of them
+    failed to deploy, and the teardown completes anyway."""
+    manifest = ensemble(
+        node("a", "b", "broken")
+        + node("b")
+        + node("broken", extra=configured_by(FAILING)),
+        ops,
+    )
+    job = run(manifest)
+    assert ("broken", "configure", "error") in ran(job)
+    tasks = ran(undeploy(job))
+    removals = relationship_tasks(tasks)
+    assert removals and all(outcome == "ok" for _, _, outcome in removals), tasks
+    assert ("b", "delete", "ok") in tasks
+
+
+# 4. Two nodes that require each other.
+@SIDES
+def test_a_mutual_requirement_waits_no_more_than_without_relationship_operations(
+    ops: Tuple[str, ...]
+) -> None:
+    """The planner can't order the pair, so one node's configure is blocked
+    whatever the relationships do; their operations add no waiting."""
+    with_ops = ran(run(ensemble(node("a", "b") + node("b", "a"), ops)))
+    without_ops = ran(run(ensemble(node("a", "b") + node("b", "a"), ())))
+    configures = [task for task in with_ops if task[1] == "configure"]
+    assert configures == [task for task in without_ops if task[1] == "configure"]
+    assert all(outcome != "waiting" for _, _, outcome in with_ops), with_ops
+
+
+# 6. A requirement that waits on a manual step in the same job.
+@SIDES
+def test_a_relationship_waits_for_a_requirement_waiting_on_a_step(
+    ops: Tuple[str, ...]
+) -> None:
+    waiting = configured_by(
+        MANUAL, "                  inputs:\n                    instructions: do it\n"
+    )
+    job = run(ensemble(node("a", "w") + node("w", extra=waiting), ops))
+    tasks = ran(job)
+    assert ("w", "configure", "waiting") in tasks
+    # nothing on a's side of the edge runs or is blocked: it waits
+    on_a = [task for task in tasks if task[0] == "a" or task[1] == ops[0] and ops is SOURCE_SIDE]
+    assert on_a and all(outcome == "waiting" for _, _, outcome in on_a), tasks
+
+    (step,) = job.rootResource.find_instance("w").pending_steps.values()
+    result = f'{step["step_id"]}={{"outputs": {{"ticket": "T-1"}}}}'
+    tasks = assert_completes(run(job.out.getvalue(), start=2, step_result=[result]))
+    assert ("a", "configure", "ok") in tasks
+
+
+# 7. The release and its temporary maintenance page (the bug this fixes).
+def _release_manifest() -> str:
+    from tests.test_relationship_reconfigure import MANIFEST
+
+    page_type = (
+        "      Page:\n        derived_from: tosca:Root\n        interfaces:\n"
+        "          defaults:\n            implementation:\n"
+        f"              className: {RECORDING}\n"
+        "          Standard:\n            operations:\n"
+        "              configure:\n              delete:\n"
+    )
+    page = "        page:\n          type: Page\n          directives: [temporary]\n"
+    return (
+        MANIFEST.replace("    node_types:\n", "    node_types:\n" + page_type, 1)
+        .replace("      node_templates:\n", "      node_templates:\n" + page, 1)
+        .replace(
+            "                relationship: upgrade_stop\n",
+            "                relationship: upgrade_stop\n            - dependency: page\n",
+            1,
+        )
+    )
+
+
+def _upgrade(page_fails: bool = False, **options) -> Ran:
+    job = run(_release_manifest().replace("VERSION", "19.4.0"))
+    assert all(outcome == "ok" for _, _, outcome in ran(job)), ran(job)
+    saved = job.out.getvalue().replace("version: 19.4.0", "version: 19.6.0", 1)
+    if page_fails:
+        old = "              configure:\n              delete:\n"
+        assert saved.count(old) == 1
+        saved = saved.replace(
+            old,
+            "              configure:\n                implementation:\n"
+            f"                  className: {FAILING}\n              delete:\n",
+        )
+    return ran(run(saved, start=2, **options))
+
+
+def test_the_stop_is_blocked_when_the_page_fails() -> None:
+    tasks = _upgrade(page_fails=True)
+    assert ("page", "configure", "error") in tasks
+    assert ("upgrade_stop", "pre_configure_source", "blocked") in tasks
+    assert ("release", "configure", "blocked") in tasks
+    assert not [task for task in tasks if task[2] == "waiting"], tasks
+
+
+def test_the_stop_is_blocked_when_only_the_release_is_deployed() -> None:
+    """``--instance release``: the temporary page was deleted, and this job
+    doesn't deploy it."""
+    tasks = _upgrade(instance="release")
+    assert ("upgrade_stop", "pre_configure_source", "blocked") in tasks, tasks
+    assert ("release", "configure", "blocked") in tasks
+
+
+# The relationship's target is one of the source's requirements, so a
+# source-side operation waits for it too.
+@pytest.mark.parametrize("op", ["pre_configure_source", "post_configure_source"])
+def test_a_source_side_operation_is_blocked_when_its_target_fails(op: str) -> None:
+    manifest = ensemble(node("a", "b") + node("b", extra=configured_by(FAILING)), (op,))
+    tasks = ran(run(manifest))
+    assert ("b", "configure", "error") in tasks
+    assert ("dep", op, "blocked") in tasks, tasks
+    assert ("a", "configure", "blocked") in tasks
+
+
+def edges(job: Job, op: str) -> List[Tuple[str, str]]:
+    """(source -> target, outcome) for each ``op`` task in ``job``."""
+    out = []
+    for (name, operation, outcome), task in zip(ran(job), job.workDone.values()):
+        if operation == op:
+            out.append((f"{task.target.source.name}->{task.target.target.name}", outcome))
+    return out
+
+
+def discover(manifest: str) -> Job:
+    """Deploy ``manifest``, then run ``discover`` on it: that runs each
+    node's Install sequence (plan.py's execute_default_install_op)."""
+    deployed = run(manifest)
+    assert all(outcome == "ok" for _, _, outcome in ran(deployed)), ran(deployed)
+    return run(deployed.out.getvalue(), "discover", start=2)
+
+
+def test_add_source_runs_in_the_sources_install_sequence() -> None:
+    """The source's Install sequence runs add_source, which waits for the
+    source's requirements, the target included."""
+    manifest = ensemble(node("a", "b") + node("b"), ("add_source",), install=True)
+    assert edges(discover(manifest), "add_source") == [("a->b", "ok")]
+
+    failing = ensemble(
+        node("a", "b") + node("b", extra=discovered_by(FAILING)), ("add_source",), install=True
+    )
+    assert edges(discover(failing), "add_source") == [("a->b", "blocked")]
+
+
+def test_add_target_runs_in_the_targets_install_sequence() -> None:
+    """The target's Install sequence runs add_target, which waits for the
+    target's requirements, not the source's: c's other requirement f fails,
+    and the add_target for c->d still runs in d's sequence."""
+    # f first, so it has failed by the time d's sequence runs
+    manifest = ensemble(
+        node("f", extra=discovered_by(FAILING)) + node("d") + node("c", "f", "d"),
+        ("add_target",),
+        install=True,
+    )
+    job = discover(manifest)
+    assert ("f", "discover", "error") in ran(job)
+    assert ("c->d", "ok") in edges(job, "add_target"), ran(job)
+

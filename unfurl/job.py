@@ -823,15 +823,40 @@ class ConfigTask(TaskView, ConfigChange):
             # check if the live attributes this task depends on has been set
             missing, reason = _dependency_check(self)
 
+            failed = self.job._failed_targets if self.job else frozenset()
             if not missing:
                 # XXX revisit entry_state, applying it only to dependencies is confusing
                 missing, reason = _dependency_check(
                     self.target,
                     self.configSpec.entry_state,
                     not_ready=not_ready,
-                    failed=self.job._failed_targets if self.job else frozenset(),
+                    failed=failed,
+                )
+            owner = self._relationship_owner()
+            if not missing and owner:
+                # the relationship's own dependencies don't include the node
+                # whose configure sequence runs this operation, so check that
+                # node's, this relationship's target included
+                missing, reason = _dependency_check(
+                    owner,
+                    self.configSpec.entry_state,
+                    not_ready=not_ready,
+                    failed=failed,
                 )
         return missing, reason
+
+    def _relationship_owner(self) -> Optional[NodeInstance]:
+        """For an operation that sets a relationship up, the node whose configure or install sequence runs it."""
+        if not isinstance(self.target, RelationshipInstance):
+            return None
+        operation = self.configSpec.operation
+        if operation in _SOURCE_SIDE_OPERATIONS:
+            return self.target.source
+        if operation in _TARGET_SIDE_OPERATIONS:
+            return self.target.target
+        # remove_target and remove_source: in a teardown, the node's
+        # requirements may be gone already, which would block the removal
+        return None
 
     @property
     def name(self) -> str:  # type: ignore[override]
@@ -968,6 +993,15 @@ def _is_waiting_for(
 
 def _has_failed(dep: Operational, failed: AbstractSet[str]) -> bool:
     return isinstance(dep, EntityInstance) and dep.key in failed
+
+
+# the operations each side's configure or install sequence runs (plan.py)
+_SOURCE_SIDE_OPERATIONS = frozenset(
+    ["pre_configure_source", "post_configure_source", "add_source"]
+)
+_TARGET_SIDE_OPERATIONS = frozenset(
+    ["pre_configure_target", "post_configure_target", "add_target"]
+)
 
 
 def _dependency_check(
@@ -2103,22 +2137,29 @@ class Job(ConfigChange):
     def _requires_a_waiting_instance(self, task: ConfigTask) -> bool:
         """Whether ``task`` depends on an instance with a task waiting in this job.
 
-        Its target depends on the instances it requires, or, when undeploying or
+        Its target, or for an operation that sets a relationship up, the node
+        that operation belongs to, depends on the instances it requires, or, when undeploying or
         stopping, on the instances that require it or are hosted on it.
         Checks and discovery only look at what exists, so they don't wait for one.
         """
         if self.jobOptions.workflow in ("check", "discover"):
             return False
-        if not isinstance(task.target, NodeInstance):
+        # an operation that sets a relationship up waits as the node it belongs to does
+        node = (
+            task.target
+            if isinstance(task.target, NodeInstance)
+            else task._relationship_owner()
+        )
+        if node is None:
             return False
         if self.jobOptions.workflow in ("undeploy", "stop"):
             return any(
                 dependent.key in self._waiting_targets
-                for dependent in task.target.get_operational_dependents()
+                for dependent in node.get_operational_dependents()
             )
         return any(
             rel.target is not None and rel.target.key in self._waiting_targets
-            for rel in task.target.requirements
+            for rel in node.requirements
         )
 
     def _waits_only_for_waiting(
