@@ -11,6 +11,7 @@ from click.testing import CliRunner, Result
 
 from tests.test_relationship_dependencies import (
     FAILING,
+    RECORDING,
     Ran,
     configured_by,
     ensemble,
@@ -39,8 +40,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def deploy(options: str = "", command: str = "deploy") -> Tuple[Ran, Result]:
     """Run the command and return its tasks, as ``ran()`` does, and its result."""
+    approve = [] if command == "check" else ["--approve"]  # check never asks
     result = CliRunner().invoke(
-        cli, [command, "--approve", *shlex.split(options), "ensemble.yaml"]
+        cli, [command, *approve, *shlex.split(options), "ensemble.yaml"]
     )
     assert _latestJobs, result.output
     return ran(_latestJobs[-1]), result
@@ -165,3 +167,30 @@ def test_the_summary_stays_json(project: Path) -> None:
         "--instance release --ignore-dependency page --ignore-dependency stop"
         in result.stderr
     )
+
+
+@pytest.mark.parametrize("instance", ["-i app", ""])
+def test_check_reports_the_instances_it_skips(project: Path, instance: str) -> None:
+    check = f"""\
+          interfaces:
+            Install:
+              operations:
+                check:
+                  implementation:
+                    className: {RECORDING}
+"""
+    (project / "ensemble.yaml").write_text(
+        ensemble(node("db") + node("app", "db", extra=check), ops=())
+    )
+    # "db" isn't deployed yet
+    tasks, result = deploy(f"--jobexitcode error {instance}", command="check")
+    assert not tasks
+    assert result.exit_code == 0, result.output
+    assert (
+        "Not checked:\n  app: required dependencies not operational: db is not created yet\n"
+        in result.output
+    )
+
+    tasks, result = deploy(f"{instance} --ignore-dependency db", command="check")
+    assert outcomes(tasks) == {"app": "ok"}
+    assert "Not checked" not in result.output

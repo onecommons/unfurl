@@ -1272,6 +1272,8 @@ class Job(ConfigChange):
         self._waiting_targets: Set[str] = set()
         # keys of instances whose operation failed in this job
         self._failed_targets: Set[str] = set()
+        # why a check workflow didn't check an instance, by the instance's name
+        self.unchecked_instances: Dict[str, str] = {}
         # the keys of the instances a check operation in this job found
         self._checked_targets: Set[str] = set()
         # results reported for pending steps, by step ID, and the IDs a task used
@@ -2369,8 +2371,14 @@ class Job(ConfigChange):
             return True, "a result was reported for its step"
 
         if req.configSpec.operation == "check":
-            missing, reason = _dependency_check(resource, operational=True)
+            missing, reason = _dependency_check(
+                resource,
+                operational=True,
+                ignored=self.jobOptions.get_ignored_dependencies(resource),
+            )
             if missing:
+                if self.jobOptions.workflow == "check":
+                    self.unchecked_instances[resource.nested_name] = reason
                 return False, reason
             if not workflow:  # XXX redundant: "check" never has workflow set (see _generate_configurations)
                 if (

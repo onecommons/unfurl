@@ -664,6 +664,9 @@ When a job has blocked operations, it ends by printing the options that ignore w
 It leaves out instances that failed or were blocked in that job, because their operations need to succeed first.
 You can't ignore an operation's dependency on an attribute that isn't set yet.
 
+:ref:`check` skips an instance if a required one isn't operational, and lists it with the reason when the job ends.
+``--ignore-dependency`` checks it anyway.
+
 Both options apply to the ``--instance`` they follow, or to every instance if they come before any ``--instance``:
 
 .. code-block:: shell

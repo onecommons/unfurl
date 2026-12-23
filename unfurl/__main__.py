@@ -1025,6 +1025,19 @@ def _print_ignore_dependency_hint(job: "Job", options) -> str:
     return text
 
 
+def _print_unchecked_instances(job: "Job", options) -> str:
+    """Print the instances that the check workflow skipped and why."""
+    if not job.unchecked_instances:
+        return ""
+    text = (
+        "Not checked:\n  "
+        + "\n  ".join(f"{name}: {why}" for name, why in job.unchecked_instances.items())
+        + "\nTo check them anyway, use --ignore-dependency."
+    )
+    click.echo(text, err=_json_output(options))
+    return text
+
+
 def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -1155,6 +1168,7 @@ def _run_local(ensemble: Optional[str], options: dict):
             summary = _print_summary(job, options)
             if not job.jobOptions.planOnly:
                 summary += _print_ignore_dependency_hint(job, options)
+                summary += _print_unchecked_instances(job, options)
         if job.jobOptions.planOnly and job.aborted and rendered:
             click.echo(
                 f"Plan has errors: {len(rendered[2])} task(s) couldn't be created or rendered.",
