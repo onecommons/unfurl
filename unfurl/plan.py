@@ -25,6 +25,7 @@ from .runtime import (
     NodeInstance,
     EntityInstance,
     HasInstancesInstance,
+    RelationshipInstance,
     TopologyInstance,
 )
 from .util import UnfurlError
@@ -344,20 +345,25 @@ class Plan:
                         reason,
                     )
 
-    def _has_pending_relationship_operation(self, resource: NodeInstance) -> bool:
-        """Whether an earlier deploy paused, or waited for a result, at a relationship
-        operation in ``resource``'s configure sequence."""
-        operations = [
+    def _get_relationship_ends(
+        self, resource: NodeInstance
+    ) -> List[Tuple[RelationshipInstance, str]]:
+        """``resource``'s relationships and which end of each it is."""
+        return [
             (relationship, "source") for relationship in resource.requirements
         ] + [
             (relationship, "target")
             for capability in resource.capabilities
             for relationship in capability.relationships
         ]
+
+    def _has_pending_relationship_operation(self, resource: NodeInstance) -> bool:
+        """Whether an earlier deploy paused, or waited for a result, at a relationship
+        operation in ``resource``'s configure sequence."""
         return any(
             key in (f"Configure.pre_configure_{end}", f"Configure.post_configure_{end}")
             and step.get("workflow") in (None, self.workflow)
-            for relationship, end in operations
+            for relationship, end in self._get_relationship_ends(resource)
             for key, step in (relationship.pending_steps or {}).items()
         )
 
@@ -1052,6 +1058,11 @@ class DeployPlan(Plan):
                     return Reason.upgrade
 
         reason = self.check_for_repair(instance)
+        if not reason and self._needs_reconnecting(instance):
+            # repair it from its configure operation on
+            instance.local_status = Status.error
+            instance.state = NodeState.created
+            return Reason.repair
         # there isn't a new config to run, see if the last applied config needs to be re-run
         if not reason:
             if "check" in instance.template.directives:
@@ -1079,6 +1090,23 @@ class DeployPlan(Plan):
                 if jobOptions.detects_changes(instance):
                     return Reason.reconfigure
         return reason
+
+    def _needs_reconnecting(self, instance: EntityInstance) -> bool:
+        """Whether configuring a working node runs operations on a relationship that was
+        torn down or failed."""
+        return (
+            isinstance(instance, NodeInstance)
+            and self.jobOptions.repair != "none"
+            and instance.local_status in (Status.ok, Status.degraded)
+            and not instance.is_managed()
+            and not self.is_instance_read_only(instance)
+            and any(
+                relationship.local_status in (Status.absent, Status.error)
+                and _find_implementation("Configure", operation + end, relationship.template)
+                for relationship, end in self._get_relationship_ends(instance)
+                for operation in ("pre_configure_", "post_configure_")
+            )
+        )
 
     def check_for_repair(self, instance) -> Optional[str]:
         jobOptions = self.jobOptions

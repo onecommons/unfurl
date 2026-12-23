@@ -14,10 +14,12 @@ from unfurl.yamlmanifest import YamlManifest
 WAITING: Set[str] = set()
 FAILING: Set[str] = set()
 GONE: Set[str] = set()
+BREAKING: Set[str] = set()
 
 
 class SequenceConfigurator(Configurator):
-    """Uses one API call. The operations in WAITING wait, the ones in FAILING fail."""
+    """Uses one API call. The operations in WAITING wait, the ones in FAILING fail,
+    the ones in BREAKING fail after changing something."""
 
     meters = {"api_calls": "API calls"}
 
@@ -26,6 +28,8 @@ class SequenceConfigurator(Configurator):
             yield task.awaiting()
         elif name(task) in GONE:
             yield task.done(True, False, Status.absent)
+        elif name(task) in BREAKING:
+            yield task.done(False, True)
         elif name(task) in FAILING:
             yield task.done(False, False)
         else:
@@ -90,6 +94,7 @@ def reset() -> None:
     WAITING.clear()
     FAILING.clear()
     GONE.clear()
+    BREAKING.clear()
 
 
 def deploy(manifest: str, **options) -> Job:
@@ -337,9 +342,9 @@ def test_a_teardown_without_deletes_finishes(step: bool) -> None:
     manifest = MANIFEST.replace(all_operations, operations(16, "configure"))
     expected = ["dependency.remove_target", "dependency.remove_source"]
     job = deploy(manifest)
-    for force in ({}, {"force": True}):  # again after configuring it again
-        job = deploy(job.out.getvalue(), **force)
-        assert ("app.configure" in ran(job)) == bool(force)
+    for configured in (False, True):  # again after deploying it again
+        job = deploy(job.out.getvalue())
+        assert ("app.configure" in ran(job)) == configured
         runs = []
         for _ in range(len(expected) + 2):
             job = teardown(job.out.getvalue(), step=step)
@@ -347,3 +352,83 @@ def test_a_teardown_without_deletes_finishes(step: bool) -> None:
         assert [name for names in runs for name in names] == expected
         assert runs[-2:] == [[], []]
         assert local_statuses(job) == [Status.ok, Status.ok]
+
+
+ALL_OPERATIONS = operations(16, "create", "configure", "start", "stop", "delete")
+NO_DELETE = operations(16, "create", "configure", "start")
+RECONNECT = SEQUENCE[4:]
+
+
+def torn_down(manifest: str = MANIFEST, keep_db: bool = True) -> str:
+    """The ensemble after a deploy and a teardown that leaves "app" and maybe "db" running."""
+    before, after = manifest.rsplit(ALL_OPERATIONS, 1)
+    if keep_db:
+        before = before.replace(ALL_OPERATIONS, NO_DELETE)
+    job = teardown(deploy(before + NO_DELETE + after).out.getvalue())
+    assert local_statuses(job) == [Status.ok if keep_db else Status.absent, Status.ok]
+    return job.out.getvalue()
+
+
+@pytest.mark.parametrize("keep_db", [True, False])
+def test_a_deploy_connects_nodes_a_teardown_disconnected(keep_db: bool) -> None:
+    job = deploy(torn_down(keep_db=keep_db))
+    assert ran(job) == ([] if keep_db else SEQUENCE[:3]) + RECONNECT
+    assert local_statuses(job) == [Status.ok, Status.ok]
+    assert not ran(deploy(job.out.getvalue()))
+
+
+@pytest.mark.parametrize("failing", RECONNECT)
+def test_connecting_again_recovers_from_a_failure(failing: str) -> None:
+    manifest = torn_down()
+    FAILING.add(failing)
+    failed = deploy(manifest)
+    FAILING.clear()
+    assert ran(failed) == RECONNECT[: RECONNECT.index(failing)]
+    job = deploy(failed.out.getvalue())
+    assert ran(job)[-1] == "app.start"
+    assert failing in ran(job)
+    assert local_statuses(job) == [Status.ok, Status.ok]
+    assert not ran(deploy(job.out.getvalue()))
+
+
+def test_step_connects_again() -> None:
+    manifest = torn_down()
+    steps = []
+    for _ in range(len(RECONNECT) + 1):
+        job = deploy(manifest, step=True)
+        steps.append(ran(job))
+        manifest = job.out.getvalue()
+    assert steps == [[operation] for operation in RECONNECT] + [[]]
+
+
+def test_a_deploy_connects_again_after_a_teardown_fails_to_disconnect() -> None:
+    manifest = MANIFEST.replace(ALL_OPERATIONS, NO_DELETE).replace(
+        operations(24, "remove_source", "remove_target"), operations(24, "remove_target")
+    )
+    deployed = deploy(manifest).out.getvalue()
+    BREAKING.add("dependency.remove_target")
+    failed = teardown(deployed)
+    relationship = failed.rootResource.find_resource("app").requirements[0]
+    assert relationship.local_status == Status.error
+    assert local_statuses(failed) == [Status.ok, Status.ok]
+    job = deploy(failed.out.getvalue())
+    assert ran(job) == RECONNECT
+    assert not ran(deploy(job.out.getvalue()))
+
+
+def test_only_the_end_with_operations_is_configured_again() -> None:
+    source = operations(24, "pre_configure_source", "post_configure_source")
+    target = MANIFEST.replace(source, operations(24, "pre_configure_target"))
+    assert ran(deploy(torn_down(target))) == [
+        "dependency.pre_configure_target",
+        "db.configure",
+        "db.start",
+    ]
+    assert ran(deploy(torn_down(MANIFEST.replace(source, "")))) == []
+
+
+def test_connecting_again_is_a_repair() -> None:
+    manifest = torn_down()
+    assert ran(deploy(manifest, repair="none")) == []
+    job = deploy(manifest)
+    assert {task.reason for task in job.workDone.values()} == {"repair"}

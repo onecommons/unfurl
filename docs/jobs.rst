@@ -606,6 +606,7 @@ After ensemble is created, running a job will compared with the current state of
 The deploy workflow follows these rules:
 
 * Any existing instance that not at the expecting status or state. (this is controlled by the :cli:`--repair<cmdoption-unfurl-deploy-repair>` option). (reason: repair)
+* An instance with a relationship that was torn down or failed, for example because the instance at its other end was deleted and is being created again. If the relationship defines ``pre_configure_*`` or ``post_configure_*`` operations for the instance, they run again with its ``configure`` and ``start`` operations. (also controlled by :cli:`--repair<cmdoption-unfurl-deploy-repair>`) (reason: repair)
 * Previously created resources already in their desired state are evaluated to see if their configuration changed (controlled by the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` option) (reason: reconfigure).
 * New templates will create new resources (reason "new") (disabled by the :cli:`--skip-new<cmdoption-unfurl-deploy-skip-new>` flag)
 * If the :cli:`--check<cmdoption-unfurl-deploy-check>` flag is set, the ``"check" operation`` will be run before trying to create the instance.
