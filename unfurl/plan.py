@@ -463,6 +463,7 @@ class Plan:
         if (
             resource.state in [NodeState.starting, NodeState.started]
             or self.workflow == "stop"
+            or "Standard.stop" in (resource.pending_steps or {})  # it was paused
         ):
             nodeState: Optional[NodeState] = NodeState.stopping
             op = "Standard.stop"
@@ -615,7 +616,7 @@ class Plan:
             skip = "read-only instance"
         elif created_by_this_job:
             pass
-        elif resource.local_status in [Status.absent, Status.pending]:
+        elif _is_missing(resource):
             skip = "instance doesn't exist"
         elif not resource.created:
             # discovered resources are ignored by the plan (to override, mark instance as protected or add protected directive)
@@ -630,7 +631,7 @@ class Plan:
         elif resource.is_managed():
             if not self.jobOptions.destroyunmanaged:
                 manager = resource.query(resource.created)  # "created" should be a key
-                if manager and manager.local_status in [Status.absent, Status.pending]:
+                if manager and _is_missing(manager):
                     # if the manager resource was deleted assume it deleted this instance too
                     skip = f"the instance ({resource.created}) that managed this one no longer exist"
                     no_cancel = True
@@ -1471,6 +1472,14 @@ def get_operational_dependents(
             for child in get_operational_dependents(dep, seen):
                 yield child
             yield dep
+
+
+def _is_missing(instance: EntityInstance) -> bool:
+    """Whether ``instance`` was deleted or never created. A pending one exists if it
+    was stopped or if its deploy paused after creating it."""
+    return instance.local_status == Status.absent or (
+        instance.local_status == Status.pending and not instance.created
+    )
 
 
 def select_dependents(

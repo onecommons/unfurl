@@ -553,6 +553,17 @@ class ConfigTask(TaskView, ConfigChange):
             self.target.local_status = get_success_status(
                 cast(Job, self.job).jobOptions.workflow
             )
+        elif (
+            result.modified
+            and self.target.local_status in (None, Status.pending, Status.absent)
+            and self.configSpec.interface == "Standard"
+            and self.job
+            and self.job.jobOptions.workflow == "deploy"
+        ):
+            # set these now in case the rest of the workflow doesn't run in this job
+            if self.target.created is None or self.target.local_status == Status.absent:
+                self.target.created = self.changeId
+            self.target.local_status = Status.pending
         # otherwise doesn't need to modify target status (we'll do that when the workflow ends)
         return False
 
@@ -576,6 +587,21 @@ class ConfigTask(TaskView, ConfigChange):
             return True
         return False
 
+    def _drop_steps_if_absent(self) -> None:
+        """Forget the target's pending steps if it's gone, since they can't complete."""
+        target = self.target
+        if target.local_status != Status.absent or not target.pending_steps:
+            return
+        if isinstance(target, RelationshipInstance):
+            # the operations of the node on its other end may still have to run
+            target.pending_steps = {
+                key: step
+                for key, step in target.pending_steps.items()
+                if step.get("kind") == "pause" or step.get("workflow") == "undeploy"
+            } or None
+        else:
+            target.pending_steps = None
+
     def _finished_workflow(self, successStatus: Optional[Status], workflow: str):
         # non-readonly workflow finished successfully
         instance = self.target
@@ -583,6 +609,7 @@ class ConfigTask(TaskView, ConfigChange):
             instance.local_status = successStatus
             self.modified_target = True
             self.target_status = instance.local_status
+        self._drop_steps_if_absent()
         if instance.last_change != self.changeId:
             # save to create a linked list of tasks that modified the target
             self.previousId = instance.last_change
@@ -663,9 +690,7 @@ class ConfigTask(TaskView, ConfigChange):
                 self.target.pending_steps = {
                     k: v for k, v in pending.items() if k != key
                 } or None
-            if self.target.local_status == Status.absent:
-                # the instance is gone, so its other steps can't complete
-                self.target.pending_steps = None
+            self._drop_steps_if_absent()
         self.modified_target = (
             targetChanged or self.target_status != self.target.local_status
         )
@@ -1062,7 +1087,23 @@ def _in_a_relationship_sequence(req: TaskRequest) -> bool:
     )
 
 
-def _ran_before_pause(req: TaskRequest) -> bool:
+def _source_was_removed(req: TaskRequest) -> bool:
+    """Whether ``req`` is a ``remove_source`` that already ran for its deleted source."""
+    relationship = req.target
+    if req.configSpec.operation != "remove_source" or not isinstance(
+        relationship, RelationshipInstance
+    ):
+        return False
+    source = relationship.source
+    return bool(
+        source
+        and source.local_status == Status.absent
+        and relationship.local_status == Status.absent
+        and (relationship.last_change or "") > (source.last_change or "")
+    )
+
+
+def _ran_before_pause(req: TaskRequest, workflow: Optional[str]) -> bool:
     """Whether an earlier job paused, or waited for a result, after ``req`` in its sequence."""
 
     def is_pending(other: PlanRequest) -> bool:
@@ -1073,12 +1114,19 @@ def _ran_before_pause(req: TaskRequest) -> bool:
     if not req.group or is_pending(req) or req.startState is None:
         return False
     if _in_a_relationship_sequence(req):
-        # starting a later operation sets the relationship's state back to this
-        reached = req.startState
+        # its operations share a state, but the first one to succeed sets its status
+        if req.target.local_status != get_success_status(workflow):
+            return False
     else:
-        reached = NodeState(req.startState + 1)
-    if (req.target.state or NodeState.initial) < reached:
-        return False
+        state = req.target.state or NodeState.initial
+        if state <= req.startState or (
+            workflow == "deploy" and state > NodeState.started  # it's gone or stopped
+        ):
+            return False
+    if req.configSpec.operation == "remove_target" and "Configure.remove_source" in (
+        req.target.pending_steps or {}
+    ):
+        return True  # planned in the group of the node on the other end
     siblings = req.group.children
     return any(is_pending(later) for later in siblings[siblings.index(req) + 1 :])
 
@@ -2521,6 +2569,12 @@ class Job(ConfigChange):
             # relationship's status, which mustn't skip the others
             return False, "instance already has desired status"
 
+        if workflow == "undeploy" and _source_was_removed(req):
+            return False, "it ran after its source was deleted"
+
+        if workflow in ("deploy", "undeploy") and _ran_before_pause(req, workflow):
+            return False, "it ran before the job paused"
+
         if req.startState and resource.state and workflow == "deploy":
             # if we set a startState and force isn't set then only run
             # if we haven't already advanced to that state by another operation
@@ -2533,7 +2587,7 @@ class Job(ConfigChange):
                         resource.state <= NodeState.stopped,
                         "can't start a missing instance",
                     )
-            elif resource.state > entryTest or _ran_before_pause(req):
+            elif resource.state > entryTest:
                 return False, "instance already entered state"
         return True, "passed"
 

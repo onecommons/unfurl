@@ -1,4 +1,4 @@
-"""However a deploy is interrupted, deploying again runs each operation once, in order."""
+"""However a deploy or teardown is interrupted, running it again runs each operation once, in order."""
 
 import io
 from typing import List, Set
@@ -13,6 +13,7 @@ from unfurl.yamlmanifest import YamlManifest
 
 WAITING: Set[str] = set()
 FAILING: Set[str] = set()
+GONE: Set[str] = set()
 
 
 class SequenceConfigurator(Configurator):
@@ -23,6 +24,8 @@ class SequenceConfigurator(Configurator):
     def run(self, task: TaskView):
         if name(task) in WAITING:
             yield task.awaiting()
+        elif name(task) in GONE:
+            yield task.done(True, False, Status.absent)
         elif name(task) in FAILING:
             yield task.done(False, False)
         else:
@@ -53,7 +56,7 @@ spec:
           interfaces:
             Standard:
               operations:
-{operations(16, "create", "configure", "start")}\
+{operations(16, "create", "configure", "start", "stop", "delete")}\
         app:
           type: tosca:Root
           requirements:
@@ -64,11 +67,11 @@ spec:
                   interfaces:
                     Configure:
                       operations:
-{operations(24, "pre_configure_source", "post_configure_source")}\
+{operations(24, "pre_configure_source", "post_configure_source", "remove_source", "remove_target")}\
           interfaces:
             Standard:
               operations:
-{operations(16, "create", "configure", "start")}"""
+{operations(16, "create", "configure", "start", "stop", "delete")}"""
 
 SEQUENCE = [
     "db.create",
@@ -86,6 +89,7 @@ SEQUENCE = [
 def reset() -> None:
     WAITING.clear()
     FAILING.clear()
+    GONE.clear()
 
 
 def deploy(manifest: str, **options) -> Job:
@@ -177,3 +181,151 @@ def test_an_operation_that_failed_runs_again(failing: str, paused: bool) -> None
     assert failing in ran(again)
     assert ran(again)[-1] == SEQUENCE[-1]
     assert again.status == Status.ok
+
+
+TEARDOWN = [
+    "app.stop",
+    "dependency.remove_target",
+    "app.delete",
+    "db.stop",
+    "dependency.remove_source",
+    "db.delete",
+]
+
+
+def local_statuses(job: Job) -> List[Status]:
+    return [job.rootResource.find_resource(n).local_status for n in ("db", "app")]
+
+
+def teardown(manifest: str, **options) -> Job:
+    return deploy(manifest, workflow="undeploy", **options)
+
+
+def finish_teardown(job: Job, before: List[str]) -> None:
+    again = teardown(job.out.getvalue())
+    assert before + ran(again) == TEARDOWN
+    assert local_statuses(again) == [Status.absent, Status.absent]
+    assert not ran(teardown(again.out.getvalue()))
+
+
+def test_step_runs_the_teardown() -> None:
+    manifest = deploy(MANIFEST).out.getvalue()
+    steps = []
+    for _ in TEARDOWN:
+        job = teardown(manifest, step=True)
+        steps.append(ran(job))
+        manifest = job.out.getvalue()
+    assert steps == [[operation] for operation in TEARDOWN]
+    assert local_statuses(job) == [Status.absent, Status.absent]
+
+
+@pytest.mark.parametrize("count", range(1, len(TEARDOWN)))
+def test_a_teardown_after_steps_finishes(count: int) -> None:
+    manifest = deploy(MANIFEST).out.getvalue()
+    for _ in range(count):
+        job = teardown(manifest, step=True)
+        manifest = job.out.getvalue()
+    finish_teardown(job, TEARDOWN[:count])
+
+
+@pytest.mark.parametrize("waiting", TEARDOWN)
+def test_a_teardown_after_a_wait_finishes(waiting: str) -> None:
+    manifest = deploy(MANIFEST).out.getvalue()
+    WAITING.add(waiting)
+    job = teardown(manifest)
+    before = ran(job)
+    assert before == TEARDOWN[: TEARDOWN.index(waiting)]
+    assert ran(teardown(job.out.getvalue())) == [], "it still waits"
+    WAITING.clear()
+    finish_teardown(job, before)
+
+
+@pytest.mark.parametrize("redeploy", [False, True])
+@pytest.mark.parametrize("count", range(1, len(SEQUENCE)))
+def test_a_paused_deploy_can_be_torn_down(count: int, redeploy: bool) -> None:
+    manifest = MANIFEST
+    if redeploy:
+        manifest = teardown(deploy(manifest).out.getvalue()).out.getvalue()
+    for _ in range(count):
+        manifest = deploy(manifest, step=True).out.getvalue()
+    job = teardown(manifest)
+    for name in ("db", "app"):
+        created = f"{name}.create" in SEQUENCE[:count]
+        assert (f"{name}.delete" in ran(job)) == created
+        status = job.rootResource.find_resource(name).local_status
+        never_created = Status.absent if redeploy else Status.pending
+        assert status == (Status.absent if created else never_created)
+        if created:
+            assert not job.rootResource.find_resource(name).pending_steps
+    assert ran(deploy(job.out.getvalue())) == SEQUENCE
+
+
+def test_a_stopped_instance_can_be_torn_down() -> None:
+    stopped = deploy(deploy(MANIFEST).out.getvalue(), workflow="stop")
+    assert ran(stopped) == ["app.stop", "db.stop"]
+    assert not ran(deploy(stopped.out.getvalue(), workflow="stop"))
+    job = teardown(stopped.out.getvalue())
+    assert ran(job) == [name for name in TEARDOWN if "stop" not in name]
+    assert local_statuses(job) == [Status.absent, Status.absent]
+
+
+def test_an_instance_whose_create_waits_isnt_deleted() -> None:
+    WAITING.add("app.create")
+    job = deploy(MANIFEST)
+    assert "app.delete" not in ran(teardown(job.out.getvalue()))
+
+
+def test_an_instance_that_is_gone_after_a_pause_is_created_again() -> None:
+    manifest = MANIFEST
+    for _ in range(4):
+        job = deploy(manifest, step=True)
+        manifest = job.out.getvalue()
+    app = "        app:\n"
+    check = f"""\
+            Install:
+              operations:
+{operations(16, "check")}"""
+    assert manifest.count("            Standard:\n") == 2
+    GONE.add("app.check")
+    head, tail = manifest.split(app, 1)
+    manifest = head + app + tail.replace("            Standard:\n", check + "            Standard:\n", 1)
+    assert ran(deploy(manifest, check=True)) == ["app.check", *SEQUENCE[3:]]
+
+
+@pytest.mark.parametrize("step", [False, True])
+def test_a_target_without_a_delete_is_told_once(step: bool) -> None:
+    all_operations = operations(16, "create", "configure", "start", "stop", "delete")
+    manifest = MANIFEST.replace(all_operations, operations(16, "configure"), 1)
+    expected = ["app.stop", "dependency.remove_target", "app.delete", "dependency.remove_source"]
+    for _ in range(2):  # again after deploying it again
+        job = deploy(manifest)
+        runs = []
+        for _ in range(len(expected) + 2):
+            job = teardown(job.out.getvalue(), step=step)
+            runs.append(ran(job))
+        assert [name for names in runs for name in names] == expected
+        assert runs[-2:] == [[], []]
+        manifest = job.out.getvalue()
+
+
+def test_a_target_is_told_after_its_source_fails_to_delete() -> None:
+    all_operations = operations(16, "create", "configure", "start", "stop", "delete")
+    manifest = MANIFEST.replace(all_operations, operations(16, "configure"), 1)
+    deployed = deploy(manifest).out.getvalue()
+    FAILING.add("app.delete")
+    failed = teardown(deployed)
+    FAILING.clear()
+    assert ran(teardown(failed.out.getvalue()))[-2:] == ["app.delete", "dependency.remove_source"]
+
+
+def test_a_target_is_told_when_its_source_has_no_delete() -> None:
+    all_operations = operations(16, "create", "configure", "start", "stop", "delete")
+    manifest = deploy(MANIFEST.replace(all_operations, operations(16, "configure"))).out.getvalue()
+    FAILING.add("dependency.remove_source")
+    failed = teardown(manifest)
+    FAILING.clear()
+    assert ran(failed)[0] == "dependency.remove_target"
+    assert "dependency.remove_source" in ran(teardown(failed.out.getvalue()))
+    step = teardown(manifest, step=True)
+    assert ran(step) == ["dependency.remove_target"]
+    assert ran(teardown(step.out.getvalue(), step=True)) == ["dependency.remove_source"]
