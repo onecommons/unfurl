@@ -475,7 +475,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 7
+    CACHE_VERSION = 8
 
     def __init__(
         self,

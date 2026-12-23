@@ -1,12 +1,14 @@
 # Copyright (c) 2020 Adam Souzis
 # SPDX-License-Identifier: MIT
+import copyreg
 import itertools
 import re
+import sys
 from typing import Any, Callable, Dict, List, MutableMapping, Optional, Tuple, Union
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from collections.abc import Mapping, MutableSequence, Sequence
 
-from ruamel.yaml.comments import CommentedMap, CommentedBase
+from ruamel.yaml.comments import CommentedMap, CommentedBase, CommentedOrderedMap
 from ruamel.yaml.scalarstring import ScalarString
 
 from .logs import sensitive
@@ -28,6 +30,22 @@ def _mapCtor(self):
 
 
 CommentedMap.mapCtor = property(_mapCtor)  # type: ignore
+
+
+def _reduce_commented_map(doc: CommentedMap) -> Tuple[Any, ...]:
+    """Pickle ``doc`` with its slots, which hold its comments."""
+    reduced = OrderedDict.__reduce__(doc)
+    slots = {
+        name: getattr(doc, name)
+        for name in CommentedMap.__slots__
+        if hasattr(doc, name)
+    }
+    return (*reduced[:2], (reduced[2], slots), *reduced[3:])
+
+
+if sys.version_info < (3, 11):  # OrderedDict's __reduce__ leaves slots out
+    for _cls in (CommentedMap, CommentedOrderedMap):
+        copyreg.pickle(_cls, _reduce_commented_map)
 
 # we can't subclass CommentedMap so we need to monkey patch
 __base__deepcopy__ = CommentedMap.__deepcopy__

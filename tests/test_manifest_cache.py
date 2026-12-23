@@ -1,6 +1,8 @@
 """When a changed file stops an ensemble being loaded from the manifest cache."""
 
+import io
 import os
+import pickle
 import sys
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -14,6 +16,7 @@ from unfurl.localenv import LocalEnv
 from unfurl.planrequests import TaskRequest, create_task_request
 from unfurl.testing import init_project
 from unfurl.util import UnfurlError
+from unfurl.yamlloader import make_yaml
 from unfurl.yamlmanifest import YamlManifest
 
 # like a project made with `unfurl init`: its root is the "spec" repository, the
@@ -262,6 +265,28 @@ def test_a_cache_saved_by_a_readonly_load_can_be_deployed(
     assert manifest is restored[-1]
     with pytest.raises(UnfurlError, match="set to readonly"):
         manifest.manifest.save()
+
+
+@pytest.mark.parametrize("tag", ["", "!!omap"])
+def test_a_pickled_document_keeps_its_comments(tag: str) -> None:
+    text = f"""\
+# the document
+base: &base
+  a: 1  # a comment
+same: *base
+merged:
+  <<: *base
+  b: 2
+nested: {tag}
+{"- c: 1  # in an ordered map" if tag else "  c: 1  # nested"}
+"""
+    doc = make_yaml().load(text)
+    expected = io.StringIO()
+    make_yaml().dump(doc, expected)
+    assert expected.getvalue().count("#") == 3
+    pickled = io.StringIO()
+    make_yaml().dump(pickle.loads(pickle.dumps(doc)), pickled)
+    assert pickled.getvalue() == expected.getvalue()
 
 
 OTHER_ENSEMBLE = """\
