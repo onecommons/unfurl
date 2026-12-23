@@ -99,6 +99,32 @@ def test_force_doesnt_run_an_instance_whose_dependency_failed(project: Path) -> 
     assert outcomes(tasks) == {"release": "ok"}
 
 
+@pytest.mark.parametrize("force", [True, False])
+def test_a_blocked_dependency_that_was_ok_blocks_its_dependents(
+    project: Path, monkeypatch: pytest.MonkeyPatch, force: bool
+) -> None:
+    ensemble_path = project / "ensemble.yaml"
+    before = node("stop") + node("release", "stop")
+    ensemble_path.write_text(ensemble(before, ops=()))
+    assert outcomes(deploy()[0]) == {"stop": "ok", "release": "ok"}
+
+    # now "stop" also requires a page the job doesn't select
+    after = node("page") + node("stop", "page") + node("release", "stop")
+    saved = ensemble_path.read_text()
+    deployed = saved[saved.index("\nstatus:") + 1 :]
+    ensemble_path.write_text(ensemble(after, ops=()) + deployed)
+    if not force:
+        monkeypatch.setenv("VERSION", "2")
+    options = ("--force " if force else "") + "-i stop -i release"
+    tasks, result = deploy(options)
+    assert outcomes(tasks) == {"stop": "blocked", "release": "blocked"}
+    # only what blocked "stop" is suggested
+    assert "add:\n  --instance stop --ignore-dependency page\n" in result.output
+
+    tasks, _ = deploy(options + " --ignore-dependency stop")
+    assert outcomes(tasks) == {"stop": "blocked", "release": "ok"}
+
+
 def test_ignore_dependency_applies_only_to_its_instance(project: Path) -> None:
     tasks, result = deploy("-i stop -i release --ignore-dependency page --ignore-dependency stop")
     assert outcomes(tasks) == {"stop": "blocked", "release": "ok"}
