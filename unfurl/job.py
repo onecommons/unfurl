@@ -1062,6 +1062,27 @@ def _in_a_relationship_sequence(req: TaskRequest) -> bool:
     )
 
 
+def _ran_before_pause(req: TaskRequest) -> bool:
+    """Whether an earlier job paused, or waited for a result, after ``req`` in its sequence."""
+
+    def is_pending(other: PlanRequest) -> bool:
+        return isinstance(other, TaskRequest) and other.configSpec.step_key in (
+            other.target.pending_steps or {}
+        )
+
+    if not req.group or is_pending(req) or req.startState is None:
+        return False
+    if _in_a_relationship_sequence(req):
+        # starting a later operation sets the relationship's state back to this
+        reached = req.startState
+    else:
+        reached = NodeState(req.startState + 1)
+    if (req.target.state or NodeState.initial) < reached:
+        return False
+    siblings = req.group.children
+    return any(is_pending(later) for later in siblings[siblings.index(req) + 1 :])
+
+
 def _dependency_check(
     instance: Operational,
     state: Optional[NodeState] = None,
@@ -2529,7 +2550,7 @@ class Job(ConfigChange):
                         resource.state <= NodeState.stopped,
                         "can't start a missing instance",
                     )
-            elif resource.state > entryTest:
+            elif resource.state > entryTest or _ran_before_pause(req):
                 return False, "instance already entered state"
         return True, "passed"
 

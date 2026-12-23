@@ -344,6 +344,23 @@ class Plan:
                         reason,
                     )
 
+    def _has_pending_relationship_operation(self, resource: NodeInstance) -> bool:
+        """Whether an earlier deploy paused, or waited for a result, at a relationship
+        operation in ``resource``'s configure sequence."""
+        operations = [
+            (relationship, "source") for relationship in resource.requirements
+        ] + [
+            (relationship, "target")
+            for capability in resource.capabilities
+            for relationship in capability.relationships
+        ]
+        return any(
+            key in (f"Configure.pre_configure_{end}", f"Configure.post_configure_{end}")
+            and step.get("workflow") in (None, self.workflow)
+            for relationship, end in operations
+            for key, step in (relationship.pending_steps or {}).items()
+        )
+
     def execute_default_deploy(
         self, resource: NodeInstance, reason: Optional[str] = None, inputs=None
     ) -> Iterator[TaskRequest]:
@@ -383,6 +400,7 @@ class Plan:
             or resource.state < NodeState.configured
             or self.jobOptions.is_forced(resource)
             or status in (Status.error, Status.absent)
+            or self._has_pending_relationship_operation(resource)
         ):
             yield from self._execute_default_configure(resource, reason, inputs)
 
