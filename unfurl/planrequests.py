@@ -777,16 +777,37 @@ class TaskRequestGroup(PlanRequest):
         self.workflow = workflow
         self.starting_status = target.local_status
         self.children: List[PlanRequest] = []
+        # every operation that deploys the target, if a check might find it missing
+        self.if_missing: List[TaskRequest] = []
 
     def get_operation_artifacts(self) -> List["JobRequest"]:
         artifacts: List[JobRequest] = []
-        for req in self.children:
+        for req in [*self.children, *self.if_missing]:
             artifacts.extend(req.get_operation_artifacts())
         return artifacts
 
     def add_request(self, req: PlanRequest) -> None:
         self.children.append(req)
         req.group = self
+
+    def add_missing(self) -> List["TaskRequest"]:
+        """Plan every operation in ``if_missing`` and return those not already planned."""
+        planned = {
+            (req.target.key, req.configSpec.step_key): req
+            for req in self.children
+            if isinstance(req, TaskRequest) and req.reason != Reason.reconfigure
+        }
+        added: List[TaskRequest] = []
+        sequence: List[PlanRequest] = []
+        for req in self.if_missing:
+            existing = planned.pop((req.target.key, req.configSpec.step_key), None)
+            if not existing:
+                req.group = self
+                added.append(req)
+            sequence.append(existing or req)
+        self.children = [*planned.values(), *sequence]
+        self.if_missing = []
+        return added
 
     def get_previous(self, req) -> Optional[PlanRequest]:
         siblings = self.children

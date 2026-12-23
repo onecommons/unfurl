@@ -259,16 +259,94 @@ def test_a_started_instance_is_left_alone_if_its_status_is_still_unknown(
     assert applied(job) == "1"
 
 
-def test_an_instance_that_is_gone_is_not_ok_after_only_create_ran(
+RECREATE = [
+    "check",
+    "create",
+    "pre_configure_source",
+    "configure",
+    "post_configure_source",
+    "start",
+]
+
+
+@pytest.mark.parametrize("version", ["1", "2"])
+@pytest.mark.parametrize("status", ["absent", "pending"])
+@pytest.mark.parametrize("start", [True, False], ids=["start", "no start"])
+def test_an_instance_the_check_finds_gone_is_deployed_again(
+    started: str,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    status: str,
+    start: bool,
+) -> None:
+    job = run(ensemble("create", "configure", *["start"] * start))
+    unknown = fail(job.out.getvalue(), "check", monkeypatch, workflow="check")
+    monkeypatch.setenv("VERSION", version)
+    monkeypatch.setenv("CHECK_STATUS", status)
+    job = run(unknown)
+    assert operations(job) == RECREATE[: 6 if start else 5]
+    assert applied(job) == version
+    app = job.rootResource.find_resource("app")
+    assert (app.local_status, job.status) == (Status.ok, Status.ok)
+    assert not operations(run(job.out.getvalue()))
+
+
+def test_an_instance_with_the_check_directive_is_deployed_again(
     started: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    job = run(ensemble("create", "configure"))
-    unknown = fail(job.out.getvalue(), "check", monkeypatch, workflow="check")
-    monkeypatch.setenv("VERSION", "2")
+    manifest = ensemble("create", "configure", "start").replace(
+        "        app:\n", "        app:\n          directives: [check]\n"
+    )
+    job = run(manifest)
+    assert operations(run(job.out.getvalue())) == ["check"]
+    monkeypatch.setenv("CHECK_STATUS", "absent")
+    assert operations(run(job.out.getvalue())) == RECREATE
+
+
+def test_a_dependent_waits_for_an_instance_that_is_deployed_again(
+    started: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = ensemble("configure").split("        app:\n")[1].replace("node: db", "node: app")
+    manifest = ensemble("create", "configure", "start") + "        web:\n" + web
+    job = run(manifest, instances=["db", "app"])
+    unknown = fail(
+        job.out.getvalue(), "check", monkeypatch, workflow="check", instances=["app"]
+    )
     monkeypatch.setenv("CHECK_STATUS", "absent")
     job = run(unknown)
-    assert operations(job) == ["check", "create"]
-    assert job.rootResource.find_resource("app").local_status == Status.absent
+    configure_web = [op for op in RECREATE if "configure" in op]
+    assert [op for op in operations(job) if op != "check"] == RECREATE[1:] + configure_web
+    assert job.status == Status.ok
+
+
+@pytest.mark.parametrize("operation", ["create", "configure"])
+def test_deploying_an_instance_again_stops_at_a_failure(
+    started: str, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    monkeypatch.setenv("CHECK_STATUS", "absent")
+    monkeypatch.setenv("FAIL", operation)
+    job = run(started)
+    failed = RECREATE.index(operation)
+    ran_operations = [
+        task.configSpec.operation for task in job.workDone.values() if not task.blocked
+    ]
+    assert ran_operations == RECREATE[: failed + 1]
+    assert job.status == Status.error
+
+
+def test_nothing_is_created_if_a_later_operation_cant_render(
+    started: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def render(self: FlakyConfigurator, task: TaskView) -> None:
+        if task.configSpec.operation == "configure":
+            raise ValueError("can't render")
+
+    monkeypatch.setenv("CHECK_STATUS", "absent")
+    monkeypatch.setattr(FlakyConfigurator, "render", render)
+    job = run(started)
+    succeeded = [operation for operation, success in ran(job) if success]
+    assert succeeded == ["check"]
+    assert job.status == Status.error
 
 
 @pytest.mark.parametrize("unknown", [False, True], ids=["ok", "unknown"])

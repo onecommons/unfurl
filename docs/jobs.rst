@@ -812,6 +812,7 @@ When a workflow is applied to an instance it will be skipped if it already has
 the desired status (either "OK" or "Absent"). If its status is ``Unknown``,
 :ref:`check` will be run first. If the check finds the instance,
 `deploy` runs ``configure`` only if its inputs changed since it last succeeded.
+If the check finds that the instance no longer exists, `deploy` creates, configures and starts it again.
 Otherwise the workflow will be applied by executing one or more :ref:`operations<operation>` on a target instance.
 
 If it succeeds, the target instance status will be set to either ``OK`` or ``Absent``

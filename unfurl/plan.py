@@ -418,6 +418,25 @@ class Plan:
             logger.debug(errorMsg)
         # XXX add_target and add_source only run when adding instances
 
+    def _needs_check(self, instance: NodeInstance) -> bool:
+        """Whether a deploy checks ``instance`` before it runs its other operations."""
+        status = instance.local_status or Status.unknown
+        return status == Status.unknown or (
+            status == Status.pending and self.jobOptions.check
+        )
+
+    def _plan_if_missing(self, group: TaskRequestGroup, resource: NodeInstance) -> None:
+        """Set the operations that ``group`` needs if a check finds ``resource`` missing."""
+        why = Reason.missing
+        for req in (
+            *self._run_operation(NodeState.creating, "Standard.create", resource, why),
+            *self._execute_default_configure(resource, why),
+            *self._run_operation(NodeState.starting, "Standard.start", resource, why),
+        ):
+            req.group = group
+            req.set_final_for_workflow(bool(self.is_last_workflow_op(req)))
+            group.if_missing.append(req)
+
     def execute_default_undeploy(
         self, resource: NodeInstance, reason: Optional[str] = None, inputs=None
     ) -> Iterator[TaskRequest]:
@@ -718,6 +737,12 @@ class Plan:
         if group:
             if custom_workflow:
                 group.set_final_for_workflow(True)
+            elif (
+                workflow == "deploy"
+                and self._needs_check(resource)
+                and (resource.state or NodeState.initial) > NodeState.creating
+            ):
+                self._plan_if_missing(group, resource)
             yield group
 
     def execute_workflow(
@@ -1148,9 +1173,7 @@ class DeployPlan(Plan):
         status = instance.local_status or Status.unknown
         if instance.shadow:
             installOp = "connect"
-        elif status == Status.unknown or (
-            status == Status.pending and self.jobOptions.check
-        ):
+        elif self._needs_check(instance):
             installOp = "check"
         elif "discover" in instance.template.directives and status not in [
             Status.ok,

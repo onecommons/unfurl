@@ -24,6 +24,7 @@ from typing import (
     ContextManager,
     Generator,
     Iterable,
+    Iterator,
     List,
     Dict,
     Mapping,
@@ -1546,7 +1547,7 @@ class Job(ConfigChange):
             # XXX need to call self.run_external() here if update_plan() adds external job
             # create and run tasks for requests that have their dependencies fulfilled
             self._emit_waiting(notReady)
-            self.apply(ready, notReady)
+            self.apply(self._with_missing(ready, notReady), notReady)
 
             # the jobRequestQueue will have jobs that were added dynamically by a configurator
             # but were not yielding inside runTask
@@ -1986,9 +1987,69 @@ class Job(ConfigChange):
                 return True
         return False
 
+    def _with_missing(
+        self, ready: List[PlanRequest], not_ready: List[PlanRequest]
+    ) -> Iterator[PlanRequest]:
+        """Yield each request in ``ready``. If it was a check that found its instance
+        missing, first add the rest of the operations that deploy the instance."""
+        index = 0
+        while index < len(ready):
+            req = ready[index]
+            yield req
+            index += 1
+            if (
+                isinstance(req, TaskRequest)
+                and req.configSpec.operation == "check"
+                and req.completed
+                and req.task
+                and req.task.result
+                and req.target.local_status in (Status.absent, Status.pending)
+            ):
+                for group in self.plan_requests or []:
+                    if (
+                        isinstance(group, TaskRequestGroup)
+                        and group.target is req.target
+                        and group.if_missing
+                    ):
+                        self._add_missing(group, index, ready, not_ready)
+
+    def _add_missing(
+        self,
+        group: TaskRequestGroup,
+        index: int,
+        ready: List[PlanRequest],
+        not_ready: List[PlanRequest],
+    ) -> None:
+        """Render the operations ``group`` needs now that its instance is missing and
+        add them to ``ready``, after ``index``, or to ``not_ready``."""
+        added = group.add_missing()
+        if not added:
+            return
+        upcoming = ready[index:]
+        waiting = {id(req) for req in not_ready}
+        position = next((i for i, req in enumerate(upcoming) if req.group is group), 0)
+        before = upcoming[:position]
+        after = [req for req in upcoming[position:] if req.group is not group]
+        others = [req for req in not_ready if req.group is not group]
+        _, unfulfilled, errored = do_render_requests(
+            self, list[PlanRequest](added), [*upcoming, *not_ready]
+        )
+        waiting.update(id(req) for req in unfulfilled)
+        for req in errored:
+            req.set_error("; ".join(req.render_error_messages()) or "render failed")
+            if req.task:
+                self.add_work(req.task)
+        pending = [req for req in group.children if not req.completed and not req.error]
+        # they run in order, so the ones after one that isn't ready wait too
+        count = next(
+            (i for i, req in enumerate(pending) if id(req) in waiting), len(pending)
+        )
+        ready[index:] = [*before, *pending[:count], *after]
+        not_ready[:] = [*others, *pending[count:]]
+
     def apply(
         self,
-        reqs: Sequence[Union[JobRequest, PlanRequest]],
+        reqs: Iterable[Union[JobRequest, PlanRequest]],
         not_ready: Sequence[PlanRequest],
         depth: int = 0,
     ) -> Optional[ConfigTask]:
