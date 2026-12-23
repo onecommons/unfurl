@@ -213,7 +213,7 @@ delete_patch = """
 """
 
 def _free_port_pair(port: int) -> int:
-    """``port``, or the first port after it that's free along with the one
+    """``port``, or this worker's first port after it that's free along with the one
     after it: a server takes both when the rust proxy is in front of it."""
 
     def free(port: int) -> bool:
@@ -225,16 +225,17 @@ def _free_port_pair(port: int) -> int:
         return True
 
     while not (free(port) and free(port + 1)):
-        port += 2
+        port += _port_step
     return port
 
 
-# pytest-xdist workers run the test files in parallel: each gets its own
-# ports, from a base that tox.ini sets apart for each env
+# pytest-xdist workers run the test files in parallel: they take turns with the
+# pairs of ports after a base that tox.ini sets apart for each env
 _worker = int(os.getenv("PYTEST_XDIST_WORKER", "gw0")[2:] or 0)
 _port_base = int(os.getenv("UNFURL_TEST_PORT_BASE") or 8090)
-_static_server_port = _free_port_pair(_port_base + 200 * _worker)
-_server_port = _static_server_port + 1
+_port_step = 2 * int(os.getenv("PYTEST_XDIST_WORKER_COUNT") or 1)
+_static_server_port = _free_port_pair(_port_base + 2 * _worker)
+_server_port = _static_server_port
 CLOUD_TEST_SERVER = "https://unfurl.cloud"
 
 # unfurl.cloud sometimes answers a clone with a 5xx or drops the connection
@@ -295,9 +296,9 @@ def _cloudmap_db_url() -> str:
 def _next_port():
     global _server_port
     # When the Rust proxy is active each server occupies TWO ports (N=Rust front-end,
-    # N+1=Python backend).  Always increment by 2 so parametrized redis-rust variants
-    # never conflict with the next test's port.
-    _server_port = _free_port_pair(_server_port + 2)
+    # N+1=Python backend), so parametrized redis-rust variants never conflict with
+    # the next test's port.
+    _server_port = _free_port_pair(_server_port + _port_step)
     return _server_port
 
 
