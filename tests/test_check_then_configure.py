@@ -10,6 +10,7 @@ import pytest
 
 from unfurl.configurator import Configurator, TaskView
 from unfurl.job import ConfigTask, Job, JobOptions, Runner
+from unfurl.runtime import RelationshipInstance
 from unfurl.support import Status
 from unfurl.yamlmanifest import YamlManifest
 
@@ -19,16 +20,21 @@ start_hours = itertools.count(1)
 
 class FlakyConfigurator(Configurator):
     """Records the version it configures. FAIL names an operation that ends with
-    the status unknown, and DB_STATUS is the status of the instance "app" requires."""
+    the status unknown, CHECK_STATUS is the status that check finds, and DB_STATUS
+    is the status of the instance "app" requires."""
 
     def run(self, task: TaskView):
         operation = task.configSpec.operation
+        if isinstance(task.target, RelationshipInstance):
+            yield task.done(True, True)
+            return
         if task.target.name == "db":
             yield task.done(True, True, Status[os.environ.get("DB_STATUS", "ok")])
             return
         fails = task.inputs["fail"] == operation
         if operation == "check":
-            yield task.done(True, False, Status.unknown if fails else Status.ok)
+            found = Status[os.environ.get("CHECK_STATUS", "ok")]
+            yield task.done(True, False, Status.unknown if fails else found)
         elif fails:
             yield task.done(False, None)
         else:
@@ -79,7 +85,19 @@ spec:
         app:
           type: tosca:Root
           requirements:
-            - dependency: db
+            - dependency:
+                node: db
+                relationship:
+                  type: tosca:DependsOn
+                  interfaces:
+                    Configure:
+                      operations:
+                        pre_configure_source:
+                          implementation:
+                            className: tests.test_check_then_configure.FlakyConfigurator
+                        post_configure_source:
+                          implementation:
+                            className: tests.test_check_then_configure.FlakyConfigurator
           interfaces:
             Install:
               operations:
@@ -97,6 +115,7 @@ def deployed(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("FAIL", raising=False)
     monkeypatch.delenv("VERSION", raising=False)
     monkeypatch.delenv("DB_STATUS", raising=False)
+    monkeypatch.delenv("CHECK_STATUS", raising=False)
     job = run(ensemble(*request.param))
     assert applied(job) == "1"
     return job.out.getvalue()
@@ -121,6 +140,11 @@ def ran(job: Job) -> List[Tuple[str, bool]]:
         for task in job.workDone.values()
         if task.result and task.target.name == "app"
     ]
+
+
+def operations(job: Job) -> List[str]:
+    """Every operation that ran, relationship operations included."""
+    return [task.configSpec.operation for task in job.workDone.values() if task.result]
 
 
 def set_db_status(manifest: str, status: str, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -192,3 +216,56 @@ def test_a_change_is_applied_if_a_dependency_is_degraded(
     job = run(degraded, instances=["app"])
     assert ran(job)[:2] == [("check", True), ("configure", True)]
     assert applied(job) == "2"
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A saved ensemble whose instance started, but a later check couldn't tell its status."""
+    global start_hours
+    start_hours = itertools.count(1)
+    for name in ("FAIL", "VERSION", "DB_STATUS", "CHECK_STATUS"):
+        monkeypatch.delenv(name, raising=False)
+    job = run(ensemble("create", "configure", "start"))
+    return fail(job.out.getvalue(), "check", monkeypatch, workflow="check")
+
+
+def test_a_change_to_a_started_instance_is_applied(
+    started: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VERSION", "2")
+    job = run(started)
+    assert operations(job) == [
+        "check",
+        "pre_configure_source",
+        "configure",
+        "post_configure_source",
+    ]
+    assert applied(job) == "2"
+    assert job.status == Status.ok
+    assert not operations(run(job.out.getvalue()))
+
+
+def test_a_started_instance_without_changes_is_only_checked(started: str) -> None:
+    assert operations(run(started)) == ["check"]
+
+
+def test_a_started_instance_is_left_alone_if_its_status_is_still_unknown(
+    started: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VERSION", "2")
+    monkeypatch.setenv("FAIL", "check")
+    job = run(started)
+    assert operations(job) == ["check"]
+    assert applied(job) == "1"
+
+
+def test_an_instance_that_is_gone_is_not_ok_after_only_create_ran(
+    started: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = run(ensemble("create", "configure"))
+    unknown = fail(job.out.getvalue(), "check", monkeypatch, workflow="check")
+    monkeypatch.setenv("VERSION", "2")
+    monkeypatch.setenv("CHECK_STATUS", "absent")
+    job = run(unknown)
+    assert operations(job) == ["check", "create"]
+    assert job.rootResource.find_resource("app").local_status == Status.absent

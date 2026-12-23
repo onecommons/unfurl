@@ -327,6 +327,15 @@ class JobOptions:
             return any(name in self.force for name in get_selecting_names(target))
         return self.force
 
+    def detects_changes(self, instance: EntityInstance) -> bool:
+        """Whether a deploy reconfigures ``instance`` if its configuration changed."""
+        if self.change_detection == "always":
+            return True
+        # customized is only set if created first
+        return self.change_detection != "skip" and not (
+            instance.customized or instance.is_managed()
+        )
+
     def get_ignored_dependencies(self, target: EntityInstance) -> FrozenSet[str]:
         """The names of the instances ``target`` doesn't wait for."""
         if not self.ignore_dependency:
@@ -2397,6 +2406,17 @@ class Job(ConfigChange):
         elif req.configSpec.operation == "restart" and not resource.present:
             return False, "instance can't be restart"
 
+        if workflow == "deploy" and req.reason == Reason.reconfigure:
+            # planned in case a check finds the instance (see Plan.execute_default_deploy())
+            assert req.group
+            node = req.group.target
+            if node.key in self._checked_targets and node.local_status in (
+                Status.ok,
+                Status.degraded,
+            ):
+                return True, "a check found the instance"
+            return False, "a check didn't find the instance"
+
         if self._has_unapplied_changes(req):
             return True, "its configuration has changes to apply"
 
@@ -2435,11 +2455,7 @@ class Job(ConfigChange):
             or not req.task
         ):
             return False
-        # as for the instances a deploy looks for changes in
-        detection = self.jobOptions.change_detection
-        if detection == "skip" or (
-            detection != "always" and (target.customized or target.is_managed())
-        ):
+        if not self.jobOptions.detects_changes(target):
             return False
         task = req.task
         task.target.root.set_attribute_manager(task._attributeManager)

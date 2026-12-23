@@ -394,6 +394,17 @@ class Plan:
             # if not missing:
             #   for requirement in requirements:
             #     call target_changed
+        elif (
+            status == Status.unknown
+            and NodeState.configured <= resource.state <= NodeState.started
+            and resource.last_config_change
+            and not self.jobOptions.is_forced(resource)
+            and self.jobOptions.detects_changes(resource)
+        ):
+            # these run if the configuration changed and the check planned before them finds the instance
+            yield from self._execute_default_configure(
+                resource, Reason.reconfigure, inputs
+            )
 
         if (
             initialState
@@ -694,7 +705,11 @@ class Plan:
                 if group and not isinstance(taskRequest, JobRequest):
                     # if taskRequest.target == group.target:
                     group.add_request(taskRequest)
-                    if isinstance(taskRequest, TaskRequest):
+                    # one planned in case there are changes doesn't finish the deploy
+                    if (
+                        isinstance(taskRequest, TaskRequest)
+                        and taskRequest.reason != Reason.reconfigure
+                    ):
                         taskRequest.set_final_for_workflow(
                             bool(self.is_last_workflow_op(taskRequest))
                         )
@@ -1019,14 +1034,10 @@ class DeployPlan(Plan):
                 #         logger.debug(f"{instance} was discovered, now adding so reset to pending")
                 #         return Reason.add
                 # else:
-                if jobOptions.change_detection == "always":
+                # when should reconfigure run on discovered resources? (currently never runs because no config changeset is found)
+                # discover would have to calculate digest for configure!
+                if jobOptions.detects_changes(instance):
                     return Reason.reconfigure
-                elif jobOptions.change_detection != "skip":
-                    # customized is only set if created first
-                    # when should reconfigure run on discovered resources? (currently never runs because no config changeset is found)
-                    # discover would have to calculate digest for configure!
-                    if not instance.customized and not instance.is_managed():
-                        return Reason.reconfigure
         return reason
 
     def check_for_repair(self, instance) -> Optional[str]:

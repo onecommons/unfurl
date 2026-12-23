@@ -810,8 +810,8 @@ its relationship to its specification:
 
 When a workflow is applied to an instance it will be skipped if it already has
 the desired status (either "OK" or "Absent"). If its status is ``Unknown``,
-:ref:`check` will be run first. If the check finds the instance after its ``configure`` operation failed,
-`deploy` runs ``configure`` again only if its inputs changed since it last succeeded.
+:ref:`check` will be run first. If the check finds the instance,
+`deploy` runs ``configure`` only if its inputs changed since it last succeeded.
 Otherwise the workflow will be applied by executing one or more :ref:`operations<operation>` on a target instance.
 
 If it succeeds, the target instance status will be set to either ``OK`` or ``Absent``
