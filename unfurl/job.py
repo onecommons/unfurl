@@ -1456,10 +1456,37 @@ class Job(ConfigChange):
 
         ready, notReady, errors = do_render_requests(self, ready)
         ready, notReady = skip_unneeded_temporary(self, ready, notReady)
-        for req in errors:
+        self._emit_render_failed(errors)
+        return ready, notReady, errors
+
+    def _emit_render_failed(self, requests: List[PlanRequest]) -> None:
+        for req in requests:
             if isinstance(req, TaskRequest) and req.render_failed:
                 self.emit_task("render_failed", req, errors=req.render_error_messages())
-        return ready, notReady, errors
+
+    def _fail_unrendered(self, requests: List[PlanRequest]) -> None:
+        """Finish tasks that can't be rendered, as failed or, if they read from an
+        instance that is waiting for a result, as waiting."""
+        for req in requests:
+            message = str(req.render_errors[0]) if req.render_errors else "render failed"
+            self._add_unrendered_task(
+                req, message, self._unrendered_waits_for_waiting(req)
+            )
+
+    def _render_requests(
+        self,
+        requests: Sequence[PlanRequest],
+        future_requests: Sequence[PlanRequest] = (),
+        check_target: str = "",
+    ) -> Tuple[List[PlanRequest], List[PlanRequest]]:
+        """Render ``requests`` while the job is running and finish the ones that can't be.
+        Return the ones that are ready to run and the ones that aren't yet."""
+        ready, not_ready, errors = do_render_requests(
+            self, requests, list(future_requests), check_target
+        )
+        self._emit_render_failed(errors)
+        self._fail_unrendered(errors)
+        return ready, not_ready
 
     @staticmethod
     def _yield_serious_errors(errors: List[PlanRequest]) -> Iterable[UnfurlTaskError]:
@@ -1492,6 +1519,8 @@ class Job(ConfigChange):
             self.local_status = Status.error
             return self.rootResource
 
+        self._fail_unrendered(failed)
+
         timeout = self.jobOptions.timeout
         if timeout > 0:
             self._deadline = time.time() + timeout
@@ -1503,7 +1532,7 @@ class Job(ConfigChange):
         ]
         ready = [r for r in ready if r not in temporary]
         notReady = [r for r in notReady if r not in temporary]
-        if not self._run_until_done(ready, notReady, failed):
+        if not self._run_until_done(ready, notReady):
             return self.rootResource
         if temporary:
             kept = self._why_temporary_is_kept()
@@ -1515,7 +1544,7 @@ class Job(ConfigChange):
                         f"{kept}, so the temporary instance is kept: "
                         f"run `unfurl teardown --instance {req.target.nested_name}` to delete it",
                     )
-            elif not self._run_until_done(list[PlanRequest](temporary), [], []):
+            elif not self._run_until_done(list[PlanRequest](temporary), []):
                 return self.rootResource
 
         # force outputs to be evaluated now and commit the changes
@@ -1531,7 +1560,6 @@ class Job(ConfigChange):
         self,
         ready: List[PlanRequest],
         notReady: List[PlanRequest],
-        failed: List[PlanRequest],
     ) -> bool:
         """Run the requests until none can run. False if the job timed out."""
         while ready or notReady or self.jobRequestQueue:
@@ -1576,11 +1604,8 @@ class Job(ConfigChange):
 
             # the first time we render them all, after that only re-render requests if their dependencies were fulfilled
             # the last time (when completed is empty) don't have render valid dependencies as unfulfilled
-            ready, unfulfilled, errored = do_render_requests(
-                self, ready, notReady, check_target
-            )
+            ready, unfulfilled = self._render_requests(ready, notReady, check_target)
             next_resume = self._requeue_suspended(completed, ready)
-            failed.extend(errored)
             if not ready and not completed and next_resume == float("inf"):
                 notReady.extend(
                     req
@@ -1592,7 +1617,7 @@ class Job(ConfigChange):
                 logger.trace("marking unfulfilled as not ready %s", unfulfilled)
                 notReady.extend(unfulfilled)
 
-        self._finish_unrun(notReady, failed)
+        self._finish_unrun(notReady)
         return True
 
     def _requeue_suspended(
@@ -1646,19 +1671,8 @@ class Job(ConfigChange):
                         ready.append(req)
         return next_resume
 
-    def _finish_unrun(
-        self, notReady: List[PlanRequest], failed: List[PlanRequest]
-    ) -> None:
+    def _finish_unrun(self, notReady: List[PlanRequest]) -> None:
         """Record why the requests left when nothing else can run didn't."""
-        for req in failed:
-            if req.render_errors:
-                err_msg = str(req.render_errors[0])
-            else:
-                err_msg = "render failed"
-            self._add_unrendered_task(
-                req, err_msg, self._unrendered_waits_for_waiting(req)
-            )
-
         # nothing changed for these, the tasks they read from couldn't run
         for req in get_render_requests(notReady):
             if isinstance(req, TaskRequest) and req.unchanged_reads:
@@ -2039,26 +2053,26 @@ class Job(ConfigChange):
         if not added:
             return
         upcoming = ready[index:]
-        waiting = {id(req) for req in not_ready}
-        position = next((i for i, req in enumerate(upcoming) if req.group is group), 0)
-        before = upcoming[:position]
-        after = [req for req in upcoming[position:] if req.group is not group]
-        others = [req for req in not_ready if req.group is not group]
-        _, unfulfilled, errored = do_render_requests(
-            self, list[PlanRequest](added), [*upcoming, *not_ready]
+        added_ready, added_waiting = self._render_requests(
+            added, [*upcoming, *not_ready]
         )
-        waiting.update(id(req) for req in unfulfilled)
-        for req in errored:
-            req.set_error("; ".join(req.render_error_messages()) or "render failed")
-            if req.task:
-                self.add_work(req.task)
-        pending = [req for req in group.children if not req.completed and not req.error]
+        waiting = {id(req) for req in (*not_ready, *added_waiting)}
+        runnable = waiting | {id(req) for req in (*upcoming, *added_ready)}
+        pending = [req for req in group.children if id(req) in runnable]
         # they run in order, so the ones after one that isn't ready wait too
         count = next(
             (i for i, req in enumerate(pending) if id(req) in waiting), len(pending)
         )
-        ready[index:] = [*before, *pending[:count], *after]
-        not_ready[:] = [*others, *pending[count:]]
+        position = next((i for i, req in enumerate(upcoming) if req.group is group), 0)
+        ready[index:] = [
+            *upcoming[:position],
+            *pending[:count],
+            *(req for req in upcoming[position:] if req.group is not group),
+        ]
+        not_ready[:] = [
+            *(req for req in not_ready if req.group is not group),
+            *pending[count:],
+        ]
 
     def apply(
         self,
@@ -2877,17 +2891,13 @@ class Job(ConfigChange):
                     if result.task:  # already rendered
                         ready = [result]
                     else:
-                        ready, _, error_reqs = do_render_requests(self, [result])
+                        # one that fails is handed to the parent, as if it had run and failed
+                        ready, unfulfilled = self._render_requests([result])
                         assert result.task
-                        if not ready and result.required is not False:
-                            err_msg = "render failed"
-                            if error_reqs and error_reqs[0].render_errors:
-                                err_msg = str(error_reqs[0].render_errors[0])
-                            # hand the failed subtask to the parent, as if it had run and failed
-                            result.task.finished(
-                                ConfiguratorResult(False, False, result=err_msg)
+                        if unfulfilled and result.required is not False:
+                            self._add_unrendered_task(
+                                result, result.get_notready_message()
                             )
-                            self.add_work(result.task)
                     if ready:
                         change = self.apply(ready, not_ready, depth + 1)
                         # If this apply() added new resume tasks, propagate resume to parent
