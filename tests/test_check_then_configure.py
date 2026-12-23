@@ -269,3 +269,25 @@ def test_an_instance_that_is_gone_is_not_ok_after_only_create_ran(
     job = run(unknown)
     assert operations(job) == ["check", "create"]
     assert job.rootResource.find_resource("app").local_status == Status.absent
+
+
+@pytest.mark.parametrize("unknown", [False, True], ids=["ok", "unknown"])
+def test_force_runs_every_operation_of_a_started_instance(
+    started: str, monkeypatch: pytest.MonkeyPatch, unknown: bool
+) -> None:
+    manifest = started
+    if not unknown:
+        job = run(started)
+        assert job.rootResource.find_resource("app").local_status == Status.ok
+        manifest = job.out.getvalue()
+    monkeypatch.setenv("VERSION", "2")
+    job = run(manifest, instances=["app"], force=True)
+    assert operations(job) == ["check"] * unknown + [
+        "create",
+        "pre_configure_source",
+        "configure",
+        "post_configure_source",
+        "start",
+    ]
+    assert applied(job) == "2"
+    assert not operations(run(job.out.getvalue()))

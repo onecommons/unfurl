@@ -381,10 +381,7 @@ class Plan:
             initialState
             or resource.state is None
             or resource.state < NodeState.configured
-            or (
-                self.jobOptions.is_forced(resource)
-                and resource.state != NodeState.started
-            )
+            or self.jobOptions.is_forced(resource)
             or status == Status.error
         ):
             yield from self._execute_default_configure(resource, reason, inputs)
@@ -398,7 +395,6 @@ class Plan:
             status == Status.unknown
             and NodeState.configured <= resource.state <= NodeState.started
             and resource.last_config_change
-            and not self.jobOptions.is_forced(resource)
             and self.jobOptions.detects_changes(resource)
         ):
             # these run if the configuration changed and the check planned before them finds the instance
