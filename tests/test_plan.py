@@ -314,7 +314,7 @@ def test_plan(local_storage_status, compute_status, total, expected_errors, mock
                     "template": "local_storage",
                     "type": "VolumeAttach",
                     "targetStatus": "absent",
-                    "targetState": "configured",
+                    "targetState": "deleted",
                     "changed": True,
                     "configurator": "unfurl.configurators.shell.ShellConfigurator",
                     "priority": "required",

@@ -610,6 +610,9 @@ class ConfigTask(TaskView, ConfigChange):
             self.modified_target = True
             self.target_status = instance.local_status
         self._drop_steps_if_absent()
+        if isinstance(instance, RelationshipInstance) and successStatus == Status.absent:
+            instance.state = NodeState.deleted
+            self.target_state = instance.state
         if instance.last_change != self.changeId:
             # save to create a linked list of tasks that modified the target
             self.previousId = instance.last_change
@@ -1087,19 +1090,18 @@ def _in_a_relationship_sequence(req: TaskRequest) -> bool:
     )
 
 
-def _source_was_removed(req: TaskRequest) -> bool:
-    """Whether ``req`` is a ``remove_source`` that already ran for its deleted source."""
+def _was_torn_down(req: TaskRequest) -> bool:
+    """Whether ``req``'s target is a relationship whose teardown finished after its
+    source last changed."""
     relationship = req.target
-    if req.configSpec.operation != "remove_source" or not isinstance(
-        relationship, RelationshipInstance
+    if (
+        not isinstance(relationship, RelationshipInstance)
+        or relationship.state != NodeState.deleted
     ):
         return False
     source = relationship.source
     return bool(
-        source
-        and source.local_status == Status.absent
-        and relationship.local_status == Status.absent
-        and (relationship.last_change or "") > (source.last_change or "")
+        source and (relationship.last_change or "") > (source.last_change or "")
     )
 
 
@@ -2569,8 +2571,8 @@ class Job(ConfigChange):
             # relationship's status, which mustn't skip the others
             return False, "instance already has desired status"
 
-        if workflow == "undeploy" and _source_was_removed(req):
-            return False, "it ran after its source was deleted"
+        if workflow == "undeploy" and _was_torn_down(req):
+            return False, "the relationship was already torn down"
 
         if workflow in ("deploy", "undeploy") and _ran_before_pause(req, workflow):
             return False, "it ran before the job paused"

@@ -329,3 +329,21 @@ def test_a_target_is_told_when_its_source_has_no_delete() -> None:
     step = teardown(manifest, step=True)
     assert ran(step) == ["dependency.remove_target"]
     assert ran(teardown(step.out.getvalue(), step=True)) == ["dependency.remove_source"]
+
+
+@pytest.mark.parametrize("step", [False, True])
+def test_a_teardown_without_deletes_finishes(step: bool) -> None:
+    all_operations = operations(16, "create", "configure", "start", "stop", "delete")
+    manifest = MANIFEST.replace(all_operations, operations(16, "configure"))
+    expected = ["dependency.remove_target", "dependency.remove_source"]
+    job = deploy(manifest)
+    for force in ({}, {"force": True}):  # again after configuring it again
+        job = deploy(job.out.getvalue(), **force)
+        assert ("app.configure" in ran(job)) == bool(force)
+        runs = []
+        for _ in range(len(expected) + 2):
+            job = teardown(job.out.getvalue(), step=step)
+            runs.append(ran(job))
+        assert [name for names in runs for name in names] == expected
+        assert runs[-2:] == [[], []]
+        assert local_statuses(job) == [Status.ok, Status.ok]
