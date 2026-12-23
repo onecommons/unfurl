@@ -291,3 +291,23 @@ def test_force_runs_every_operation_of_a_started_instance(
     ]
     assert applied(job) == "2"
     assert not operations(run(job.out.getvalue()))
+
+
+@pytest.mark.parametrize("workflow", ["check", "undeploy"])
+def test_an_instance_that_was_deleted_is_configured_again(
+    started: str, monkeypatch: pytest.MonkeyPatch, workflow: str
+) -> None:
+    job = run(ensemble("create", "configure", "start", "delete"))
+    monkeypatch.setenv("CHECK_STATUS", "absent")
+    job = run(job.out.getvalue(), workflow=workflow, instances=["app"])
+    assert job.rootResource.find_resource("app").local_status == Status.absent
+    job = run(job.out.getvalue())
+    assert operations(job) == [
+        "create",
+        "pre_configure_source",
+        "configure",
+        "post_configure_source",
+        "start",
+    ]
+    assert job.status == Status.ok
+    assert not operations(run(job.out.getvalue()))

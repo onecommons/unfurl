@@ -382,7 +382,7 @@ class Plan:
             or resource.state is None
             or resource.state < NodeState.configured
             or self.jobOptions.is_forced(resource)
-            or status == Status.error
+            or status in (Status.error, Status.absent)
         ):
             yield from self._execute_default_configure(resource, reason, inputs)
 
