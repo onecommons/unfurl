@@ -359,7 +359,7 @@ class Plan:
         self._ran_workflow = False
         if (
             missing
-            or self.jobOptions.force
+            or self.jobOptions.is_forced(resource)
             or (status == Status.error and initialState)
         ):
             req = create_task_request(
@@ -381,7 +381,10 @@ class Plan:
             initialState
             or resource.state is None
             or resource.state < NodeState.configured
-            or (self.jobOptions.force and resource.state != NodeState.started)
+            or (
+                self.jobOptions.is_forced(resource)
+                and resource.state != NodeState.started
+            )
             or status == Status.error
         ):
             yield from self._execute_default_configure(resource, reason, inputs)
@@ -392,7 +395,11 @@ class Plan:
             #   for requirement in requirements:
             #     call target_changed
 
-        if initialState or resource.state != NodeState.started or self.jobOptions.force:
+        if (
+            initialState
+            or resource.state != NodeState.started
+            or self.jobOptions.is_forced(resource)
+        ):
             # configured or if no configure operation exists then node just needs to have been created
             yield from self._run_operation(
                 NodeState.starting, "Standard.start", resource, reason, inputs
@@ -598,7 +605,7 @@ class Plan:
         if skip:
             cancelling = (
                 not no_cancel
-                and not self.jobOptions.force
+                and not self.jobOptions.is_forced(resource)
                 and resource.operational
                 and resource.required
             )
@@ -946,9 +953,11 @@ class DeployPlan(Plan):
     interface = "Standard"
 
     def include_not_found(self, template) -> bool:
-        if self.jobOptions.add or self.jobOptions.force:
-            return True
-        return False
+        force = self.jobOptions.force
+        if isinstance(force, list):
+            names = (template.nested_name, template.nested_name.partition(":")[0])
+            force = any(name in force for name in names)
+        return self.jobOptions.add or force
 
     def include_instance(
         self, template: EntitySpec, instance: EntityInstance
@@ -965,7 +974,7 @@ class DeployPlan(Plan):
         """
         assert template and instance
         jobOptions = self.jobOptions
-        if jobOptions.force:
+        if jobOptions.is_forced(instance):
             return Reason.force
 
         status = instance.local_status or Status.unknown

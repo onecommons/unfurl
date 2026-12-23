@@ -14,6 +14,7 @@ from io import StringIO
 import itertools
 import os
 import json
+import shlex
 import time
 from typing import (
     AbstractSet,
@@ -101,6 +102,7 @@ from .planrequests import (
     set_fulfilled,
     set_fulfilled_stragglers,
     create_instance_from_spec,
+    get_selecting_names,
     get_success_status,
     task_id,
 )
@@ -218,7 +220,11 @@ class JobOptions:
     skip_new: bool = False
     change_detection: str = "evaluate"
     repair: str = "error"
-    force: bool = False
+    # True for every instance, or the names of the ones to force
+    force: Union[bool, List[str]] = False
+    # the dependencies to ignore, by the name of the instance that has them, or
+    # "*" for every instance
+    ignore_dependency: Optional[Dict[str, List[str]]] = None
     check: bool = False
     prune: bool = False
     destroyunmanaged: bool = False
@@ -252,6 +258,7 @@ class JobOptions:
         repair="error",  # or 'degraded' or "none", run configurations that are not operational and/or degraded
         upgrade=False,  # run configurations with major version changes or whose spec has changed
         force=False,  # (re)run operation regardless of instance's status or state
+        ignore_dependency=None,
         # verify=False,  # XXX3 discover first and set status if it differs from expected state
         check=False,  # if new instances exist before deploying
         prune=False,
@@ -283,6 +290,8 @@ class JobOptions:
             kw["skip_save"] = os.getenv("UNFURL_SKIP_SAVE")
         if not kw.get("step_result"):
             kw.pop("step_result", None)  # click passes an empty tuple
+        if not kw.get("ignore_dependency"):
+            kw.pop("ignore_dependency", None)
         budget = kw.pop("budget", None)
         if budget:
             try:
@@ -311,6 +320,22 @@ class JobOptions:
             for k in set(self.userConfig) & set(self.global_defaults)
         }
         return JobOptions(**dict(_copy, **kw))
+
+    def is_forced(self, target: EntityInstance) -> bool:
+        """Whether ``force`` applies to ``target``."""
+        if isinstance(self.force, list):
+            return any(name in self.force for name in get_selecting_names(target))
+        return self.force
+
+    def get_ignored_dependencies(self, target: EntityInstance) -> FrozenSet[str]:
+        """The names of the instances ``target`` doesn't wait for."""
+        if not self.ignore_dependency:
+            return frozenset()
+        return frozenset(
+            dependency
+            for name in ["*"] + get_selecting_names(target)
+            for dependency in self.ignore_dependency.get(name, [])
+        )
 
     def get_user_settings(self) -> dict:
         # only include settings different from the defaults
@@ -351,6 +376,8 @@ class ConfigTask(TaskView, ConfigChange):
         self.target_status: Optional[Status] = target.local_status
         self.target_state: Optional[NodeState] = target.state
         self.blocked: bool = False
+        # the instances whose status blocked it
+        self.blocked_by: List[EntityInstance] = []
         self.waiting: bool = False
         # a relationship operation that runs when its node's configure does
         self.follows_configure = False
@@ -818,12 +845,17 @@ class ConfigTask(TaskView, ConfigChange):
         missing: List[Operational] = []
         reason = ""
         if self.configSpec.operation not in ["check", "delete"] and (
-            self.reason not in [Reason.force, Reason.run]
+            self.reason != Reason.run
         ):
             # check if the live attributes this task depends on has been set
             missing, reason = _dependency_check(self)
 
             failed = self.job._failed_targets if self.job else frozenset()
+            ignored = (
+                self.job.jobOptions.get_ignored_dependencies(self.target)
+                if self.job
+                else frozenset()
+            )
             if not missing:
                 # XXX revisit entry_state, applying it only to dependencies is confusing
                 missing, reason = _dependency_check(
@@ -831,6 +863,7 @@ class ConfigTask(TaskView, ConfigChange):
                     self.configSpec.entry_state,
                     not_ready=not_ready,
                     failed=failed,
+                    ignored=ignored,
                 )
             owner = self._relationship_owner()
             if not missing and owner:
@@ -842,6 +875,7 @@ class ConfigTask(TaskView, ConfigChange):
                     self.configSpec.entry_state,
                     not_ready=not_ready,
                     failed=failed,
+                    ignored=ignored,
                 )
         return missing, reason
 
@@ -1024,6 +1058,7 @@ def _dependency_check(
     operational=False,
     not_ready: Sequence[PlanRequest] = (),
     failed: AbstractSet[str] = frozenset(),
+    ignored: AbstractSet[str] = frozenset(),
 ) -> Tuple[List[Operational], str]:
     missing = []
     for dep in instance.get_operational_dependencies():
@@ -1031,6 +1066,8 @@ def _dependency_check(
             if not dep.target:
                 continue
             dep = dep.target
+        if isinstance(dep, EntityInstance) and dep.nested_name in ignored:
+            continue
         if dep.required:
             if dep.local_status == Status.error or _has_failed(dep, failed):
                 missing.append(dep)
@@ -1311,6 +1348,60 @@ class Job(ConfigChange):
             logger.warning(
                 'selected instance not found: "%s"', self.jobOptions.instance
             )
+
+        names = {
+            name
+            for dependencies in (self.jobOptions.ignore_dependency or {}).values()
+            for name in dependencies
+        }
+        if names:
+            names -= {
+                instance.nested_name
+                for instance in self.rootResource.get_self_and_descendants()
+            }
+            if self.manifest.tosca:
+                names -= {
+                    template.nested_name
+                    for topology in self.manifest.tosca._topology_templates.values()
+                    for template in topology.node_templates.values()
+                }
+        for name in sorted(names):
+            logger.warning('dependency to ignore not found: "%s"', name)
+
+    def get_ignore_dependency_options(self) -> Tuple[List[str], List[str]]:
+        """What blocked tasks in this job, one line for each instance, and the
+        command line options that ignore it.
+
+        It leaves out dependencies that failed or were blocked in this job.
+        """
+        blocked_by: Dict[str, List[EntityInstance]] = {}
+        for task in self.workDone.values():
+            if task.blocked and not task.waiting:
+                target = task._relationship_owner() or task.target
+                found = blocked_by.setdefault(target.nested_name, [])
+                found.extend(dep for dep in task.blocked_by if dep not in found)
+        lines: List[str] = []
+        options: List[str] = []
+        for name, dependencies in blocked_by.items():
+            ignorable = [
+                dep
+                for dep in dependencies
+                if dep.key not in self._failed_targets
+                and dep.nested_name not in blocked_by
+            ]
+            if not ignorable:
+                continue
+            lines.append(
+                f"{name}: "
+                + ", ".join(f"{dep.nested_name} is {dep.status.name}" for dep in ignorable)
+            )
+            ignore = [f"--ignore-dependency {shlex.quote(d.nested_name)}" for d in ignorable]
+            if self.jobOptions.instances:
+                options.append(f"--instance {shlex.quote(name)}")
+                options.extend(ignore)
+            else:
+                options.extend(option for option in ignore if option not in options)
+        return lines, options
 
     def save_as_dry_run(self):
         # if skip_save is "never", save as a regular job
@@ -2177,8 +2268,11 @@ class Job(ConfigChange):
                 dependent.key in self._waiting_targets
                 for dependent in node.get_operational_dependents()
             )
+        ignored = self.jobOptions.get_ignored_dependencies(task.target)
         return any(
-            rel.target is not None and rel.target.key in self._waiting_targets
+            rel.target is not None
+            and rel.target.key in self._waiting_targets
+            and rel.target.nested_name not in ignored
             for rel in node.requirements
         )
 
@@ -2210,6 +2304,9 @@ class Job(ConfigChange):
                 missing, reason = task.find_missing_dependencies(not_ready)
                 if missing:
                     task.blocked = True
+                    task.blocked_by = [
+                        dep for dep in missing if isinstance(dep, EntityInstance)
+                    ]
                 else:
                     task.blocked = False
                     errors = task.configSpec.find_invalid_inputs(task.inputs)
@@ -2264,7 +2361,7 @@ class Job(ConfigChange):
             workflow,
             f" entry_state: {entry_state}" if entry_state else "",
         )
-        if self.jobOptions.force:  # always run
+        if self.jobOptions.is_forced(resource):  # always run
             return True, "passed"
         if req.reason == Reason.step:
             return True, "a result was reported for its step"

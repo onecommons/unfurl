@@ -511,7 +511,15 @@ allButRunJobOptions = option_group(
         "--force",
         default=False,
         is_flag=True,
-        help="(Re)run operation regardless of instance's status or state",
+        help="(Re)run operation regardless of instance's status or state. "
+        "After an --instance, applies only to that instance.",
+    ),
+    click.option(
+        "--ignore-dependency",
+        multiple=True,
+        metavar="NAME",
+        help="Run operations even if the instance NAME they depend on isn't ready (multiple times ok). "
+        "After an --instance, applies only to that instance.",
     ),
     rich_group=job_filter_group_label,
 )
@@ -571,6 +579,40 @@ commonJobOptions = option_group(
     allButRunJobOptions,
     rich_group="Generic Job Options",
 )
+
+
+
+class JobCommand(click.RichCommand):
+    """A job command whose ``--force`` and ``--ignore-dependency`` options apply
+    to the ``--instance`` they follow, or to every instance if they precede them all.
+    """
+
+    def parse_args(self, ctx: Context, args: List[str]) -> List[str]:
+        original = list(args)
+        rest = super().parse_args(ctx, args)
+        # click's result doesn't say how repeated options were interleaved
+        values, _, order = self.make_parser(ctx).parse_args(original)
+        instances = iter(values.get("instance") or [])
+        dependencies = iter(values.get("ignore_dependency") or [])
+        current = ""
+        force: Union[bool, List[str]] = False
+        ignore: Dict[str, List[str]] = {}
+        for param in order:
+            if param.name == "instance":
+                current = next(instances)
+            elif param.name == "force":
+                if not current:
+                    force = True
+                elif force is False:
+                    force = [current]
+                elif isinstance(force, list) and current not in force:
+                    force.append(current)
+            elif param.name == "ignore_dependency":
+                ignore.setdefault(current or "*", []).append(next(dependencies))
+        ctx.params["force"] = force
+        ctx.params["ignore_dependency"] = ignore
+        return rest
+
 
 destroyUnmanagedOption = click.option(
     "--destroyunmanaged",
@@ -968,6 +1010,21 @@ def _print_summary(job: "Job", options) -> str:
     return text
 
 
+def _print_ignore_dependency_hint(job: "Job", options) -> str:
+    """Print what blocked the job's tasks and the options that ignore it."""
+    lines, ignore_options = job.get_ignore_dependency_options()
+    if not lines:
+        return ""
+    text = (
+        "Blocked by dependencies that aren't ready:\n  "
+        + "\n  ".join(lines)
+        + "\nTo run them anyway, add:\n  "
+        + " ".join(ignore_options)
+    )
+    click.echo(text, err=_json_output(options))
+    return text
+
+
 def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -1096,6 +1153,8 @@ def _run_local(ensemble: Optional[str], options: dict):
                 raise job.unexpectedAbort
         elif not declined:
             summary = _print_summary(job, options)
+            if not job.jobOptions.planOnly:
+                summary += _print_ignore_dependency_hint(job, options)
         if job.jobOptions.planOnly and job.aborted and rendered:
             click.echo(
                 f"Plan has errors: {len(rendered[2])} task(s) couldn't be created or rendered.",
@@ -1195,7 +1254,7 @@ deployFilterOptions = option_group(
 )
 
 
-@deploy_cli.command()
+@deploy_cli.command(cls=JobCommand)
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1209,7 +1268,7 @@ def deploy(ctx: Context, ensemble: Optional[str] = None, **options):
     return _run(ensemble, options, ctx.info_name)
 
 
-@deploy_cli.command(short_help="Check the status of each instance")
+@deploy_cli.command(cls=JobCommand, short_help="Check the status of each instance")
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1224,7 +1283,7 @@ def check(ctx: Context, ensemble=None, **options):
     return _run(ensemble, options, ctx.info_name)
 
 
-@deploy_cli.command(short_help="Run the discover workflow.")
+@deploy_cli.command(cls=JobCommand, short_help="Run the discover workflow.")
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1237,7 +1296,7 @@ def discover(ctx: Context, ensemble=None, **options):
     return _run(ensemble, options, ctx.info_name)
 
 
-@deploy_cli.command(hidden=True)
+@deploy_cli.command(cls=JobCommand, hidden=True)
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1251,7 +1310,7 @@ def undeploy(ctx: Context, ensemble=None, **options):
     return _run(ensemble, options, ctx.info_name)
 
 
-@deploy_cli.command()
+@deploy_cli.command(cls=JobCommand)
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1265,7 +1324,7 @@ def teardown(ctx: Context, ensemble=None, **options):
     return _run(ensemble, options, "undeploy")
 
 
-@deploy_cli.command()
+@deploy_cli.command(cls=JobCommand)
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions
@@ -1278,7 +1337,7 @@ def stop(ctx: Context, ensemble=None, **options):
     return _run(ensemble, options, ctx.info_name)
 
 
-@deploy_cli.command(short_help="Print the given deployment plan")
+@deploy_cli.command(cls=JobCommand, short_help="Print the given deployment plan")
 @click.pass_context
 @click.argument("ensemble", default="", type=click.Path(exists=False))
 @commonJobOptions

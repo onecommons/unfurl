@@ -34,9 +34,9 @@ With `--output json`, stdout holds only the JSON document, so parse it whole. Jo
 
 - **Ensemble**: the `ENSEMBLE` argument is a path to an ensemble file or directory, or an ensemble's alias. The project's `unfurl.yaml` (and its included `local/unfurl.yaml`) lists ensembles under `ensembles:`, each with a `file`, an `alias` and optionally `default: true`. With no argument, Unfurl uses the project's default ensemble in the current directory. If the user's name for the deployment (such as "staging") could be an ensemble alias or an environment, read `unfurl.yaml` before you choose.
 - **Environment**: `--use-environment NAME` runs the job with that environment's settings from `unfurl.yaml` (`environments:`). An unknown name fails with `No environment named "..." found`.
-- **Narrowing the job**: `--instance NAME` (repeatable) limits the job to those instances; `--template NAME` targets a TOSCA template. `--var NAME VALUE` passes a job variable.
+- **Narrowing the job**: `--instance NAME` (repeatable) limits the job to those instances; `--template NAME` targets a TOSCA template. `--var NAME VALUE` passes a job variable. `--force` and `--ignore-dependency NAME` apply to the `--instance` they follow, or to every instance if they come before any `--instance`, so keep the options in order.
 
-**Carry the target forward.** When you run `deploy` or `teardown` after a `plan`, pass the same ensemble, `--use-environment`, `--instance`, `--template`, `--var` and planning options (`--force`, `--prune`, `--repair`, `--change-detection`, `--skip-new`, `--upgrade`, `--check`, `--destroyunmanaged`) you planned with, wherever the command accepts them (of these, `teardown` takes only `--force` and `--destroyunmanaged`). If any of them change, the plan the user approved no longer describes the job.
+**Carry the target forward.** When you run `deploy` or `teardown` after a `plan`, pass the same ensemble, `--use-environment`, `--instance`, `--template`, `--var` and planning options (`--force`, `--ignore-dependency`, `--prune`, `--repair`, `--change-detection`, `--skip-new`, `--upgrade`, `--check`, `--destroyunmanaged`) you planned with, wherever the command accepts them (of these, `teardown` takes only `--force`, `--ignore-dependency` and `--destroyunmanaged`). If any of them change, the plan the user approved no longer describes the job.
 
 ## Get approval before deploy and teardown
 
@@ -58,7 +58,7 @@ Two things in a plan need care:
 
 `plan` isn't free of side effects: it renders files, can install local tool artifacts (`--skip-local-install` prevents that), and writes a job log under the ensemble's `planned/` folder.
 
-Some options change what a job is allowed to destroy or publish: `--prune`, `--destroyunmanaged`, `--force`, `--commit`, `--push`. Use them only when the user asked for that outcome, and mention them when you show the plan. A deploy that needs an instance whose template has the `temporary` directive creates it and deletes it at the end (reason `temporary`); point those deletes out too. If anything else in the job fails, blocks or waits, the job keeps the instance instead; the next successful deploy, or `unfurl teardown --instance <name>`, deletes it.
+Some options change what a job is allowed to destroy or publish: `--prune`, `--destroyunmanaged`, `--force`, `--ignore-dependency`, `--commit`, `--push`. Use them only when the user asked for that outcome, and mention them when you show the plan. A deploy that needs an instance whose template has the `temporary` directive creates it and deletes it at the end (reason `temporary`); point those deletes out too. If anything else in the job fails, blocks or waits, the job keeps the instance instead; the next successful deploy, or `unfurl teardown --instance <name>`, deletes it.
 
 ## Read the job result
 
@@ -75,7 +75,7 @@ With `--output json`, a job prints:
 What the counts mean:
 
 - **error**: the operation failed. The task's entry in `tasks` has an `error` field with the message. If that isn't enough, read the console output on stderr. Then, as a last resort, the `.log` named on the `Done, full log written to` line and the job record with the same name and a `.yaml` extension, where each task's `result` holds its message.
-- **blocked**: the task never ran because something it depends on failed or isn't ready. The console output says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. A blocked task still shows `status: error` in `tasks`, so use the counts and the console output to tell them apart.
+- **blocked**: the task never ran because something it depends on failed or isn't ready. The console output says why (for example, `required dependencies not ready: X is not created yet`). Fix the dependency, not the blocked task. The job may also print `--ignore-dependency` options that run the task anyway: don't use them unless the user asks to. A blocked task still shows `status: error` in `tasks`, so use the counts and the console output to tell them apart.
 - **waiting**: the task is waiting on a result from outside the job. Its dependents wait too. The job's status is `pending`.
 - **skipped**: there was nothing to do (for example, the instance is already up to date), or the operation's `preconditions` said not to run it, and its reason is the message they gave. A skipped task whose reason starts with `changes couldn't be checked` had no earlier record to compare with, or comparing with it failed (the reason gives the error), so Unfurl doesn't know whether it's up to date. Unfurl logs a warning for it. Tell the user; to run it, deploy with `--instance INSTANCE --force`.
 

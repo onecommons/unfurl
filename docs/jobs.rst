@@ -653,6 +653,27 @@ An operation's ``implementation`` can set ``preconditions`` to an expression. Un
 
 ``if`` evaluates ``then`` and ``else`` as expressions, so quote a literal message with ``q``. In the Python DSL, pass the expression as the ``preconditions`` argument of `tosca.operation`.
 
+Forcing operations to run
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use :cli:`--force<cmdoption-unfurl-deploy-force>` to run an instance's operations again even if nothing changed.
+Unfurl still checks the instances it depends on: if a required one isn't ready, or failed in this job, the operation is blocked.
+
+To run the operation anyway, name the instance to ignore with :cli:`--ignore-dependency<cmdoption-unfurl-deploy-ignore-dependency>`.
+When a job has blocked operations, it ends by printing the options that ignore what blocked them.
+It leaves out instances that failed or were blocked in that job, because their operations need to succeed first.
+You can't ignore an operation's dependency on an attribute that isn't set yet.
+
+Both options apply to the ``--instance`` they follow, or to every instance if they come before any ``--instance``:
+
+.. code-block:: shell
+
+  # force both instances
+  unfurl deploy --force --instance db --instance app
+
+  # force only app, and run it even if db isn't ready
+  unfurl deploy --instance db --instance app --force --ignore-dependency db
+
 Undeploy (teardown)
 =====================
 

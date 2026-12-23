@@ -1503,6 +1503,16 @@ def do_render_requests(
     return ready, notReady, errors
 
 
+def get_selecting_names(target: EntityInstance) -> List[str]:
+    """The names that select ``target`` with ``--instance``: its own, and those of
+    the instances it's nested in. For a relationship, its nodes' names too."""
+    names = [target.nested_name]
+    if isinstance(target, RelationshipInstance):
+        # its operations run in the configure sequence of the node on either end
+        names += [node.nested_name for node in (target.source, target.target) if node]
+    return names + [name.partition(":")[0] for name in names if ":" in name]
+
+
 def filter_config(opts: "JobOptions", workflow: str, target: EntityInstance):
     if opts.readonly and workflow != "discover":
         return "read only"
@@ -1512,11 +1522,10 @@ def filter_config(opts: "JobOptions", workflow: str, target: EntityInstance):
     if isinstance(target, RelationshipInstance):
         # its operations run in the configure sequence of the node on either end
         names += [node.nested_name for node in (target.source, target.target) if node]
-    outer_names = [name.partition(":")[0] for name in names if ":" in name]
     if opts.instance and opts.instance not in names:
         return f"instance {opts.instance}"
     if opts.instances and not any(
-        name in opts.instances for name in names + outer_names
+        name in opts.instances for name in get_selecting_names(target)
     ):
         return f"instances {opts.instances}"
     return ""
