@@ -1579,50 +1579,7 @@ class Job(ConfigChange):
             ready, unfulfilled, errored = do_render_requests(
                 self, ready, notReady, check_target
             )
-            # Append suspended and blocked tasks at end of ready queue AFTER rendering
-            # (they're already rendered and should not be re-rendered)
-            only_suspended_left = not ready
-            now = time.monotonic()
-            next_resume = float("inf")
-            paused = []
-            blocked = []
-            for req in completed:
-                if not req.completed and req.task:
-                    resume = req.task.result and req.task.result.resume_after or 0
-                    if resume > now:
-                        next_resume = min(next_resume, resume)
-                        paused.append(req)
-                        continue  # paused, skip this cycle
-                    if req.task.blocked:
-                        # tasks dependent on a suspended task are blocked
-                        blocked.append(req)
-                    elif req.suspended:
-                        # note: if not only_suspended_left, don't worry about the poll interval,
-                        # just run these after the non-suspended tasks
-                        ready.append(req)
-            ready.extend(blocked)  # run blocked after suspended
-            if only_suspended_left:
-                wait = 0.0
-                if ready:
-                    wait = self.get_poll_interval()
-                elif next_resume < float("inf"):
-                    # Sleep until the earliest paused task is ready
-                    wait = next_resume - now
-                if wait > 0 and self._deadline:
-                    wait = min(wait, max(0, self._deadline - time.time()))
-                if wait > 0:
-                    logger.trace("sleeping for %g seconds", wait)
-                    time.sleep(wait)
-                    # Re-check paused tasks now that we've slept
-                    now = time.monotonic()
-                    for req in paused:
-                        if (
-                            req.task
-                            and req.task.result
-                            and req.task.result.resume_after <= now
-                        ):
-                            ready.append(req)
-
+            next_resume = self._requeue_suspended(completed, ready)
             failed.extend(errored)
             if not ready and not completed and next_resume == float("inf"):
                 notReady.extend(
@@ -1635,6 +1592,64 @@ class Job(ConfigChange):
                 logger.trace("marking unfulfilled as not ready %s", unfulfilled)
                 notReady.extend(unfulfilled)
 
+        self._finish_unrun(notReady, failed)
+        return True
+
+    def _requeue_suspended(
+        self, completed: List[PlanRequest], ready: List[PlanRequest]
+    ) -> float:
+        """Add the requests in ``completed`` that are suspended or blocked by one to the
+        end of ``ready``, first waiting for one to resume if nothing else can run.
+        Return when the next paused one resumes, or infinity."""
+        # Append suspended and blocked tasks at end of ready queue AFTER rendering
+        # (they're already rendered and should not be re-rendered)
+        only_suspended_left = not ready
+        now = time.monotonic()
+        next_resume = float("inf")
+        paused = []
+        blocked = []
+        for req in completed:
+            if not req.completed and req.task:
+                resume = req.task.result and req.task.result.resume_after or 0
+                if resume > now:
+                    next_resume = min(next_resume, resume)
+                    paused.append(req)
+                    continue  # paused, skip this cycle
+                if req.task.blocked:
+                    # tasks dependent on a suspended task are blocked
+                    blocked.append(req)
+                elif req.suspended:
+                    # note: if not only_suspended_left, don't worry about the poll interval,
+                    # just run these after the non-suspended tasks
+                    ready.append(req)
+        ready.extend(blocked)  # run blocked after suspended
+        if only_suspended_left:
+            wait = 0.0
+            if ready:
+                wait = self.get_poll_interval()
+            elif next_resume < float("inf"):
+                # Sleep until the earliest paused task is ready
+                wait = next_resume - now
+            if wait > 0 and self._deadline:
+                wait = min(wait, max(0, self._deadline - time.time()))
+            if wait > 0:
+                logger.trace("sleeping for %g seconds", wait)
+                time.sleep(wait)
+                # Re-check paused tasks now that we've slept
+                now = time.monotonic()
+                for req in paused:
+                    if (
+                        req.task
+                        and req.task.result
+                        and req.task.result.resume_after <= now
+                    ):
+                        ready.append(req)
+        return next_resume
+
+    def _finish_unrun(
+        self, notReady: List[PlanRequest], failed: List[PlanRequest]
+    ) -> None:
+        """Record why the requests left when nothing else can run didn't."""
         for req in failed:
             if req.render_errors:
                 err_msg = str(req.render_errors[0])
@@ -1677,8 +1692,6 @@ class Job(ConfigChange):
                 if req.task:
                     req.task.blocked = True
                 self._add_unrendered_task(req, req.get_notready_message())
-
-        return True
 
     def _why_temporary_is_kept(self) -> str:
         """Why the job doesn't delete its temporary instances, or "" if it succeeded."""
