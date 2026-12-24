@@ -2406,7 +2406,7 @@ def version(ctx, semver=False, remote=False, **options):
 @click.pass_context
 @click.argument("cmd", nargs=-1)
 def help(ctx, cmd=()):
-    """Get help on a command, or on a command's subcommand, like "unfurl help ai test"."""
+    """Get help on a command, or on a command's subcommand, like "unfurl help ai check"."""
     if not cmd:
         click.echo(cli.get_help(ctx.parent), color=ctx.color)
         return

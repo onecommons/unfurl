@@ -195,7 +195,7 @@ class CliTest(unittest.TestCase):
             assert hint in text
             result = runner.invoke(cli, [*names, "--help"])
             assert hint in " ".join(unstyle(result.output).split())
-        assert "Run " not in help_text("ai", "test")[1]
+        assert "Run " not in help_text("ai", "check")[1]
 
         code, text = help_text("deploy")
         assert code == 0 and "Usage: unfurl deploy [OPTIONS]" in text

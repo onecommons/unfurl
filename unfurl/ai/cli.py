@@ -37,9 +37,9 @@ def _ai_local_env(ctx: Context, ensemble: str, use_environment: Optional[str]) -
 
 _ENSEMBLE_OPTION = click.option(
     "--ensemble",
-    default=".",
+    default="",
     type=click.Path(exists=False),
-    help="The ensemble or project whose settings to use (default: the current directory)",
+    help="The ensemble or project whose settings to use (default: search the current directory and its parents, then the home project)",
 )
 
 
@@ -138,7 +138,9 @@ def ai_providers_set(
 
     An api: provider gets any-llm-sdk and its packages, installed with pipenv if the active
     virtual environment has a Pipfile beside it, or else with pip. An agent CLI installs
-    nothing. It exits with 1 if a setting is invalid, or if writing or installing fails."""
+    nothing. It exits with 1 if a setting is invalid, or if writing or installing fails.
+
+    Outside a project, name the project to change with --ensemble."""
     from .check import provider_row
     from .setup import (
         SetupError,
@@ -148,6 +150,11 @@ def ai_providers_set(
     )
 
     local_env = LocalEnv(ensemble, ctx.obj.get("home"), can_be_empty=True)
+    if not ensemble and not local_env.find_project("."):
+        raise click.ClickException(
+            "there's no Unfurl project in the current directory or its parents: name one with --ensemble"
+            " (naming your home project changes the defaults for all your projects)"
+        )
     try:
         report = set_provider(
             local_env,
@@ -182,7 +189,7 @@ def ai_providers_set(
         ctx.exit(1)
 
 
-@ai.command("test", short_help="Send a provider a small test prompt.")
+@ai.command("check", short_help="Send a provider a small test prompt.")
 @click.pass_context
 @click.argument("provider", required=False)
 @_ENSEMBLE_OPTION
@@ -193,7 +200,7 @@ def ai_providers_set(
     default="text",
     help="Format of the output (default: text)",
 )
-def ai_test(
+def ai_check(
     ctx: Context,
     provider: Optional[str],
     ensemble: str,
@@ -207,12 +214,12 @@ def ai_test(
     may bill. It exits with 1 if the prompt fails."""
     from .check import (
         CallerModeError,
-        format_test,
-        run_test,
+        format_check,
+        run_check,
     )
 
     try:
-        report = run_test(
+        report = run_check(
             _ai_local_env(ctx, ensemble, use_environment),
             provider,
             ctx.obj.get("prompt_executor"),
@@ -224,7 +231,7 @@ def ai_test(
     if output == "json":
         click.echo(json.dumps(report, indent=2))
     else:
-        click.echo(format_test(report))
+        click.echo(format_check(report))
     if not report["ok"]:
         ctx.exit(1)
 

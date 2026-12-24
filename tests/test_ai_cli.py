@@ -1,4 +1,4 @@
-"""`unfurl ai providers` and `unfurl ai test`, against stub CLIs and a fake any-llm."""
+"""`unfurl ai providers` and `unfurl ai check`, against stub CLIs and a fake any-llm."""
 
 import json
 import os
@@ -157,14 +157,14 @@ def test_providers_in_caller_mode(no_asdf):
     assert report["executor_source"] == "--prompt-executor or UNFURL_PROMPT_EXECUTOR"
 
 
-def test_test_runs_a_stub_cli(tmp_path, no_asdf):
+def test_check_runs_a_stub_cli(tmp_path, no_asdf):
     claude = _stub(tmp_path, "claude", READY)
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {"providers": {"claude": {"command": claude}}})
         before = _snapshot()
-        result = _invoke(runner, ["ai", "test", "claude", "--output", "json"])
-        text = _invoke(runner, ["ai", "test", "claude"])
+        result = _invoke(runner, ["ai", "check", "claude", "--output", "json"])
+        text = _invoke(runner, ["ai", "check", "claude"])
         assert _snapshot() == before  # nothing saved
     assert result.exit_code == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
@@ -174,12 +174,12 @@ def test_test_runs_a_stub_cli(tmp_path, no_asdf):
     assert "Outputs: {\"ready\": true}" in text.stdout
 
 
-def test_test_calls_an_api(fake_any_llm, no_asdf):
+def test_check_calls_an_api(fake_any_llm, no_asdf):
     fake_any_llm.reply = _FakeCompletion(json.dumps({"outputs": {"ready": True}, "error": None}))
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {"executor": ["api:anthropic"]})
-        result = _invoke(runner, ["ai", "test", "--output", "json"])
+        result = _invoke(runner, ["ai", "check", "--output", "json"])
     assert result.exit_code == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
     assert (report["provider"], report["model"]) == ("api:anthropic", "claude-opus-5-5")
@@ -188,38 +188,38 @@ def test_test_calls_an_api(fake_any_llm, no_asdf):
     assert call["provider"] == "anthropic"
 
 
-def test_test_reports_the_providers_error(fake_any_llm, no_asdf):
+def test_check_reports_the_providers_error(fake_any_llm, no_asdf):
     fake_any_llm.reply = RuntimeError("overloaded")
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {})
-        result = _invoke(runner, ["ai", "test", "api:anthropic"])
+        result = _invoke(runner, ["ai", "check", "api:anthropic"])
     assert result.exit_code == 1
     assert "Failed: the api:anthropic API call failed: overloaded" in result.stdout
 
 
-def test_test_reports_an_unavailable_provider(fake_any_llm, no_asdf, monkeypatch):
+def test_check_reports_an_unavailable_provider(fake_any_llm, no_asdf, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {})
-        result = _invoke(runner, ["ai", "test", "api:anthropic", "--output", "json"])
+        result = _invoke(runner, ["ai", "check", "api:anthropic", "--output", "json"])
     assert result.exit_code == 1
     report = json.loads(result.stdout)
     assert report["error"] == "api:anthropic needs ANTHROPIC_API_KEY set in the environment"
     assert not fake_any_llm.calls
 
 
-def test_test_in_caller_mode(tmp_path, no_asdf):
+def test_check_in_caller_mode(tmp_path, no_asdf):
     claude = _stub(tmp_path, "claude", READY)
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {"executor": "caller", "providers": {"claude": {"command": claude}}})
-        result = _invoke(runner, ["ai", "test"])
+        result = _invoke(runner, ["ai", "check"])
         # a provider named on the command line runs, despite caller mode
-        named = _invoke(runner, ["ai", "test", "claude"])
+        named = _invoke(runner, ["ai", "check", "claude"])
     assert result.exit_code != 0
-    assert "there's no provider to test: name one" in plain(result.stderr)
+    assert "there's no provider to check: name one" in plain(result.stderr)
     assert named.exit_code == 0, named.stdout + named.stderr
 
 
@@ -249,19 +249,19 @@ def test_prompt_executor_can_name_a_cli_that_ai_providers_defines(tmp_path, no_a
     assert syntax.exit_code == 2
 
 
-def test_ai_test_keeps_the_executors_arguments_for_the_named_provider(fake_any_llm, no_asdf):
+def test_check_keeps_the_executors_arguments_for_the_named_provider(fake_any_llm, no_asdf):
     fake_any_llm.reply = _FakeCompletion(json.dumps({"outputs": {"ready": True}, "error": None}))
     runner = CliRunner(mix_stderr=False)
     with runner.isolated_filesystem():
         _project(runner, {"executor": "api:anthropic model=exec-model"})
-        result = _invoke(runner, ["ai", "test", "api:anthropic", "--output", "json"])
-        refused = _invoke(runner, ["ai", "test", "caller"])
+        result = _invoke(runner, ["ai", "check", "api:anthropic", "--output", "json"])
+        refused = _invoke(runner, ["ai", "check", "caller"])
     assert result.exit_code == 0, result.stdout + result.stderr
     assert json.loads(result.stdout)["model"] == "exec-model"
     (call,) = fake_any_llm.calls
     assert call["model"] == "exec-model"
     assert refused.exit_code == 2
-    assert "name a provider to test" in plain(refused.stderr)
+    assert "name a provider to check" in plain(refused.stderr)
 
 
 def test_providers_says_a_cap_of_none_takes_tools_away(fake_any_llm, no_asdf):
@@ -615,6 +615,54 @@ def test_set_refuses_a_nested_secret_in_client_args(fake_any_llm, no_asdf, insta
     message = plain(result.stderr)
     assert "client_args.default_headers.Authorization looks like a credential" in message
     assert SECRET not in result.stdout + result.stderr
+
+
+def test_the_ai_commands_find_the_project_from_a_subfolder(tmp_path, no_asdf, installs, monkeypatch):
+    claude = _stub(tmp_path, "claude", READY)
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        _project(runner, {"executor": ["claude"], "providers": {"claude": {"command": claude}}})
+        project = os.getcwd()
+        os.makedirs("sub/deep")
+        os.chdir("sub/deep")
+        check = _invoke(runner, ["ai", "check"])
+        listed = _invoke(runner, ["ai", "providers", "--output", "json"])
+        saved = _invoke(runner, ["ai", "providers", "set", "mycli", f"command={claude}"])
+        os.chdir(project)
+        assert _ai("local/unfurl.yaml") == {"providers": {"mycli": {"command": claude}}}
+    assert check.exit_code == 0, check.stdout + check.stderr
+    assert json.loads(listed.stdout)["executor"] == ["claude"]
+    assert saved.exit_code == 0, saved.stdout + saved.stderr
+
+
+def test_outside_a_project_the_home_project_is_read_but_not_changed(tmp_path, no_asdf, installs):
+    claude = _stub(tmp_path, "claude", READY)
+    home = tmp_path / "home"
+    home.mkdir()
+    ai = {"executor": ["claude"], "providers": {"claude": {"command": claude}}}
+    (home / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Project\n"
+        f"environments:\n  defaults:\n    ai: {json.dumps(ai)}\n"
+    )
+    in_home = ["--home", str(home), "ai"]
+    set_args = ["providers", "set", "mycli", f"command={claude}", "--shared"]
+    runner = CliRunner(mix_stderr=False)
+    with runner.isolated_filesystem():
+        check = _invoke(runner, [*in_home, "check"])
+        listed = _invoke(runner, [*in_home, "providers", "--output", "json"])
+        before = _snapshot(home)
+        refused = _invoke(runner, [*in_home, *set_args])
+        assert _snapshot(home) == before
+        named = _invoke(runner, [*in_home, *set_args, "--ensemble", str(home)])
+        homeless = _invoke(runner, ["ai", "check"])
+    assert check.exit_code == 0, check.stdout + check.stderr
+    assert json.loads(listed.stdout)["executor"] == ["claude"]
+    assert refused.exit_code == 1
+    assert "name one with --ensemble" in plain(refused.stderr)
+    assert named.exit_code == 0, named.stdout + named.stderr
+    assert "mycli" in _ai(str(home / "unfurl.yaml"))["providers"]
+    assert homeless.exit_code == 1
+    assert "Can't find an Unfurl ensemble or project" in plain(homeless.stderr)
 
 
 def test_the_ai_commands_import_after_an_ensemble_is_loaded() -> None:

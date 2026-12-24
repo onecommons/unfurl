@@ -70,7 +70,7 @@ class ProvidersReport(TypedDict):
     providers: List[ProviderRow]
 
 
-class TestReport(TypedDict):
+class CheckReport(TypedDict):
     provider: Optional[str]
     model: Optional[str]
     seconds: float
@@ -307,30 +307,30 @@ def providers_report(local_env: LocalEnv, user_executor: Optional[str]) -> Provi
         return report
 
 
-def _test_executor(
+def _check_executor(
     local_env: LocalEnv, provider: Optional[str], user_executor: Optional[str]
 ) -> Tuple[Optional[str], AiSettings]:
     settings = local_ai_settings(local_env)
     executor, _ = choose_executor(user_executor, settings)
     if provider:
         if provider in ("agent", "caller"):
-            raise ValueError(f"name a provider to test, not {provider!r}")
+            raise ValueError(f"name a provider to check, not {provider!r}")
         # the provider with the arguments the executor that applies gives it, if any
         value = _probe_executor(provider, executor) if " " not in provider else provider
         check_executor(value, known_providers(settings))
         return value, settings
     if executor == "caller":
         raise CallerModeError(
-            "prompts run in caller mode here, so there's no provider to test: name one, like unfurl ai test claude"
+            "prompts run in caller mode here, so there's no provider to check: name one, like unfurl ai check claude"
         )
     return user_executor, settings
 
 
-def run_test(
+def run_check(
     local_env: LocalEnv, provider: Optional[str], user_executor: Optional[str]
-) -> TestReport:
+) -> CheckReport:
     """Send a small prompt the way a job would, through ``provider`` or the one a prompt would use."""
-    executor, settings = _test_executor(local_env, provider, user_executor)
+    executor, settings = _check_executor(local_env, provider, user_executor)
     with tempfile.TemporaryDirectory(prefix="unfurl-ai-") as directory:
         manifest = _manifest(
             local_env, [_node("check", "none", TEST_PROMPT, {"ready": "boolean"})], directory
@@ -340,7 +340,7 @@ def run_test(
         job = runner.run(_job_options(executor, startTime=1))
         seconds = time.monotonic() - start
         assert job
-        report = TestReport(
+        report = CheckReport(
             provider=None, model=None, seconds=round(seconds, 1), ok=False, outputs=None, error=None
         )
         # a task that failed to render, as when no provider is available, never ran
@@ -418,7 +418,7 @@ def format_providers(report: ProvidersReport) -> str:
     return "\n".join(lines)
 
 
-def format_test(report: TestReport) -> str:
+def format_check(report: CheckReport) -> str:
     """``report`` as text for a terminal."""
     provider = report["provider"] or "none available"
     if report["model"]:

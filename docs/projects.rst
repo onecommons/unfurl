@@ -421,6 +421,7 @@ The command does these things:
 * It writes to ``local/unfurl.yaml``, which isn't committed, because which providers work depends on the machine.
   ``--shared`` writes to the project's `unfurl.yaml` instead.
   If the project doesn't include a ``local/unfurl.yaml``, the command fails and suggests ``--shared``.
+* It changes the project you run it in. Outside a project, name one with ``--ensemble``.
 * It writes to the ``defaults`` environment. ``--use-environment NAME`` writes to another one.
 * ``--executor first``, ``only`` or ``last`` also puts the provider in ``executor``: at the front, as the only provider, or at the end.
   If the file has no ``executor`` list yet, the command starts from the order that applies now.
@@ -441,6 +442,7 @@ Check your setup
 ~~~~~~~~~~~~~~~~
 
 Run ``unfurl ai providers`` in a project to see which providers its prompts can use.
+Outside a project, it shows what your home project sets up.
 It shows the ``executor`` and ``max_access`` that apply and where each comes from.
 It names the provider a prompt with ``access: none`` runs with, and the agent CLI a prompt that needs tools runs with.
 For each provider it says whether the provider is available, and why not.
@@ -464,20 +466,20 @@ Unfurl looks for an agent CLI on the ``PATH`` a task runs it with, so it finds t
 It reads keys from the environment a task gets: your environment, with this environment's ``variables`` rules and its connections applied.
 It doesn't see a key that only an operation's ``environment`` sets, or a connection that only an operation's node uses.
 
-Run ``unfurl ai test`` to send a small prompt through the provider a prompt with ``access: none`` runs with.
-Name a provider to test that one instead: ``unfurl ai test api:anthropic``.
+Run ``unfurl ai check`` to send a small prompt through the provider a prompt with ``access: none`` runs with.
+Name a provider to check that one instead: ``unfurl ai check api:anthropic``.
 The prompt runs as a job's prompt operation does, and Unfurl saves nothing.
 It makes a real call, which an API provider may bill.
 If the prompt fails, the command exits with 1 and shows why:
 
 .. code-block:: text
 
-  $ unfurl ai test api:anthropic
+  $ unfurl ai check api:anthropic
   Provider: none available
   Time: 1.1s
   Failed: api:anthropic needs ANTHROPIC_API_KEY set in the environment
 
-With ``executor: caller`` there's nothing to call, so ``unfurl ai test`` needs a provider name.
+With ``executor: caller`` there's nothing to call, so ``unfurl ai check`` needs a provider name.
 
 Help an AI agent work in this project
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
