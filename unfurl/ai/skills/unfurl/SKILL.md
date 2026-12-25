@@ -100,6 +100,12 @@ A task's status is the operation's outcome, not the resource's. A successful `ch
 
 Every job writes this file: when the job starts, it prints the path on stderr as "Events: PATH", and you can read the lines as they're added (`tail -f PATH`). Without `--events`, the file is then moved next to the job's log, as `job....events.jsonl`, and the job's last lines give its new path as "Events written to PATH". It can hold secrets that redaction missed, so treat it like a job log.
 
+**Look at a job that another shell started.**
+
+- `unfurl job status ID --output json` has `phase`, and the tasks in `running`, `waiting`, `finished` and `interrupted`. Without an ID, it's the latest job. `unfurl job list` shows whether another person or agent is running a job on this copy of the ensemble. Add `--ensemble PATH` if you aren't in its directory (`job list` takes it as an argument).
+
+If a job warns that the last one was interrupted, find out what exists before you deploy again: `unfurl check`, or look at the resource named in the warning. If the ensemble is locked by a process that no longer runs, ask the user before you delete the lock file: another machine can be using the ensemble.
+
 **Exit codes.** By default (`--jobexitcode never`) a job exits 0 even when tasks fail. With `--jobexitcode error` (or `degraded`), the job exits 64 when it ends at that status or worse, and 65 when tasks are waiting and none failed. With `abort`, a failed task doesn't change the exit code: it exits 64 only if Unfurl couldn't create or render tasks, a critical task failed, or the job timed out. A job that fails before it starts, such as one given an invalid `--step-result`, exits nonzero as well. Read the JSON summary rather than relying on the exit code alone.
 
 After a job that changed resources, compare its report with what exists, using the provider's own read-only commands (such as `kubectl get`), and tell the user about any difference.

@@ -526,6 +526,33 @@ Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
 
 Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
 
+.. _background jobs:
+
+Jobs that other shells started
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+These commands work for every job that runs in the same copy of the ensemble, also one that another shell or agent started.
+Name the ensemble with ``--ensemble`` if it isn't in the current directory.
+
+:unfurl job list: The jobs that are running and the ones that ran last. (It takes the ensemble as its argument.)
+:unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job.
+
+A job's phase is one of:
+
+:running: Its process is running.
+:completed: It ended.
+:waiting_for_caller: It ended with tasks that wait for a result or are paused.
+:failed: It ended with the ensemble in an error state, or it had to stop.
+:interrupted: Its process was stopped or killed before it ended.
+:unknown: It started on another machine, so Unfurl can't tell whether it still runs.
+
+Interrupted jobs
+~~~~~~~~~~~~~~~~
+
+If a job's process is stopped or killed, what its task was changing may be half done. The next job warns about it and names the task.
+If it was killed outright, it can't remove its lock either.
+Run ``unfurl check`` to find out what exists.
+
 
 Generated Files
 ===============
@@ -552,7 +579,8 @@ Below is an example showing the directory of a simple ensemble with one resource
 |  ├── jobs
 |  │   ├── job2024-01-31-23-33-37-A41VNXbB.yaml
 |  │   ├── job2024-01-31-23-33-37-A41VNXbB.log
-|  │   └── job2024-01-31-23-33-37-A41VNXbB.events.jsonl
+|  │   ├── job2024-01-31-23-33-37-A41VNXbB.events.jsonl
+|  │   └── job2024-01-31-23-33-37-A41VNXbB.run.json
 |  ├── jobs.tsv
 |  ├── active
 |  │   ├── artifacts
@@ -572,6 +600,8 @@ Below is an example showing the directory of a simple ensemble with one resource
  ``job2024-01-31-23-33-37-A41VNXbB.log`` are a copy of the log messages logged to console when the job was run.
 
 ``job2024-01-31-23-33-37-A41VNXbB.events.jsonl`` lists what happened in the job, one JSON object per line: see :ref:`Following a job <following a job>`.
+
+``job2024-01-31-23-33-37-A41VNXbB.run.json`` is what ``unfurl job`` reads: the job's process, options and files, and how it ended. It leaves out options that can hold secrets, such as ``--var``.
 
 ``active/secrets/ec2compute/terraform.tfstate.yaml`` -- the Terraform configurator needs to commit its Terraform state as a secret because it may contain confidential data.
 
@@ -768,7 +798,7 @@ When a job is running Unfurl will lock the ensemble to prevent other instances o
 There are two kinds of locks: a local lock that prevents access to the same local copy of an ensemble and a global lock which takes a `git lfs`_ lock to prevent access to the ensemble across remote servers.
 Note that locks don't cause the job to block, instead the job will just abort when it starts if the lock was already taken. If a job aborts due to a lock, it is up to the user to re-run the job when the lock is free.
 
-Local locks are a pid file based on the ensemble's path with ".lock" extension, e.g. "/path/to/ensemble/ensemble.yaml.lock". Local locking is per ensemble and is always enabled. Local locks can be manually freed by deleting that file.
+Local locks are a pid file based on the ensemble's path with ".lock" extension, e.g. "/path/to/ensemble/ensemble.yaml.lock". Local locking is per ensemble and is always enabled. A job that was killed leaves its lock behind: the next job then says that the process is gone. Local locks can be manually freed by deleting that file.
 
 Global remote locks need to be enabled via the ``lfs_lock`` section in your project's `environments<environment_schema>` configuration. The following settings are available:
 

@@ -53,8 +53,10 @@ from . import (
     is_version_unreleased,
 )
 from . import init as initmod
+from . import job_cli
 from . import logs, version_tuple
 from .job import start_job, Job
+from .jobruns import RunFile, interrupted_job
 from .projectpaths import Folders
 from .localenv import LocalEnv, Project
 from .ai import cli as ai_cli
@@ -1062,6 +1064,12 @@ def _json_output(options: dict) -> bool:
     return options.get("output") == "json"
 
 
+def _outcome(job: Job, declined: bool) -> str:
+    if declined:
+        return "declined"
+    return "aborted" if job.aborted or job.unexpectedAbort else "finished"
+
+
 def _finish_events(
     job: Optional[Job], options, declined: bool, folder: str
 ) -> Optional[str]:
@@ -1070,13 +1078,7 @@ def _finish_events(
     Return where the events file is."""
     if not job or not job.events:
         return None
-    if declined:
-        outcome = "declined"
-    elif job.aborted or job.unexpectedAbort:
-        outcome = "aborted"
-    else:
-        outcome = "finished"
-    job.emit("job_finished", outcome=outcome, job=job.json_summary()["job"])
+    job.emit("job_finished", outcome=_outcome(job, declined), job=job.json_summary()["job"])
     if options.get("events") or not job.log_path():
         return job.events.path
     path = job.log_path(folder, ext=".events.jsonl")
@@ -1091,7 +1093,8 @@ def _finish_events(
 
 def _stop_logging(
     job: Optional[Job], options, verbose, summary, folder, events_path: Optional[str] = None
-):
+) -> str:
+    """Move the log to the ensemble's ``folder``. Return where it is."""
     tmplogfile = options["logfile"]
     if summary:
         with open(tmplogfile, "a") as f:
@@ -1117,6 +1120,26 @@ def _stop_logging(
         click.echo("Done, full log written to " + log_path, err=_json_output(options))
         if events_path:
             click.echo("Events written to " + events_path, err=_json_output(options))
+    return log_path
+
+
+def _finish_run_file(
+    run_file: RunFile, job: Job, code: int, log_path: str, events_path: Optional[str]
+) -> None:
+    run_file.finish(
+        _outcome(job, False),
+        code,
+        job.json_summary()["job"],
+        log_path,
+        events_path,
+    )
+
+
+def _abort_run_file(run_file: RunFile, job: Job, options: dict) -> None:
+    """Record that the job ended with an exception."""
+    job.aborted = True
+    events_path = job.events.path if job.events else None
+    _finish_run_file(run_file, job, 1, options["logfile"], events_path)
 
 
 def _run_local(ensemble: Optional[str], options: dict):
@@ -1147,7 +1170,15 @@ def _run_local(ensemble: Optional[str], options: dict):
     summary = ""
     folder = ""
     declined = False
+    run_file: Optional[RunFile] = None
     if job:
+        interrupted = interrupted_job(job.manifest.path or "")
+        if interrupted:
+            logger.warning(
+                "The last %s. What it was changing may be half done:"
+                ' "unfurl check" can find out what exists.',
+                interrupted,
+            )
         if not job.unexpectedAbort and not job.jobOptions.planOnly and proceed:
             # --interactive asks before each task instead
             if (
@@ -1156,13 +1187,21 @@ def _run_local(ensemble: Optional[str], options: dict):
                 or yesno("proceed with job?", err=_json_output(options))
             ):
                 assert rendered
-                with quiet_stdout:
-                    job.run(rendered)
+                run_file = RunFile(job, options["logfile"], options)
+                job.on_start = run_file.start
+                try:
+                    with quiet_stdout:
+                        job.run(rendered)
+                except Exception:
+                    _abort_run_file(run_file, job, options)
+                    raise
             else:
                 declined = True
         if job.unexpectedAbort:
             click.echo("Job unexpected aborted", err=_json_output(options))
             if verbose > 0:
+                if run_file:
+                    _abort_run_file(run_file, job, options)
                 raise job.unexpectedAbort
         elif not declined:
             summary = _print_summary(job, options)
@@ -1187,32 +1226,32 @@ def _run_local(ensemble: Optional[str], options: dict):
         click.echo("Unable to create job", err=_json_output(options))
 
     events_path = _finish_events(job, options, declined, folder)
-    _stop_logging(job, options, verbose, summary, folder, events_path)
+    log_path = _stop_logging(job, options, verbose, summary, folder, events_path)
+    if job and run_file:
+        _finish_run_file(run_file, job, _exit_code(job, options), log_path, events_path)
     return _exit(job, options)
 
 
-def _exit(job, options):
+def _exit(job: Optional[Job], options: dict) -> int:
+    code = _exit_code(job, options)
+    if code and options.get("standalone_mode") is not False:
+        sys.exit(code)
+    return code
+
+
+def _exit_code(job: Optional[Job], options: dict) -> int:
     # https://tldp.org/LDP/abs/html/exitcodes.html
     exit_on = options.get("jobexitcode", "never")
-    aborted = job and (job.unexpectedAbort or (job.aborted and exit_on != "never"))
-    if job and not aborted and exit_on != "never":
+    if not job or job.unexpectedAbort or (job.aborted and exit_on != "never"):
+        return 64
+    if exit_on != "never":
         stats = job.stats()
         if stats.get("waiting") and not stats.get("error"):
             # tasks are waiting for a result from outside the job
-            if options.get("standalone_mode") is False:
-                return 65
-            sys.exit(65)
-    if (
-        not job
-        or aborted
-        or (exit_on in ("error", "degraded") and Status[exit_on] <= job.status)
-    ):
-        if options.get("standalone_mode") is False:
-            return 64
-        else:
-            sys.exit(64)
-    else:
-        return 0
+            return 65
+    if exit_on in ("error", "degraded") and Status[exit_on] <= job.status:
+        return 64
+    return 0
 
 
 checkFilterOptions = option_group(
@@ -2505,6 +2544,7 @@ def serve(
     )
 
 
+info_cli.add_command(job_cli.job)
 utility_cli.add_command(ai_cli.ai)
 utility_cli.add_command(cloudmap_cli.cloudmap)
 

@@ -1330,6 +1330,8 @@ class Job(ConfigChange):
         self.events: Optional[EventLog] = (
             outer.events if outer else EventLog(events_path) if events_path else None
         )
+        # called once the job has locked the ensemble and is about to run its tasks
+        self.on_start: Optional[Callable[[], None]] = None
         self._waiting_for: Dict[str, List[str]] = {}  # by task ID, in its last event
         # by task ID: the instances an unchanged task was last deferred for
         self.deferred: Dict[str, List[str]] = {}
@@ -1859,6 +1861,8 @@ class Job(ConfigChange):
                 will_save = not jobOptions.skip_save or jobOptions.skip_save == "never"
                 if will_save:
                     manifest.prepare_to_save()
+                if self.on_start:
+                    self.on_start()
                 self._run(ready, notReady, errors)
                 self.warn_unapplied_steps()
                 self.warn_run_until()

@@ -51,6 +51,7 @@ from .yamlloader import YamlConfig, load_yaml, make_yaml, cleartext_yaml
 from .result import serialize_value
 from .support import _Import, ResourceChanges, Defaults, Status
 from .localenv import LocalEnv
+from .jobruns import describe_lock_owner
 from .lock import Lock, LockDict
 from .manifest import Manifest, relabel_dict, ChangeRecordRecord
 from .spec import (
@@ -1004,8 +1005,9 @@ class YamlManifest(ReadOnlyManifest):
                 if os.getpid() == int(pid):
                     raise UnfurlError(msg)
                 else:
+                    owner = describe_lock_owner(self.path or "", self.lockfilepath, int(pid))
                     raise UnfurlError(
-                        f"Lockfile '{self.lockfilepath}' already created by another process {pid} "
+                        f"Lockfile '{self.lockfilepath}' already created by another process {pid}. {owner}".rstrip()
                     )
         else:
             # open exclusively, ok if we race here, we'll just raise an error

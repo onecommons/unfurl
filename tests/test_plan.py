@@ -577,7 +577,7 @@ def test_planning(runner):
                 "skipped": 0,
                 "changed": 2,
             },
-            plan_files,
+            {"ensemble": (["jobs", "planned"], ["ensemble.yaml"])},
         ),
         (
             "deploy --commit --dryrun --var input_failed 'test1 test2'",
@@ -592,7 +592,14 @@ def test_planning(runner):
                 "changed": 0,
             },
             {
-                "ensemble": (["planned"], ["ensemble.yaml"]),
+                "ensemble": (["jobs", "planned"], ["ensemble.yaml"]),
+                "ensemble/jobs": (
+                    [],
+                    [
+                        "job2020-01-01-02-00-00-A0112000.run.json",
+                        "job2020-01-01-03-00-00-A0113000.run.json",
+                    ],
+                ),
                 "ensemble/planned": (
                     [
                         "previous",
