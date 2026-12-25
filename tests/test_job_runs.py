@@ -7,12 +7,16 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, Iterator, Optional
 
 import pytest
 from click.testing import CliRunner
 
 from unfurl.__main__ import cli
+from unfurl.configurator import ConfiguratorResult, Status
+from unfurl.configurators.shell import _stop_grace_period
+from unfurl.job import _interrupted_result
 from unfurl.jobruns import JobRun, find_runs
 
 from . import test_events
@@ -205,6 +209,17 @@ def test_another_process_has_the_id(project: Path) -> None:
     assert _fake_run(project, pid=os.getpid())["phase"] == "interrupted"
 
 
+def test_the_hosts_name_changes(slow: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    process = start(slow, "deploy", *ENV_OPTIONS, "ensemble.yaml")
+    try:
+        running_task(slow)
+        monkeypatch.setattr("unfurl.jobruns.socket.gethostname", lambda: "renamed")
+        assert job_json("status")["phase"] == "running"
+    finally:
+        (slow / "go").touch()
+        process.communicate(timeout=60)
+
+
 def test_a_job_on_another_host(project: Path) -> None:
     assert _fake_run(project, host="elsewhere")["phase"] == "unknown"
     assert "elsewhere" in job("status").output
@@ -304,29 +319,109 @@ def test_detach_with_options_it_cant_have(project: Path) -> None:
     assert result.exit_code == 2 and "--detach" in result.output
 
 
+def test_cancel_after_the_current_task(slow: Path) -> None:
+    started = detach(slow, "--output", "json", "--jobexitcode", "error")
+    job_id = json.loads(started.stdout)["job"]
+    running_task(slow)
+    result = job("cancel", job_id)
+    assert result.exit_code == 0 and 'after its current task: "configure" on "first"' in result.output
+    assert job_json("status")["phase"] == "running"
+    (slow / "go").touch()
+    waited = job("wait", "--timeout", "60", "--output", "json")
+    assert waited.exit_code == 65
+    found = json.loads(waited.stdout)
+    assert found["phase"] == found["outcome"] == "cancelled"
+    assert [t["instance"] for t in found["finished"]] == ["first"]
+    assert [t["instance"] for t in found["waiting"]] == ["second"]
+    assert not list(slow.glob("jobs/*.cancel"))
+    late = job("cancel", job_id)
+    assert late.exit_code == 1 and "isn't running, it's cancelled" in str(late.exception)
 
-def test_the_hosts_name_changes(slow: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    process = start(slow, "deploy", *ENV_OPTIONS, "ensemble.yaml")
-    try:
-        running_task(slow)
-        monkeypatch.setattr("unfurl.jobruns.socket.gethostname", lambda: "renamed")
-        assert job_json("status")["phase"] == "running"
-    finally:
-        (slow / "go").touch()
-        process.communicate(timeout=60)
+    assert run("deploy").exit_code == 0  # continues where it stopped
+    assert [t["instance"] for t in job_json("status")["finished"]] == ["second"]
 
 
+CLEANUP = "trap 'sleep 0.5; touch %s/cleaned; exit 1' TERM; touch %s/up; while :; do sleep 0.1; done"
 
-def test_a_job_that_cant_be_saved(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(self: Any, job: Any) -> None:
-        raise OSError("disk full")
 
-    monkeypatch.setattr("unfurl.yamlmanifest.YamlManifest.commit_job", fail)
-    assert run("deploy").exit_code == 1
-    found = job_json("status")
-    assert found["phase"] == "failed" and found["exit_code"] == 1
-    assert Path(found["log"]).exists()
+def _records_the_interruption(project: Path, phase: str, code: int) -> None:
+    waited = job("wait", "--timeout", "60", "--output", "json")
+    assert waited.exit_code == code
+    found = json.loads(waited.stdout)
+    assert found["phase"] == phase
+    assert [t["instance"] for t in found["interrupted"]] == ["first"]
+    assert not found["running"]
+    assert (project / "cleaned").exists()
+    assert not (project / "ensemble.yaml.lock").exists()
+    status = CliRunner().invoke(cli, ["status", "--output", "json", "ensemble.yaml"])
+    children = json.loads(status.stdout)["children"]
+    (first,) = [child for child in children if child["name"] == "first"]
+    assert first["status"] == "error"
 
+
+def interruptible(project: Path) -> None:
+    path = project / "ensemble.yaml"
+    path.write_text(
+        path.read_text().replace('command: "true"', f'command: "{CLEANUP % (project, project)}"')
+    )
+
+
+def test_cancel_now(project: Path, caplog: pytest.LogCaptureFixture) -> None:
+    interruptible(project)
+    job_id = json.loads(detach(project, "--output", "json").stdout)["job"]
+    running_task(project)
+    assert job("cancel", job_id, "--now").exit_code == 0
+    # its command takes a moment to stop
+    assert "already being interrupted" in job("cancel", job_id, "--now").output
+    assert "already being interrupted" in job("cancel", job_id).output
+    _records_the_interruption(project, "cancelled", 143)
+
+    path = project / "ensemble.yaml"
+    path.write_text(path.read_text().replace("while :; do sleep 0.1; done", "true"))
+    assert run("deploy").exit_code == 0
+    assert f'job {job_id} was interrupted during "configure" on "first"' in caplog.text
+    assert [t["instance"] for t in job_json("status")["finished"]] == ["first", "second"]
+
+
+@pytest.mark.parametrize("sig, code", [(signal.SIGTERM, 143), (signal.SIGINT, 1)])
+def test_a_signal_saves_what_the_job_did(project: Path, sig: signal.Signals, code: int) -> None:
+    interruptible(project)
+    process = start(project, "deploy", *ENV_OPTIONS, "ensemble.yaml")
+    running_task(project)
+    process.send_signal(sig)
+    process.communicate(timeout=60)
+    assert process.returncode == code
+    _records_the_interruption(project, "interrupted", code)
+
+
+def test_a_signal_stops_a_background_task(project: Path) -> None:
+    interruptible(project)
+    path = project / "ensemble.yaml"
+    path.write_text(path.read_text().replace("shell: true", "shell: true\n                  background: true"))
+    process = start(project, "deploy", *ENV_OPTIONS, "ensemble.yaml")
+    wait_for((project / "up").exists)
+    time.sleep(0.5)  # let the job suspend the task
+    process.send_signal(signal.SIGTERM)
+    process.communicate(timeout=60)
+    _records_the_interruption(project, "interrupted", 143)
+
+
+@pytest.mark.parametrize(
+    "cmd, seconds",
+    [("helm upgrade x", 60), (["/usr/bin/tofu", "apply"], 60), ("echo helm", 5), ([], 5)],
+)
+def test_how_long_a_command_gets_to_stop(cmd: Any, seconds: float) -> None:
+    task: Any = SimpleNamespace(inputs={})
+    assert _stop_grace_period(task, cmd) == seconds
+    task.inputs["stop_grace_period"] = 1
+    assert _stop_grace_period(task, cmd) == 1
+
+
+@pytest.mark.parametrize("operation, status", [("check", None), ("create", Status.error)])
+def test_an_interrupted_check_keeps_the_status(operation: str, status: Optional[Status]) -> None:
+    task: Any = SimpleNamespace(configSpec=SimpleNamespace(operation=operation))
+    result = _interrupted_result(task, ConfiguratorResult(False, None))
+    assert result.status is status and result.modified is (False if status is None else None)
 
 
 @pytest.mark.parametrize("detached", [False, True])
@@ -342,14 +437,12 @@ def test_a_dry_run(project: Path, detached: bool) -> None:
         assert Path(found[name]).parent == project / "planned" and Path(found[name]).exists()
 
 
-
 def test_a_detached_job_with_nothing_to_do(project: Path) -> None:
     assert run("deploy").exit_code == 0
     result = detach(project, "--output", "json")
     assert result.returncode == 0, result.stderr
     assert "run_file" not in json.loads(result.stdout)
     assert len(job_json("list")) == 1
-
 
 
 def test_a_detached_job_that_stops_before_its_tasks(project: Path) -> None:
@@ -371,3 +464,14 @@ def test_a_detached_job_that_stops_before_its_tasks(project: Path) -> None:
     result = detach(project, "--dirty=abort")
     assert result.returncode == 64 and "uncommitted files" in result.stderr + result.stdout
     assert not list(project.glob("jobs/*.run.json"))
+
+
+def test_a_job_that_cant_be_saved(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(self: Any, job: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("unfurl.yamlmanifest.YamlManifest.commit_job", fail)
+    assert run("deploy").exit_code == 1
+    found = job_json("status")
+    assert found["phase"] == "failed" and found["exit_code"] == 1
+    assert Path(found["log"]).exists()

@@ -1076,7 +1076,11 @@ def _json_output(options: dict) -> bool:
 def _outcome(job: Job, declined: bool) -> str:
     if declined:
         return "declined"
-    return "aborted" if job.aborted or job.unexpectedAbort else "finished"
+    if job.interrupted:
+        return "cancelled" if job.is_cancelled() else "interrupted"
+    if job.aborted or job.unexpectedAbort:
+        return "aborted"
+    return "cancelled" if job.cancelled else "finished"
 
 
 def _finish_events(
@@ -1225,9 +1229,13 @@ def _run_local(ensemble: Optional[str], options: dict):
                     job.on_start = functools.partial(caller.start, job, run_file, options)
                 else:
                     job.on_start = run_file.start
+                job.is_cancelled = run_file.is_cancelled
                 try:
                     with quiet_stdout:
                         job.run(rendered)
+                except (KeyboardInterrupt, SystemExit):
+                    if not job.interrupted:
+                        raise
                 except Exception:
                     _abort_run_file(run_file, job, options)
                     raise
@@ -1265,6 +1273,8 @@ def _run_local(ensemble: Optional[str], options: dict):
     log_path = _stop_logging(job, options, verbose, summary, folder, events_path)
     if job and run_file:
         _finish_run_file(run_file, job, _exit_code(job, options), log_path, events_path)
+    if job and job.interrupted:
+        raise job.interrupted
     if caller and job and not caller.started:
         if declined:
             return _exit_with(1, options)
@@ -1284,6 +1294,9 @@ def _exit_with(code: int, options: dict) -> int:
 
 
 def _exit_code(job: Optional[Job], options: dict) -> int:
+    if job and job.interrupted:
+        code = job.interrupted.code if isinstance(job.interrupted, SystemExit) else None
+        return code if isinstance(code, int) else 1
     # https://tldp.org/LDP/abs/html/exitcodes.html
     exit_on = options.get("jobexitcode", "never")
     if not job or job.unexpectedAbort or (job.aborted and exit_on != "never"):

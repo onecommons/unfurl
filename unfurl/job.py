@@ -1272,6 +1272,19 @@ def _in_resolver_scope(
     return wrapper
 
 
+INTERRUPTED = "interrupted"
+
+
+def _interrupted_result(task: ConfigTask, result: ConfiguratorResult) -> ConfiguratorResult:
+    """The result of a task that a signal interrupted."""
+    if task.configSpec.operation in ("check", "discover"):
+        result.modified = False  # its instance keeps its status
+    elif result.status is None:
+        # an error, so that a teardown includes an instance that may have been created
+        result.status = Status.error
+    return result
+
+
 class Job(ConfigChange):
     """
     runs ConfigTasks and child Jobs
@@ -1332,6 +1345,11 @@ class Job(ConfigChange):
         )
         # called once the job has locked the ensemble and is about to run its tasks
         self.on_start: Optional[Callable[[], None]] = None
+        # asked before each task: whether to pause it and the rest
+        self.is_cancelled: Callable[[], bool] = lambda: False
+        self.cancelled = False
+        # the signal's exception, if one stopped the job
+        self.interrupted: Union[KeyboardInterrupt, SystemExit, None] = None
         self._waiting_for: Dict[str, List[str]] = {}  # by task ID, in its last event
         # by task ID: the instances an unchanged task was last deferred for
         self.deferred: Dict[str, List[str]] = {}
@@ -1818,6 +1836,12 @@ class Job(ConfigChange):
             self.aborted = True
             self.local_status = Status.error
             logger.error("Aborting job: %s", e)
+        except (KeyboardInterrupt, SystemExit) as e:
+            self.aborted = True
+            self.local_status = Status.error
+            self.interrupted = e
+            logger.error("The job was interrupted")
+            self._interrupt_suspended()
         except Exception:
             self.local_status = Status.error
             self.aborted = True
@@ -1825,6 +1849,10 @@ class Job(ConfigChange):
                 "unexpected exception while running job", True, True
             )
         self._apply_workfolders()
+
+    def _raise_interrupted(self) -> None:
+        if self.interrupted:
+            raise self.interrupted
 
     @_in_resolver_scope
     def run(self, rendered: RenderRequests) -> None:
@@ -1871,6 +1899,7 @@ class Job(ConfigChange):
             finally:
                 self._time_elapsed = perf_counter() - start_counter
                 manifest.unlock()
+        self._raise_interrupted()
 
     def _should_ask(self) -> bool:
         # installation jobs and child jobs run as part of the task that needs them
@@ -2286,6 +2315,7 @@ class Job(ConfigChange):
                         external_job.run(rendered)
                     else:
                         external_job._run(*rendered)
+                        external_job._raise_interrupted()
             if external_job.status == Status.error:
                 break
         return external_jobs
@@ -2360,6 +2390,9 @@ class Job(ConfigChange):
     def _waits_without_running(self, task: ConfigTask, depth: int) -> str:
         """Why ``task`` is paused or has to wait for another task, or "" if it can start."""
         if depth == 0:
+            if not self._stopping and self.is_cancelled():
+                logger.info("The job was cancelled: pausing the rest of its tasks")
+                self._stopping = self.cancelled = True
             # ready tasks can run before ones the plan lists earlier
             if self._stopping or task_id(task.target, task.configSpec) in self._planned_after:
                 return "paused"
@@ -2813,25 +2846,37 @@ class Job(ConfigChange):
             state_map[Status.absent] = NodeState.deleted
         return state_map.get(resource._localStatus)
 
-    def _cancel_resume_tasks(self, suspended_reqs: List[ConfigTask]) -> None:
+    def _interrupt_suspended(self) -> None:
+        """Stop the tasks that run in the background, after a signal."""
+        for task in list(self.workDone.values()):
+            # cancelling a task also finishes its subtasks
+            if task._suspended and task.result and task.result.resume:
+                self.emit_task("interrupted", task)
+                self._cancel_resume_tasks([task], INTERRUPTED)
+
+    def _cancel_resume_tasks(
+        self, suspended_reqs: List[ConfigTask], reason: str = "job timeout"
+    ) -> None:
         """Cancel all active resume tasks and clean up deferred tasks."""
         for task in suspended_reqs:
             if task._suspended_subtask_reqs:
                 self._cancel_resume_tasks(
-                    [r.task for r in task._suspended_subtask_reqs if r.task]
+                    [r.task for r in task._suspended_subtask_reqs if r.task], reason
                 )
             if task.generator:
                 task.target.root.set_attribute_manager(task._attributeManager)
                 cancel_result = None
-                elapsed = self._deadline - task.startTime.timestamp()
+                elapsed = self._deadline and self._deadline - task.startTime.timestamp()
                 try:
-                    cancel_result = task.send(Cancel("job timeout", timeout=elapsed))
+                    cancel_result = task.send(Cancel(reason, timeout=elapsed))
                 except (StopIteration, GeneratorExit):
                     pass
                 if not isinstance(cancel_result, ConfiguratorResult):
                     cancel_result = ConfiguratorResult(
-                        False, None, result="job timeout"
+                        False, None, result=reason
                     )
+                if reason == INTERRUPTED:
+                    cancel_result = _interrupted_result(task, cancel_result)
                 task.finished(cancel_result)
                 self.add_work(task)
 
@@ -2887,6 +2932,21 @@ class Job(ConfigChange):
 
     def run_task(
         self, task: ConfigTask, not_ready: Sequence[PlanRequest], depth: int = 0
+    ) -> ConfigTask:
+        """Run ``task``, and record it as failed if a signal interrupts it."""
+        try:
+            return self._run_task(task, not_ready, depth)
+        except (KeyboardInterrupt, SystemExit):
+            if not task.completed:
+                task._suspended = False
+                task.target.root.set_attribute_manager(task._attributeManager)
+                self.emit_task("interrupted", task)
+                UnfurlTaskError(task, "interrupted: what it was changing may be half done")
+                task.finished(_interrupted_result(task, ConfiguratorResult(False, None)))
+            raise
+
+    def _run_task(
+        self, task: ConfigTask, not_ready: Sequence[PlanRequest], depth: int
     ) -> ConfigTask:
         """
         During each task run:

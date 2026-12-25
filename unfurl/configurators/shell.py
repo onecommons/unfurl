@@ -43,6 +43,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     TextIO,
     Tuple,
     Union,
@@ -59,6 +60,9 @@ FILELOG_TRUNCATE_LENGTH = DEFAULT_TRUNCATE_LENGTH
 
 
 DEFAULT_STOP_GRACE_PERIOD = 5.0
+# these record what they did and release their locks before they exit
+SLOW_TO_STOP = ("helm", "terraform", "tofu")
+SLOW_STOP_GRACE_PERIOD = 60.0
 
 FOREGROUND_POLL_INTERVAL = 0.1  # seconds between echoing a running command's new output
 
@@ -79,8 +83,11 @@ def _terminate_process(
             proc.wait()
 
 
-def _stop_grace_period(task: TaskView) -> float:
-    return float(task.inputs.get("stop_grace_period", DEFAULT_STOP_GRACE_PERIOD))
+def _stop_grace_period(task: TaskView, cmd: Union[str, Sequence[str]]) -> float:
+    words = cmd.split(maxsplit=1) if isinstance(cmd, str) else cmd
+    slow = bool(words) and os.path.basename(str(words[0])) in SLOW_TO_STOP
+    default = SLOW_STOP_GRACE_PERIOD if slow else DEFAULT_STOP_GRACE_PERIOD
+    return float(task.inputs.get("stop_grace_period", default))
 
 
 def _log_output(task: TaskView, result, attr: str):
@@ -464,7 +471,7 @@ class ShellConfigurator(TemplateConfigurator):
                 stdout_filter=stdout_filter,
                 stderr_filter=stderr_filter,
                 input=input,
-                stop_grace_period=_stop_grace_period(task),
+                stop_grace_period=_stop_grace_period(task, cmd),
                 task=task,
             )
         finally:
@@ -694,7 +701,7 @@ class ShellConfigurator(TemplateConfigurator):
             keeplines=keeplines,
             echo=echo,
             input=input,
-            stop_grace_period=_stop_grace_period(task),
+            stop_grace_period=_stop_grace_period(task, cmd),
             task=task,
         )
         success, status, outputs = self._process_result(task, result, cwd)
@@ -790,7 +797,7 @@ class ShellConfigurator(TemplateConfigurator):
                 stderr.echo()
 
                 if deadline and time.monotonic() >= deadline:
-                    _terminate_process(proc, _stop_grace_period(task))
+                    _terminate_process(proc, _stop_grace_period(task, cmd))
                     task.logger.debug(
                         "Background shell timed out after %s seconds: %s",
                         task_timeout,
@@ -804,7 +811,7 @@ class ShellConfigurator(TemplateConfigurator):
 
                 signal = yield task.suspend(pause=poll_interval)
                 if isinstance(signal, Cancel):
-                    _terminate_process(proc, _stop_grace_period(task))
+                    _terminate_process(proc, _stop_grace_period(task, cmd))
                     task.logger.debug("Background shell cancelled: %s", signal.reason)
                     result = self._collect_background_result(
                         proc, cmd_str, stdout, stderr, failed=True
@@ -820,7 +827,7 @@ class ShellConfigurator(TemplateConfigurator):
         finally:
             # the job closed this generator or threw an exception into it
             if proc.poll() is None:
-                _terminate_process(proc, _stop_grace_period(task))
+                _terminate_process(proc, _stop_grace_period(task, cmd))
             stdout.close()
             stderr.close()
 

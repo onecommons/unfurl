@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Record the jobs that run on an ensemble, so that another process can see how they're going."""
 
+import contextlib
 import glob
 import json
 import os
+import signal
 import socket
 import sys
 from dataclasses import dataclass, field
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
 logger = getLogger("unfurl")
 
 RUN_EXT = ".run.json"
+CANCEL_EXT = ".cancel"  # its existence asks the job to stop
 
 # a job's phase
 RUNNING = "running"
@@ -70,7 +73,7 @@ class RunRecord(TypedDict, total=False):
     events: Optional[str]
     output: str  # what a detached job prints
     options: Dict[str, Any]
-    # set when the job ends
+    # set when the job ends: "finished", "cancelled", "interrupted" or "aborted"
     ended: str
     outcome: str
     exit_code: int
@@ -138,6 +141,10 @@ class RunFile:
         self.close()
         self._fd = fd
 
+    def is_cancelled(self) -> bool:
+        """Whether "unfurl job cancel" asked this job to stop."""
+        return os.path.exists(_cancel_path(self.path))
+
     def remove(self) -> None:
         self.close()
         os.unlink(self.path)
@@ -166,6 +173,12 @@ class RunFile:
         self.set_paths(log, events)
         self.start()
         self.close()
+        with contextlib.suppress(OSError):
+            os.unlink(_cancel_path(self.path))
+
+
+def _cancel_path(run_path: str) -> str:
+    return run_path[: -len(RUN_EXT)] + CANCEL_EXT
 
 
 def _is_locked(path: str) -> bool:
@@ -197,6 +210,7 @@ class Progress:
     """What a job's events say about its tasks."""
 
     running: List[Dict[str, Any]] = field(default_factory=list)
+    interrupted: List[Dict[str, Any]] = field(default_factory=list)
     waiting: List[Dict[str, Any]] = field(default_factory=list)
     finished: List[Dict[str, Any]] = field(default_factory=list)
     job_finished: Optional[Dict[str, Any]] = None
@@ -234,6 +248,8 @@ def read_progress(path: str) -> Progress:
         if name == "started":
             waiting.pop(key, None)
             running[key] = dict(task, since=event.get("time"))
+        elif name == "interrupted":
+            progress.interrupted.append(task)
         elif name == "waiting":
             waiting[key] = dict(task, waits_for=event.get("waits_for"))
         elif name in ("finished", "skipped"):
@@ -307,6 +323,21 @@ class JobRun:
             return _finished_phase(last["outcome"], last["job"])
         return INTERRUPTED
 
+    def cancel(self, now: bool = False) -> bool:
+        """Ask the job to stop after its current task, or with ``now`` interrupt that task.
+
+        False if it's already being interrupted: another signal would kill it before it cleans up."""
+        path = _cancel_path(self.path)
+        with open(path, "a+") as f:
+            f.seek(0)
+            if f.read():
+                return False
+            if now:
+                f.write("now")
+        if now:
+            os.kill(self.record["pid"], signal.SIGTERM)
+        return True
+
     def as_json(self) -> Dict[str, Any]:
         """The run file's content with the job's phase and its tasks."""
         progress = self.progress()
@@ -315,12 +346,20 @@ class JobRun:
         if phase != RUNNING and "outcome" in self.record:
             progress = self.progress()
         found: Dict[str, Any] = dict(self.record, phase=phase, run_file=self.path)
-        found["interrupted" if phase == INTERRUPTED else "running"] = progress.running
+        found["running"] = [] if phase == INTERRUPTED else progress.running
+        found["interrupted"] = _interrupted_tasks(phase, progress)
         found.update(waiting=progress.waiting, finished=progress.finished)
         return found
 
 
+def _interrupted_tasks(phase: str, progress: Progress) -> List[Dict[str, Any]]:
+    # a process that was killed couldn't say which tasks it was running
+    return progress.interrupted + (progress.running if phase == INTERRUPTED else [])
+
+
 def _finished_phase(outcome: str, summary: Dict[str, Any]) -> str:
+    if outcome in (CANCELLED, INTERRUPTED):
+        return outcome
     if outcome == "aborted" or summary.get("status") == "error":
         return FAILED
     if summary.get("waiting") and not summary.get("error"):
@@ -354,14 +393,16 @@ def find_runs(ensemble_path: str) -> List[JobRun]:
 
 
 def interrupted_job(ensemble_path: str) -> str:
-    """What the last job on the ensemble was doing if it was interrupted, or ""."""
+    """Which task the last job on the ensemble was interrupted in, if it was, or ""."""
     for run in find_runs(ensemble_path):
         if run.record.get("dryrun"):
             continue
         progress = run.progress()
-        if run.phase(progress) != INTERRUPTED:
+        phase = run.phase(progress)
+        tasks = _interrupted_tasks(phase, progress)
+        if phase != INTERRUPTED and not tasks:
             return ""
-        during = f" during {task_names(progress.running)}" if progress.running else ""
+        during = f" during {task_names(tasks)}" if tasks else ""
         return f"job {run.id} was interrupted{during}"
     return ""
 

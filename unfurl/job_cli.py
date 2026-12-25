@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 import rich_click as click
 from click import Context
 
-from .jobruns import INTERRUPTED, RUNNING, UNKNOWN, JobRun, find_runs, task_names
+from .jobruns import RUNNING, UNKNOWN, JobRun, find_runs, task_names
 from .localenv import LocalEnv
 from .util import UnfurlError
 
@@ -103,10 +103,8 @@ def _print_run(found: Dict[str, Any]) -> None:
             f"It started as process {found['pid']} on {found['host']},"
             " so this machine can't tell whether it's still running."
         )
-    if found["phase"] == INTERRUPTED:
-        click.echo(f"Its process, {found['pid']}, isn't running any more.")
-    _print_tasks("Interrupted", found.get("interrupted", []))
-    _print_tasks("Running", found.get("running", []))
+    _print_tasks("Interrupted", found["interrupted"])
+    _print_tasks("Running", found["running"])
     _print_tasks("Waiting", found["waiting"])
     _print_tasks("Failed", [task for task in found["finished"] if task["status"] == "error"])
     _print_tasks("Finished", [task for task in found["finished"] if task["status"] != "error"])
@@ -128,7 +126,7 @@ def status(ctx: Context, job_id: Optional[str], ensemble: str, output: str) -> N
     Without JOB_ID, show the ensemble's latest job.
 
     The phase is running, waiting_for_caller (it ended with tasks that wait for a result or are
-    paused), completed, failed, cancelled, interrupted (its process died) or unknown
+    paused), completed, failed, cancelled, interrupted (a signal stopped it) or unknown
     (it ran on another machine)."""
     _show(_get_run(ctx, ensemble, job_id), output)
 
@@ -159,8 +157,8 @@ def wait(
 
     Without JOB_ID, wait for the ensemble's latest job.
 
-    The exit code is the job's own, which depends on its --jobexitcode option. It's 64 if the job
-    was interrupted, and 75 if it's still running after --timeout seconds."""
+    The exit code is the job's own, which depends on its --jobexitcode option. It isn't 0 if the
+    job was interrupted, and it's 75 if it's still running after --timeout seconds."""
     run = _get_run(ctx, ensemble, job_id)
     deadline = None if timeout is None else time.monotonic() + timeout
     while (phase := run.phase()) == RUNNING:
@@ -175,3 +173,35 @@ def wait(
         )
     _show(run, output)
     ctx.exit(STILL_RUNNING if phase == RUNNING else run.record.get("exit_code", 64))
+
+
+@job.command()
+@click.pass_context
+@click.argument("job_id")
+@click.option(
+    "--now", is_flag=True, default=False, help="Interrupt the running task instead of waiting for it."
+)
+@_ensemble_option
+def cancel(ctx: Context, job_id: str, now: bool, ensemble: str) -> None:
+    """Ask a job to stop. It finishes its current task and pauses the rest: the next job continues.
+
+    With --now, the job interrupts its current task and records it as failed. The command that task
+    was running gets time to clean up (see "stop_grace_period" in the shell configurator).
+
+    This returns at once: "unfurl job wait" waits until the job has stopped."""
+    run = _get_run(ctx, ensemble, job_id)
+    phase = run.phase()
+    if phase == UNKNOWN:
+        raise UnfurlError(f"Job {job_id} started on {run.record.get('host')}: cancel it there")
+    if phase != RUNNING:
+        raise UnfurlError(f"Job {job_id} isn't running, it's {phase}")
+    if now and not run.on_this_host:
+        raise UnfurlError(f"Job {job_id} started on {run.record.get('host')}: interrupt it there")
+    if not run.cancel(now):
+        click.echo(f"Job {job_id} is already being interrupted.")
+    elif now:
+        click.echo(f"Interrupting job {job_id}.")
+    else:
+        running = task_names(run.progress().running)
+        after = f": {running}" if running else ""
+        click.echo(f"Job {job_id} will stop after its current task{after}.")

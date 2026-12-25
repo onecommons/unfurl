@@ -520,9 +520,10 @@ Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
   :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. If rendering it found errors that another task might fix, such as a property set from an attribute that task sets, ``errors`` has them. The event is repeated if ``waits_for`` changes.
   :deferred: A task hasn't changed, but it reads from instances whose tasks run first in this job. ``waits_for`` names those instances. Unfurl checks the task again after they run. This can come before ``planned``.
   :started: A task started. ``resumed`` means that a task continued after a wait.
+  :interrupted: A signal stopped the job while this task ran. A ``finished`` event follows.
   :finished: A task ended. ``task`` is its entry in the job's JSON summary. A blocked or waiting task has this event but no ``started``. If a command failed, ``stderr`` has the end of its error output.
   :skipped: Unfurl didn't run a task. This can come before ``planned``. ``reason`` says why: "no change detected", or "changes couldn't be checked: ..." if there was no record to compare with or the comparison failed. For a deferred task, the reason goes on to say that Unfurl checked it again after the tasks it waited for ran, or that it didn't because one of them didn't run successfully. ``not_compared`` names the sensitive values it didn't compare.
-  :job_finished: The last line. ``outcome`` is "finished", "declined" or "aborted". ``job`` is the ``job`` object of the JSON summary.
+  :job_finished: The last line. ``outcome`` is "finished", "declined", "cancelled", "interrupted" or "aborted". ``job`` is the ``job`` object of the JSON summary.
 
 Unfurl redacts secrets in the file as it does in the job's log. That can miss some, so only you can read the file.
 
@@ -554,6 +555,7 @@ Name the ensemble with ``--ensemble`` if it isn't in the current directory.
 :unfurl job list: The jobs that are running and the ones that ran last. (It takes the ensemble as its argument.)
 :unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job.
 :unfurl job wait [ID]: Wait until the job ends. The exit code is the job's own, so start the job with ``--jobexitcode error`` if you want to know whether it failed. With ``--timeout``, the exit code is 75 if the job is still running after that many seconds.
+:unfurl job cancel ID: Stop the job after its current task. The rest of its tasks are paused, and the next job continues with them. With ``--now``, the job also interrupts its current task.
 
 A job's phase is one of:
 
@@ -561,14 +563,19 @@ A job's phase is one of:
 :completed: It ended.
 :waiting_for_caller: It ended with tasks that wait for a result or are paused.
 :failed: It ended with the ensemble in an error state, or it had to stop.
-:interrupted: Its process was stopped or killed before it ended.
+:cancelled: ``unfurl job cancel`` stopped it.
+:interrupted: A signal stopped it, or its process was killed.
 :unknown: It started on another machine, so Unfurl can't tell whether it still runs.
 
 Interrupted jobs
 ~~~~~~~~~~~~~~~~
 
-If a job's process is stopped or killed, what its task was changing may be half done. The next job warns about it and names the task.
-If it was killed outright, it can't remove its lock either.
+If a job gets SIGTERM, SIGHUP or Ctrl-C, it stops the command it's running and gives it time to clean up: see ``stop_grace_period`` in the :ref:`shell configurator <shell_configurator>`.
+It then records that task as failed, saves the ensemble, and exits. A second signal can stop it before it has saved.
+
+If the job's process is killed outright, it can't save anything or remove its lock.
+
+Either way, what the task was changing may be half done. The next job warns about it and names the task.
 Run ``unfurl check`` to find out what exists.
 
 

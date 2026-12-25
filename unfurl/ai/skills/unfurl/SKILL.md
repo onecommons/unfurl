@@ -95,8 +95,9 @@ A task's status is the operation's outcome, not the resource's. A successful `ch
 - `render_failed`: a task that can't be rendered and that no other task in the job can fix, such as a required property set from a `secret` that isn't defined, with `task_id`, `instance`, `operation` and `errors`. If it comes before `planned`, the job stops before any task runs, and a plan fails. If it comes later, the job continues, but the rest of that instance's operations are blocked. Fix what `errors` names (often a missing secret, local value or input in `unfurl.yaml`) and run it again.
 - `waiting`: a task that can't start yet, with `task_id`, `instance`, `operation` and `waits_for`, the names of what it needs from other tasks, and `errors` if rendering it found errors another task might fix. It's repeated only if `waits_for` changes. A command that's already running has none, such as Helm waiting for a pod.
 - `deferred`: a task that hasn't changed but reads from instances whose tasks run first, with `task_id`, `instance`, `operation` and `waits_for`, the names of those instances. Unfurl checks it again after they run; if it still hasn't changed, its `skipped` reason says so. It can come before `planned`.
+- `interrupted`: a signal stopped the job while this task ran, with `task_id`, `instance` and `operation`. A `finished` event follows.
 - `started`, `resumed`, `finished` and `skipped`: with `task_id`, `instance` and `operation`. `finished` also has `task`, and `stderr` (at most the last 500 characters, redacted) if a command failed. `skipped` has `reason`, and `not_compared` if there is any. A blocked or waiting task has a `finished` but no `started`.
-- `job_finished`: always last, with `job` and `outcome` (`finished`, `declined` or `aborted`). An interrupted job has none.
+- `job_finished`: always last, with `job` and `outcome` (`finished`, `declined`, `cancelled`, `interrupted` or `aborted`). A job whose process was killed has none.
 
 Every job writes this file: when the job starts, it prints the path on stderr as "Events: PATH", and you can read the lines as they're added (`tail -f PATH`). Without `--events`, the file is then moved next to the job's log, as `job....events.jsonl`, and the job's last lines give its new path as "Events written to PATH". It can hold secrets that redaction missed, so treat it like a job log.
 
@@ -104,6 +105,7 @@ Every job writes this file: when the job starts, it prints the path on stderr as
 
 - `unfurl job wait ID --timeout 240` waits, and exits 75 if the job is still running: run it again. Otherwise the exit code is the job's own.
 - `unfurl job status ID --output json` has `phase`, and the tasks in `running`, `waiting`, `finished` and `interrupted`. Without an ID, it's the latest job. `unfurl job list` shows whether another person or agent is running a job on this copy of the ensemble. Add `--ensemble PATH` if you aren't in its directory (`job list` takes it as an argument).
+- `unfurl job cancel ID` stops the job after its current task, and the next job continues. `--now` interrupts the task, which can leave a resource half changed. Only cancel a job the user asked you to cancel.
 
 If a job warns that the last one was interrupted, find out what exists before you deploy again: `unfurl check`, or look at the resource named in the warning. If the ensemble is locked by a process that no longer runs, ask the user before you delete the lock file: another machine can be using the ensemble.
 

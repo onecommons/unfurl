@@ -765,7 +765,7 @@ Inputs
   :poll: (*Default: 0*) Minimum seconds between polling cycles when running in background mode.
          If 0, the task resumes on the next job loop cycle. Set this to reduce overhead for
          commands that are expected to take a while. Only used when ``background`` is true.
-  :stop_grace_period: (*Default: 5*) Seconds (may be fractional, e.g. 0.5) to wait for the command to exit
+  :stop_grace_period: (*Default: 5, or 60 if the command is helm, terraform or tofu*) Seconds (may be fractional, e.g. 0.5) to wait for the command to exit
                       after SIGTERM. When the command times out, or the job is cancelled or interrupted,
                       Unfurl sends it SIGTERM, then SIGKILL if it's still running after this period.
                       This lets commands like ``tofu`` stop their own child processes. Set to 0 to send SIGKILL immediately.
