@@ -12,7 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from unfurl.configurator import Status, Cancel, TaskView
-from unfurl.configurators.shell import ShellConfigurator, _log_output, subprocess
+from unfurl.configurators.shell import (
+    ShellConfigurator,
+    _log_output,
+    _terminate_process,
+    subprocess,
+)
 from unfurl.job import JobOptions, Runner
 from unfurl.yamlloader import yaml
 from unfurl.yamlmanifest import YamlManifest, save_task
@@ -1247,3 +1252,27 @@ def test_a_command_can_exit_without_reading_its_input(tmp_path, mode):
         task = background_task(tmp_path) if mode == "output files" else None
         result = configurator.run_process(cmd, input=big_input, task=task)
     assert (result.returncode, result.error) == (0, None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such lock")
+@pytest.mark.parametrize("state", ["running", "ignores SIGTERM", "exited", "collected"])
+def test_stopping_a_command_whose_wait_was_interrupted(state: str) -> None:
+    trap = "trap '' TERM; " if state == "ignores SIGTERM" else ""
+    script = "exit 3" if state in ("exited", "collected") else f"{trap}echo up; while :; do sleep 0.1; done"
+    proc = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE)
+    assert proc.stdout
+    proc.stdout.readline()  # it's up, or it exited
+    if state == "collected":
+        os.waitpid(proc.pid, 0)
+    # a signal can leave the lock like this in the middle of Popen.wait(timeout)
+    proc._waitpid_lock.acquire()
+    assert proc.poll() is None
+    stopping = threading.Thread(target=_terminate_process, args=(proc, 0.5), daemon=True)
+    stopping.start()
+    stopping.join(10)
+    assert not stopping.is_alive()
+    expected = {"running": -signal.SIGTERM, "ignores SIGTERM": -signal.SIGKILL, "collected": -signal.SIGTERM}
+    if state == "exited":  # it may still be exiting when it gets the signal
+        assert proc.returncode in (3, -signal.SIGTERM)
+    else:
+        assert proc.returncode == expected[state]

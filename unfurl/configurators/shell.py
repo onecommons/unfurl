@@ -36,6 +36,7 @@ import os
 import sys
 import shlex
 import re
+import signal
 import types
 from typing import (
     Any,
@@ -64,7 +65,26 @@ DEFAULT_STOP_GRACE_PERIOD = 5.0
 SLOW_TO_STOP = ("helm", "terraform", "tofu")
 SLOW_STOP_GRACE_PERIOD = 60.0
 
+STOP_POLL_INTERVAL = 0.02
 FOREGROUND_POLL_INTERVAL = 0.1  # seconds between echoing a running command's new output
+
+
+def _has_exited(proc: subprocess.Popen) -> bool:
+    """Whether ``proc`` has exited. Unlike ``proc.poll()``, this works after a signal interrupted ``proc.wait()``."""
+    if proc.poll() is not None:
+        return True
+    if sys.platform == "win32":
+        return False
+    # an exception raised inside Popen.wait(timeout) can leave its lock held,
+    # and then poll() always returns None and wait() never returns
+    try:
+        pid, status = os.waitpid(proc.pid, os.WNOHANG)
+    except ChildProcessError:  # the interrupted wait() collected it
+        proc.returncode = -signal.SIGTERM
+        return True
+    if pid:
+        proc.returncode = os.waitstatus_to_exitcode(status)
+    return bool(pid)
 
 
 def _terminate_process(
@@ -72,15 +92,16 @@ def _terminate_process(
 ) -> None:
     """Send SIGTERM, then SIGKILL if ``proc`` is still running after ``grace_period`` seconds."""
     try:
-        if grace_period > 0:
+        if grace_period > 0 and not _has_exited(proc):
             proc.terminate()
-            proc.wait(timeout=grace_period)
-    except subprocess.TimeoutExpired:
-        pass
+            deadline = time.monotonic() + grace_period
+            while not _has_exited(proc) and time.monotonic() < deadline:
+                time.sleep(STOP_POLL_INTERVAL)
     finally:  # also on a second KeyboardInterrupt during the wait
-        if proc.poll() is None:
+        if not _has_exited(proc):
             proc.kill()
-            proc.wait()
+            while not _has_exited(proc):
+                time.sleep(STOP_POLL_INTERVAL)
 
 
 def _stop_grace_period(task: TaskView, cmd: Union[str, Sequence[str]]) -> float:
