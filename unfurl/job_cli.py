@@ -3,14 +3,19 @@
 """The ``unfurl job`` commands."""
 
 import json
+import time
 from typing import Any, Dict, List, Optional
 
 import rich_click as click
 from click import Context
 
-from .jobruns import INTERRUPTED, UNKNOWN, JobRun, find_runs, task_names
+from .jobruns import INTERRUPTED, RUNNING, UNKNOWN, JobRun, find_runs, task_names
 from .localenv import LocalEnv
 from .util import UnfurlError
+
+
+POLL_INTERVAL = 0.5  # seconds between looking whether a job has ended
+STILL_RUNNING = 75  # the exit code of "job wait" when it stops waiting
 
 
 @click.group(
@@ -106,6 +111,8 @@ def _print_run(found: Dict[str, Any]) -> None:
     _print_tasks("Failed", [task for task in found["finished"] if task["status"] == "error"])
     _print_tasks("Finished", [task for task in found["finished"] if task["status"] != "error"])
     click.echo(f"Log: {found['log']}")
+    if "output" in found:
+        click.echo(f"Output: {found['output']}")
     if found.get("events"):
         click.echo(f"Events: {found['events']}")
 
@@ -123,8 +130,48 @@ def status(ctx: Context, job_id: Optional[str], ensemble: str, output: str) -> N
     The phase is running, waiting_for_caller (it ended with tasks that wait for a result or are
     paused), completed, failed, cancelled, interrupted (its process died) or unknown
     (it ran on another machine)."""
-    found = _get_run(ctx, ensemble, job_id).as_json()
+    _show(_get_run(ctx, ensemble, job_id), output)
+
+
+def _show(run: JobRun, output: str) -> None:
+    found = run.as_json()
     if output == "json":
         click.echo(json.dumps(found, indent=2))
     else:
         _print_run(found)
+
+
+@job.command()
+@click.pass_context
+@click.argument("job_id", required=False)
+@click.option(
+    "--timeout",
+    type=click.FloatRange(min=0),
+    default=None,
+    help="Stop waiting after this many seconds (default: no limit)",
+)
+@_ensemble_option
+@_output_option
+def wait(
+    ctx: Context, job_id: Optional[str], timeout: Optional[float], ensemble: str, output: str
+) -> None:
+    """Wait until a job ends, then show how it ended.
+
+    Without JOB_ID, wait for the ensemble's latest job.
+
+    The exit code is the job's own, which depends on its --jobexitcode option. It's 64 if the job
+    was interrupted, and 75 if it's still running after --timeout seconds."""
+    run = _get_run(ctx, ensemble, job_id)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while (phase := run.phase()) == RUNNING:
+        left = POLL_INTERVAL if deadline is None else deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(left, POLL_INTERVAL))
+    if phase == UNKNOWN:
+        raise UnfurlError(
+            f"Job {run.id} started on {run.record.get('host')},"
+            " so this machine can't tell when it ends"
+        )
+    _show(run, output)
+    ctx.exit(STILL_RUNNING if phase == RUNNING else run.record.get("exit_code", 64))

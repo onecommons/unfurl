@@ -55,6 +55,7 @@ from . import (
 from . import init as initmod
 from . import job_cli
 from . import logs, version_tuple
+from .detach import DetachedCaller, run_detached
 from .job import start_job, Job
 from .jobruns import RunFile, interrupted_job
 from .projectpaths import Folders
@@ -492,6 +493,12 @@ readonlyJobControlOptions = option_group(
         is_flag=True,
         help="Ask before each task whether to run it, pause the rest, skip it or run all the rest.",
     ),
+    click.option(
+        "--detach",
+        default=False,
+        is_flag=True,
+        help='Run the job in the background, so it goes on if this shell ends. Prints the job\'s ID and exits once it runs. Follow it with "unfurl job".',
+    ),
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(
@@ -681,6 +688,8 @@ def _run(ensemble: Optional[str], options, workflow=None):
     if not options.get("no_runtime"):
         runtime = _get_runtime(options, ensemble)
         if runtime and runtime != ".":
+            if options.get("detach") and not runtime.startswith("venv:"):
+                raise click.UsageError(f"--detach can't be used with the runtime {runtime}")
             return _run_remote(runtime, options, ensemble)
     return _run_local(ensemble, options)
 
@@ -1135,6 +1144,19 @@ def _finish_run_file(
     )
 
 
+def _start_detached(options: dict) -> int:
+    as_json = _json_output(options)
+    started, code = run_detached(lambda prompt: yesno(prompt, err=as_json))
+    if started and as_json:
+        click.echo(json.dumps(started, indent=2))
+    elif started:
+        click.echo(f"Job {started['job']} is running in the background, process {started['pid']}.")
+        for name in ("log", "events", "output"):
+            click.echo(f"{name.capitalize()}: {started[name]}")
+        click.echo(f'Follow it with "unfurl job status {started["job"]}".')
+    return _exit_with(code, options)
+
+
 def _abort_run_file(run_file: RunFile, job: Job, options: dict) -> None:
     """Record that the job ended with an exception."""
     job.aborted = True
@@ -1149,10 +1171,17 @@ def _run_local(ensemble: Optional[str], options: dict):
     if options.get("interactive"):
         if _json_output(options):
             raise click.UsageError("--interactive can't be used with --output json")
+        if options.get("detach"):
+            raise click.UsageError("--interactive can't be used with --detach")
         if not sys.stdin.isatty():
             raise click.UsageError(
                 "--interactive needs a terminal; use --run-until or --step"
             )
+    caller = None
+    if options.get("detach"):
+        caller = DetachedCaller.from_environ()
+        if not caller:
+            return _start_detached(options)
     # with --output json, stdout carries only the summary: send anything the job
     # prints, such as a command's output, to stderr
     quiet_stdout = (
@@ -1161,7 +1190,7 @@ def _run_local(ensemble: Optional[str], options: dict):
         else contextlib.nullcontext()
     )
     options["_events_path"] = options.get("events") or options["logfile"] + ".events.jsonl"
-    if verbose > -1:
+    if verbose > -1 and not caller:
         # so the job can be followed while it runs; it's moved when the job ends
         click.echo("Events: " + options["_events_path"], err=_json_output(options))
     with quiet_stdout:
@@ -1184,11 +1213,18 @@ def _run_local(ensemble: Optional[str], options: dict):
             if (
                 options.get("approve")
                 or options.get("interactive")
-                or yesno("proceed with job?", err=_json_output(options))
+                or (
+                    caller.ask("proceed with job?")
+                    if caller
+                    else yesno("proceed with job?", err=_json_output(options))
+                )
             ):
                 assert rendered
                 run_file = RunFile(job, options["logfile"], options)
-                job.on_start = run_file.start
+                if caller:
+                    job.on_start = functools.partial(caller.start, job, run_file, options)
+                else:
+                    job.on_start = run_file.start
                 try:
                     with quiet_stdout:
                         job.run(rendered)
@@ -1229,11 +1265,19 @@ def _run_local(ensemble: Optional[str], options: dict):
     log_path = _stop_logging(job, options, verbose, summary, folder, events_path)
     if job and run_file:
         _finish_run_file(run_file, job, _exit_code(job, options), log_path, events_path)
+    if caller and job and not caller.started:
+        if declined:
+            return _exit_with(1, options)
+        if proceed or job.aborted:  # there was something to do
+            return _exit_with(64, options)
     return _exit(job, options)
 
 
 def _exit(job: Optional[Job], options: dict) -> int:
-    code = _exit_code(job, options)
+    return _exit_with(_exit_code(job, options), options)
+
+
+def _exit_with(code: int, options: dict) -> int:
     if code and options.get("standalone_mode") is not False:
         sys.exit(code)
     return code

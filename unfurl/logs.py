@@ -6,6 +6,7 @@ from enum import IntEnum
 import sys
 import os
 import re
+import shutil
 import tempfile
 import time
 import types
@@ -564,6 +565,22 @@ def get_console_log_level() -> Levels:
 def get_tmplog_path() -> str:
     # mktemp is safe here, we just want a random file path to write too
     return tempfile.mktemp("-unfurl.log", dir=os.environ.get("UNFURL_TMPDIR"))
+
+
+def move_log_file(path: str, new_path: str) -> None:
+    """Move a log file that is in use, so that the log goes on in the new place."""
+    root = logging.getLogger()
+    in_use = [
+        handler
+        for handler in root.handlers
+        if isinstance(handler, logging.FileHandler)
+        and handler.baseFilename == os.path.abspath(path)
+    ]
+    for handler in in_use:
+        handler.close()  # it opens its file again for the next record
+    shutil.move(path, new_path)
+    for handler in in_use:
+        handler.baseFilename = os.path.abspath(new_path)
 
 
 def add_log_file(filename: str, console_level: Levels = Levels.INFO):

@@ -100,8 +100,9 @@ A task's status is the operation's outcome, not the resource's. A successful `ch
 
 Every job writes this file: when the job starts, it prints the path on stderr as "Events: PATH", and you can read the lines as they're added (`tail -f PATH`). Without `--events`, the file is then moved next to the job's log, as `job....events.jsonl`, and the job's last lines give its new path as "Events written to PATH". It can hold secrets that redaction missed, so treat it like a job log.
 
-**Look at a job that another shell started.**
+**Don't let your shell's time limit kill a job.** Start a job that can take minutes with `--detach --approve --output json --jobexitcode error` (after the user approved the plan). Once the job runs, it prints JSON with the job's ID as `job` and its `run_file`, and the job goes on without your shell. If there's no `run_file` in what it prints, no job started: there was nothing to do if the exit code is 0, otherwise it failed. Then:
 
+- `unfurl job wait ID --timeout 240` waits, and exits 75 if the job is still running: run it again. Otherwise the exit code is the job's own.
 - `unfurl job status ID --output json` has `phase`, and the tasks in `running`, `waiting`, `finished` and `interrupted`. Without an ID, it's the latest job. `unfurl job list` shows whether another person or agent is running a job on this copy of the ensemble. Add `--ensemble PATH` if you aren't in its directory (`job list` takes it as an argument).
 
 If a job warns that the last one was interrupted, find out what exists before you deploy again: `unfurl check`, or look at the resource named in the warning. If the ensemble is locked by a process that no longer runs, ask the user before you delete the lock file: another machine can be using the ensemble.

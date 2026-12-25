@@ -68,6 +68,7 @@ class RunRecord(TypedDict, total=False):
     started: str
     log: str
     events: Optional[str]
+    output: str  # what a detached job prints
     options: Dict[str, Any]
     # set when the job ends
     ended: str
@@ -106,11 +107,14 @@ class RunFile:
             pid=os.getpid(),
             host=socket.gethostname(),
             started=_now(),
-            log=os.path.abspath(log),
-            events=os.path.abspath(job.events.path) if job.events else None,
             options={k: options[k] for k in RECORDED_OPTIONS if options.get(k)},
         )
+        self.set_paths(log, job.events.path if job.events else None)
         self._fd: Optional[int] = None
+
+    def set_paths(self, log: str, events: Optional[str]) -> None:
+        self.record["log"] = os.path.abspath(log)
+        self.record["events"] = os.path.abspath(events) if events else None
 
     def start(self) -> None:
         """Write the file. The job goes on without one if it can't be written."""
@@ -134,6 +138,10 @@ class RunFile:
         self.close()
         self._fd = fd
 
+    def remove(self) -> None:
+        self.close()
+        os.unlink(self.path)
+
     def close(self) -> None:
         if self._fd is not None:
             os.close(self._fd)
@@ -155,8 +163,7 @@ class RunFile:
         record["outcome"] = outcome
         record["exit_code"] = exit_code
         record["summary"] = summary
-        record["log"] = os.path.abspath(log)
-        record["events"] = os.path.abspath(events) if events else None
+        self.set_paths(log, events)
         self.start()
         self.close()
 

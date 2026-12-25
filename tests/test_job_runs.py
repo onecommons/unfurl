@@ -210,6 +210,100 @@ def test_a_job_on_another_host(project: Path) -> None:
     assert "elsewhere" in job("status").output
 
 
+def detach(project: Path, *args: str, approve: bool = True, **kw: Any) -> Any:
+    options = [*ENV_OPTIONS] if approve else ENV_OPTIONS[:-1]
+    env = {k: v for k, v in os.environ.items() if k != "UNFURL_APPROVE"}
+    command = [sys.executable, "-m", "unfurl", "deploy", "--detach", *options, *args]
+    return subprocess.run(
+        [*command, "ensemble.yaml"],
+        cwd=project,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,  # returns once every process that has the pipes closed them
+        text=True,
+        timeout=60,
+        **kw,
+    )
+
+
+def test_a_detached_job_outlives_its_shell(slow: Path) -> None:
+    # a shell in a session of its own, so the test can kill its whole process group
+    shell = subprocess.Popen(
+        f"{sys.executable} -m unfurl deploy --detach --output json --jobexitcode error"
+        f" {' '.join(ENV_OPTIONS)} ensemble.yaml; echo; echo =$?; sleep 60",
+        shell=True,
+        cwd=slow,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    assert shell.stdout
+    text = "".join(iter(shell.stdout.readline, "=0\n"))
+    started = json.loads(text)
+    os.killpg(shell.pid, signal.SIGKILL)
+    shell.wait()
+    shell.stdout.close()
+
+    assert running_task(slow).id == started["job"]
+    assert job("wait", "--timeout", "0.2").exit_code == 75
+    jobs = slow / "jobs"
+    paths = [Path(started[name]) for name in ("log", "events", "output", "run_file")]
+    for path in paths:
+        assert path.parent == jobs and path.stat().st_mode & 0o777 == 0o600, path
+    (slow / "go").touch()
+    waited = job("wait", started["job"], "--timeout", "60", "--output", "json")
+    assert waited.exit_code == 0, waited.output
+    found = json.loads(waited.stdout)
+    assert found["phase"] == "completed" and [Path(found[n]).exists() for n in ("log", "events")]
+    assert [found[name] for name in ("log", "events", "output")] == [str(p) for p in paths[:3]]
+    assert test_events.read(paths[1])[-1]["event"] == "job_finished"
+    log = paths[0].read_text()  # from before and after it moved
+    assert "Creating deploy job" in log and "Task succeeded" in log
+    assert '"tasks"' in paths[2].read_text()  # the summary
+
+
+def test_wait_exits_like_the_job(project: Path) -> None:
+    path = project / "ensemble.yaml"
+    path.write_text(path.read_text().replace('command: "true"', 'command: "false"'))
+    started = detach(project, "--jobexitcode", "error")
+    assert started.returncode == 0, started.stderr
+    assert "is running in the background" in started.stdout
+    waited = job("wait", "--timeout", "60")
+    assert waited.exit_code == 64 and ": failed" in waited.output
+    assert 'Failed: "configure" on "first"' in waited.output
+
+
+def test_a_detached_job_that_cant_start(project: Path) -> None:
+    declined = detach(project, approve=False)
+    assert declined.returncode == 1 and "no tty: assuming no" in declined.stdout
+
+    lock = project / "ensemble.yaml.lock"
+    lock.write_text(str(os.getpid()))
+    locked = detach(project)
+    assert locked.returncode == 1 and "already created by another process" in locked.stderr
+    lock.unlink()
+
+    path = project / "ensemble.yaml"
+    path.write_text(path.read_text().replace("type: Shell", "type: Missing", 1))
+    bad = detach(project)
+    assert bad.returncode == 64 and "Missing" in bad.stderr
+    assert not list(project.glob("jobs/*.run.json"))
+    assert not list(project.glob("jobs/*.out"))
+
+
+def test_an_unwritable_jobs_folder_stops_a_detached_job(project: Path) -> None:
+    (project / "jobs").write_text("not a folder")
+    result = detach(project)
+    assert result.returncode == 1, result.stderr
+    assert not (project / "ensemble.yaml.lock").exists()
+
+
+def test_detach_with_options_it_cant_have(project: Path) -> None:
+    result = run("deploy", "--detach", "--interactive")
+    assert result.exit_code == 2 and "--detach" in result.output
+
+
 
 def test_the_hosts_name_changes(slow: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     process = start(slow, "deploy", *ENV_OPTIONS, "ensemble.yaml")
@@ -232,3 +326,48 @@ def test_a_job_that_cant_be_saved(project: Path, monkeypatch: pytest.MonkeyPatch
     found = job_json("status")
     assert found["phase"] == "failed" and found["exit_code"] == 1
     assert Path(found["log"]).exists()
+
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_a_dry_run(project: Path, detached: bool) -> None:
+    path = project / "ensemble.yaml"
+    path.write_text(path.read_text().replace("shell: true", "shell: true\n                  dryrun: --dry"))
+    result = detach(project, "--dryrun") if detached else run("deploy", "--dryrun")
+    assert (result.returncode if detached else result.exit_code) == 0
+    assert job("wait", "--timeout", "60").exit_code == 0
+    found = job_json("status")
+    assert found["dryrun"] and found["phase"] == "completed"
+    for name in ("log", "events"):
+        assert Path(found[name]).parent == project / "planned" and Path(found[name]).exists()
+
+
+
+def test_a_detached_job_with_nothing_to_do(project: Path) -> None:
+    assert run("deploy").exit_code == 0
+    result = detach(project, "--output", "json")
+    assert result.returncode == 0, result.stderr
+    assert "run_file" not in json.loads(result.stdout)
+    assert len(job_json("list")) == 1
+
+
+
+def test_a_detached_job_that_stops_before_its_tasks(project: Path) -> None:
+    path = project / "ensemble.yaml"
+    good = path.read_text()
+    path.write_text(good.replace('command: "true"', "command: {eval: {secret: missing}}"))
+    result = detach(project)
+    assert result.returncode == 64, result.stderr
+    other = project / "other"
+    other.mkdir()
+    (other / "file").write_text("1")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        user = ["-c", "user.name=x", "-c", "user.email=x@example.com"]
+        subprocess.run(["git", *user, *args], cwd=other, check=True)
+    (other / "file").write_text("2")
+    path.write_text(
+        good.replace("    node_types:", "    repositories: {other: {url: 'file:other'}}\n    node_types:", 1)
+    )
+    result = detach(project, "--dirty=abort")
+    assert result.returncode == 64 and "uncommitted files" in result.stderr + result.stdout
+    assert not list(project.glob("jobs/*.run.json"))

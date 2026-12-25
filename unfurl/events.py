@@ -4,6 +4,7 @@
 
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -38,6 +39,12 @@ class EventLog:
         except OSError as err:
             self._failed = True
             logger.warning("Can't write the events file %s: %s", self.path, err)
+
+    def move(self, path: str) -> None:
+        """Write to ``path`` from now on, after the events so far."""
+        if not self._failed:
+            shutil.move(self.path, path)
+            self.path = path
 
     def emit(self, event: str, job_id: str, **fields: Any) -> None:
         line: Dict[str, Any] = dict(

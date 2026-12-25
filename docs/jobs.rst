@@ -528,14 +528,32 @@ Unfurl redacts secrets in the file as it does in the job's log. That can miss so
 
 .. _background jobs:
 
-Jobs that other shells started
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Running a job in the background
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-These commands work for every job that runs in the same copy of the ensemble, also one that another shell or agent started.
+A job normally ends if the shell that started it ends.
+With ``--detach``, a job goes on without that shell:
+
+.. code-block:: shell
+
+  unfurl deploy --detach --approve
+
+Unfurl plans the job and shows errors as usual. Without ``--approve``, it asks you to approve the plan.
+Once the job has locked the ensemble and starts its tasks, Unfurl prints the job's ID and the paths of its files, and exits with 0.
+If the job can't start, because the ensemble is locked for example, or if you don't approve the plan, the exit code isn't 0.
+If there's nothing to do, no job starts and the exit code is 0.
+
+The job writes its log and events to the ensemble's ``jobs`` directory from the start, and what it would print to ``job....out``.
+A job in the background can't ask for a password.
+``--detach`` can't be used with ``--interactive``, on Windows, or if the project's runtime isn't a Python virtual environment.
+A background job still stops if the machine or its container stops.
+
+These commands work for every job that runs in the same copy of the ensemble, with or without ``--detach``.
 Name the ensemble with ``--ensemble`` if it isn't in the current directory.
 
 :unfurl job list: The jobs that are running and the ones that ran last. (It takes the ensemble as its argument.)
 :unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job.
+:unfurl job wait [ID]: Wait until the job ends. The exit code is the job's own, so start the job with ``--jobexitcode error`` if you want to know whether it failed. With ``--timeout``, the exit code is 75 if the job is still running after that many seconds.
 
 A job's phase is one of:
 
