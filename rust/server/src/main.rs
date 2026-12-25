@@ -473,7 +473,8 @@ async fn serve(app: axum::Router, config: &Config) {
         tracing::info!("listening on {}", sock_addr);
         let app_clone = app.clone();
         tasks.push(tokio::spawn(async move {
-            axum::serve(listener, app_clone)
+            let service = app_clone.into_make_service_with_connect_info::<std::net::SocketAddr>();
+            axum::serve(listener, service)
                 .with_graceful_shutdown(shutdown_signal())
                 .await
                 .expect("server error");

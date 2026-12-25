@@ -281,6 +281,27 @@ to Python.
 > `0.5`).  `--proxy-timeout-secs` and `--redis-timeout-secs` are
 > whole-second integers only.
 
+### Serving clients directly
+
+The server doesn't need a proxy such as nginx in front of it. To accept
+connections from other hosts, for example in a Kubernetes pod with the
+Python backend beside it, set:
+
+```bash
+UNFURL_HOST=0.0.0.0
+UNFURL_PORT=5000
+UNFURL_BACKEND_URL=http://127.0.0.1:5001
+```
+
+- Set the backend URL: its default is built from the bind host.
+- Limit who can connect to the port, with a NetworkPolicy for instance.
+- `GET /health` is answered by the Python backend, so as a readiness probe
+  it fails while the backend is down.
+- A request the backend takes longer than `UNFURL_PROXY_TIMEOUT_SECS` to
+  answer fails with a 502.
+- The server adds the client's address to the `X-Forwarded-For` header it
+  sends the backend.
+
 ### Logging
 
 `--log-style json` (or `UNFURL_LOG_STYLE=json` — not

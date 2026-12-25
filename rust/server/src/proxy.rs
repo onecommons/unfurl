@@ -4,13 +4,35 @@
 
 use axum::{
     body::Body,
-    extract::Request,
-    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    extract::{ConnectInfo, Request},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use once_cell::sync::Lazy;
 use reqwest::Client;
 use std::hash::{BuildHasher, Hasher};
+use std::net::SocketAddr;
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+
+/// Middleware that adds the client's address to the request's
+/// `X-Forwarded-For`, after those of any proxies before this one.
+pub async fn add_forwarded_for(mut req: Request, next: Next) -> Response {
+    if let Some(ConnectInfo(client)) = req.extensions().get::<ConnectInfo<SocketAddr>>().copied() {
+        let headers = req.headers_mut();
+        let mut chain: Vec<String> = headers
+            .get_all(X_FORWARDED_FOR)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
+        chain.push(client.ip().to_canonical().to_string());
+        if let Ok(value) = HeaderValue::from_str(&chain.join(", ")) {
+            headers.insert(X_FORWARDED_FOR, value);
+        }
+    }
+    next.run(req).await
+}
 
 /// Forward an incoming request to the Python backend and stream the
 /// response back to the client.

@@ -118,6 +118,7 @@ pub fn build_router(state: AppState, cors: Option<CorsLayer>) -> Router {
         header::SERVER,
         HeaderValue::from_static(SERVER_IDENT),
     ))
+    .layer(axum::middleware::from_fn(proxy::add_forwarded_for))
     .layer(TraceLayer::new_for_http())
     .with_state(state)
 }

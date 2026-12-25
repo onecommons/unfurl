@@ -332,10 +332,8 @@ container.
 
 **Separate the Rust server from Python**, so Python, compromised or led
 by content to read a file, can't reach the grant key or the Rust server's
-memory. In Kubernetes, the layout chosen is **three containers in the pod**:
-- nginx (unprivileged image, config from a ConfigMap) on `:5000`;
-- `unfurl-server` on `127.0.0.1:5002`, the only container that mounts the
-  grant key;
+memory. In Kubernetes, the layout chosen is **two containers in the pod**:
+- `unfurl-server` on `:5000`, the only container that mounts the grant key;
 - gunicorn on `127.0.0.1:5001`.
 
 The Rust and Python containers come from the same image with different
