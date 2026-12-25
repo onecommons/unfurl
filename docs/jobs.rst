@@ -105,7 +105,12 @@ Use code 65 in a script to tell "waiting for a result" from "failed".
 With ``abort``, a failed task doesn't change the exit code.
 The command exits with 64 only if the job couldn't go ahead: Unfurl couldn't create or render its tasks, a critical task failed, or the job timed out.
 Use ``unfurl plan --jobexitcode abort`` in a script to check that a plan has no errors.
-By default (``never``), only an unexpected error in Unfurl exits with 64.
+By default (``never``), the command exits with 64 only if there is an unexpected error in Unfurl, or if uncommitted files stop the job.
+
+A job run with ``--commit`` or ``--dirty=abort`` doesn't start if the project's repositories have uncommitted or untracked files.
+Files that jobs write, such as the project's ensembles and their ``changes`` folders, don't count.
+Commit or stash the other files, or use ``--dirty=ok`` to run anyway.
+With ``--commit``, that also commits the other files in the ensemble's folder.
 
 Pending steps
 ~~~~~~~~~~~~~

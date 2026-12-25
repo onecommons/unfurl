@@ -1363,6 +1363,8 @@ class Job(ConfigChange):
         self.unexpectedAbort: Optional[UnfurlError] = None
         # the job couldn't go ahead or stopped early, unlike one whose tasks failed
         self.aborted = False
+        # the job stopped before its tasks because of uncommitted files
+        self.refused = False
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()
         self.plan_requests: Optional[List[Union[TaskRequest, TaskRequestGroup]]] = None
         self.task_count = 0
@@ -1870,21 +1872,16 @@ class Job(ConfigChange):
                 else:
                     checkIfClean = jobOptions.dirty == "abort"
                 if checkIfClean:
+                    # earlier jobs that ran without --commit leave these
+                    exclude = manifest.get_job_output_paths()
                     for repo in manifest.repositories.values():
-                        if (
-                            manifest.path
-                            and repo.repo
-                            and (rel_path := repo.repo.find_path(manifest.path)[0])
-                        ):
-                            # exclude the ensemble, it might have been updated by no-op jobs
-                            path = f"':!{rel_path}'"
-                        else:
-                            path = ""
-                        if repo.is_dirty(path):
+                        if repo.is_dirty(exclude=exclude):
                             logger.error(
                                 "aborting run: uncommitted files in %s (--dirty=ok to override)",
                                 repo.working_dir,
                             )
+                            self.aborted = self.refused = True
+                            self.local_status = Status.error
                             return None
                 will_save = not jobOptions.skip_save or jobOptions.skip_save == "never"
                 if will_save:

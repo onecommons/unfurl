@@ -884,13 +884,25 @@ class RepoView:
             return self.repo.url
         return ""
 
-    def is_dirty(self, path: Optional[str] = None) -> bool:
+    def is_dirty(self, path: Optional[str] = None, exclude: Sequence[str] = ()) -> bool:
+        """Whether there are uncommitted changes in ``path`` (default: the working directory).
+
+        Args:
+            path: Optional absolute path to restrict the check to.
+            exclude: Absolute paths of files and folders to ignore, if this is a git repository.
+        """
         if self.read_only or not self.repo:
             return False
-        if self.repo.is_dirty(untracked_files=True, path=path or self.working_dir):
+        path = path or self.working_dir
+        if exclude and isinstance(self.repo, GitRepo):
+            if self.repo.has_changes_besides(path, exclude):
+                return True
+        elif self.repo.is_dirty(untracked_files=True, path=path):
             return True
+        excluded = [os.path.realpath(p) for p in exclude]
         for filepath, dotsecrets in find_dirty_secrets(self.working_dir, self.repo):
-            return True
+            if not any(is_relative_to(os.path.realpath(filepath), p) for p in excluded):
+                return True
         return False
 
     def add_file_ref(self, file_name: str):
@@ -1623,6 +1635,24 @@ class GitRepo(Repo):
         return self.repo.is_dirty(untracked_files=untracked_files, path=path or None)
         # note: if you get git.exc.GitCommandError with "git diff: unknown option `cached'"
         # it's because: https://stackoverflow.com/questions/69470009/git-diff-cached-unknown-option-cached
+
+    def has_changes_besides(self, path: str, exclude: Sequence[str]) -> bool:
+        """Whether ``path`` has uncommitted or untracked files, ignoring the ones in ``exclude``."""
+        root = os.path.realpath(self.working_dir)
+        relative = [os.path.relpath(os.path.realpath(p), root) for p in exclude]
+        within = os.path.relpath(os.path.realpath(path), root)
+        # git rejects a path outside its repository
+        inside = [p for p in relative if p.split(os.sep)[0] != os.pardir]
+        return bool(
+            self.repo.git.status(
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                # "." isn't a literal path in the repository
+                ":(top)" if within == os.curdir else f":(top,literal){within}",
+                *(f":(top,exclude,literal){p}" for p in inside),
+            )
+        )
 
     def pull(
         self, remote="origin", revision=None, ff_only=True, with_exceptions=False, **kw

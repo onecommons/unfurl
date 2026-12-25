@@ -52,6 +52,7 @@ from .result import serialize_value
 from .support import _Import, ResourceChanges, Defaults, Status
 from .localenv import LocalEnv
 from .jobruns import describe_lock_owner
+from .projectpaths import Folders
 from .lock import Lock, LockDict
 from .manifest import Manifest, relabel_dict, ChangeRecordRecord
 from .spec import (
@@ -1707,6 +1708,28 @@ class YamlManifest(ReadOnlyManifest):
             if retVal:
                 logger.info("committed to %s: %s", ensembleRepo.working_dir, msg)
         return committed
+
+    def get_job_output_paths(self) -> List[str]:
+        """The files and folders jobs write to, for this ensemble and the others in its project."""
+        paths = [self.get_change_log_path()]
+        ensembles = [self.path] if self.path else []
+        project = self.localEnv and self.localEnv.project
+        if project:
+            files = [tpl.get("file") for tpl in project.localConfig.ensembles]
+            ensembles.extend(os.path.join(project.projectRoot, f) for f in files if f)
+        names = (
+            "changes",
+            DefaultNames.JobsLog,
+            Folders.active,
+            Folders.planned,
+            Folders.failed,
+            Folders.jobs,
+        )
+        for ensemble in ensembles:
+            paths.extend((ensemble, ensemble + ".lock"))
+            folder = os.path.dirname(ensemble)
+            paths.extend(os.path.join(folder, name) for name in names)
+        return paths
 
     def get_change_log_path(self, folder="") -> str:
         "Path to jobs.tsv or custom named equivalent."

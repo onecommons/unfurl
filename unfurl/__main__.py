@@ -427,7 +427,7 @@ jobexitcodeOption = click.option(
     "--jobexitcode",
     type=click.Choice(["abort", "error", "degraded", "never"]),
     default="never",
-    help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error always exits with 64. (Default: never)",
+    help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error, or uncommitted files the job can't run with (see --dirty), always exits with 64. (Default: never)",
 )
 
 eventsOption = click.option(
@@ -463,7 +463,7 @@ readonlyJobControlOptions = option_group(
         "--dirty",
         type=click.Choice(["abort", "ok", "auto"]),
         default="auto",
-        help="When there are uncommitted changes before run. (Default: auto)",
+        help="Whether to run the job if the project's repositories have uncommitted files. Files that jobs write, such as the ensemble, don't count. auto aborts only with --commit. (Default: auto)",
     ),
     click.option("-m", "--message", help="commit message to use"),
     jobexitcodeOption,
@@ -1299,7 +1299,9 @@ def _exit_code(job: Optional[Job], options: dict) -> int:
         return code if isinstance(code, int) else 1
     # https://tldp.org/LDP/abs/html/exitcodes.html
     exit_on = options.get("jobexitcode", "never")
-    if not job or job.unexpectedAbort or (job.aborted and exit_on != "never"):
+    if not job or job.unexpectedAbort or job.refused:
+        return 64
+    if job.aborted and exit_on != "never":
         return 64
     if exit_on != "never":
         stats = job.stats()
