@@ -153,13 +153,21 @@ class _JobTasks(Job):
     finished: List[JobTask]
 
 
+class _Summary(TypedDict):
+    """``not_deleted`` names instances that a teardown left because templates are missing."""
+
+    not_deleted: NotRequired[List[str]]
+
+
 class _FoundJob(_JobTasks):
     """A job as ``unfurl job status --output json`` prints it."""
 
+    summary: NotRequired[_Summary]
     pending_steps: List[_Step]
 
 
 class JobStatus(_JobTasks):
+    summary: NotRequired[_Summary]
     pending_steps: List[PendingStep]
 
 
@@ -187,6 +195,7 @@ class PlannedTask(TypedDict):
 
 class Plan(TypedDict):
     will_run: List[str]
+    not_deleted: NotRequired[List[str]]
     tasks: List[PlannedTask]
     digest: Optional[str]
 
@@ -196,6 +205,7 @@ class _PlannedEvent(TypedDict):
 
     plan: List[JsonValue]
     plan_digest: str
+    not_deleted: NotRequired[List[str]]
 
 
 class StartedJob(TypedDict):
@@ -435,11 +445,15 @@ class ProjectCommands:
         tasks = list(_planned_tasks(planned["plan"]))
         will_run = _will_run(tasks)
         reviewed = _reviewed_digest(will_run, step_results)
-        return {
+        not_deleted = planned.get("not_deleted")
+        found: Plan = {
             "will_run": will_run,
             "tasks": tasks,
             "digest": None if done.returncode else f"{planned['plan_digest']}-{reviewed}",
         }
+        if not_deleted:
+            found["not_deleted"] = not_deleted
+        return found
 
     def start_job(
         self,
@@ -486,6 +500,8 @@ class ProjectCommands:
         if not done.stdout.strip():
             raise ToolError(_error_message(done.stderr, done.returncode))
         found = _JOB.validate_json(done.stdout)
+        if not found.get("summary"):
+            found.pop("summary", None)
         steps = [_pending_step(step) for step in found["pending_steps"]]
         return {**found, "pending_steps": steps}
 
@@ -522,7 +538,8 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         The user can't see this result, so tell them what will_run says. run_job needs will_run and
         digest, which identifies the plan. If there are no tasks, or all of them are skipped,
         there's nothing to run. If digest is null, the job can't run: the tasks' errors say why. If
-        there is a digest, a task with errors may not run, but the others do."""
+        there is a digest, a task with errors may not run, but the others do. Tell the user about
+        not_deleted: instances that a teardown leaves because templates are missing."""
         file, _ = commands.find_ensemble(ensemble)
         return commands.plan(file, workflow, instances, dryrun, step_results)
 

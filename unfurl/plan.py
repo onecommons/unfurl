@@ -27,6 +27,7 @@ from .runtime import (
     HasInstancesInstance,
     RelationshipInstance,
     TopologyInstance,
+    get_nested_root,
 )
 from .util import UnfurlError
 from .result import ChangeRecord
@@ -92,6 +93,8 @@ class Plan:
         self._checked_connection_task = False
         self._ran_workflow = False
         self.reported_steps: Set[str] = set()  # step IDs with a --step-result
+        # each instance that isn't deleted because of leftovers, and their names, by its id()
+        self.kept_for_leftovers: Dict[int, Tuple[EntityInstance, List[str]]] = {}
         assert self.tosca
         if jobOptions.template:
             filterTemplate = self.tosca.get_template(jobOptions.template)
@@ -578,10 +581,19 @@ class Plan:
         # called by prune and the undeploy plan
         seen: Dict[int, str] = {}
         test = partial(self.should_delete, include_test)
-        for child, reason in select_dependents(self.root, test, seen):
+        for child, reason in select_dependents(self.root, test, seen, self.kept_for_leftovers):
             if reason != "cancelled":
                 # eventually calls execute_default_undeploy() unless custom workflow
                 yield from self._generate_delete_configurations(child, reason)
+
+    def has_leftovers(self, resource: EntityInstance) -> bool:
+        """Whether deleting ``resource`` could break an instance whose template is missing."""
+        return (
+            self.workflow != "stop"
+            and isinstance(resource, HasInstancesInstance)
+            and bool(resource.get_leftovers())
+            and not self.jobOptions.is_forced(resource)
+        )
 
     def should_delete(
         self,
@@ -596,10 +608,13 @@ class Plan:
         """
         skip = None
         if isinstance(resource, TopologyInstance):
-            return None
+            # the instance a nested topology is hosted on may be hosting its leftovers
+            return "cancelled" if resource is not self.root and self.has_leftovers(resource) else None
         reason = include(resource)  # returns a Reason to include
         if not reason:
             return None
+        if self.has_leftovers(resource) and not _is_missing(resource):
+            return "cancelled"
         # NB: the order of these tests is important!
         no_cancel = False
         # a temporary instance this deploy creates is deleted after it, so it doesn't exist yet
@@ -620,7 +635,7 @@ class Plan:
         elif resource.shadow or resource.template.abstract:
             skip = "read-only instance"
             # select_dependents() cancels it if an instance in its nested topology is cancelled
-            no_cancel = _get_nested_root(resource) is not None
+            no_cancel = get_nested_root(resource) is not None
         elif created_by_this_job:
             pass
         elif _is_missing(resource):
@@ -1511,20 +1526,15 @@ def _is_missing(instance: EntityInstance) -> bool:
     )
 
 
-def _get_nested_root(resource: EntityInstance) -> Optional[TopologyInstance]:
-    """The root of the nested topology that ``resource`` is substituted by, if any."""
-    template = resource.template
-    if isinstance(template, NodeSpec) and template.substitution and resource.shadow:
-        root = resource.shadow.root
-        return root if isinstance(root, TopologyInstance) else None
-    return None
-
-
 def select_dependents(
-    resource: EntityInstance, include_test, seen: Dict[int, str]
+    resource: EntityInstance,
+    include_test,
+    seen: Dict[int, str],
+    kept_for_leftovers: Dict[int, Tuple[EntityInstance, List[str]]],
 ) -> Iterator[Tuple[EntityInstance, str]]:
     # yields resource, include_reason
     cancelled = []
+    leftovers: List[str] = []
     root_include_reason = include_test(resource, seen)
     seen[id(resource)] = (
         resource.key
@@ -1533,18 +1543,26 @@ def select_dependents(
     )
     logger.trace("checking for deletion %s: %s", resource.key, root_include_reason)
     dependents = list(resource.get_operational_dependents())
-    nested_root = _get_nested_root(resource)
+    nested_root = get_nested_root(resource)
     if nested_root:
         dependents.append(nested_root)
     for dep in dependents:
         assert isinstance(dep, EntityInstance)
         if id(dep) in seen:
             continue
-        for child, include_reason in select_dependents(dep, include_test, seen):
+        for child, include_reason in select_dependents(
+            dep, include_test, seen, kept_for_leftovers
+        ):
             if include_reason != "cancelled":
                 yield child, include_reason
             else:
                 cancelled.append(child)
+                if id(child) in kept_for_leftovers:
+                    leftovers += kept_for_leftovers[id(child)][1]
+    if root_include_reason == "cancelled" and isinstance(resource, HasInstancesInstance):
+        leftovers += [left.name for left in resource.get_leftovers()]
+    if leftovers and root_include_reason:
+        kept_for_leftovers[id(resource)] = (resource, list(dict.fromkeys(leftovers)))
     if cancelled:
         # this resource has a dependent we don't want to delete, so cancel deleting the resource
         if root_include_reason and root_include_reason != "cancelled":

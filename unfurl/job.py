@@ -103,6 +103,7 @@ from .planrequests import (
     set_fulfilled,
     set_fulfilled_stragglers,
     create_instance_from_spec,
+    filter_config,
     get_selecting_names,
     get_success_status,
     task_id,
@@ -1383,6 +1384,8 @@ class Job(ConfigChange):
         self._failed_targets: Set[str] = set()
         # why a check workflow didn't check an instance, by the instance's name
         self.unchecked_instances: Dict[str, str] = {}
+        # the leftovers that kept the job from deleting an instance, by the instance's name
+        self.kept_for_leftovers: Dict[str, List[str]] = {}
         # the keys of the instances a check operation in this job found
         self._checked_targets: Set[str] = set()
         # results reported for pending steps, by step ID, and the IDs a task used
@@ -1434,6 +1437,18 @@ class Job(ConfigChange):
             or self.jobOptions.instances
             or self.jobOptions.template
         )
+
+    def get_not_deleted(self) -> Dict[str, List[str]]:
+        """The instances that this teardown or prune can't delete because templates are missing.
+
+        Maps an instance's name to the leftovers that need it, or to nothing if it's a leftover."""
+        found: Dict[str, List[str]] = {}
+        deletes = self.jobOptions.workflow == "undeploy" or self.jobOptions.prune
+        root = self.rootResource
+        if deletes and not self.is_filtered() and isinstance(root, TopologyInstance):
+            found.update((left.name, []) for left in root.get_all_leftovers())
+        found.update(self.kept_for_leftovers)
+        return found
 
     def run_query(self, query: Union[str, Mapping], trace: int = 0) -> list:
         from .eval import eval_for_func, RefContext
@@ -2011,6 +2026,13 @@ class Job(ConfigChange):
         plan = WorkflowPlan(self.rootResource, self.manifest.tosca, joboptions)
         plan.reported_steps = set(self.step_results)
         plan_requests = list(plan.execute_plan())
+        self.kept_for_leftovers = {
+            instance.nested_name: names
+            for instance, names in plan.kept_for_leftovers.values()
+            if not isinstance(instance, TopologyInstance)
+            and not instance.shadow
+            and not filter_config(joboptions, joboptions.workflow, instance)
+        }
 
         request_artifacts: List[JobRequest] = []
         if not self.jobOptions.skip_local_install:
@@ -3227,6 +3249,9 @@ class Job(ConfigChange):
     ) -> Union[str, Dict[str, Any]]:
         job: Dict[str, Any] = dict(id=self.changeId, status=self.status.name)
         job.update(self.stats())
+        not_deleted = self.get_not_deleted()
+        if not_deleted:
+            job["not_deleted"] = list(not_deleted)
         if not self.startTime:  # skip if startTime was explicitly set
             job["timeElapsed"] = self.time_elapsed
         summary = dict(
@@ -3468,11 +3493,14 @@ def _render(job: Job):
         requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
         msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
-        digest: Dict[str, str] = {}
+        extra: Dict[str, Union[str, List[str]]] = {}
+        not_deleted = list(job.get_not_deleted())
+        if not_deleted:
+            extra["not_deleted"] = not_deleted
         if job.jobOptions.planOnly or job.jobOptions.expect_plan:
             job.plan_digest = JobReporter.plan_digest(job)
-            digest["plan_digest"] = job.plan_digest
-        job.emit("planned", plan=job._json_plan_summary(), **digest)
+            extra["plan_digest"] = job.plan_digest
+        job.emit("planned", plan=job._json_plan_summary(), **extra)
     return (ready, notReady, errors), count
 
 

@@ -1056,6 +1056,32 @@ def _print_unchecked_instances(job: "Job", options) -> str:
     return text
 
 
+def _print_not_deleted(job: "Job", options) -> str:
+    """Print the instances that the job can't delete because templates are missing."""
+    not_deleted = job.get_not_deleted()
+    if not not_deleted:
+        return ""
+    leftovers = {left: None for needed_by in not_deleted.values() for left in needed_by}
+    leftovers.update((name, None) for name, needed_by in not_deleted.items() if not needed_by)
+    command = ["unfurl", "teardown"]
+    for name in leftovers:
+        command += ["--instance", name]
+    text = (
+        "Not deleted:\n  "
+        + "\n  ".join(
+            f"{name}: {', '.join(needed_by)} may still need it"
+            if needed_by
+            else f"{name}: its template is missing from the blueprint"
+            for name, needed_by in not_deleted.items()
+        )
+        + "\nTo delete what has no template, put the template back and run:\n  "
+        + " ".join(map(shlex.quote, [*command, job.manifest.path or "."]))
+        + "\nIf it's already gone, remove it from the status in the ensemble by hand."
+    )
+    click.echo(text, err=_json_output(options))
+    return text
+
+
 def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -1256,6 +1282,7 @@ def _run_local(ensemble: Optional[str], options: dict):
                 raise job.unexpectedAbort
         elif not declined:
             summary = _print_summary(job, options)
+            summary += _print_not_deleted(job, options)
             if not job.jobOptions.planOnly:
                 summary += _print_ignore_dependency_hint(job, options)
                 summary += _print_unchecked_instances(job, options)
@@ -1317,7 +1344,9 @@ def _exit_code(job: Optional[Job], options: dict) -> int:
         if stats.get("waiting") and not stats.get("error"):
             # tasks are waiting for a result from outside the job
             return 65
-    if exit_on in ("error", "degraded") and Status[exit_on] <= job.status:
+    if exit_on in ("error", "degraded") and (
+        Status[exit_on] <= job.status or job.get_not_deleted()
+    ):
         return 64
     return 0
 
@@ -1362,7 +1391,7 @@ deployFilterOptions = option_group(
         "--prune",
         default=False,
         is_flag=True,
-        help="Destroy instances that are no longer used",
+        help="Destroy instances that are no longer used. It can't delete ones whose templates were removed from the blueprint: tear those down first.",
     ),
     destroyUnmanagedOption,
     click.option(

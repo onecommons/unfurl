@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    NamedTuple,
     Optional,
     Set,
     Tuple,
@@ -782,6 +783,35 @@ class EntityInstance(OperationalInstance, ResourceRef):
         return f"{self.__class__.__name__}('{self.nested_key}')"
 
 
+class Leftover(NamedTuple):
+    """An instance that a job created and that may still exist, but whose template is missing."""
+
+    name: str  # its nested name
+    template: str
+    status: Status
+    priority: Optional[str]
+
+
+def _find_leftovers(
+    orphans: Dict[str, Dict[str, Any]], topology_name: str
+) -> Iterator[Leftover]:
+    """Find leftovers in the saved status of instances whose templates are missing."""
+    for name, saved in orphans.items():
+        nested_name = topology_name + name
+        ready = saved.get("readyState")
+        local = ready.get("local") if isinstance(ready, Mapping) else ready
+        status = to_enum(Status, local)
+        created = saved.get("created")
+        # if another instance created it, it's gone when that one is
+        by_job = created is True or ChangeRecord.is_change_id(created)
+        if by_job and status is not None and status != Status.absent:
+            template = saved.get("template", name)
+            yield Leftover(nested_name, template, status, saved.get("priority"))
+        yield from _find_leftovers(saved.get("instances") or {}, topology_name)
+        nested = saved.get("substitution") or {}
+        yield from _find_leftovers(nested.get("instances") or {}, nested_name + ":")
+
+
 class HasInstancesInstance(EntityInstance):
     _query_properties = EntityInstance._query_properties | frozenset(
         (
@@ -804,6 +834,8 @@ class HasInstancesInstance(EntityInstance):
                 )
 
         self.instances: List[HasInstancesInstance] = []
+        # the saved status of its child instances whose templates are missing
+        self.orphans: Dict[str, Dict[str, Any]] = {}
         EntityInstance.__init__(self, name, attributes, parent, template, status)
         if self.root is self:
             self._all = _ChildResources(self)
@@ -813,6 +845,11 @@ class HasInstancesInstance(EntityInstance):
     @property
     def key(self) -> InstanceKey:
         return cast(InstanceKey, f"::{self.name}")
+
+    def get_leftovers(self) -> List[Leftover]:
+        """The leftovers directly on this instance, and the ones on those."""
+        outer = self.template.topology.substitute_of
+        return list(_find_leftovers(self.orphans, outer.nested_name + ":" if outer else ""))
 
     def get_self_and_descendants(self) -> Iterator["HasInstancesInstance"]:
         "Recursive descendants including self"
@@ -1680,6 +1717,16 @@ class TopologyInstance(HasInstancesInstance):
         for instance in self.instances:
             yield instance
 
+    def get_all_leftovers(self) -> List[Leftover]:
+        """The leftovers in this topology and the ones nested in it."""
+        found: List[Leftover] = []
+        for instance in self.get_self_and_descendants():
+            found.extend(instance.get_leftovers())
+            nested_root = get_nested_root(instance)
+            if nested_root:
+                found.extend(nested_root.get_all_leftovers())
+        return found
+
     def _status(self, seen: Dict[int, Operational]) -> Status:
         """The aggregate status of its instances, ignoring the ones a job deleted."""
         if self.local_status is not None or self.manual_override_status is not None:
@@ -1691,7 +1738,10 @@ class TopologyInstance(HasInstancesInstance):
             # the others only reflect the status of the instances they depend on
             if not i.is_computed() or i.local_status in (Status.absent, Status.error)
         ]
-        remaining = [i for i in counted if not i.was_deleted()]
+        remaining: List[Operational] = [i for i in counted if not i.was_deleted()]
+        remaining += [
+            OperationalInstance(left.status, left.priority) for left in self.get_all_leftovers()
+        ]
         if counted and not remaining:
             return Status.absent
         return self.aggregate_status(remaining or instances, seen) or Status.unknown
@@ -1725,3 +1775,12 @@ class TopologyInstance(HasInstancesInstance):
             else:
                 return self.create_nested_topology(topology)
         return self
+
+
+def get_nested_root(resource: EntityInstance) -> Optional[TopologyInstance]:
+    """The root of the nested topology that ``resource`` is substituted by, if any."""
+    template = resource.template
+    if isinstance(template, NodeSpec) and template.substitution and resource.shadow:
+        root = resource.shadow.root
+        return root if isinstance(root, TopologyInstance) else None
+    return None

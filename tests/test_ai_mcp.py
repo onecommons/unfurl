@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
@@ -198,6 +199,22 @@ def test_teardown(project):
     assert empty["tasks"] == [] and empty["digest"]
     (error,) = _call(("run_job", {"workflow": "teardown", **_reviewed(empty)}))
     assert "nothing to do" in error
+
+
+def test_teardown_reports_an_instance_whose_template_is_missing(project):
+    delete = "              delete: {implementation: Cmd, inputs: {cmd: 'true'}}\n"
+    _deploy(project, FAILING.replace("exit 3", "exit 0") + delete)
+    ensemble = Path("ensemble/ensemble.yaml")
+    text = ensemble.read_text()
+    assert text.count("        web:\n") == 1
+    _write("ensemble/ensemble.yaml", text.replace("        web:\n", "        renamed:\n"))
+    (status,) = _call(("ensemble_status", {}))
+    assert [(i["name"], i["status"]) for i in status["instances"]] == [("web", "ok")]
+    _, job = _run_plan(**DEPLOY)
+    assert "summary" not in job
+    planned, job = _run_plan(workflow="teardown")
+    assert planned["not_deleted"] == ["web"]
+    assert job["exit_code"] == 64 and job["summary"] == {"not_deleted": ["web"]}
 
 
 def test_bad_step_results(project):

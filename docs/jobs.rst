@@ -544,7 +544,7 @@ Unfurl then starts that file over and leaves it where it is when the job ends.
 Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
 
   :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``, but shorter: each node has its ``name``, ``type``, ``status``, ``local_status`` if it differs, ``pending_steps``, and ``connections``, its relationships with nodes other than the one it's nested in. The root's are the environment's.
-  :planned: The plan, before you approve it. ``unfurl plan`` adds ``plan_digest``. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan. ``errors`` has the errors Unfurl found while rendering a task, and ``render_failed`` is true if no other task in the job can fix them.
+  :planned: The plan, before you approve it. ``unfurl plan`` adds ``plan_digest``. ``not_deleted`` names the instances that a teardown keeps because `templates are missing <Removing a template>`. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan. ``errors`` has the errors Unfurl found while rendering a task, and ``render_failed`` is true if no other task in the job can fix them.
   :render_failed: Unfurl couldn't render a task, and no other task in the job can fix it: for example, a required property is set from a ``secret`` that isn't defined. ``errors`` has the errors. If this comes before ``planned``, a plan fails, and a job stops before any task runs. It can also come later, for a task that had to wait for another one: the job continues, but the rest of that instance's operations are blocked.
   :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. If rendering it found errors that another task might fix, such as a property set from an attribute that task sets, ``errors`` has them. The event is repeated if ``waits_for`` changes.
   :deferred: A task hasn't changed, but it reads from instances whose tasks run first in this job. ``waits_for`` names those instances. Unfurl checks the task again after they run. This can come before ``planned``.
@@ -695,7 +695,7 @@ The deploy workflow follows these rules:
 * Previously created resources already in their desired state are evaluated to see if their configuration changed (controlled by the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` option) (reason: reconfigure).
 * New templates will create new resources (reason "new") (disabled by the :cli:`--skip-new<cmdoption-unfurl-deploy-skip-new>` flag)
 * If the :cli:`--check<cmdoption-unfurl-deploy-check>` flag is set, the ``"check" operation`` will be run before trying to create the instance.
-* Existing resources no longer referenced by the model are not removed unless the :cli:`--prune<cmdoption-unfurl-deploy-prune>` flag is used. When :cli:`--prune<cmdoption-unfurl-deploy-prune>` is used, deletion follows the rules of the `Undeploy (teardown)` workflow described below.
+* Existing resources no longer referenced by the model are not removed unless the :cli:`--prune<cmdoption-unfurl-deploy-prune>` flag is used. When :cli:`--prune<cmdoption-unfurl-deploy-prune>` is used, deletion follows the rules of the `Undeploy (teardown)` workflow described below. It can't delete an instance whose template you removed from the blueprint: see `Removing a template`.
 
 Applying configuration changes.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -784,6 +784,25 @@ A resource will be excluded from deletion if any of the following are true:
 
 If a delete operation `waits<Waiting for a result>`, the instance keeps its status.
 Run ``unfurl teardown`` again to run the delete operation again.
+
+Removing a template
+~~~~~~~~~~~~~~~~~~~
+
+Unfurl needs an instance's template to delete it, so delete the instance before you remove its template from the blueprint:
+
+.. code-block:: shell
+
+  unfurl teardown --instance <name>
+
+If you remove the template first, the instance keeps its status and ``unfurl status`` shows that its template is missing.
+``unfurl teardown`` and ``unfurl deploy --prune`` don't delete it.
+Unless you use ``--force``, they also keep the instance that it's hosted on, and what that one depends on.
+They list what they kept under "Not deleted", and exit with 64 if you set ``--jobexitcode`` to ``error`` or ``degraded``.
+
+To delete the instance, put its template back and run the command above.
+If it's already gone, remove its entry from ``status`` in ``ensemble.yaml`` by hand.
+
+Unfurl only records which instance it's hosted on. If it depends on others, a teardown can delete those.
 
 Temporary instances
 ~~~~~~~~~~~~~~~~~~~

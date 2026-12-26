@@ -219,8 +219,6 @@ class Manifest(AttributeManager):
         self._load_errors = False
         # set while instances are created from the ensemble's status
         self._loading_status = False
-        # (parent, name, status) of each instance in the status whose template is missing
-        self._orphaned_instances: List[Tuple[EntityInstance, str, Dict[str, Any]]] = []
 
     def __getstate__(self):
         state = super().__getstate__()
@@ -400,31 +398,23 @@ class Manifest(AttributeManager):
 
     def _keep_orphaned_instance(
         self,
-        parent: EntityInstance,
+        parent: HasInstancesInstance,
         name: str,
         template_name: str,
         status: Dict[str, Any],
     ) -> None:
         """Record the status of a node instance whose template is missing so saving the ensemble keeps it."""
         self._load_errors = True
-        self._orphaned_instances.append((parent, name, status))
+        parent.orphans[name] = status
         msg = (
             "missing template definition for '%s' while instantiating instance '%s': "
-            "keeping its status until it's torn down or removed by hand"
+            "keeping its status, but it can't be deleted until its template is put back or its status is removed by hand"
         )
         if self.localEnv and self.localEnv.external:
             # the importer can't fix it
             logger.verbose(msg, template_name, name)
         else:
             logger.warning(msg, template_name, name)
-
-    def _orphaned_status(self, parent: EntityInstance) -> Dict[str, Dict[str, Any]]:
-        """The status of ``parent``'s child instances whose templates are missing."""
-        return {
-            name: status
-            for orphan_parent, name, status in self._orphaned_instances
-            if orphan_parent is parent
-        }
 
     def load_template(
         self, name: str, parent: Optional[EntityInstance], lastChange=None
@@ -746,6 +736,7 @@ class Manifest(AttributeManager):
             if (
                 self._loading_status
                 and ctor is NodeInstance
+                and isinstance(parent, HasInstancesInstance)
                 and isinstance(templateName, str)
             ):
                 self._keep_orphaned_instance(parent, name, templateName, status)
@@ -866,13 +857,34 @@ class Manifest(AttributeManager):
                 for rel in instance.requirements:
                     obj.children.append(summary(rel, indent, False).__dict__)
                 if getattr(instance.template, "substitution", None) and instance.shadow:
-                    obj.children.append(summary(instance.shadow.root, indent).__dict__)
+                    nested = summary(instance.shadow.root, indent)
+                    obj.children.append(nested.__dict__)
                 for child in instance.instances:
                     obj.children.append(summary(child, indent).__dict__)
+                add_leftovers(obj, instance, indent)
                 if verbose:
                     for child in instance.artifacts.values():
                         obj.children.append(summary(child, indent).__dict__)
             return obj
+
+        def add_leftovers(obj: SimpleNamespace, instance: HasInstancesInstance, indent: int):
+            for left in instance.get_leftovers():
+                output.append(
+                    f"{' ' * indent}NodeInstance('{left.name}') {left.status.name}, but its template is missing"
+                )
+                obj.children.append({
+                    "class": "NodeInstance",
+                    "name": left.name,
+                    "key": f":::{left.name}",
+                    "type": "",
+                    "template": left.template,
+                    "computed": False,
+                    "virtual": False,
+                    "status": left.status.name,
+                    "local_status": left.status.name,
+                    "missing_template": True,
+                    "children": [],
+                })
 
         output: List[str] = []
         obj = summary(self.rootResource, 0)
