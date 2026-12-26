@@ -595,7 +595,7 @@ class Plan:
         Otherwise, return None or "cancelled" if its dependencies' deletions should be cancelled.
         """
         skip = None
-        if resource is self.root:
+        if isinstance(resource, TopologyInstance):
             return None
         reason = include(resource)  # returns a Reason to include
         if not reason:
@@ -618,8 +618,9 @@ class Plan:
             skip = "virtual instance"
             no_cancel = True  # virtual instances don't need to be preserved
         elif resource.shadow or resource.template.abstract:
-            # XXX substitution nodes should only cancel if an instance in the nested topology cancelled
             skip = "read-only instance"
+            # select_dependents() cancels it if an instance in its nested topology is cancelled
+            no_cancel = _get_nested_root(resource) is not None
         elif created_by_this_job:
             pass
         elif _is_missing(resource):
@@ -1510,6 +1511,15 @@ def _is_missing(instance: EntityInstance) -> bool:
     )
 
 
+def _get_nested_root(resource: EntityInstance) -> Optional[TopologyInstance]:
+    """The root of the nested topology that ``resource`` is substituted by, if any."""
+    template = resource.template
+    if isinstance(template, NodeSpec) and template.substitution and resource.shadow:
+        root = resource.shadow.root
+        return root if isinstance(root, TopologyInstance) else None
+    return None
+
+
 def select_dependents(
     resource: EntityInstance, include_test, seen: Dict[int, str]
 ) -> Iterator[Tuple[EntityInstance, str]]:
@@ -1522,7 +1532,11 @@ def select_dependents(
         else "(skipped)"
     )
     logger.trace("checking for deletion %s: %s", resource.key, root_include_reason)
-    for dep in resource.get_operational_dependents():
+    dependents = list(resource.get_operational_dependents())
+    nested_root = _get_nested_root(resource)
+    if nested_root:
+        dependents.append(nested_root)
+    for dep in dependents:
         assert isinstance(dep, EntityInstance)
         if id(dep) in seen:
             continue

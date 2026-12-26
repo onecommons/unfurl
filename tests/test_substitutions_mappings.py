@@ -5,6 +5,7 @@ from typing import List, Optional
 
 import pytest
 from click.testing import CliRunner
+from unfurl.__main__ import cli
 from unfurl.job import Job, JobOptions, Runner
 from unfurl.runtime import NodeInstance
 from unfurl.support import Status
@@ -610,7 +611,8 @@ def test_substitution_plan():
             "skipped": 0,
             "changed": 3,
         }
-        _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
+        # nothing requires nested2
+        _assert_status(Status.ok, nested1=Status.ok, nested2=Status.unknown)
 
 
 def test_failed_nested_instance():
@@ -629,6 +631,89 @@ def test_failed_nested_instance():
 
         run_cmd(cli_runner, ["deploy", "--approve", "--dirty=ok"])
         _assert_status(Status.error, nested1=Status.error, nested2=Status.error)
+
+
+_DELETABLE = """
+        stop:
+          implementation: Template
+          inputs: {done: {status: pending}}
+        delete:
+          implementation: Template
+          inputs: {done: {status: absent}}
+        create:
+"""
+
+
+@pytest.fixture
+def nested_project(request: pytest.FixtureRequest):
+    """A deployed ensemble with two copies of a nested topology whose nodes can be deleted."""
+    cli_runner = CliRunner()
+    with cli_runner.isolated_filesystem():
+        init_project(
+            cli_runner,
+            args=["init", "--mono", "--skeleton=aws"],
+            env=dict(UNFURL_HOME=""),
+        )
+        Path("ensemble-template.yaml").write_text(getattr(request, "param", ensemble))
+        operations = _DELETABLE.lstrip("\n")
+        nested = nested_node_import.replace("        create:\n", operations)
+        Path("nested1.yaml").write_text(nested)
+        assert _run_tasks("deploy")
+        yield
+
+
+def _run_tasks(*args: str) -> List[str]:
+    """Run a job and return its tasks, e.g. "nested1:inner delete"."""
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["--home", "", *args, "--approve", "--dirty=ok", "--output=json"]
+    )
+    assert result.exit_code == 0, result.stderr
+    tasks = json.loads(result.stdout)["tasks"]
+    return [f"{task['target']} {task['operation']}" for task in tasks]
+
+
+_DELETE_NESTED = ["nested delete", "inner delete"]
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_teardown_deletes_nested_instances_before_their_host(nested_project, cached: bool):
+    if not cached:
+        with open("nested1.yaml", "a") as f:
+            f.write("# changed, so the ensemble is parsed again\n")
+    assert _run_tasks("teardown") == [*_DELETE_NESTED, *_DELETE_NESTED, "external delete"]
+    _assert_status(Status.absent, nested1=Status.absent, nested2=Status.absent)
+    assert len(_run_tasks("deploy")) == 5
+    _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
+
+
+@pytest.mark.parametrize("nested_project", [ensemble_with_root], indirect=True)
+def test_teardown_with_an_unused_nested_topology(nested_project):
+    assert _run_tasks("teardown") == [*_DELETE_NESTED, "external delete"]
+    _assert_status(Status.absent, nested1=Status.absent, nested2=Status.unknown)
+
+
+def test_teardown_one_nested_topology(nested_project):
+    assert _run_tasks("teardown", "--instance", "nested1") == _DELETE_NESTED
+    _assert_status(Status.ok, nested1=Status.absent, nested2=Status.ok)
+
+
+def test_a_protected_nested_instance_keeps_its_host(nested_project):
+    path = Path("nested1.yaml")
+    inner = "    inner:\n      type: nodes.Test\n"
+    text = path.read_text()
+    assert inner in text
+    path.write_text(text.replace(inner, inner + "      directives: [protected]\n"))
+    assert _run_tasks("teardown") == ["nested delete", "nested delete"]
+
+
+def test_prune_keeps_nested_instances(nested_project):
+    assert _run_tasks("deploy", "--prune") == []
+    _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
+
+
+def test_stop_reaches_nested_instances(nested_project):
+    tasks = _run_tasks("stop")
+    assert tasks == ["nested stop", "inner stop"] * 2 + ["external stop"]
 
 
 attribute_access_ensemble = """
