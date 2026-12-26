@@ -594,6 +594,8 @@ class EntityInstance(OperationalInstance, ResourceRef):
 
     def was_deleted(self) -> bool:
         """Whether a job deleted it, and it didn't just go missing."""
+        if self.shadow:
+            return self.shadow.was_deleted()
         return self.local_status == Status.absent and self.state == NodeState.deleted
 
     def is_managed(self) -> bool:
@@ -1682,7 +1684,7 @@ class TopologyInstance(HasInstancesInstance):
         """The aggregate status of its instances, ignoring the ones a job deleted."""
         if self.local_status is not None or self.manual_override_status is not None:
             return super()._status(seen)
-        instances = self.descendants[1:]
+        instances = [i for i in self.descendants[1:] if i.priority != Priority.ignore]
         counted = [
             i
             for i in instances

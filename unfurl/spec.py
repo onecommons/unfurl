@@ -1257,6 +1257,9 @@ class EntitySpec(ResourceRef):
     @property
     def required(self) -> bool:
         "Return True if this template is required by a non-default template or by the topology root if there is one."
+        if self.topology.substitute_of:
+            for template in self.topology.node_templates.values():
+                template.requirements  # _get_roots() needs the references this adds
         for root in _get_roots(self):
             if self.topology.substitution_node:
                 if self.topology.substitution_node is root:
