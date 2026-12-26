@@ -1,9 +1,13 @@
-"""An operation whose configurator can't be found stays in the plan, with an error."""
+"""Operations that can't be prepared are reported, not left out."""
 
 from pathlib import Path
 from typing import Any, List
 
 import pytest
+from click import unstyle
+
+from unfurl.support import Status
+from unfurl.yamlmanifest import YamlManifest
 
 from . import test_events
 from .test_events import read, run
@@ -89,3 +93,18 @@ def test_teardown(project: Path, tmp_path: Path, implementation: str, message: s
     result = run("undeploy", "--approve", "--dirty=ok", "--jobexitcode=error")
     assert result.exit_code == 64, result.output
     assert (project / "ensemble.yaml").read_text() == before
+
+
+def test_a_teardown_reports_a_delete_it_cant_render(project: Path) -> None:
+    configure = 'configure: {implementation: Cmd, inputs: {cmd: "true"}}'
+    write(project, "delete", "Cmd", configure)
+    assert run("deploy", "--jobexitcode", "error").exit_code == 0
+    broken = "delete: {implementation: Cmd, inputs: {cmd: 'echo {{ nosuch.thing }}'}}"
+    change(project, "delete: {implementation: Cmd}", broken)
+    result = run("undeploy", "--approve", "--dirty=ok", "--jobexitcode=error")
+    assert result.exit_code == 64, result.output
+    assert "1 blocked" in unstyle(result.output)
+    status = YamlManifest(path=str(project / "ensemble.yaml")).rootResource
+    assert status
+    found = {i.name: i.local_status for i in status.get_self_and_descendants()}
+    assert found["broken"] == Status.ok and found["web"] == Status.absent
