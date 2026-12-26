@@ -1212,7 +1212,8 @@ class YamlManifest(ReadOnlyManifest):
         status["inputs"] = root.inputs._attributes
         status["outputs"] = serialize_value(root.attributes["outputs"])
 
-        save_status(root, status)
+        if root.local_status is not None:  # otherwise it's calculated from its instances
+            save_status(root, status)
         status["instances"] = CommentedMap(
             filter(
                 None,

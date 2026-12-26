@@ -183,6 +183,15 @@ spec:
 """
 
 
+def _assert_status(status: Status, **nested: Status) -> None:
+    """Check the saved ensemble's status and the status of its nested topologies."""
+    manifest = YamlManifest(localEnv=LocalEnv(".", homePath="./unfurl_home"))
+    root = manifest.rootResource
+    assert root and root.status == status
+    found = {i.name: i.shadow.root.status for i in root.descendants if i.shadow}
+    assert found == nested
+
+
 def test_substitution_with_type():
     cli_runner = CliRunner()
     with cli_runner.isolated_filesystem():
@@ -288,6 +297,7 @@ def test_substitution_with_type():
         # print("plan", job._json_plan_summary(True))
         # with open("ensemble/ensemble.yaml") as f:
         #     print(f.read())
+        _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
         manifest2 = YamlManifest(localEnv=LocalEnv(".", homePath="./unfurl_home"))
         nested_root_node = manifest2.rootResource.find_instance(
             "nested2:_substitution_mapping"
@@ -402,6 +412,7 @@ def test_substitution_with_node():
         )
 
         # test serialization and loading:
+        _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
         manifest2 = YamlManifest(localEnv=LocalEnv(".", homePath="./unfurl_home"))
 
         inner = manifest2.rootResource.find_instance(":nested1:inner")
@@ -559,6 +570,7 @@ def test_replace_placeholder():
         }
 
         # # test serialization and loading:
+        _assert_status(Status.ok, nested1=Status.ok)
         manifest2 = YamlManifest(localEnv=LocalEnv(".", homePath="./unfurl_home"))
         inner = manifest2.rootResource.find_instance("nested1:inner")
         assert inner
@@ -598,6 +610,25 @@ def test_substitution_plan():
             "skipped": 0,
             "changed": 3,
         }
+        _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
+
+
+def test_failed_nested_instance():
+    cli_runner = CliRunner()
+    with cli_runner.isolated_filesystem():
+        init_project(
+            cli_runner,
+            args=["init", "--mono", "--skeleton=aws"],
+            env=dict(UNFURL_HOME=""),
+        )
+        with open("ensemble-template.yaml", "w") as f:
+            f.write(ensemble)
+        before, after = nested_type_import.rsplit("status: ok", 1)
+        with open("nested1.yaml", "w") as f:
+            f.write(before + "status: error" + after)
+
+        run_cmd(cli_runner, ["deploy", "--approve", "--dirty=ok"])
+        _assert_status(Status.error, nested1=Status.error, nested2=Status.error)
 
 
 attribute_access_ensemble = """
@@ -745,6 +776,7 @@ def test_attribute_access():
             "skipped": 0,
             "changed": 2,
         }
+        _assert_status(Status.ok, nested1=Status.ok)
 
 
 environ_project = """
