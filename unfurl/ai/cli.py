@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 """The ``unfurl ai`` commands."""
 
-import importlib.util
 import json
 import os
 import shutil
@@ -377,13 +376,9 @@ def ai_mcp(project: str, read_only: bool) -> None:
     Set your client to ask before each run_job call: that's the only check that you approved
     the plan it runs.
 
-    It needs Python 3.11 or later and the mcp package: pip install "unfurl[mcp]"."""
+    It needs Python 3.11 or later."""
     if sys.version_info < (3, 11):
         raise click.ClickException("unfurl ai mcp needs Python 3.11 or later")
-    if importlib.util.find_spec("mcp") is None:
-        raise click.ClickException(
-            'unfurl ai mcp needs the mcp package. Install it with: pip install "unfurl[mcp]"'
-        )
     from .mcp_server import create_server
 
     create_server(project, read_only).run()

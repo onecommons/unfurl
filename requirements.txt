@@ -22,3 +22,4 @@ RestrictedPython==8.5
 tenacity>=6.1.0 # Apache-2.0
 urllib3>=2.6.3
 pathspec>=1.0.0 # MPL 2.0
+mcp>=2.4,<3; python_version >= "3.11" # MIT

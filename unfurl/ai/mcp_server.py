@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """The tools ``unfurl ai mcp`` gives a chat client, which work on the ensembles in one project.
 
-It keeps no state: the tools run ``unfurl`` commands. Importing it needs the ``mcp`` package."""
+It keeps no state: the tools run ``unfurl`` commands. Importing it needs Python 3.11 or later."""
 
 import json
 import os

@@ -57,7 +57,6 @@ readme = {file = ["README.md"], content-type = "text/markdown"}
 dependencies = {file = ["requirements.txt", "tosca-parser/requirements.txt"]}
 optional-dependencies.full = { file = ["full-requirements.txt"] }
 optional-dependencies.server = { file = ["server-requirements.txt"] }
-optional-dependencies.mcp = { file = ["mcp-requirements.txt"] }
 
 [project.urls]
     Homepage = "https://www.unfurl.cloud"
