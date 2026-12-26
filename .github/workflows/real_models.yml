@@ -1,0 +1,76 @@
+name: Real models
+
+# The chat tests that call a real model, with the ANTHROPIC_API_KEY and
+# OPENAI_API_KEY secrets. Models vary, so a push doesn't run them. A schedule
+# and a run by hand need this file on the default branch, e.g.
+#   gh workflow run real_models.yml --ref BRANCH -f provider=anthropic
+
+on:
+  schedule:
+    - cron: "41 10 * * 1" # 10:41 UTC on Mondays
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: The provider to test
+        type: choice
+        options: [both, anthropic, openai]
+        default: both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-models-${{ github.ref }}
+
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: ${{ fromJSON((inputs.provider || 'both') == 'both' && '["anthropic", "openai"]' || format('["{0}"]', inputs.provider)) }}
+    env:
+      TOX_SKIP_ENV: .+(docker|lock)
+      KEY_NAME: ${{ matrix.provider == 'anthropic' && 'ANTHROPIC_API_KEY' || 'OPENAI_API_KEY' }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Setup Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.14"
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+      - name: Install
+        run: |
+          git config --global user.email "unittest@onecommons.org"
+          git config --global user.name "Test Robot"
+          git config --global init.defaultBranch main
+          pip install tox==3.28.0
+          # build everything here, so that only the tests see the key
+          tox -e py314 -- --version
+      - name: Chat with a real model
+        env:
+          KEY: ${{ secrets[matrix.provider == 'anthropic' && 'ANTHROPIC_API_KEY' || 'OPENAI_API_KEY'] }}
+          PROVIDER: ${{ matrix.provider }}
+          UNFURL_TEST_SKIP_BUILD_RUST: 1
+          TOX_TESTENV_PASSENV: ANTHROPIC_API_KEY OPENAI_API_KEY
+          UNFURL_TEST_CHAT_LOGS: ${{ runner.temp }}/chats
+        run: |
+          # without a key the tests are skipped, which would look like a pass
+          if [ -z "$KEY" ]; then echo "::error::The $KEY_NAME secret isn't set"; exit 1; fi
+          export "$KEY_NAME=$KEY"
+          mkdir "$UNFURL_TEST_CHAT_LOGS"
+          tox -e py314 --skip-pkg-install -- -s -k "real_provider_api and $PROVIDER" tests/test_ai_mcp_chat.py
+      - name: Upload the chats
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: chats-${{ matrix.provider }}
+          path: ${{ runner.temp }}/chats
+          if-no-files-found: ignore
