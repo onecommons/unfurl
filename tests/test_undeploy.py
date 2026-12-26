@@ -1,3 +1,6 @@
+import pytest
+from click.testing import CliRunner
+from unfurl.__main__ import cli
 import unittest
 import json
 from unfurl.yamlmanifest import YamlManifest
@@ -494,3 +497,45 @@ def test_delete_dependent_node():
     )
     manifest = YamlManifest(manifest_dependent)
     list(lifecycle(manifest, STEPS))
+
+
+_OPERATIONS = """interfaces: {Standard: {
+      configure: {implementation: Template, inputs: {done: {status: ok}}},
+      delete: {implementation: Template, inputs: {done: {status: absent}}}}}"""
+_CONDITIONAL = """\
+tosca_definitions_version: tosca_simple_unfurl_1_0_0
+node_types:
+  Db: {derived_from: tosca:Root}
+  App:
+    derived_from: tosca:Root
+    requirements: [{db: {node: Db, occurrences: [1, 1]}}]
+topology_template:
+  node_templates:
+    app: {type: App, directives: [conditional], REQUIREMENTS OPERATIONS}
+    db: {type: TYPE, OPERATIONS}
+""".replace("OPERATIONS", _OPERATIONS)
+
+
+@pytest.mark.parametrize("command", [["deploy", "--prune"], ["teardown"]])
+def test_delete_a_conditional_node_with_a_missing_requirement(tmp_path, monkeypatch, command):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    blueprint = tmp_path / "blueprint.yaml"
+    (tmp_path / "ensemble.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\nkind: Ensemble\n"
+        "spec: {service_template: {+include: blueprint.yaml}}\n"
+    )
+
+    def deleted(*args: str) -> set:
+        options = ["--approve", "--dirty=ok", "--output=json", "ensemble.yaml"]
+        result = CliRunner(mix_stderr=False).invoke(cli, ["--home", "", *args, *options])
+        assert result.exit_code == 0, result.stderr
+        tasks = json.loads(result.stdout)["tasks"]
+        return {task["target"] for task in tasks if task["operation"] == "delete"}
+
+    met = _CONDITIONAL.replace("REQUIREMENTS", "requirements: [{db: db}],")
+    blueprint.write_text(met.replace("TYPE", "Db"))
+    assert deleted("deploy") == set()
+    blueprint.write_text(_CONDITIONAL.replace("REQUIREMENTS", "").replace("TYPE", "tosca:Root"))
+    assert deleted("deploy") == set()
+    assert deleted(*command) == ({"app"} if "--prune" in command else {"app", "db"})

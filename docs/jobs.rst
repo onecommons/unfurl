@@ -695,7 +695,7 @@ The deploy workflow follows these rules:
 * Previously created resources already in their desired state are evaluated to see if their configuration changed (controlled by the :cli:`--change-detection<cmdoption-unfurl-deploy-change-detection>` option) (reason: reconfigure).
 * New templates will create new resources (reason "new") (disabled by the :cli:`--skip-new<cmdoption-unfurl-deploy-skip-new>` flag)
 * If the :cli:`--check<cmdoption-unfurl-deploy-check>` flag is set, the ``"check" operation`` will be run before trying to create the instance.
-* Existing resources no longer referenced by the model are not removed unless the :cli:`--prune<cmdoption-unfurl-deploy-prune>` flag is used. When :cli:`--prune<cmdoption-unfurl-deploy-prune>` is used, deletion follows the rules of the `Undeploy (teardown)` workflow described below. It can't delete an instance whose template you removed from the blueprint: see `Removing a template`.
+* Existing resources that the model no longer uses are not removed unless the :cli:`--prune<cmdoption-unfurl-deploy-prune>` flag is used. These are the instances of templates that a deploy now leaves out, such as one with the ``conditional`` directive whose requirements are no longer met. A template that no other template requires is still deployed, so its instance isn't removed. When :cli:`--prune<cmdoption-unfurl-deploy-prune>` is used, deletion follows the rules of the `Undeploy (teardown)` workflow described below. It can't delete an instance whose template you removed from the blueprint: see `Removing a template`.
 
 Applying configuration changes.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
