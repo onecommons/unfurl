@@ -170,6 +170,17 @@ def test_a_job_with_a_step(project):
         assert "MARKER-TICKET" not in log.read()
 
 
+def test_check(project):
+    check = 'Install: {check: {implementation: Cmd, inputs: {cmd: "true"}}}'
+    manifest = FAILING.replace(
+        "            Standard:", f"            {check}\n            Standard:"
+    )
+    _write("ensemble/ensemble.yaml", manifest)
+    planned, job = _run_plan(workflow="check")
+    assert [(t["instance"], t["operation"]) for t in planned["tasks"]] == [("web", "check")]
+    assert job["workflow"] == "check" and job["phase"] == "completed"
+
+
 def test_teardown(project):
     configure = (
         "              configure:\n                implementation: Cmd\n                inputs:"
@@ -210,7 +221,7 @@ def test_only_the_reviewed_plan_runs(project):
         ("run_job", {**run_args, "workflow": "teardown"}),
         ("run_job", {**run_args, "dryrun": True}),
         ("run_job", {**run_args, "digest": ""}),
-        ("run_job", {**run_args, "workflow": "check"}),
+        ("run_job", {**run_args, "workflow": "run"}),
         ("list_jobs", {}),
     )
     for error in results[:3]:

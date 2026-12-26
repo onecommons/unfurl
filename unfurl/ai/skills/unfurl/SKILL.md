@@ -20,7 +20,7 @@ If the project has an `AGENTS.md`, read it first: it says what's particular to t
 | See what is deployed and its health | `unfurl status [ENSEMBLE] --output json` | Read-only. JSON goes to stdout; log messages go to stderr. |
 | Check a blueprint, ensemble, project or cloud map for errors | `unfurl validate [PATH]` | Read-only. No `--output` option. |
 | See what a deploy or teardown would do | `unfurl plan [ENSEMBLE] --output json` | Add `--workflow undeploy` to preview a teardown. |
-| Refresh recorded status from the live resources | `unfurl check [ENSEMBLE] --output json` | Runs the blueprint's check operations against live resources. Unfurl skips its own confirmation for `check`, and it has no `--approve`. |
+| Refresh recorded status from the live resources | `unfurl check [ENSEMBLE] --output json` | Runs the blueprint's check operations against live resources. Unfurl skips its own confirmation for `check`, and it has no `--approve`. It takes `--expect-plan DIGEST`, with the digest from `unfurl plan --workflow check`. |
 | Update the spec from the live resources | `unfurl discover [ENSEMBLE] --output json` | Changes the ensemble's spec. Asks for approval like `deploy` and takes `--approve`. |
 | Create or update the deployment | `unfurl deploy [ENSEMBLE] --output json` | Needs the user's approval (see below). |
 | Remove the deployment | `unfurl teardown [ENSEMBLE] --output json` | Runs the undeploy workflow. Needs approval. |

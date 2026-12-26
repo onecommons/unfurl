@@ -439,6 +439,12 @@ eventsOption = click.option(
     help="Write the job's events to this file, one JSON object per line, as they happen. (Default: a file next to the job's log, when the job ends)",
 )
 
+expectPlanOption = click.option(
+    "--expect-plan",
+    metavar="DIGEST",
+    help='Only run the job if its plan is the one that "unfurl plan" printed this digest for. Otherwise, exit with 64.',
+)
+
 readonlyJobControlOptions = option_group(
     eventsOption,
     click.option(
@@ -499,6 +505,7 @@ readonlyJobControlOptions = option_group(
         is_flag=True,
         help='Run the job in the background, so it goes on if this shell ends. Prints the job\'s ID and exits once it runs. Follow it with "unfurl job".',
     ),
+    expectPlanOption,
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(
@@ -511,11 +518,6 @@ jobControlOptions = option_group(
         default=False,
         is_flag=True,
         help="Don't prompt for approval to apply changes.",
-    ),
-    click.option(
-        "--expect-plan",
-        metavar="DIGEST",
-        help='Only run the job if its plan is the one that "unfurl plan" printed this digest for. Otherwise, exit with 64.',
     ),
     rich_group=job_control_group_label,
 )
