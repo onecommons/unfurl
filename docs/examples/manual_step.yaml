@@ -17,7 +17,7 @@ spec:
             operations:
               configure:
                 implementation:
-                  className: manual_step.ManualStep
+                  className: manual_step.py#ManualStep
                 inputs:
                   instructions: "Approve {{ SELF.change }}, then report the ticket number."
     topology_template:
