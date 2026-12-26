@@ -1619,6 +1619,8 @@ class NodeSpec(EntitySpec):
 
     def validate(self):
         super().validate()
+        if "conditional" in self.directives:
+            return  # its requirements can be missing: a deploy leaves it out, but it can be deleted
         missing = self.toscaEntityTemplate.missing_requirements
         if missing:
             raise UnfurlValidationError(
