@@ -546,7 +546,9 @@ class ConfigTask(TaskView, ConfigChange):
                     self.target.created = self.changeId
                 return True
             elif result.modified is None:
-                self.target.local_status = Status.unknown
+                checking = self.configSpec.operation in ("check", "discover")
+                if not (checking and self.target.was_deleted()):
+                    self.target.local_status = Status.unknown
                 return True
         elif result.modified and isinstance(self.target, RelationshipInstance):
             # success, modified but no explicit status set

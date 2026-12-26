@@ -80,6 +80,8 @@ def test_status_follows_the_instances(project: Path) -> None:
     assert "instances" in saved and "readyState" not in saved
     run("undeploy", "--approve", "--dirty=ok")
     assert status() == "absent"
+    run("check", "--dirty=ok")
+    assert status() == "absent"
 
 
 def test_an_instance_that_disappeared_is_an_error(project: Path) -> None:
