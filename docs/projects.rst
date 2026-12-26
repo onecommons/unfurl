@@ -847,20 +847,21 @@ Unfurl can't tell whether you approved a plan.
 Your chat app's question before ``run_job`` is the only check.
 Set your app to ask before every ``run_job`` call, and **never choose "always allow" for it**.
 
-The arguments of ``run_job`` don't include the plan's tasks, so read the tasks in the chat first.
+Your app's question shows the arguments of ``run_job``, so check them each time.
 The second ``run_job`` call above has these arguments:
 
 .. code-block:: json
 
   {
     "workflow": "deploy",
-    "digest": "14a5d0c4e31b23ca",
+    "digest": "14a5d0c4e31b23ca-7be0119c52d8f3a6",
+    "will_run": ["configure calculator"],
     "step_results": {"yvmdcqil": {"outputs": {"product": 391}}}
   }
 
-``digest`` identifies the plan. If the plan changes, ``run_job`` runs nothing.
-The digest doesn't cover ``step_results``, so check them yourself.
-It also misses some changes: see `Running only the plan you reviewed`.
+``will_run`` lists the plan's tasks, up to 30 of them, and ``step_results`` the results that the job applies.
+``digest`` identifies the plan, with both of those. If any of them changes, ``run_job`` runs nothing.
+It misses some changes: see `Running only the plan you reviewed`.
 The arguments name the ensemble only if the chat passes one. Without it, the job runs on the project's default ensemble.
 
 To look without running jobs, add ``--read-only`` to ``args``.

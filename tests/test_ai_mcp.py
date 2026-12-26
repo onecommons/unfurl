@@ -19,7 +19,7 @@ if sys.version_info < (3, 11):
 
 from mcp import Client, StdioServerParameters
 
-from unfurl.ai.mcp_server import ProjectCommands, _error_message
+from unfurl.ai.mcp_server import MAX_WILL_RUN, ProjectCommands, _error_message, _will_run
 from unfurl.util import UnfurlError
 
 FAILING = """
@@ -137,11 +137,16 @@ STEPS = MANIFEST.replace("CHANGE", "the DNS change").replace("INSTRUCTIONS", "Ap
 DEPLOY = {"workflow": "deploy"}
 
 
+def _reviewed(planned: Dict[str, Any]) -> Dict[str, Any]:
+    """What run_job needs from a plan."""
+    return {"digest": planned["digest"], "will_run": planned["will_run"]}
+
+
 def _run_plan(**args: Any) -> Any:
     """Plan a job, run it and wait for it."""
     (planned,) = _call(("plan", args))
     assert isinstance(planned, dict) and planned["digest"], planned
-    (started,) = _call(("run_job", {**args, "digest": planned["digest"]}))
+    (started,) = _call(("run_job", {**args, **_reviewed(planned)}))
     assert isinstance(started, dict), started
     (job,) = _call(("wait_job", {"job_id": started["job"]}))
     assert job["job"] == started["job"]
@@ -191,17 +196,19 @@ def test_teardown(project):
     assert job["workflow"] == "undeploy" and job["phase"] == "completed"
     (empty,) = _call(("plan", {"workflow": "teardown"}))
     assert empty["tasks"] == [] and empty["digest"]
-    (error,) = _call(("run_job", {"workflow": "teardown", "digest": empty["digest"]}))
+    (error,) = _call(("run_job", {"workflow": "teardown", **_reviewed(empty)}))
     assert "nothing to do" in error
 
 
 def test_bad_step_results(project):
     _deploy(project, STEPS)
     (step,) = _call(("pending_steps", {}))[0]
-    wrong, unsafe = _call(
+    wrong, unsafe, unwrapped = _call(
         ("plan", {**DEPLOY, "step_results": {step["step_id"]: {"outputs": {"other": 1}}}}),
         ("plan", {**DEPLOY, "step_results": {"../x": {"error": "no"}}}),
+        ("plan", {**DEPLOY, "step_results": {step["step_id"]: {"ticket": "1"}}}),
     )
+    assert "ticket" in unwrapped and "Extra inputs are not permitted" in unwrapped
     assert f"invalid --step-result:\n  step {step['step_id']}:" in wrong
     assert "step_results" in unsafe and "pattern" in unsafe
     results = {step["step_id"]: {"error": "refused", "modified": False}}
@@ -211,7 +218,7 @@ def test_bad_step_results(project):
 def test_only_the_reviewed_plan_runs(project):
     _write("ensemble/ensemble.yaml", FAILING)
     (planned,) = _call(("plan", DEPLOY))
-    run_args = {**DEPLOY, "digest": planned["digest"]}
+    run_args = {**DEPLOY, **_reviewed(planned)}
     _write("ensemble/ensemble.yaml", FAILING.replace("exit 3", "exit 0"))
     results = _call(
         ("run_job", run_args),
@@ -219,13 +226,18 @@ def test_only_the_reviewed_plan_runs(project):
         ("run_job", {**run_args, "dryrun": True}),
         ("run_job", {**run_args, "digest": ""}),
         ("run_job", {**run_args, "workflow": "run"}),
+        ("run_job", {**run_args, "will_run": ["configure other"]}),
+        ("run_job", {**run_args, "step_results": {"abc": {"error": "no"}}}),
         ("list_jobs", {}),
     )
+    assert planned["will_run"] == ["configure web"]
     for error in results[:3]:
         assert "aborting run: the plan isn't the expected one" in error
         assert error.endswith("Review it again.")
     assert "digest" in results[3] and "workflow" in results[4]
-    assert results[5] == []
+    for error in results[5:7]:
+        assert "will_run or step_results aren't the ones in the plan" in error
+    assert results[7] == []
 
 
 def test_a_plan_with_errors(project):
@@ -251,7 +263,7 @@ def test_a_job_outlives_its_server_and_can_be_cancelled(project):
     command = wait.replace("-e go", f"-e {os.path.abspath('go')}")
     _write("ensemble/ensemble.yaml", ENSEMBLE % command)
     (planned,) = _call(("plan", DEPLOY))
-    (started,) = _call(("run_job", {**DEPLOY, "digest": planned["digest"]}))
+    (started,) = _call(("run_job", {**DEPLOY, **_reviewed(planned)}))
     job = {"job_id": started["job"]}
     try:
         running, cancelled = _call(("wait_job", {**job, "seconds": 1}), ("cancel_job", job))
@@ -406,3 +418,14 @@ def test_an_error_keeps_credentials_out():
 def test_it_needs_a_project(tmp_path):
     with pytest.raises(UnfurlError, match="Can't find an Unfurl ensemble or project"):
         ProjectCommands(str(tmp_path))
+
+
+def test_will_run_names_the_tasks_that_arent_skipped():
+    tasks = [
+        {"instance": "a", "operation": "configure"},
+        {"instance": "b", "operation": "delete", "skipped": "no change detected"},
+        {"instance": "c", "job_request": "d"},
+    ]
+    assert _will_run(tasks) == ["configure a", "d c"]
+    many = [{"instance": str(i), "operation": "check"} for i in range(MAX_WILL_RUN + 5)]
+    assert _will_run(many)[-2:] == [f"check {MAX_WILL_RUN - 1}", "and 5 more tasks"]
