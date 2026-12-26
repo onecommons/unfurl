@@ -453,6 +453,22 @@ class Configurator(metaclass=AutoRegisterClass):
             return _template_source(value)
         return redacted
 
+    def digest_planned_inputs(self, task: "TaskView") -> Dict[str, str]:
+        """The digest of each input that was read to plan the task. A sensitive input's digest is of its template, or it's left out."""
+        resolved = dict(cast("ConfigTask", task)._resolved_inputs)
+        if task._inputs is not None:
+            resolved.update(task._inputs.get_resolved())
+        digests: Dict[str, str] = {}
+        for name, value in resolved.items():
+            if self._exclude_input(name, task):
+                continue
+            compared: Optional[object] = self._digested_form(task, name, value)
+            if compared is None and not is_sensitive(value.resolved):
+                compared = value
+            if compared is not None:
+                digests[name] = get_digest(compared, manifest=task._manifest)
+        return digests
+
     def save_digest(self, task: "TaskView") -> Dict[str, str]:
         """
         Generate a compact, deterministic representation of the current configuration.

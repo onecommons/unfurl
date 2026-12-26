@@ -1,5 +1,6 @@
 # Copyright (c) 2022 Adam Souzis
 # SPDX-License-Identifier: MIT
+import hashlib
 import itertools
 import json
 from typing import (
@@ -20,7 +21,7 @@ from typing import (
     Mapping,
 )
 from typing_extensions import Literal
-from .result import Results
+from .result import Results, is_sensitive_schema, serialize_value
 from .runtime import EntityInstance, ListedStep, NodeInstance
 from .planrequests import (
     PlanRequest,
@@ -247,6 +248,32 @@ class JobReporter:
             return summary
         else:
             return json.dumps(summary, indent=2)
+
+    @staticmethod
+    def plan_digest(job: "Job") -> str:
+        """A digest of the plan's tasks and of the inputs that are known before they run."""
+        plan: List[dict] = []
+        inputs: List[Any] = []
+        if job.plan_requests:
+            workflow = job.jobOptions.workflow
+            JobReporter._list_plan_summary(job.plan_requests, None, plan, False, workflow)
+            for req in get_render_requests(job.plan_requests):
+                if isinstance(req, TaskRequest):
+                    inputs.append(JobReporter._planned_inputs(req))
+        content = [job.jobOptions.workflow, job.dry_run, plan, inputs]
+        encoded = json.dumps(content, sort_keys=True, default=str).encode()
+        return hashlib.sha256(encoded).hexdigest()[:16]
+
+    @staticmethod
+    def _planned_inputs(req: TaskRequest) -> List[Any]:
+        spec = req.configSpec
+        defined = {
+            name: serialize_value(value, redact=True)
+            for name, value in spec.inputs.items()
+            if not is_sensitive_schema(spec.input_defs or {}, name)
+        }
+        task = req.task
+        return [defined, task.configurator.digest_planned_inputs(task) if task else {}]
 
     @overload
     @staticmethod

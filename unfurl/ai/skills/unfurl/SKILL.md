@@ -44,7 +44,7 @@ With `--output json`, stdout holds only the JSON document, so parse it whole. Jo
 
 1. Run `unfurl plan --jobexitcode abort` (with `--workflow undeploy` for a teardown) on the same target, with the same options. Without `--jobexitcode`, a plan with errors exits 0. Exit 64, `Plan has errors:` on stderr, or a log under the ensemble's `failed/` folder means the plan failed, even if its JSON lists every task: don't deploy from it. Take what's planned from its JSON, not from log messages: "creating configuration for X" in a log doesn't mean X is in the plan. Compare it with what the user expects, because templates that nothing requires are left out without a warning.
 2. Show the user what it will do: which instances, which operations, and the reason given for each (`add`, `update`, `repair`, ...).
-3. Run the job only after the user agrees to that plan for that target.
+3. Run the job only after the user agrees to that plan for that target. Pass the digest from the plan's "Plan digest: DIGEST" line (on stderr with `--output json`) as `--expect-plan DIGEST`: if the plan has changed since, the job runs nothing and exits 64. Then plan again and show the user what's different. Don't just retry with the new digest.
 
 Pass `--approve` only for the target and plan the user approved. Without `--approve` and with no terminal attached, Unfurl prints `proceed with job? [yN] (no tty: assuming no; ...)`, declines, and **exits 0 without running anything**. Don't mistake that for success. Don't set `UNFURL_APPROVE` in the environment: it approves every later job too.
 

@@ -105,7 +105,7 @@ Use code 65 in a script to tell "waiting for a result" from "failed".
 With ``abort``, a failed task doesn't change the exit code.
 The command exits with 64 only if the job couldn't go ahead: Unfurl couldn't create or render its tasks, a critical task failed, or the job timed out.
 Use ``unfurl plan --jobexitcode abort`` in a script to check that a plan has no errors.
-By default (``never``), the command exits with 64 only if there is an unexpected error in Unfurl, or if uncommitted files stop the job.
+By default (``never``), the command exits with 64 only if there is an unexpected error in Unfurl, or if uncommitted files or ``--expect-plan`` stop the job.
 
 A job run with ``--commit`` or ``--dirty=abort`` doesn't start if the project's repositories have uncommitted or untracked files.
 Files that jobs write, such as the project's ensembles and their ``changes`` folders, don't count.
@@ -504,6 +504,30 @@ JSON output
 With ``--output json``, a job command prints only the JSON document on standard output.
 The lines "Events: ...", "Done, full log written to ..." and "Events written to ..." go to standard error.
 
+Running only the plan you reviewed
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``unfurl plan`` ends with a line like "Plan digest: 09ad8c2109be928a".
+Give it to the job, so that it only runs if its plan is still the same:
+
+.. code-block:: shell
+
+  $ unfurl deploy --expect-plan 09ad8c2109be928a
+
+If anyone changed the blueprint or another job ran in the meantime, the job can have other tasks, or the same tasks with other inputs.
+Then it stops before its first task and exits with 64.
+
+Use the same options for the plan and the job, such as ``--instance``, ``--var``, ``--dryrun`` and ``--step-result``. For a teardown, use ``unfurl plan --workflow undeploy``.
+
+The digest covers the job's tasks, why they run, and the inputs Unfurl reads to plan them. It doesn't notice:
+
+* a new value of a sensitive input
+* a value that Unfurl only learns while the job runs, such as another task's output, and tasks that may run because of it
+* a change inside a file that an input only names, such as a playbook
+
+If an input is different each time, such as a temporary file's name, the digest is too, and you can't use this option.
+Local dependencies that the plan needs are installed before the check.
+
 .. _following a job:
 
 Following a job
@@ -520,7 +544,7 @@ Unfurl then starts that file over and leaves it where it is when the job ends.
 Every line has an ``event``, a ``time`` and a ``job_id``. The events are:
 
   :status: The first line: the ensemble's instances and their status after the initial plan, as in ``unfurl status --output json``, but shorter: each node has its ``name``, ``type``, ``status``, ``local_status`` if it differs, ``pending_steps``, and ``connections``, its relationships with nodes other than the one it's nested in. The root's are the environment's.
-  :planned: The plan, before you approve it. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan. ``errors`` has the errors Unfurl found while rendering a task, and ``render_failed`` is true if no other task in the job can fix them.
+  :planned: The plan, before you approve it. ``unfurl plan`` adds ``plan_digest``. ``changed_keys`` names the inputs and attributes that changed since a task last ran, if its last record has their digests. A ``may_run`` task hasn't changed, but it reads from a task that will run. ``rendered`` has the paths of its rendered files when Unfurl made the plan. ``errors`` has the errors Unfurl found while rendering a task, and ``render_failed`` is true if no other task in the job can fix them.
   :render_failed: Unfurl couldn't render a task, and no other task in the job can fix it: for example, a required property is set from a ``secret`` that isn't defined. ``errors`` has the errors. If this comes before ``planned``, a plan fails, and a job stops before any task runs. It can also come later, for a task that had to wait for another one: the job continues, but the rest of that instance's operations are blocked.
   :waiting: A task can't start yet. ``waits_for`` names what it needs from other tasks. If rendering it found errors that another task might fix, such as a property set from an attribute that task sets, ``errors`` has them. The event is repeated if ``waits_for`` changes.
   :deferred: A task hasn't changed, but it reads from instances whose tasks run first in this job. ``waits_for`` names those instances. Unfurl checks the task again after they run. This can come before ``planned``.

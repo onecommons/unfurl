@@ -238,6 +238,7 @@ class JobOptions:
     vars: Optional[Dict[str, str]] = None
     step_result: Optional[Sequence[str]] = None
     run_until: Optional[str] = None
+    expect_plan: Optional[str] = None
     step: bool = False
     interactive: bool = False
     prompt_executor: str = "agent"
@@ -272,6 +273,7 @@ class JobOptions:
         use_environment=None,
         step_result=None,  # "STEP=JSON" or "STEP=@FILE" results for pending steps
         run_until=None,  # a task ID: stop after that task, pausing the rest
+        expect_plan=None,  # a plan's digest: only run if this job's plan has the same one
         step=False,  # run one task, then pause the rest
         interactive=False,  # ask before each task
         budgets=None,  # meter to amount, from --budget METER=AMOUNT
@@ -1363,8 +1365,10 @@ class Job(ConfigChange):
         self.unexpectedAbort: Optional[UnfurlError] = None
         # the job couldn't go ahead or stopped early, unlike one whose tasks failed
         self.aborted = False
-        # the job stopped before its tasks because of uncommitted files
+        # the job stopped before its tasks because of uncommitted files or an unexpected plan
         self.refused = False
+        # set for "unfurl plan" and jobs with --expect-plan
+        self.plan_digest = ""
         self.workDone: Dict[int, ConfigTask] = collections.OrderedDict()
         self.plan_requests: Optional[List[Union[TaskRequest, TaskRequestGroup]]] = None
         self.task_count = 0
@@ -3466,7 +3470,11 @@ def _render(job: Job):
         requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
         msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
-        job.emit("planned", plan=job._json_plan_summary())
+        digest: Dict[str, str] = {}
+        if job.jobOptions.planOnly or job.jobOptions.expect_plan:
+            job.plan_digest = JobReporter.plan_digest(job)
+            digest["plan_digest"] = job.plan_digest
+        job.emit("planned", plan=job._json_plan_summary(), **digest)
     return (ready, notReady, errors), count
 
 
@@ -3514,11 +3522,19 @@ def start_job(
         logger.error("Aborting job: there were errors during rendering: %s", errors)
         job.aborted = True
         job.local_status = Status.error
+    elif opts.expect_plan and opts.expect_plan != job.plan_digest:
+        logger.error(
+            "aborting run: the plan isn't the expected one: its digest is %s, not %s. Review it again.",
+            job.plan_digest,
+            opts.expect_plan,
+        )
+        job.aborted = job.refused = True
+        job.local_status = Status.error
     elif not count and not job.jobOptions.planOnly and not job._external_waiting_tasks():
         job.warn_unapplied_steps()
         job.warn_run_until()
     # a job whose installation is waiting still runs, to save the step it handed out
-    proceed = bool((count or job._external_waiting_tasks()) and not errors)
+    proceed = bool((count or job._external_waiting_tasks()) and not errors and not job.refused)
     return job, rendered, proceed
 
 

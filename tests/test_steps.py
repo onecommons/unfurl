@@ -353,6 +353,20 @@ def test_job_status_shows_the_steps_still_pending():
         assert first["phase"] == "waiting_for_caller" and first["pending_steps"] == []
 
 
+def test_a_plan_with_a_step_result_is_the_expected_one():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        run_cmd(runner, ["deploy", "--approve", "--skip-local-install"])
+        (step,) = _steps(runner)
+        value = json.dumps(dict(outputs=dict(ticket="T-1")))
+        result = ["--step-result", f"{step['step_id']}={value}", "--skip-local-install"]
+        plan = run_cmd(runner, ["plan", *result]).output
+        digest = plan.split("Plan digest: ")[1].split()[0]
+        run_cmd(runner, ["deploy", "--approve", "--expect-plan", digest, *result])
+        assert _steps(runner) == []
+
+
 def test_plan_and_status_show_a_pending_step(caplog):
     runner = CliRunner()
     with runner.isolated_filesystem():

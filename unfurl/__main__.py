@@ -427,7 +427,7 @@ jobexitcodeOption = click.option(
     "--jobexitcode",
     type=click.Choice(["abort", "error", "degraded", "never"]),
     default="never",
-    help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error, or uncommitted files the job can't run with (see --dirty), always exits with 64. (Default: never)",
+    help="Set exit code to 64 if job ends at given status, or 65 if it ends with tasks waiting for a result. With abort, only if the job or plan couldn't go ahead. An unexpected error, or a job stopped by --dirty or --expect-plan, always exits with 64. (Default: never)",
 )
 
 eventsOption = click.option(
@@ -511,6 +511,11 @@ jobControlOptions = option_group(
         default=False,
         is_flag=True,
         help="Don't prompt for approval to apply changes.",
+    ),
+    click.option(
+        "--expect-plan",
+        metavar="DIGEST",
+        help='Only run the job if its plan is the one that "unfurl plan" printed this digest for. Otherwise, exit with 64.',
     ),
     rich_group=job_control_group_label,
 )
@@ -1252,6 +1257,8 @@ def _run_local(ensemble: Optional[str], options: dict):
             if not job.jobOptions.planOnly:
                 summary += _print_ignore_dependency_hint(job, options)
                 summary += _print_unchecked_instances(job, options)
+        if job.jobOptions.planOnly and not job.aborted and job.plan_digest and verbose > -1:
+            click.echo("Plan digest: " + job.plan_digest, err=_json_output(options))
         if job.jobOptions.planOnly and job.aborted and rendered:
             click.echo(
                 f"Plan has errors: {len(rendered[2])} task(s) couldn't be created or rendered.",
