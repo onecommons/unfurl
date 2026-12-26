@@ -320,6 +320,17 @@ def test_an_unwritable_jobs_folder_stops_a_detached_job(project: Path) -> None:
     assert not (project / "ensemble.yaml.lock").exists()
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Python 3.10 has no -P")
+def test_a_detached_job_doesnt_import_from_the_project(project: Path) -> None:
+    (project / "colorsys.py").write_text("raise Exception('from the project')")
+    command = [sys.executable, "-P", "-m", "unfurl", "deploy", "--detach", *ENV_OPTIONS]
+    result = subprocess.run(
+        [*command, "ensemble.yaml"], cwd=project, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert job("wait").exit_code == 0
+
+
 def test_detach_with_options_it_cant_have(project: Path) -> None:
     result = run("deploy", "--detach", "--interactive")
     assert result.exit_code == 2 and "--detach" in result.output
