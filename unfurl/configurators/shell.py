@@ -23,7 +23,9 @@ inputs:
 
 import codecs
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 
 from ..eval import map_value
 from ..logs import truncate, DEFAULT_TRUNCATE_LENGTH
@@ -42,6 +44,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -102,6 +105,42 @@ def _terminate_process(
             proc.kill()
             while not _has_exited(proc):
                 time.sleep(STOP_POLL_INTERVAL)
+
+
+@contextmanager
+def _hold_signals() -> Iterator[None]:
+    """Handle SIGINT, SIGTERM and SIGHUP after this context instead of in the middle of it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # only the main thread gets signals
+        return
+    noted: List[int] = []
+    handlers = {}
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):  # Windows has no SIGHUP
+        signum = getattr(signal, name, None)
+        # leave a signal alone that is ignored or that ends the process
+        if signum is not None and callable(signal.getsignal(signum)):
+            handlers[signum] = signal.signal(signum, lambda signum, _: noted.append(signum))
+    try:
+        yield
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+        if noted:
+            signal.raise_signal(noted[0])
+
+
+def _start_process(popen_arg, stop_grace_period: float, **popen_kwargs) -> subprocess.Popen:
+    """Start a command. If a signal arrives meanwhile, stop the command and raise the signal's exception."""
+    proc: Optional[subprocess.Popen] = None
+    try:
+        # an exception raised inside Popen() would leave the command running
+        with _hold_signals():
+            proc = subprocess.Popen(popen_arg, **popen_kwargs)
+    except BaseException:
+        if proc:
+            _terminate_process(proc, stop_grace_period)
+        raise
+    return proc
 
 
 def _stop_grace_period(task: TaskView, cmd: Union[str, Sequence[str]]) -> float:
@@ -278,7 +317,7 @@ class _OutputFile:
 
 
 def _run(
-    *args,
+    popen_arg,
     echo=True,
     stop_grace_period=DEFAULT_STOP_GRACE_PERIOD,
     stdout_filter=None,
@@ -287,7 +326,7 @@ def _run(
     timeout=None,
     **kwargs,
 ):
-    with subprocess.Popen(*args, **kwargs) as process:
+    with _start_process(popen_arg, stop_grace_period, **kwargs) as process:
         try:
             stdout = None
             stderr = None
@@ -796,7 +835,13 @@ class ShellConfigurator(TemplateConfigurator):
         task.logger.verbose("starting background shell: %s", cmd_str)
         # not pipes: the command blocks when one is full, and nothing reads them between polls
         proc, stdout, stderr = self._start_with_output_files(
-            task, popen_arg, popen_kwargs, echo, stdout_filter, stderr_filter
+            task,
+            popen_arg,
+            popen_kwargs,
+            echo,
+            stdout_filter,
+            stderr_filter,
+            _stop_grace_period(task, cmd),
         )
         try:
             if input_bytes is not None:
@@ -860,6 +905,7 @@ class ShellConfigurator(TemplateConfigurator):
         echo: bool,
         stdout_filter: Optional[Callable[[str, bool], bool]],
         stderr_filter: Optional[Callable[[str, bool], bool]],
+        stop_grace_period: float,
     ) -> Tuple[subprocess.Popen, _OutputFile, _OutputFile]:
         """Start the command with its stdout and stderr in files, and log their paths."""
         stdout = _OutputFile(task, "stdout", sys.stdout if echo else None, stdout_filter)
@@ -869,7 +915,7 @@ class ShellConfigurator(TemplateConfigurator):
         try:
             kwargs = dict(popen_kwargs)
             kwargs.update(stdout=stdout.file, stderr=stderr.file)
-            proc = subprocess.Popen(popen_arg, **kwargs)
+            proc = _start_process(popen_arg, stop_grace_period, **kwargs)
         except BaseException:
             stdout.close()
             stderr.close()
@@ -891,10 +937,10 @@ class ShellConfigurator(TemplateConfigurator):
         stop_grace_period: float,
     ):
         """Run the command to the end, echoing its output files while it runs."""
-        proc, stdout, stderr = self._start_with_output_files(
-            task, popen_arg, popen_kwargs, echo, stdout_filter, stderr_filter
-        )
         deadline = (time.monotonic() + timeout) if timeout else 0.0
+        proc, stdout, stderr = self._start_with_output_files(
+            task, popen_arg, popen_kwargs, echo, stdout_filter, stderr_filter, stop_grace_period
+        )
         try:
             if input_bytes is not None:
                 _write_input(proc, input_bytes)

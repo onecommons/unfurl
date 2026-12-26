@@ -47,9 +47,15 @@ def wait_for(found: Callable[[], Any], timeout: float = 30) -> Any:
     raise AssertionError("timed out")
 
 
+def _accept_sigint() -> None:
+    # a shell starts its background commands with SIGINT ignored, and the test's jobs inherit that
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def start(project: Path, *args: str, **kw: Any) -> "subprocess.Popen[str]":
     return subprocess.Popen(
         [sys.executable, "-m", "unfurl", *args],
+        preexec_fn=_accept_sigint,
         cwd=project,
         text=True,
         stdin=subprocess.DEVNULL,
