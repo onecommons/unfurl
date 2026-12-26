@@ -592,6 +592,10 @@ class EntityInstance(OperationalInstance, ResourceRef):
     def is_computed(self) -> bool:
         return self.template.aggregate_only()
 
+    def was_deleted(self) -> bool:
+        """Whether a job deleted it, and it didn't just go missing."""
+        return self.local_status == Status.absent and self.state == NodeState.deleted
+
     def is_managed(self) -> bool:
         return isinstance(self.created, str) and not ChangeRecord.is_change_id(
                 self.created
@@ -1673,6 +1677,22 @@ class TopologyInstance(HasInstancesInstance):
     def get_operational_dependencies(self) -> Iterable["Operational"]:
         for instance in self.instances:
             yield instance
+
+    def _status(self, seen: Dict[int, Operational]) -> Status:
+        """The aggregate status of its instances, ignoring the ones a job deleted."""
+        if self.local_status is not None or self.manual_override_status is not None:
+            return super()._status(seen)
+        instances = self.descendants[1:]
+        counted = [
+            i
+            for i in instances
+            # the others only reflect the status of the instances they depend on
+            if not i.is_computed() or i.local_status in (Status.absent, Status.error)
+        ]
+        remaining = [i for i in counted if not i.was_deleted()]
+        if counted and not remaining:
+            return Status.absent
+        return self.aggregate_status(remaining or instances, seen) or Status.unknown
 
     @property
     def tmp_dir(self):
