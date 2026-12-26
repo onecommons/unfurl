@@ -86,7 +86,9 @@ def _redirect_output(path: str) -> None:
 def _child_command() -> List[str]:
     script = sys.argv[0]
     if os.path.basename(script) == "__main__.py":
-        return [sys.executable, "-m", "unfurl", *sys.argv[1:]]
+        # without -P, the child can import modules from the current directory
+        safe = ["-P"] if sys.version_info >= (3, 11) and sys.flags.safe_path else []
+        return [sys.executable, *safe, "-m", "unfurl", *sys.argv[1:]]
     return [sys.executable, script, *sys.argv[1:]]
 
 
