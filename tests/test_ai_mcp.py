@@ -445,4 +445,13 @@ def test_will_run_names_the_tasks_that_arent_skipped():
     ]
     assert _will_run(tasks) == ["configure a", "d c"]
     many = [{"instance": str(i), "operation": "check"} for i in range(MAX_WILL_RUN + 5)]
-    assert _will_run(many)[-2:] == [f"check {MAX_WILL_RUN - 1}", "and 5 more tasks"]
+    more = "more tasks, which don't delete instances"
+    assert _will_run(many)[-2:] == [f"check {MAX_WILL_RUN - 1}", f"and 5 {more}"]
+    deletes = [
+        {"instance": "x", "operation": "delete"},
+        {"instance": "y", "operation": "remove", "reason": "prune"},
+    ]
+    found = _will_run([*many, *deletes])
+    assert found[:3] == ["delete x", "remove y", "check 0"] and found[-1] == f"and 7 {more}"
+    teardown = [{**task, "operation": "delete"} for task in many]
+    assert len(_will_run(teardown)) == len(teardown)
