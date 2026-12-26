@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """The ``unfurl ai`` commands."""
 
+import importlib.util
 import json
 import os
 import shutil
+import sys
 from typing import Optional, Tuple
 
 import rich_click as click
@@ -350,6 +352,32 @@ def _remove_skill_install(target: str) -> None:
                 f"{target} isn't empty and doesn't hold a skill, so it won't be replaced"
             )
         shutil.rmtree(target)
+
+
+@ai.command("mcp", short_help="Run an MCP server, so a chat client can use this project.")
+@click.option(
+    "--project",
+    default=".",
+    type=click.Path(exists=True),
+    help="The project whose ensembles the client can see (default: search the current directory and its parents)",
+)
+def ai_mcp(project: str) -> None:
+    """Run an MCP server for one project, on standard input and output.
+
+    A chat client without a shell starts it. Its tools show the project's ensembles, their
+    status, jobs and pending steps, and search its cloud map. An agent with a shell needs
+    the skill instead: see "unfurl ai skill install".
+
+    It needs Python 3.11 or later and the mcp package: pip install "unfurl[mcp]"."""
+    if sys.version_info < (3, 11):
+        raise click.ClickException("unfurl ai mcp needs Python 3.11 or later")
+    if importlib.util.find_spec("mcp") is None:
+        raise click.ClickException(
+            'unfurl ai mcp needs the mcp package. Install it with: pip install "unfurl[mcp]"'
+        )
+    from .mcp_server import create_server
+
+    create_server(project).run()
 
 
 @ai.command("docs", short_help="Print the path of the user docs for this Unfurl.")
