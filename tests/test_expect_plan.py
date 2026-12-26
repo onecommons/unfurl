@@ -87,6 +87,18 @@ def test_a_teardown_needs_its_own_plan(project: Path) -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_a_check_can_expect_a_plan(project: Path) -> None:
+    check = "{implementation: Cmd, inputs: {cmd: 'true'}}"
+    standard = "          Standard:\n"
+    change(project, standard, f"          Install: {{check: {check}}}\n{standard}")
+    digest = plan("--workflow", "check")
+    assert run("check", "--expect-plan", plan()).exit_code == 64
+    assert not (project / "jobs").exists()
+    result = run("check", "--expect-plan", digest)
+    assert result.exit_code == 0, result.output
+    assert list((project / "jobs").glob("*.log"))
+
+
 def test_a_dry_run_isnt_the_expected_plan(project: Path) -> None:
     assert deploy(plan(), "--dryrun").exit_code == 64
     assert deploy(plan("--dryrun"), "--dryrun").exit_code == 0

@@ -44,10 +44,11 @@ EnsembleName = Annotated[
 ]
 JobId = Annotated[str, Field(description="Default: the ensemble's latest job")]
 Workflow = Annotated[
-    Literal["deploy", "teardown", "stop", "discover"],
+    Literal["deploy", "teardown", "stop", "check", "discover"],
     Field(
         description="deploy creates or updates the instances, teardown destroys them, stop stops"
-        " them and discover updates the ensemble's spec from its live resources"
+        " them, check updates their recorded status from the live resources and discover updates"
+        " the ensemble's spec from them"
     ),
 ]
 Instances = Annotated[
@@ -424,7 +425,7 @@ class ProjectCommands:
                 "--prompt-executor=caller",
                 workflow,
                 "--detach",
-                "--approve",
+                *([] if workflow == "check" else ["--approve"]),  # check never asks
                 "--output=json",
                 "--jobexitcode=error",
                 f"--expect-plan={digest}",
@@ -482,7 +483,8 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
 
         Show the user the tasks. digest identifies the plan: run_job needs it. It doesn't cover
         step_results. If there are no tasks, or all of them are skipped, there's nothing to run.
-        If digest is null, the job can't run: the tasks' errors say why."""
+        If digest is null, the job can't run: the tasks' errors say why. If there is a digest, a
+        task with errors may not run, but the others do."""
         file, _ = commands.find_ensemble(ensemble)
         return commands.plan(file, workflow, instances, dryrun, step_results)
 

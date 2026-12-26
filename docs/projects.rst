@@ -844,7 +844,8 @@ For a ``manual`` step, the chat shows you the instructions and asks you for the 
 The chat carries out a prompt step with its own tools.
 Approving a plan doesn't cover what it does there.
 
-The chat can run the ``deploy``, ``teardown``, ``stop`` and ``discover`` workflows.
+The chat can run the ``deploy``, ``teardown``, ``stop``, ``check`` and ``discover`` workflows.
+Ask it to check the project if you want to know what live resources exist: ``check`` updates the recorded status.
 
 Approve each plan
 -----------------
@@ -878,7 +879,6 @@ Limits
 ------
 
 * The tools can't pass ``--force``, ``--prune``, ``--var``, ``--commit`` or ``--use-environment`` to a job.
-* They can't run ``unfurl check``.
 * ``run_job`` needs a local or ``venv:`` `runtime <Execution Runtime>`, because it runs jobs with ``--detach``. See `background jobs`.
 
 Browser-based Admin User Interface

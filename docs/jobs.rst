@@ -517,7 +517,7 @@ Give it to the job, so that it only runs if its plan is still the same:
 If anyone changed the blueprint or another job ran in the meantime, the job can have other tasks, or the same tasks with other inputs.
 Then it stops before its first task and exits with 64.
 
-Use the same options for the plan and the job, such as ``--instance``, ``--var``, ``--dryrun`` and ``--step-result``. For a teardown, use ``unfurl plan --workflow undeploy``.
+Use the same options for the plan and the job, such as ``--instance``, ``--var``, ``--dryrun`` and ``--step-result``. For a teardown, use ``unfurl plan --workflow undeploy``. For ``unfurl check``, use ``unfurl plan --workflow check``.
 
 The digest covers the job's tasks, why they run, and the inputs Unfurl reads to plan them. It doesn't notice:
 
