@@ -736,19 +736,19 @@ class ImportResolver(toscaparser.imports.ImportResolver):
                     )
                     del topology.node_templates[nname]
                 node = NodeSpec(node_template, self.manifest.tosca.topology)
-        return cast(
-            Optional[Dict[str, Any]],
-            _get_config_spec_args_from_implementation(
-                op,
-                inputs,
-                node,
-                None,
-                False,
-                self.get_safe_mode(),
-                False,
-                root=self.manifest.rootResource if self.manifest else None,
-            ),
+        kw = _get_config_spec_args_from_implementation(
+            op,
+            inputs,
+            node,
+            None,
+            False,
+            self.get_safe_mode(),
+            False,
+            root=self.manifest.rootResource if self.manifest else None,
         )
+        if kw and kw.get("load_error"):
+            return None
+        return cast(Optional[Dict[str, Any]], kw)
 
     def _match_repoview(
         self, name: str, tpl: Optional[Dict[str, Any]]

@@ -116,6 +116,7 @@ class ConfigurationSpecKeywords(TypedDict, total=False):
     timeout: Optional[int]
     arguments: Optional[List[str]]
     metadata: Optional[Dict[str, Any]]
+    load_error: str  # why there's no configurator
 
 
 # we want ConfigurationSpec to be independent of our object model and easily serializable
@@ -145,6 +146,7 @@ class ConfigurationSpec:
         output_defs: Optional[Dict[str, Property]] = None,
         arguments: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        load_error: str = "",
     ):
         assert name and className, "missing required arguments"
         self.name = name
@@ -170,6 +172,7 @@ class ConfigurationSpec:
         self.output_defs: Optional[Dict[str, Property]] = output_defs
         self.arguments: Optional[List[str]] = arguments
         self.metadata = metadata
+        self.load_error = load_error
 
     def find_invalid_inputs(self, inputs) -> Optional[Tuple[str, List[object]]]:
         if not self.inputSchema:
@@ -178,6 +181,8 @@ class ConfigurationSpec:
 
     def create(self, module_roots: Optional[Mapping[str, str]] = None) -> "Configurator":
         """Create the configurator; ``module_roots`` names the directory each converted ``service_template.*`` module was named relative to."""
+        if self.load_error:
+            raise UnfurlError(self.load_error)
         className: str = self.className
         if ":" in className:
             from .dsl import DslMethodConfigurator, import_module
@@ -1276,7 +1281,7 @@ def _render_request(
         if unfixable:
             dependent_refs = None
             error = unfixable[0]
-    else:
+    elif not task.configSpec.load_error:
         dependent_refs = req.render_errors
     if dependent_refs:
         if req.dependencies:
@@ -1876,10 +1881,13 @@ def _set_config_spec_args(
                 # don't assume typed artifacts are shell commands
                 tname = template and template.name or ""
                 operation = kw.get("operation")
-                logger.error(
+                # typed artifact needs classname
+                kw["className"] = artifact.type
+                kw["load_error"] = (
                     f'Artifact "{artifact.name}" of type {artifact.type} on operation "{operation}" for "{tname}" is not associated with a configurator.'
                 )
-                return None  # typed artifact needs classname
+                logger.error(kw["load_error"])
+                return kw
     if not className:
         className = guessing
     assert className
@@ -1945,8 +1953,10 @@ def _set_config_spec_args(
         return set_default_command(kw, guessing)
     else:
         # error couldn't resolve className
-        logger.warning("could not find configurator class: %s", className)
-        return None
+        kw["className"] = className
+        kw["load_error"] = f"could not find configurator class: {className}"
+        logger.warning(kw["load_error"])
+        return kw
 
 
 def _names_a_file_class(className: str) -> bool:
