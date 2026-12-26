@@ -6,7 +6,6 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Tuple
 
-import click
 import pytest
 from click.testing import CliRunner
 
@@ -17,11 +16,9 @@ from unfurl.testing import init_project, run_cmd
 
 if sys.version_info < (3, 11):
     pytest.skip("the mcp package needs Python 3.11", allow_module_level=True)
-pytest.importorskip("mcp")
 
 from mcp import Client, StdioServerParameters
 
-from unfurl.ai import cli as ai_cli
 from unfurl.ai.mcp_server import ProjectCommands, _error_message
 from unfurl.util import UnfurlError
 
@@ -409,9 +406,3 @@ def test_an_error_keeps_credentials_out():
 def test_it_needs_a_project(tmp_path):
     with pytest.raises(UnfurlError, match="Can't find an Unfurl ensemble or project"):
         ProjectCommands(str(tmp_path))
-
-
-def test_it_says_what_to_install(monkeypatch):
-    monkeypatch.setattr(ai_cli.importlib.util, "find_spec", lambda name: None)
-    with pytest.raises(click.ClickException, match=r'pip install "unfurl\[mcp\]"'):
-        ai_cli.ai_mcp.callback(project=".", read_only=False)

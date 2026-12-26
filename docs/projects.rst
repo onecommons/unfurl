@@ -772,22 +772,14 @@ The chat app starts it, and its tools run ``unfurl`` commands on one project.
 Use it when your chat app can't run commands.
 For an agent that has a shell, install the unfurl skill instead: see `Help an AI agent work in this project`.
 
-Install
--------
-
-You need Python 3.11 or later. Install Unfurl with its ``mcp`` extra:
-
-.. code-block:: shell
-
-  pipx install "unfurl[mcp]"   # or: pip install "unfurl[mcp]"
-
-Then run ``which unfurl`` to get the command's full path.
-
 Set up Claude Desktop
 ---------------------
 
-1. In Claude Desktop, open Settings, then Developer, and click "Edit Config".
-2. Add the server to ``claude_desktop_config.json``, with your own paths:
+You need an Unfurl that runs on Python 3.11 or later.
+
+1. Run ``which unfurl`` to get the command's full path.
+2. In Claude Desktop, open Settings, then Developer, and click "Edit Config".
+3. Add the server to ``claude_desktop_config.json``, with your own paths:
 
    .. code-block:: json
 
@@ -801,7 +793,7 @@ Set up Claude Desktop
        }
      }
 
-3. Quit Claude Desktop completely and start it again.
+4. Quit Claude Desktop completely and start it again.
 
 One server works on one project. For another project, add a server with another name.
 
