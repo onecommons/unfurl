@@ -1076,7 +1076,7 @@ def test_orphaned_instance_status_is_kept(caplog):
             )
             assert (
                 "missing template definition for 'removed' while instantiating instance 'gone': "
-                "keeping its status until it's torn down or removed by hand"
+                "keeping its status, but it can't be deleted until its template is put back or its status is removed by hand"
             ) in warnings
             assert any("'orphan_child'" in w for w in warnings)
 

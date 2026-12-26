@@ -711,6 +711,33 @@ def test_prune_keeps_nested_instances(nested_project):
     _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
 
 
+def test_a_removed_nested_topology_keeps_its_host(nested_project):
+    path = Path("ensemble-template.yaml")
+    text = path.read_text()
+    start, end = text.index("        # creates a copy"), text.index("        cluster:")
+    path.write_text(text[:start] + text[end:])
+    assert _run_tasks("teardown") == _DELETE_NESTED
+    _assert_status(Status.ok, nested1=Status.absent)
+    manifest = YamlManifest(localEnv=LocalEnv(".", homePath="./unfurl_home"))
+    assert manifest.rootResource
+    names = [left.name for left in manifest.rootResource.get_all_leftovers()]
+    assert names == ["nested2:inner", "nested2:nested"]
+    path.write_text(text)
+    args = [arg for name in names for arg in ("--instance", name)]
+    assert _run_tasks("teardown", *args) == _DELETE_NESTED
+
+
+def test_a_node_removed_from_a_nested_topology_keeps_its_host(nested_project):
+    path = Path("nested1.yaml")
+    text = path.read_text()
+    path.write_text(
+        text[: text.index("    inner:\n")].replace("inner", "other")
+        + "    other: {type: tosca:Root}\n"
+    )
+    assert _run_tasks("teardown") == ["nested delete", "nested delete"]
+    _assert_status(Status.ok, nested1=Status.ok, nested2=Status.ok)
+
+
 def test_stop_reaches_nested_instances(nested_project):
     tasks = _run_tasks("stop")
     assert tasks == ["nested stop", "inner stop"] * 2 + ["external stop"]

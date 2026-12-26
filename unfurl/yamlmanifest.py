@@ -477,7 +477,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 8
+    CACHE_VERSION = 9
 
     def __init__(
         self,
@@ -1183,8 +1183,7 @@ class YamlManifest(ReadOnlyManifest):
                 cast(TopologyInstance, resource.shadow.root), discovered
             )
 
-        orphans = self._orphaned_status(resource)
-        if resource.instances or orphans:
+        if resource.instances or resource.orphans:
             status["instances"] = CommentedMap(
                 filter(
                     None,
@@ -1194,7 +1193,7 @@ class YamlManifest(ReadOnlyManifest):
                     ),
                 )
             )
-            self._add_orphaned_status(status["instances"], orphans)
+            self._add_orphaned_status(status["instances"], resource.orphans)
         return (name, status)
 
     @staticmethod
@@ -1223,7 +1222,7 @@ class YamlManifest(ReadOnlyManifest):
                 ),
             )
         )
-        self._add_orphaned_status(status["instances"], self._orphaned_status(root))
+        self._add_orphaned_status(status["instances"], root.orphans)
         return status
 
     def save_job_record(self, job: "Job") -> CommentedMap:
