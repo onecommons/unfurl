@@ -359,14 +359,23 @@ def _remove_skill_install(target: str) -> None:
     "--project",
     default=".",
     type=click.Path(exists=True),
-    help="The project whose ensembles the client can see (default: search the current directory and its parents)",
+    help="The project whose ensembles the client can use (default: search the current directory and its parents)",
 )
-def ai_mcp(project: str) -> None:
+@click.option(
+    "--read-only",
+    default=False,
+    is_flag=True,
+    help="Leave out the tools that plan, run and cancel jobs.",
+)
+def ai_mcp(project: str, read_only: bool) -> None:
     """Run an MCP server for one project, on standard input and output.
 
     A chat client without a shell starts it. Its tools show the project's ensembles, their
-    status, jobs and pending steps, and search its cloud map. An agent with a shell needs
-    the skill instead: see "unfurl ai skill install".
+    status, jobs and pending steps, search its cloud map, and plan, run and cancel jobs. An
+    agent with a shell needs the skill instead: see "unfurl ai skill install".
+
+    Set your client to ask before each run_job call: that's the only check that you approved
+    the plan it runs.
 
     It needs Python 3.11 or later and the mcp package: pip install "unfurl[mcp]"."""
     if sys.version_info < (3, 11):
@@ -377,7 +386,7 @@ def ai_mcp(project: str) -> None:
         )
     from .mcp_server import create_server
 
-    create_server(project).run()
+    create_server(project, read_only).run()
 
 
 @ai.command("docs", short_help="Print the path of the user docs for this Unfurl.")

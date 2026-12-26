@@ -4,10 +4,12 @@
 
 It keeps no state: the tools run ``unfurl`` commands. Importing it needs the ``mcp`` package."""
 
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 from typing import Annotated, Dict, Iterator, List, Literal, Optional, Tuple, TypeVar
 
@@ -26,14 +28,47 @@ from ..util import UnfurlError
 T = TypeVar("T")
 
 COMMAND_TIMEOUT = 120  # seconds
+PLAN_TIMEOUT = 600  # planning can install tools
 
 INSTRUCTIONS = """Unfurl deploys services that TOSCA blueprints describe. An ensemble is one deployment of a blueprint, with its recorded state. A job is one run of a workflow, such as deploy, on an ensemble.
 
-These tools read what Unfurl recorded; they don't check live resources. A job in the phase waiting_for_caller handed out steps: pending_steps shows what each one needs and whether you or the user carries it out."""
+The status tools read what Unfurl recorded; they don't check live resources. A job in the phase waiting_for_caller handed out steps: pending_steps shows what each one needs and whether you or the user carries it out."""
+
+JOB_INSTRUCTIONS = """
+
+To change an ensemble, call plan, show the user its tasks, and call run_job with the plan's digest once they approve it. Then call wait_job until the job ends. If it handed out steps, get their results, call plan again with them, and ask the user to approve the new plan."""
 
 EnsembleName = Annotated[
     str,
     Field(description="A name or path from list_ensembles (default: the project's default)"),
+]
+JobId = Annotated[str, Field(description="Default: the ensemble's latest job")]
+Workflow = Annotated[
+    Literal["deploy", "teardown", "stop", "discover"],
+    Field(
+        description="deploy creates or updates the instances, teardown destroys them, stop stops"
+        " them and discover updates the ensemble's spec from its live resources"
+    ),
+]
+Instances = Annotated[
+    Optional[List[str]], Field(description="Only these instances, by name (default: all)")
+]
+DryRun = Annotated[bool, Field(description="Only simulate the job")]
+
+
+class StepResult(TypedDict):
+    """Either the outputs that the step's outputs_schema describes, or an error."""
+
+    outputs: NotRequired[Dict[str, JsonValue]]
+    error: NotRequired[str]
+    modified: NotRequired[
+        Annotated[bool, Field(description="Whether a failed step changed anything")]
+    ]
+
+
+StepResults = Annotated[
+    Optional[Dict[Annotated[str, Field(pattern="^[a-z0-9]+$")], StepResult]],
+    Field(description="The results of pending steps, by step_id"),
 ]
 
 
@@ -119,6 +154,47 @@ class JobStatus(_JobTasks):
     pending_steps: List[PendingStep]
 
 
+class PlannedStep(TypedDict):
+    step_id: str
+    kind: NotRequired[str]
+
+
+class PlannedTask(TypedDict):
+    instance: str
+    operation: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+    task_id: NotRequired[str]
+    changed_keys: NotRequired[List[str]]
+    not_compared: NotRequired[List[str]]
+    may_run: NotRequired[bool]
+    skipped: NotRequired[str]
+    errors: NotRequired[List[str]]
+    render_failed: NotRequired[bool]
+    pending_step: NotRequired[PlannedStep]
+    result_reported: NotRequired[bool]
+    set_state: NotRequired[Optional[str]]
+    job_request: NotRequired[str]
+
+
+class Plan(TypedDict):
+    tasks: List[PlannedTask]
+    digest: Optional[str]
+
+
+class _PlannedEvent(TypedDict):
+    """The "planned" event in a job's events file."""
+
+    plan: List[JsonValue]
+    plan_digest: str
+
+
+class StartedJob(TypedDict):
+    job: str
+    workflow: str
+    dryrun: bool
+    log: str
+
+
 class CloudMapRecords(TypedDict):
     records: Dict[str, Dict[str, JsonValue]]
     more: bool
@@ -129,15 +205,60 @@ _JOBS = TypeAdapter(List[Job])
 _JOB = TypeAdapter(_FoundJob)
 _STEPS = TypeAdapter(List[_Step])
 _CLOUDMAP = TypeAdapter(Dict[str, JsonValue])
+_PLANNED = TypeAdapter(_PlannedEvent)
+_TASK = TypeAdapter(PlannedTask)
+_STARTED = TypeAdapter(StartedJob)
+
+_ERROR = re.compile(r"^(?:Exiting with error: |Error: | *ERROR +UNFURL\S* )", re.M)
+_AFTER_ERROR = re.compile(
+    r"^(?: *[A-Z]+ +UNFURL|Done, full log written to |Events written to )", re.M
+)
+
+
+def _redact(message: str) -> str:
+    message = SensitiveFilter.sanitize_str(message)
+    return re.sub(r"://[^/\s@]+@", "://XXXXX@", message)
 
 
 def _error_message(stderr: str, code: int) -> str:
-    """The error that ended an unfurl command, without secrets."""
-    errors = re.split(r"^(?:Exiting with error|Error): ", click.unstyle(stderr), flags=re.M)
+    """The last error that an unfurl command printed or logged, without secrets."""
+    errors = _ERROR.split(click.unstyle(stderr))
     if len(errors) == 1:
         return f"unfurl exited with {code}"
-    message = SensitiveFilter.sanitize_str(errors[-1].strip())
-    return re.sub(r"://[^/\s@]+@", "://XXXXX@", message)
+    return _redact(_AFTER_ERROR.split(errors[-1])[0].strip())
+
+
+def _planned_tasks(items: List[JsonValue], instance: JsonValue = "") -> Iterator[PlannedTask]:
+    """The tasks in a plan, which nests them by instance and workflow."""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        children = item.get("plan", item.get("sequence"))
+        if isinstance(children, list):
+            yield from _planned_tasks(children, item.get("instance", instance))
+        else:
+            task = _TASK.validate_python({"instance": instance, **item})
+            if "errors" in task:
+                task["errors"] = [_redact(error) for error in task["errors"]]
+            yield task
+
+
+def _job_options(
+    folder: str,
+    instances: Optional[List[str]],
+    dryrun: bool,
+    step_results: Optional[Dict[str, StepResult]],
+) -> List[str]:
+    """The options that a job and its plan share. Results go in files in ``folder``."""
+    options = [f"--instance={name}" for name in instances or []]
+    if dryrun:
+        options.append("--dryrun")
+    for step_id, result in (step_results or {}).items():
+        path = os.path.join(folder, f"{step_id}.json")
+        with open(path, "w") as f:
+            json.dump(result, f)
+        options.append(f"--step-result={step_id}=@{path}")
+    return options
 
 
 def _pending_step(listed: _Step) -> PendingStep:
@@ -231,10 +352,10 @@ class ProjectCommands:
             raise ToolError(f"{problem} ensemble in this project. Its ensembles: {paths}")
         return found[0]
 
-    def read(self, output: "TypeAdapter[T]", *args: str) -> T:
-        """Run an unfurl command and return its JSON output."""
+    def run(self, *args: str, timeout: int = COMMAND_TIMEOUT) -> "subprocess.CompletedProcess[str]":
+        """Run an unfurl command."""
         try:
-            done = subprocess.run(
+            return subprocess.run(
                 # -P: don't import modules from the project's directory
                 [sys.executable, "-P", "-m", "unfurl", *args],
                 cwd=self.root,
@@ -243,19 +364,193 @@ class ProjectCommands:
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
                 errors="replace",
-                timeout=COMMAND_TIMEOUT,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            raise ToolError(f"unfurl took longer than {COMMAND_TIMEOUT} seconds") from None
+            raise ToolError(f"unfurl took longer than {timeout} seconds") from None
+
+    def read(self, output: "TypeAdapter[T]", *args: str) -> T:
+        """Run an unfurl command and return its JSON output."""
+        done = self.run(*args)
         if done.returncode:
             raise ToolError(_error_message(done.stderr, done.returncode))
         return output.validate_json(done.stdout)
 
+    def plan(
+        self,
+        file: str,
+        workflow: str,
+        instances: Optional[List[str]],
+        dryrun: bool,
+        step_results: Optional[Dict[str, StepResult]],
+    ) -> Plan:
+        """Plan a job. There's no digest if it can't run."""
+        with tempfile.TemporaryDirectory() as folder:
+            events = os.path.join(folder, "events.jsonl")
+            done = self.run(
+                "--prompt-executor=caller",
+                "plan",
+                f"--workflow={'undeploy' if workflow == 'teardown' else workflow}",
+                "--jobexitcode=abort",
+                f"--events={events}",
+                *_job_options(folder, instances, dryrun, step_results),
+                file,
+                timeout=PLAN_TIMEOUT,
+            )
+            lines: List[str] = []
+            if os.path.exists(events):
+                with open(events, encoding="utf-8") as f:
+                    lines = [line for line in f if json.loads(line)["event"] == "planned"]
+        if not lines:
+            raise ToolError(_error_message(done.stderr, done.returncode))
+        planned = _PLANNED.validate_json(lines[-1])
+        return {
+            "tasks": list(_planned_tasks(planned["plan"])),
+            "digest": None if done.returncode else planned["plan_digest"],
+        }
 
-def create_server(project_path: str) -> MCPServer:
-    """An MCP server for the project at ``project_path``."""
+    def start_job(
+        self,
+        file: str,
+        workflow: str,
+        digest: str,
+        instances: Optional[List[str]],
+        dryrun: bool,
+        step_results: Optional[Dict[str, StepResult]],
+    ) -> StartedJob:
+        """Start a job in the background if its plan has this digest."""
+        with tempfile.TemporaryDirectory() as folder:
+            done = self.run(
+                "--prompt-executor=caller",
+                workflow,
+                "--detach",
+                "--approve",
+                "--output=json",
+                "--jobexitcode=error",
+                f"--expect-plan={digest}",
+                *_job_options(folder, instances, dryrun, step_results),
+                file,
+                timeout=PLAN_TIMEOUT,
+            )
+        if done.returncode:
+            raise ToolError(_error_message(done.stderr, done.returncode))
+        if "run_file" not in json.loads(done.stdout):
+            raise ToolError("The plan has nothing to do, so no job started")
+        return _STARTED.validate_json(done.stdout)
+
+    def job(
+        self, command: Literal["status", "wait"], file: str, job_id: str, *args: str
+    ) -> JobStatus:
+        """Show a job, whatever its exit code is."""
+        job_args = ["--", job_id] if job_id else []
+        done = self.run("job", command, "--output=json", f"--ensemble={file}", *args, *job_args)
+        if not done.stdout.strip():
+            raise ToolError(_error_message(done.stderr, done.returncode))
+        found = _JOB.validate_json(done.stdout)
+        steps = [_pending_step(step) for step in found["pending_steps"]]
+        return {**found, "pending_steps": steps}
+
+    def cancel_job(self, file: str, job_id: str, now: bool) -> str:
+        """Ask a job to stop, and return what the command said."""
+        args = ["--now"] if now else []
+        done = self.run("job", "cancel", f"--ensemble={file}", *args, "--", job_id)
+        if done.returncode:
+            raise ToolError(_error_message(done.stderr, done.returncode))
+        return done.stdout.strip()
+
+
+def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
+    """Add the tools that plan, run and cancel jobs."""
+
+    @server.tool(
+        # planning renders files and can install tools
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=True,
+        )
+    )
+    def plan(
+        workflow: Workflow,
+        ensemble: EnsembleName = "",
+        instances: Instances = None,
+        dryrun: DryRun = False,
+        step_results: StepResults = None,
+    ) -> Plan:
+        """Show what a job would do, without running it.
+
+        Show the user the tasks. digest identifies the plan: run_job needs it. It doesn't cover
+        step_results. If there are no tasks, or all of them are skipped, there's nothing to run.
+        If digest is null, the job can't run: the tasks' errors say why."""
+        file, _ = commands.find_ensemble(ensemble)
+        return commands.plan(file, workflow, instances, dryrun, step_results)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            open_world_hint=True,
+        )
+    )
+    def run_job(
+        workflow: Workflow,
+        digest: Annotated[
+            str, Field(pattern="^[0-9a-f]{16}$", description="The digest of the plan to run")
+        ],
+        ensemble: EnsembleName = "",
+        instances: Instances = None,
+        dryrun: DryRun = False,
+        step_results: StepResults = None,
+    ) -> StartedJob:
+        """Run a plan that the user approved. This changes or destroys real resources.
+
+        Call plan first and show the user its tasks and any step results you will report. Every
+        plan needs its own approval, also one that continues a job that handed out steps.
+
+        Users: don't choose "always allow" for this tool. Unfurl can't tell whether you approved
+        a plan, so your client's question is the only check.
+
+        Pass the same arguments as to plan. If the plan has changed since, nothing runs, but
+        Unfurl can't tell whether step_results are the ones the user saw. The job
+        runs in the background: follow it with wait_job. If this call fails without saying why,
+        look for the job with list_jobs before you try again."""
+        file, _ = commands.find_ensemble(ensemble)
+        return commands.start_job(file, workflow, digest, instances, dryrun, step_results)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=True,
+            open_world_hint=True,
+        )
+    )
+    def cancel_job(
+        job_id: str,
+        ensemble: EnsembleName = "",
+        now: Annotated[
+            bool,
+            Field(description="Interrupt the current task, which can leave its change half done"),
+        ] = False,
+    ) -> str:
+        """Ask a job to stop after its current task. Another job can do the rest later.
+
+        This returns at once: wait_job waits until the job has stopped."""
+        file, _ = commands.find_ensemble(ensemble)
+        return commands.cancel_job(file, job_id, now)
+
+
+def create_server(project_path: str, read_only: bool = False) -> MCPServer:
+    """An MCP server for the project at ``project_path``.
+
+    ``read_only`` leaves out the tools that plan, run and cancel jobs."""
     commands = ProjectCommands(project_path)
-    server = MCPServer("unfurl", instructions=INSTRUCTIONS, version=__version__())
+    instructions = INSTRUCTIONS if read_only else INSTRUCTIONS + JOB_INSTRUCTIONS
+    server = MCPServer("unfurl", instructions=instructions, version=__version__())
+    if not read_only:
+        _add_job_tools(server, commands)
     local = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
     @server.tool(annotations=local)
@@ -294,7 +589,7 @@ def create_server(project_path: str) -> MCPServer:
 
     @server.tool(annotations=local)
     def job_status(
-        job_id: Annotated[str, Field(description="Default: the ensemble's latest job")] = "",
+        job_id: JobId = "",
         ensemble: EnsembleName = "",
     ) -> JobStatus:
         """Show how a job is going: its phase, its tasks, and the steps it handed out.
@@ -303,10 +598,19 @@ def create_server(project_path: str) -> MCPServer:
         or are paused), completed, failed, cancelled, interrupted or unknown (it ran on
         another machine). log is a file on the user's computer."""
         file, _ = commands.find_ensemble(ensemble)
-        args = ["--", job_id] if job_id else []
-        found = commands.read(_JOB, "job", "status", "--output=json", f"--ensemble={file}", *args)
-        steps = [_pending_step(step) for step in found["pending_steps"]]
-        return {**found, "pending_steps": steps}
+        return commands.job("status", file, job_id)
+
+    @server.tool(annotations=local)
+    def wait_job(
+        job_id: JobId = "",
+        ensemble: EnsembleName = "",
+        seconds: Annotated[int, Field(ge=0, le=45)] = 30,
+    ) -> JobStatus:
+        """Wait until a job ends, or for this many seconds, then show how it's going.
+
+        Call it again while the phase is running. The result is the same as job_status's."""
+        file, _ = commands.find_ensemble(ensemble)
+        return commands.job("wait", file, job_id, f"--timeout={seconds}")
 
     @server.tool(
         # a search can clone the cloud map

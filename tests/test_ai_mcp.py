@@ -11,6 +11,7 @@ import pytest
 from click.testing import CliRunner
 
 from tests.test_cloudmap_search import SEARCH_PROJECT
+from tests.test_events import ENSEMBLE
 from tests.test_steps import MANIFEST
 from unfurl.testing import init_project, run_cmd
 
@@ -56,11 +57,11 @@ repositories:
 Call = Tuple[str, Dict[str, Any]]
 
 
-def _with_client(use: Callable[[Client], Any]) -> Any:
+def _with_client(use: Callable[[Client], Any], *options: str) -> Any:
     async def run() -> Any:
         server = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "unfurl", "ai", "mcp", "--project", os.path.abspath(".")],
+            args=["-m", "unfurl", "ai", "mcp", "--project", os.path.abspath("."), *options],
             env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, sys.path))),
         )
         async with Client(server) as client:
@@ -106,27 +107,159 @@ def _deploy(runner: CliRunner, manifest: str, *args: str) -> None:
 
 def test_the_tools_and_their_hints(project):
     async def use(client: Client) -> Any:
-        return (await client.list_tools()).tools
+        return (await client.list_tools()).tools, client.instructions
 
-    tools = {tool.name: tool for tool in _with_client(use)}
-    assert set(tools) == {
+    found, instructions = _with_client(use, "--read-only")
+    read_only = {tool.name: tool for tool in found}
+    assert set(read_only) == {
         "list_ensembles",
         "ensemble_status",
         "pending_steps",
         "list_jobs",
         "job_status",
+        "wait_job",
         "search_cloudmap",
     }
+    assert "run_job" not in instructions
+    found, instructions = _with_client(use)
+    tools = {tool.name: tool for tool in found}
+    assert set(tools) == {*read_only, "plan", "run_job", "cancel_job"}
+    assert "run_job" in instructions
     for tool in tools.values():
         assert tool.description
+        changes = tool.name in ("run_job", "cancel_job")
         # a search can clone the cloud map
-        assert tool.annotations.read_only_hint is (tool.name != "search_cloudmap")
-    assert tools["search_cloudmap"].annotations.destructive_hint is False
+        assert tool.annotations.read_only_hint is (
+            tool.name in read_only and tool.name != "search_cloudmap"
+        )
+        assert bool(tool.annotations.destructive_hint) is changes
+    assert "always allow" in tools["run_job"].description
+
+
+STEPS = MANIFEST.replace("CHANGE", "the DNS change").replace("INSTRUCTIONS", "Approve it")
+DEPLOY = {"workflow": "deploy"}
+
+
+def _run_plan(**args: Any) -> Any:
+    """Plan a job, run it and wait for it."""
+    (planned,) = _call(("plan", args))
+    assert isinstance(planned, dict) and planned["digest"], planned
+    (started,) = _call(("run_job", {**args, "digest": planned["digest"]}))
+    assert isinstance(started, dict), started
+    (job,) = _call(("wait_job", {"job_id": started["job"]}))
+    assert job["job"] == started["job"]
+    return planned, job
+
+
+def test_a_job_with_a_step(project):
+    _write("ensemble/ensemble.yaml", STEPS)
+    planned, job = _run_plan(**DEPLOY)
+    assert [(t["instance"], t["operation"], t["reason"]) for t in planned["tasks"]] == [
+        ("manual", "configure", "add"),
+        ("after", "configure", "add"),
+    ]
+    assert job["phase"] == "waiting_for_caller"
+    (step,) = job["pending_steps"]
+    results = {step["step_id"]: {"outputs": {"ticket": "MARKER-TICKET"}}}
+    planned, job = _run_plan(**DEPLOY, step_results=results)
+    assert planned["tasks"][0]["pending_step"]["step_id"] == step["step_id"]
+    assert planned["tasks"][0]["result_reported"]
+    assert job["phase"] == "completed" and not job["pending_steps"]
+    assert [t["status"] for t in job["finished"]] == ["ok", "ok"]
+    with open(job["log"]) as log:
+        assert "MARKER-TICKET" not in log.read()
+
+
+def test_teardown(project):
+    configure = (
+        "              configure:\n                implementation: Cmd\n                inputs:"
+    )
+    delete = configure.replace("configure:", "delete:") + '\n                  cmd: "true"\n'
+    assert configure in FAILING
+    manifest = FAILING.replace("exit 3", "exit 0").replace(configure, delete + configure)
+    _deploy(project, manifest)
+    planned, job = _run_plan(workflow="teardown")
+    assert ("web", "delete") in [(t["instance"], t.get("operation")) for t in planned["tasks"]]
+    assert job["workflow"] == "undeploy" and job["phase"] == "completed"
+    (empty,) = _call(("plan", {"workflow": "teardown"}))
+    assert empty["tasks"] == [] and empty["digest"]
+    (error,) = _call(("run_job", {"workflow": "teardown", "digest": empty["digest"]}))
+    assert "nothing to do" in error
+
+
+def test_bad_step_results(project):
+    _deploy(project, STEPS)
+    (step,) = _call(("pending_steps", {}))[0]
+    wrong, unsafe = _call(
+        ("plan", {**DEPLOY, "step_results": {step["step_id"]: {"outputs": {"other": 1}}}}),
+        ("plan", {**DEPLOY, "step_results": {"../x": {"error": "no"}}}),
+    )
+    assert f"invalid --step-result:\n  step {step['step_id']}:" in wrong
+    assert "step_results" in unsafe and "pattern" in unsafe
+    results = {step["step_id"]: {"error": "refused", "modified": False}}
+    assert _run_plan(**DEPLOY, step_results=results)[1]["phase"] == "failed"
+
+
+def test_only_the_reviewed_plan_runs(project):
+    _write("ensemble/ensemble.yaml", FAILING)
+    (planned,) = _call(("plan", DEPLOY))
+    run_args = {**DEPLOY, "digest": planned["digest"]}
+    _write("ensemble/ensemble.yaml", FAILING.replace("exit 3", "exit 0"))
+    results = _call(
+        ("run_job", run_args),
+        ("run_job", {**run_args, "workflow": "teardown"}),
+        ("run_job", {**run_args, "dryrun": True}),
+        ("run_job", {**run_args, "digest": ""}),
+        ("run_job", {**run_args, "workflow": "check"}),
+        ("list_jobs", {}),
+    )
+    for error in results[:3]:
+        assert "aborting run: the plan isn't the expected one" in error
+        assert error.endswith("Review it again.")
+    assert "digest" in results[3] and "workflow" in results[4]
+    assert results[5] == []
+
+
+def test_a_plan_with_errors(project):
+    manifest = ENSEMBLE.replace('command: "%s"', "command: {eval: {secret: missing}}")
+    assert manifest != ENSEMBLE
+    _write("ensemble/ensemble.yaml", manifest)
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["digest"] is None
+    assert planned["tasks"][0]["errors"]
+
+
+def test_some_instances_and_a_dry_run(project):
+    dryrun = "shell: true\n                  dryrun: --dry"
+    _write("ensemble/ensemble.yaml", (ENSEMBLE % "true").replace("shell: true", dryrun))
+    planned, job = _run_plan(**DEPLOY, instances=["first"], dryrun=True)
+    assert {t["instance"] for t in planned["tasks"]} == {"first"}
+    assert job["dryrun"] and job["phase"] == "completed"
+    assert {t["instance"] for t in job["finished"]} == {"first"}
+
+
+def test_a_job_outlives_its_server_and_can_be_cancelled(project):
+    wait = "for i in $(seq 300); do test -e go && exit 0; sleep 0.1; done; exit 1"
+    command = wait.replace("-e go", f"-e {os.path.abspath('go')}")
+    _write("ensemble/ensemble.yaml", ENSEMBLE % command)
+    (planned,) = _call(("plan", DEPLOY))
+    (started,) = _call(("run_job", {**DEPLOY, "digest": planned["digest"]}))
+    job = {"job_id": started["job"]}
+    try:
+        running, cancelled = _call(("wait_job", {**job, "seconds": 1}), ("cancel_job", job))
+        assert running["phase"] == "running"
+        assert f"Job {started['job']} will stop after its current task" in cancelled
+    finally:
+        _write("go", "")
+        (ended,) = _call(("wait_job", {**job, "seconds": 45}))
+    assert ended["phase"] == "cancelled"
+    assert [t["instance"] for t in ended["finished"]] == ["first"]
+    (error,) = _call(("cancel_job", job))
+    assert error.endswith("isn't running, it's cancelled")
 
 
 def test_a_job_that_waits_for_a_step(project):
-    manifest = MANIFEST.replace("CHANGE", "the DNS change").replace("INSTRUCTIONS", "Approve it")
-    _deploy(project, manifest)
+    _deploy(project, STEPS)
     ensembles, status, steps, jobs, job = _call(
         ("list_ensembles", {}),
         ("ensemble_status", {}),
@@ -258,6 +391,8 @@ def test_an_error_keeps_credentials_out():
     assert message.startswith("Can't clone") and message.count("@example.com") == 2
     assert "MARKER" not in message and "\x1b" not in message
     assert _error_message("MARKER", 3) == "unfurl exited with 3"
+    logged = "  ERROR   UNFURL aborting https://MARKER@example.com\n  INFO   UNFURL MARKER\nDone\n"
+    assert _error_message(logged, 64) == "aborting https://XXXXX@example.com"
 
 
 def test_it_needs_a_project(tmp_path):
@@ -268,4 +403,4 @@ def test_it_needs_a_project(tmp_path):
 def test_it_says_what_to_install(monkeypatch):
     monkeypatch.setattr(ai_cli.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(click.ClickException, match=r'pip install "unfurl\[mcp\]"'):
-        ai_cli.ai_mcp.callback(project=".")
+        ai_cli.ai_mcp.callback(project=".", read_only=False)
