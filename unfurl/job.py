@@ -1705,11 +1705,7 @@ class Job(ConfigChange):
             ready, unfulfilled = self._render_requests(ready, notReady, check_target)
             paused = self._requeue_suspended(completed + paused, ready)
             if not ready and not completed and not paused:
-                notReady.extend(
-                    req
-                    for req in unfulfilled
-                    if isinstance(req, TaskRequest) and req.unchanged_reads
-                )
+                notReady.extend(unfulfilled)
                 break  # none of the stragglers are ready, give up
             if unfulfilled:
                 logger.trace("marking unfulfilled as not ready %s", unfulfilled)
