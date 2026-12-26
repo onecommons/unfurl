@@ -535,6 +535,8 @@ It prints the path of a folder that holds this documentation's pages as reStruct
 The skill tells agents to read these files.
 The folder leaves out the command reference: run ``unfurl COMMAND --help`` instead.
 
+A chat app that can't run commands can't use the skill: see `Use a project from a chat app`.
+
 budgets
 +++++++
 
@@ -759,6 +761,125 @@ follow these steps:
 When cloning this project, use the command line displayed in `<https://unfurl.cloud/home#clone-instructions>`_ to clone the project. This will set `UNFURL_CLOUD_VARS_URL <Project Skeletons>` so ``UNFURL_VAULT_<VAULTID>_PASSWORD`` is retrieved.
 
 
+
+Use a project from a chat app
+=============================
+
+``unfurl ai mcp`` lets you work on a project from a chat app, such as Claude Desktop.
+It is an MCP (Model Context Protocol) server: a program that gives a chat app tools.
+The chat app starts it, and its tools run ``unfurl`` commands on one project.
+
+Use it when your chat app can't run commands.
+For an agent that has a shell, install the unfurl skill instead: see `Help an AI agent work in this project`.
+
+Install
+-------
+
+You need Python 3.11 or later. Install Unfurl with its ``mcp`` extra:
+
+.. code-block:: shell
+
+  pipx install "unfurl[mcp]"   # or: pip install "unfurl[mcp]"
+
+Then run ``which unfurl`` to get the command's full path.
+
+Set up Claude Desktop
+---------------------
+
+1. In Claude Desktop, open Settings, then Developer, and click "Edit Config".
+2. Add the server to ``claude_desktop_config.json``, with your own paths:
+
+   .. code-block:: json
+
+     {
+       "mcpServers": {
+         "unfurl": {
+           "command": "/Users/you/.local/bin/unfurl",
+           "args": ["ai", "mcp", "--project", "/Users/you/my-project"],
+           "env": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+         }
+       }
+     }
+
+3. Quit Claude Desktop completely and start it again.
+
+One server works on one project. For another project, add a server with another name.
+
+A desktop app starts programs with a short ``PATH`` and without the variables your shell sets.
+Jobs still find a tool that asdf installed, if a ``.tool-versions`` file names it.
+That file can be in the project or your home folder.
+If your jobs need tools installed another way, such as ``kubectl`` or ``docker``, set ``PATH`` in ``env``.
+Run ``echo $PATH`` in your terminal to get the value.
+Add other variables your jobs need to ``env``, such as ``KUBECONFIG``, or ``ASDF_DATA_DIR`` if asdf isn't in ``~/.asdf``.
+
+What you can ask
+----------------
+
+Ask the chat in your own words. Its tools can:
+
+* list the project's ensembles
+* show the recorded status of their instances, without checking live resources
+* list jobs, show how a job is going, and list `pending steps<Pending step>`
+* search the project's cloud map; the first search can clone it into the project
+* plan, run and cancel jobs
+
+Deploy from the chat
+--------------------
+
+For example, this ensemble has a prompt operation:
+
+.. literalinclude:: ./examples/configurators-9.yaml
+  :language: yaml
+
+1. Ask the chat to deploy. It plans the job and shows you the tasks. Planning runs no tasks, but it can install tools.
+2. Approve the plan. The chat calls ``run_job``, and your chat app asks you to allow the call.
+3. The chat waits for the job. The job runs in the background, so it continues if you close the chat.
+4. The job stops at the prompt operation with a `pending step<Pending steps>`. The chat answers the prompt, "What is 17 multiplied by 23?".
+5. The chat plans again with the result, ``{"product": 391}``.
+6. Approve the new plan. The second job applies the result and completes.
+
+A step of kind ``prompt`` is for the chat, and a step of kind ``manual`` is for you.
+For a ``manual`` step, the chat shows you the instructions and asks you for the outputs.
+
+The chat carries out a prompt step with its own tools.
+Approving a plan doesn't cover what it does there.
+
+The chat can run the ``deploy``, ``teardown``, ``stop`` and ``discover`` workflows.
+
+Approve each plan
+-----------------
+
+Every new plan needs your approval, including a plan that only continues a job.
+Unfurl can't tell whether you approved a plan.
+Your chat app's question before ``run_job`` is the only check.
+Set your app to ask before every ``run_job`` call, and **never choose "always allow" for it**.
+
+The arguments of ``run_job`` don't include the plan's tasks, so read the tasks in the chat first.
+The second ``run_job`` call above has these arguments:
+
+.. code-block:: json
+
+  {
+    "workflow": "deploy",
+    "digest": "14a5d0c4e31b23ca",
+    "step_results": {"yvmdcqil": {"outputs": {"product": 391}}}
+  }
+
+``digest`` identifies the plan. If the plan changes, ``run_job`` runs nothing.
+The digest doesn't cover ``step_results``, so check them yourself.
+It also misses some changes: see `Running only the plan you reviewed`.
+The arguments name the ensemble only if the chat passes one. Without it, the job runs on the project's default ensemble.
+
+To look without running jobs, add ``--read-only`` to ``args``.
+It leaves out the tools that plan, run and cancel jobs.
+A cloud map search can still clone the cloud map into the project.
+
+Limits
+------
+
+* The tools can't pass ``--force``, ``--prune``, ``--var``, ``--commit`` or ``--use-environment`` to a job.
+* They can't run ``unfurl check``.
+* ``run_job`` needs a local or ``venv:`` `runtime <Execution Runtime>`, because it runs jobs with ``--detach``. See `background jobs`.
 
 Browser-based Admin User Interface
 ==================================

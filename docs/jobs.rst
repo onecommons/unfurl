@@ -577,6 +577,7 @@ The job writes its log and events to the ensemble's ``jobs`` directory from the 
 A job in the background can't ask for a password.
 ``--detach`` can't be used with ``--interactive``, on Windows, or if the project's runtime isn't a Python virtual environment.
 A background job still stops if the machine or its container stops.
+A chat app starts background jobs too: see `Use a project from a chat app`.
 
 These commands work for every job that runs in the same copy of the ensemble, with or without ``--detach``.
 Name the ensemble with ``--ensemble`` if it isn't in the current directory.
