@@ -272,7 +272,7 @@ class JobReporter:
             for name, value in spec.inputs.items()
             if not is_sensitive_schema(spec.input_defs or {}, name)
         }
-        task = req.task
+        task = None if spec.load_error else req.task
         return [defined, task.configurator.digest_planned_inputs(task) if task else {}]
 
     @overload
