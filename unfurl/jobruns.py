@@ -258,7 +258,8 @@ def read_progress(path: str) -> Progress:
             summary = event.get("task")
             if isinstance(summary, dict):
                 if summary.get("waiting"):
-                    waiting[key] = task
+                    step = summary.get("step")
+                    waiting[key] = dict(task, step_id=step["step_id"]) if step else task
                 else:
                     progress.finished.append(dict(task, status=summary.get("status")))
     progress.running = list(running.values())

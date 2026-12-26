@@ -11,6 +11,7 @@ from click import Context
 
 from .jobruns import RUNNING, UNKNOWN, JobRun, find_runs, task_names
 from .localenv import LocalEnv
+from .runtime import ListedStep
 from .util import UnfurlError
 
 
@@ -42,11 +43,27 @@ _output_option = click.option(
 )
 
 
-def _find_runs(ctx: Context, ensemble: str) -> List[JobRun]:
+def _find_ensemble(ctx: Context, ensemble: str) -> LocalEnv:
     local_env = LocalEnv(ensemble, ctx.obj.get("home"), readonly=True)
     if not local_env.manifestPath:
         raise UnfurlError("Can't find an ensemble here: name one with --ensemble")
-    return find_runs(local_env.manifestPath)
+    return local_env
+
+
+def _find_runs(ctx: Context, ensemble: str) -> List[JobRun]:
+    return find_runs(_find_ensemble(ctx, ensemble).manifestPath or "")
+
+
+def _pending_steps(ctx: Context, ensemble: str, found: Dict[str, Any]) -> List[ListedStep]:
+    """The steps a job that ended handed out and that still need a result."""
+    step_ids = {task["step_id"] for task in found["waiting"] if "step_id" in task}
+    if not step_ids or found["phase"] == RUNNING:
+        return []
+    from .job import pending_steps
+
+    manifest = _find_ensemble(ctx, ensemble).get_manifest(skip_validation=True)
+    assert manifest.rootResource
+    return [step for step in pending_steps(manifest.rootResource) if step["step_id"] in step_ids]
 
 
 def _get_run(ctx: Context, ensemble: str, job_id: Optional[str]) -> JobRun:
@@ -128,12 +145,13 @@ def status(ctx: Context, job_id: Optional[str], ensemble: str, output: str) -> N
     The phase is running, waiting_for_caller (it ended with tasks that wait for a result or are
     paused), completed, failed, cancelled, interrupted (a signal stopped it) or unknown
     (it ran on another machine)."""
-    _show(_get_run(ctx, ensemble, job_id), output)
+    _show(ctx, ensemble, _get_run(ctx, ensemble, job_id), output)
 
 
-def _show(run: JobRun, output: str) -> None:
+def _show(ctx: Context, ensemble: str, run: JobRun, output: str) -> None:
     found = run.as_json()
     if output == "json":
+        found["pending_steps"] = _pending_steps(ctx, ensemble, found)
         click.echo(json.dumps(found, indent=2))
     else:
         _print_run(found)
@@ -171,7 +189,7 @@ def wait(
             f"Job {run.id} started on {run.record.get('host')},"
             " so this machine can't tell when it ends"
         )
-    _show(run, output)
+    _show(ctx, ensemble, run, output)
     ctx.exit(STILL_RUNNING if phase == RUNNING else run.record.get("exit_code", 64))
 
 

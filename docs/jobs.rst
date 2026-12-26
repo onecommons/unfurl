@@ -558,7 +558,7 @@ These commands work for every job that runs in the same copy of the ensemble, wi
 Name the ensemble with ``--ensemble`` if it isn't in the current directory.
 
 :unfurl job list: The jobs that are running and the ones that ran last. (It takes the ensemble as its argument.)
-:unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job.
+:unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job. With ``--output json``, a job that ended also has ``pending_steps``: the steps it handed out that still need a result.
 :unfurl job wait [ID]: Wait until the job ends. The exit code is the job's own, so start the job with ``--jobexitcode error`` if you want to know whether it failed. With ``--timeout``, the exit code is 75 if the job is still running after that many seconds.
 :unfurl job cancel ID: Stop the job after its current task. The rest of its tasks are paused, and the next job continues with them. With ``--now``, the job also interrupts its current task.
 

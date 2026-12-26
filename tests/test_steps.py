@@ -1,6 +1,7 @@
 """Steps a waiting operation hands to someone outside the job, and --step-result."""
 
 import json
+from pathlib import Path
 
 from click.testing import CliRunner
 
@@ -317,6 +318,39 @@ def _find(node, name):
         if found:
             return found
     return None
+
+
+def _job_status(runner, *args):
+    return json.loads(run_cmd(runner, ["job", "status", *args, "--output", "json"]).stdout)
+
+
+def test_job_status_shows_the_steps_still_pending():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        _project(runner)
+        run_cmd(runner, ["deploy", "--approve", "--skip-local-install"])
+        found = _job_status(runner)
+        assert found["phase"] == "waiting_for_caller"
+        assert found["pending_steps"] == _steps(runner)
+        (step,) = found["pending_steps"]
+        assert step["target"] == "manual" and step["outputs_schema"]
+        assert step["instructions"].startswith("Approve the DNS change")
+
+        # another job hands out another step
+        path = Path("ensemble/ensemble.yaml")
+        path.write_text(path.read_text().replace("the DNS change", "the new DNS change"))
+        run_cmd(runner, ["deploy", "--approve", "--skip-local-install"])
+        (new_step,) = _job_status(runner)["pending_steps"]
+        assert new_step["step_id"] != step["step_id"]
+        assert _job_status(runner, found["job"])["pending_steps"] == []
+
+        value = json.dumps(dict(outputs=dict(ticket="T-1")))
+        result = ["--step-result", f"{new_step['step_id']}={value}"]
+        run_cmd(runner, ["deploy", "--approve", "--skip-local-install", *result])
+        assert _job_status(runner)["pending_steps"] == []
+        # the first job still ended waiting, but its step has its result
+        first = _job_status(runner, found["job"])
+        assert first["phase"] == "waiting_for_caller" and first["pending_steps"] == []
 
 
 def test_plan_and_status_show_a_pending_step(caplog):
