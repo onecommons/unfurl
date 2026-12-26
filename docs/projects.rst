@@ -859,7 +859,8 @@ The second ``run_job`` call above has these arguments:
     "step_results": {"yvmdcqil": {"outputs": {"product": 391}}}
   }
 
-``will_run`` lists the plan's tasks, up to 30 of them, and ``step_results`` the results that the job applies.
+``will_run`` lists the plan's tasks, and ``step_results`` the results that the job applies.
+If there are more than 30 tasks, ``will_run`` starts with every task that deletes an instance, and its last line counts the ones it leaves out.
 ``digest`` identifies the plan, with both of those. If any of them changes, ``run_job`` runs nothing.
 It misses some changes: see `Running only the plan you reviewed`.
 The arguments name the ensemble only if the chat passes one. Without it, the job runs on the project's default ensemble.

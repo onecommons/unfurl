@@ -24,6 +24,7 @@ from typing_extensions import NotRequired, TypedDict
 from .. import DefaultNames, __version__
 from ..localenv import LocalEnv, Project
 from ..logs import SensitiveFilter
+from ..support import Reason
 from ..util import UnfurlError
 
 T = TypeVar("T")
@@ -31,6 +32,7 @@ T = TypeVar("T")
 COMMAND_TIMEOUT = 120  # seconds
 PLAN_TIMEOUT = 600  # planning can install tools
 MAX_WILL_RUN = 30
+DELETE_REASONS = (Reason.undeploy, Reason.prune, Reason.temporary)
 
 INSTRUCTIONS = """Unfurl deploys services that TOSCA blueprints describe. An ensemble is one deployment of a blueprint, with its recorded state. A job is one run of a workflow, such as deploy, on an ensemble.
 
@@ -302,15 +304,25 @@ def _concrete_instances(node: _StatusNode) -> Iterator[Instance]:
 
 
 def _will_run(tasks: List[PlannedTask]) -> List[str]:
-    """What the tasks do, such as "configure web", without the ones that are skipped."""
-    lines = [
-        f"{task.get('operation') or task.get('job_request') or 'update'} {task['instance']}"
-        for task in tasks
-        if not task.get("skipped")
-    ]
-    if len(lines) > MAX_WILL_RUN:
-        lines[MAX_WILL_RUN:] = [f"and {len(lines) - MAX_WILL_RUN} more tasks"]
-    return lines
+    """What the tasks do, such as "configure web", without the ones that are skipped.
+
+    A long list starts with every task that deletes an instance, and leaves out some others."""
+    deletes: List[str] = []
+    others: List[str] = []
+    lines: List[str] = []
+    for task in tasks:
+        if not task.get("skipped"):
+            operation = task.get("operation") or task.get("job_request") or "update"
+            line = f"{operation} {task['instance']}"
+            lines.append(line)
+            deleting = operation == "delete" or task.get("reason") in DELETE_REASONS
+            (deletes if deleting else others).append(line)
+    if len(lines) <= MAX_WILL_RUN:
+        return lines
+    shown = max(MAX_WILL_RUN - len(deletes), 0)
+    left_out = len(others) - shown
+    more = [f"and {left_out} more tasks, which don't delete instances"] if left_out > 0 else []
+    return deletes + others[:shown] + more
 
 
 def _reviewed_digest(will_run: List[str], step_results: Optional[Dict[str, StepResult]]) -> str:
