@@ -146,7 +146,7 @@ import tosca
 import tosca.loader
 
 if TYPE_CHECKING:
-    from cachelib.redis import RedisCache
+    from redis import Redis
 
 __logfile = os.getenv("UNFURL_LOGFILE")
 if __logfile:
@@ -274,6 +274,12 @@ UNFURL_SERVER_DEBUG_PATCH = os.environ.get("UNFURL_TEST_SERVER_DEBUG_PATCH")
 DEFAULT_BRANCH = "main"
 
 
+def _find_redis_keys(redis: "Redis", prefix: str) -> List[bytes]:
+    """The keys that start with ``prefix``. Reads every key in the database, in batches."""
+    # not KEYS, which blocks every other client until it has read them all
+    return list(set(redis.scan_iter(match=prefix + "*", count=1000)))
+
+
 def clear_cache(cache: Cache, starts_with: str) -> Optional[List[Any]]:
     backend = cache.cache
     backend.ignore_errors = True
@@ -281,7 +287,8 @@ def clear_cache(cache: Cache, starts_with: str) -> Optional[List[Any]]:
     if redis:
         prefix = backend.key_prefix  # type: ignore
         keys = [
-            k.decode()[len(prefix) :] for k in redis.keys(prefix + starts_with + "*")
+            k.decode()[len(prefix) :]
+            for k in _find_redis_keys(redis, prefix + starts_with)
         ]
     else:
         simple = getattr(backend, "_cache", None)
@@ -298,9 +305,9 @@ def clear_cache(cache: Cache, starts_with: str) -> Optional[List[Any]]:
 
 def clear_all(cache, prefix) -> None:
     backend = cache.cache
-    redis = cast(Optional["RedisCache"], getattr(backend, "_write_client", None))
+    redis: Optional["Redis"] = getattr(backend, "_write_client", None)
     if redis:
-        keys = redis.keys(pattern=prefix + "*")  # type: ignore
+        keys = _find_redis_keys(redis, prefix)
         logger.info(f"clearing cache with prefix {prefix}, found {len(keys)} keys")
         if keys:
             redis.delete(*keys)

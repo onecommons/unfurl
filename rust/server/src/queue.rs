@@ -79,6 +79,7 @@ return len
 /// Lua script for atomic queueid validation and increment.
 ///
 /// KEYS[1] = queue key: "queue:{project_id}:{latest_commit}"
+/// KEYS[2] = the branch's index of the commits that have a queue key
 /// ARGV[1] = client's queueid (integer as string)
 /// ARGV[2] = "queue:{project_id}:" prefix for checking newer commits
 ///
@@ -95,17 +96,26 @@ return len
 ///     and the client's queueid is one that batch covered (1 to its queueid)
 const INC_QUEUEID_SCRIPT: &str = r#"
 local queue_key = KEYS[1]
+local index_key = KEYS[2]
 local queueid = tonumber(ARGV[1])
 local prefix = ARGV[2]
 local ttl = tonumber(ARGV[3])
 
 -- Every key this writes expires, or a project accumulates one per commit
 -- ever written against it, forever. 0 disables.
+--
+-- The key's batch sets it again when it ends, so a key can live for almost
+-- two ttls after this. The index keeps its commit for that long.
 local function setk(key, value)
+    local now = tonumber(redis.call('TIME')[1])
+    redis.call('ZADD', index_key, now, string.sub(key, #prefix + 1))
     if ttl and ttl > 0 then
         redis.call('SET', key, value, 'EX', ttl)
+        redis.call('ZREMRANGEBYSCORE', index_key, '-inf', now - 2 * ttl - 1)
+        redis.call('EXPIRE', index_key, 2 * ttl + 1)
     else
         redis.call('SET', key, value)
+        redis.call('PERSIST', index_key)
     end
 end
 
@@ -197,9 +207,9 @@ const DRAIN_BATCH_SIZE: usize = 1000;
 /// runaway stack cannot fill Redis or an SSE frame.
 const MAX_ERROR_BODY: usize = 8 * 1024;
 
-/// Cap on keys one `/queue_state` scan reports, so a project with a long
+/// Cap on commits one `/queue_state` reports, so a project with a long
 /// tail of base commits cannot make the endpoint unbounded.
-const MAX_SCANNED_KEYS: usize = 256;
+const MAX_REPORTED_COMMITS: isize = 256;
 
 /// Batches discarded since this process started; reported on the
 /// warning [`mark_batch_failed`] emits.
@@ -271,6 +281,7 @@ pub async fn inc_queueid(
 
     let result: String = INC_QUEUEID
         .key(&queue_key)
+        .key(config.queue_index_key(project_id, branch))
         .arg(queueid)
         .arg(&prefix)
         .arg(config.queue_key_ttl_secs)
@@ -763,47 +774,29 @@ pub fn recorded_queueid(raw: &str) -> i64 {
 }
 
 /// Every base commit with a live queue key on `(project_id, branch)`,
-/// paired with the key's raw value.
-///
-/// Bounded by the key TTL rather than by the project's history: without
-/// expiry this would grow for the project's lifetime and could not be
-/// scanned at all.
-pub async fn scan_branch_queue(
+/// paired with the key's raw value: the [`MAX_REPORTED_COMMITS`] last
+/// queued against, from the branch's [`Config::queue_index_key`].
+pub async fn read_branch_queue(
     conn: &mut redis::aio::MultiplexedConnection,
     config: &Config,
     project_id: &str,
     branch: &str,
 ) -> Result<Vec<(String, String)>, redis::RedisError> {
-    let prefix = config.queue_entry_prefix(project_id, branch);
-    let mut cursor: u64 = 0;
-    let mut keys: Vec<String> = Vec::new();
-    loop {
-        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(format!("{prefix}*"))
-            .arg("COUNT")
-            .arg(100)
-            .query_async(conn)
-            .await?;
-        keys.extend(batch);
-        cursor = next;
-        if cursor == 0 || keys.len() >= MAX_SCANNED_KEYS {
-            break;
-        }
-    }
-    keys.truncate(MAX_SCANNED_KEYS);
-    if keys.is_empty() {
+    let index = config.queue_index_key(project_id, branch);
+    let commits: Vec<String> = conn.zrevrange(&index, 0, MAX_REPORTED_COMMITS - 1).await?;
+    if commits.is_empty() {
         return Ok(Vec::new());
     }
+    let keys: Vec<String> = commits
+        .iter()
+        .map(|commit| config.queue_entry_key(project_id, branch, commit))
+        .collect();
     let vals: Vec<Option<String>> = conn.mget(&keys).await?;
-    Ok(keys
+    // a commit outlives its key in the index
+    Ok(commits
         .into_iter()
         .zip(vals)
-        .filter_map(|(key, val)| {
-            let commit = key.strip_prefix(&prefix)?.to_string();
-            Some((commit, val?))
-        })
+        .filter_map(|(commit, val)| Some((commit, val?)))
         .collect())
 }
 

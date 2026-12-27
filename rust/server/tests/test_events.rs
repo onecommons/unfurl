@@ -13,6 +13,7 @@ use axum::http::{Request, StatusCode};
 use std::sync::Arc;
 use tower::ServiceExt;
 use unfurl_server::config::Config;
+use unfurl_server::queue::inc_queueid;
 use unfurl_server::{build_router, AppState};
 
 fn redis_url() -> Option<String> {
@@ -397,7 +398,40 @@ async fn queue_state_reports_the_branch_without_an_export() {
     };
     let pending = config.queue_entry_key("proj", "main", "aaa");
     let settled = config.queue_entry_key("proj", "main", "bbb");
+    let expired = config.queue_entry_key("proj", "main", "gone");
+    let moved = config.queue_entry_key("proj", "main", "ddd");
     let other_branch = config.queue_entry_key("proj", "dev", "ccc");
+    let planted = [
+        pending.clone(),
+        settled.clone(),
+        expired.clone(),
+        moved,
+        other_branch.clone(),
+        config.queue_index_key("proj", "main"),
+        config.queue_index_key("proj", "dev"),
+    ];
+    // a failed run leaves its keys
+    let _: () = redis::cmd("DEL")
+        .arg(&planted)
+        .query_async(&mut conn)
+        .await
+        .expect("cleanup");
+    // each commit's first write starts its key; its batch then sets it
+    for (branch, commit) in [
+        ("main", "aaa"),
+        ("main", "bbb"),
+        ("main", "gone"),
+        ("dev", "ccc"),
+    ] {
+        inc_queueid(&mut conn, &config, "proj", branch, commit, 0)
+            .await
+            .expect("queue a write");
+    }
+    let _: () = redis::cmd("DEL")
+        .arg(&expired)
+        .query_async(&mut conn)
+        .await
+        .expect("expire");
     for (k, v) in [(&pending, "4"), (&settled, "ddd,2"), (&other_branch, "9")] {
         let _: () = redis::cmd("SET")
             .arg(k)
@@ -421,14 +455,24 @@ async fn queue_state_reports_the_branch_without_an_export() {
         body["commits"]["ccc"].is_null(),
         "another branch's key must not leak in: {body}"
     );
+    assert!(body["commits"]["gone"].is_null(), "its key is gone: {body}");
 
-    for k in [pending, settled, other_branch] {
-        let _: () = redis::cmd("DEL")
-            .arg(&k)
-            .query_async(&mut conn)
-            .await
-            .expect("cleanup");
-    }
+    // the next write against bbb moves to the commit its batch made
+    inc_queueid(&mut conn, &config, "proj", "main", "bbb", 2)
+        .await
+        .expect("queue a write");
+    let res = get(&router, "/queue_state?auth_project=proj&branch=main").await;
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(body["commits"]["ddd"]["queueid"], 1, "{body}");
+
+    let _: () = redis::cmd("DEL")
+        .arg(&planted)
+        .query_async(&mut conn)
+        .await
+        .expect("cleanup");
 }
 
 /// A superseded watch still hears that the batch failed.

@@ -1513,10 +1513,10 @@ pub async fn handle_queue_state(
     };
     let project_id = params.auth_project.unwrap_or_default();
     let entries =
-        match queue::scan_branch_queue(&mut conn, &state.config, &project_id, branch).await {
+        match queue::read_branch_queue(&mut conn, &state.config, &project_id, branch).await {
             Ok(entries) => entries,
             Err(e) => {
-                tracing::error!("scan_branch_queue Redis error: {}", e);
+                tracing::error!("read_branch_queue Redis error: {}", e);
                 return (StatusCode::INTERNAL_SERVER_ERROR, "queue error").into_response();
             }
         };

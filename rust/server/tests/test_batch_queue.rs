@@ -1320,6 +1320,44 @@ async fn queue_keys_written_by_inc_queueid_expire() {
         "the counter should expire, got TTL {ttl} (-1 means no expiry)"
     );
 
+    // the branch's index keeps the commit while its batch can still set the
+    // key again, drops it after that, and expires
+    let index = config.queue_index_key(project, "main");
+    let key_ttl = config.queue_key_ttl_secs as i64;
+    let started: i64 = redis::cmd("ZSCORE")
+        .arg(&index)
+        .arg("commit_ttl")
+        .query_async(&mut conn)
+        .await
+        .expect("the commit is indexed");
+    for (commit, age) in [("kept", key_ttl * 2 - 60), ("dropped", key_ttl * 2 + 60)] {
+        let _: () = redis::cmd("ZADD")
+            .arg(&index)
+            .arg(started - age)
+            .arg(commit)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+    queue::inc_queueid(&mut conn, &config, project, "main", "next", 0)
+        .await
+        .expect("inc_queueid");
+    let indexed: Vec<String> = redis::cmd("ZRANGE")
+        .arg(&index)
+        .arg(0)
+        .arg(-1)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(indexed.first().map(String::as_str), Some("kept"));
+    assert_eq!(indexed.len(), 3, "{indexed:?}");
+    let ttl: i64 = redis::cmd("TTL")
+        .arg(&index)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(ttl > key_ttl && ttl <= key_ttl * 2 + 1, "got TTL {ttl}");
+
     cleanup_keys(&mut conn, prefix).await;
 }
 

@@ -578,6 +578,14 @@ impl Config {
         format!("{}queue:{}:{}:", self.cache_key_prefix, project_id, branch)
     }
 
+    /// Redis key of a sorted set of the commits on a branch that have a
+    /// [`Self::queue_entry_key`], by when the key was last started. Only
+    /// the inc_queueid Lua script writes it. It can name a commit whose
+    /// key is gone.
+    pub fn queue_index_key(&self, project_id: &str, branch: &str) -> String {
+        format!("{}queued:{}:{}", self.cache_key_prefix, project_id, branch)
+    }
+
     /// Redis key holding a branch's head commit, as last reported to the
     /// backend: by any write it commits, or by a push the host announced
     /// to `/populate_cache?sethead=1`.
