@@ -240,6 +240,8 @@ class JobOptions:
     step_result: Optional[Sequence[str]] = None
     run_until: Optional[str] = None
     expect_plan: Optional[str] = None
+    # only run if this job's plan has these tasks (see will_run_summary()). Jobs don't record it
+    expect_tasks: Optional[List[str]] = None
     step: bool = False
     interactive: bool = False
     prompt_executor: str = "agent"
@@ -3558,6 +3560,12 @@ def start_job(
             "aborting run: the plan isn't the expected one: its digest is %s, not %s. Review it again.",
             job.plan_digest,
             opts.expect_plan,
+        )
+        job.aborted = job.refused = True
+        job.local_status = Status.error
+    elif opts.expect_tasks is not None and opts.expect_tasks != JobReporter.will_run(job):
+        logger.error(
+            "aborting run: the plan isn't the expected one: its tasks are different. Review it again."
         )
         job.aborted = job.refused = True
         job.local_status = Status.error

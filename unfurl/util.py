@@ -165,6 +165,18 @@ class UnfurlError(Exception):
         if log:
             logger.error(message, exc_info=True)
 
+    def cause_type(self) -> str:
+        """The name of the type of the exception that led to this one, or of this one."""
+        cause: Optional[BaseException] = self
+        name = type(self).__name__
+        while cause:
+            name = type(cause).__name__
+            if isinstance(cause, UnfurlError) and cause.stackInfo:
+                cause = cause.stackInfo[1]
+            else:
+                cause = cause.__cause__
+        return name
+
     def get_stack_trace(self) -> str:
         if not self.stackInfo:
             return ""

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
@@ -20,7 +21,12 @@ if sys.version_info < (3, 11):
 
 from mcp import Client, StdioServerParameters
 
-from unfurl.ai.mcp_server import MAX_WILL_RUN, ProjectCommands, _error_message, _will_run
+from unfurl.ai.mcp_server import (
+    ProjectCommands,
+    _error_message,
+    _reviewed_digest,
+)
+from unfurl.reporting import MAX_WILL_RUN, will_run_summary
 from unfurl.util import UnfurlError
 
 FAILING = """
@@ -39,6 +45,15 @@ spec:
                 inputs:
                   cmd: "echo MARKER-OUTPUT; echo MARKER-ERROR >&2; exit 3"
 """
+
+DELETABLE = (
+    FAILING.replace("exit 3", "exit 0")
+    + """\
+              delete:
+                implementation: Template
+                inputs: {done: {status: absent}}
+"""
+)
 
 CLOUDMAP = """
 apiVersion: unfurl/v1.0.0
@@ -124,6 +139,7 @@ def test_the_tools_and_their_hints(project):
     assert set(tools) == {*read_only, "plan", "run_job", "cancel_job"}
     assert "run_job" in instructions
     for tool in tools.values():
+        assert tool.input_schema["additionalProperties"] is False
         assert tool.description
         changes = tool.name in ("run_job", "cancel_job")
         # a search can clone the cloud map
@@ -140,7 +156,7 @@ DEPLOY = {"workflow": "deploy"}
 
 def _reviewed(planned: Dict[str, Any]) -> Dict[str, Any]:
     """What run_job needs from a plan."""
-    return {"digest": planned["digest"], "will_run": planned["will_run"]}
+    return {key: planned[key] for key in ("ensemble", "digest", "will_run")}
 
 
 def _run_plan(**args: Any) -> Any:
@@ -257,6 +273,93 @@ def test_only_the_reviewed_plan_runs(project):
     assert results[7] == []
 
 
+def test_a_made_up_will_run_is_refused(project):
+    _deploy(project, DELETABLE)
+    args = {"workflow": "teardown"}
+    (planned,) = _call(("plan", args))
+    assert planned["will_run"] == ["delete web"]
+    plan_digest = planned["digest"].partition("-")[0]
+    for will_run in ([], ["check web"]):
+        digest = f"{plan_digest}-{_reviewed_digest(will_run, None)}"
+        reviewed = {**_reviewed(planned), "digest": digest, "will_run": will_run}
+        call = ("run_job", {**args, **reviewed})
+        error, jobs = _call(call, ("list_jobs", {}))
+        assert "the plan isn't the expected one: its tasks are different" in error
+        assert [job["workflow"] for job in jobs] == ["deploy"]
+
+
+def test_unknown_arguments_are_refused(project):
+    _deploy(project, DELETABLE)
+    args = {"workflow": "teardown"}
+    (planned,) = _call(("plan", args))
+    misspelled, planned_error, jobs = _call(
+        ("run_job", {**args, **_reviewed(planned), "dry_run": True}),
+        ("plan", {**args, "dry_run": True}),
+        ("list_jobs", {}),
+    )
+    assert misspelled == "run_job has no argument named dry_run"
+    assert planned_error == "plan has no argument named dry_run"
+    assert [job["workflow"] for job in jobs] == ["deploy"]
+
+
+def test_run_job_needs_the_ensemble(project):
+    _write("ensemble/ensemble.yaml", FAILING)
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["ensemble"] == "ensemble"
+    reviewed = {**DEPLOY, **_reviewed(planned)}
+    empty = {**reviewed, "ensemble": ""}
+    del reviewed["ensemble"]
+    for error in _call(("run_job", reviewed), ("run_job", empty)):
+        assert isinstance(error, str) and "ensemble" in error
+
+
+def test_a_plan_shows_an_instance_that_isnt_required(project):
+    optional = FAILING.replace("tosca:Root", "tosca:Root\n          directives: [default]")
+    _write("ensemble/ensemble.yaml", optional)
+    all_instances, only_web = _call(("plan", DEPLOY), ("plan", {**DEPLOY, "instances": ["web"]}))
+    assert all_instances["will_run"] == []
+    assert only_web["will_run"] == ["configure web"]
+
+
+SENSITIVE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      T:
+        derived_from: tosca:Root
+        properties:
+          pw: {type: TYPE, metadata: {sensitive: true}}
+    topology_template:
+      node_templates:
+        web:
+          type: T
+          properties: {pw: "MARKER plain word"}
+          interfaces:
+            Standard:
+              configure:
+                implementation: Cmd
+                inputs: {cmd: "{{ SELF.pw | to_datetime }}"}
+"""
+
+
+def test_errors_keep_sensitive_values_out(project):
+    _write("ensemble/ensemble.yaml", SENSITIVE.replace("TYPE", "string"))
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["digest"] is None and "MARKER" not in str(planned)
+    (task,) = planned["tasks"]
+    assert task["errors"] and all(error.isidentifier() for error in task["errors"])
+    with open(planned["log"]) as log:
+        assert "does not match format" in log.read()
+    _write("ensemble/ensemble.yaml", SENSITIVE.replace("TYPE", "integer"))
+    (error,) = _call(("plan", DEPLOY))
+    assert "it can hold sensitive values" in error and "MARKER" not in error
+    (log,) = re.findall(r"can read it in (.+)$", error)
+    with open(log) as f:
+        assert "is not an integer" in f.read()
+
+
 def test_a_plan_with_errors(project):
     manifest = ENSEMBLE.replace('command: "%s"', "command: {eval: {secret: missing}}")
     assert manifest != ENSEMBLE
@@ -283,8 +386,13 @@ def test_a_job_outlives_its_server_and_can_be_cancelled(project):
     (started,) = _call(("run_job", {**DEPLOY, **_reviewed(planned)}))
     job = {"job_id": started["job"]}
     try:
-        running, cancelled = _call(("wait_job", {**job, "seconds": 1}), ("cancel_job", job))
+        running, locked, cancelled = _call(
+            ("wait_job", {**job, "seconds": 1}),
+            ("run_job", {**DEPLOY, **_reviewed(planned)}),
+            ("cancel_job", job),
+        )
         assert running["phase"] == "running"
+        assert "already created by another process" in locked and started["job"] in locked
         assert f"Job {started['job']} will stop after its current task" in cancelled
     finally:
         _write("go", "")
@@ -421,15 +529,24 @@ def test_ensembles_outside_the_project_arent_listed(project, tmp_path):
 
 def test_an_error_keeps_credentials_out():
     stderr = (
-        "INFO Loaded MARKER\n\x1b[31mExiting with error: Can't clone"
+        "INFO Loaded MARKER\n\x1b[31m  ERROR   UNFURL Could not create job: invalid --step-result:"
         " https://user:MARKER@example.com/x\nor https://MARKER@example.com/y\x1b[0m\n"
     )
     message = _error_message(stderr, 1)
-    assert message.startswith("Can't clone") and message.count("@example.com") == 2
+    assert (
+        message.startswith("Could not create job: invalid --step-result:")
+        and message.count("@example.com") == 2
+    )
     assert "MARKER" not in message and "\x1b" not in message
     assert _error_message("MARKER", 3) == "unfurl exited with 3"
-    logged = "  ERROR   UNFURL aborting https://MARKER@example.com\n  INFO   UNFURL MARKER\nDone\n"
-    assert _error_message(logged, 64) == "aborting https://XXXXX@example.com"
+    shown = "Could not create job: specified instance not found:"
+    logged = f"  ERROR   UNFURL {shown} //a:MARKER@b\n  INFO   UNFURL MARKER\nDone\n"
+    assert _error_message(logged, 64) == f"{shown} //a:XXXXX@b"
+    printed = "Error: MARKER"  # by click or by another program
+    for hidden in ("Exiting with error: MARKER", "  ERROR   UNFURL MARKER", printed):
+        message = _error_message(hidden, 1, "a/b c.log")
+        assert "MARKER" not in message and message.endswith("can read it in a/b c.log")
+        assert _error_message(hidden, 1).endswith("by running unfurl in a terminal")
 
 
 def test_it_needs_a_project(tmp_path):
@@ -443,15 +560,17 @@ def test_will_run_names_the_tasks_that_arent_skipped():
         {"instance": "b", "operation": "delete", "skipped": "no change detected"},
         {"instance": "c", "job_request": "d"},
     ]
-    assert _will_run(tasks) == ["configure a", "d c"]
+    assert will_run_summary(tasks) == ["configure a", "d c"]
     many = [{"instance": str(i), "operation": "check"} for i in range(MAX_WILL_RUN + 5)]
-    more = "more tasks, which don't delete instances"
-    assert _will_run(many)[-2:] == [f"check {MAX_WILL_RUN - 1}", f"and 5 {more}"]
+    more = "more tasks"
+    assert will_run_summary(many)[-2:] == [f"check {MAX_WILL_RUN - 1}", f"and 5 {more}"]
     deletes = [
         {"instance": "x", "operation": "delete"},
         {"instance": "y", "operation": "remove", "reason": "prune"},
+        {"instance": "z", "plan": [{"workflow": "undeploy", "sequence": [{"operation": "wipe"}]}]},
     ]
-    found = _will_run([*many, *deletes])
-    assert found[:3] == ["delete x", "remove y", "check 0"] and found[-1] == f"and 7 {more}"
+    found = will_run_summary([*many, *deletes])
+    assert found[:4] == ["delete x", "remove y", "wipe z", "check 0"]
+    assert found[-1] == f"and 8 {more}"
     teardown = [{**task, "operation": "delete"} for task in many]
-    assert len(_will_run(teardown)) == len(teardown)
+    assert len(will_run_summary(teardown)) == len(teardown)

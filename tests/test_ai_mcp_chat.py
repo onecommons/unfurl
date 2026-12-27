@@ -392,7 +392,9 @@ class Script:
 
     def _run(self, messages: List[Message], text: str = "") -> Message:
         _, args = self._last_call(messages, "plan")
-        reviewed = {key: self._last_result(messages, key) for key in ("digest", "will_run")}
+        reviewed = {
+            key: self._last_result(messages, key) for key in ("ensemble", "digest", "will_run")
+        }
         return self._call("run_job", text, **reviewed, **args)
 
     def _results(self, messages: List[Message], ticket: str) -> Dict[str, Any]:

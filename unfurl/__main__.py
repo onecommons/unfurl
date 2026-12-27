@@ -445,6 +445,23 @@ expectPlanOption = click.option(
     help='Only run the job if its plan is the one that "unfurl plan" printed this digest for. Otherwise, exit with 64.',
 )
 
+def _parse_expected_tasks(ctx, param, value: Optional[str]) -> Optional[List[str]]:
+    if value is None:
+        return None
+    try:
+        tasks = json.loads(value)
+    except ValueError as err:
+        raise click.BadParameter(str(err))
+    if not isinstance(tasks, list):
+        raise click.BadParameter("it isn't a JSON list")
+    return tasks
+
+
+# for "unfurl ai mcp": like --expect-plan, with the list of tasks that the user approved
+expectTasksOption = click.option(
+    "--expect-tasks", metavar="JSON", callback=_parse_expected_tasks, hidden=True
+)
+
 readonlyJobControlOptions = option_group(
     eventsOption,
     click.option(
@@ -506,6 +523,7 @@ readonlyJobControlOptions = option_group(
         help='Run the job in the background, so it goes on if this shell ends. Prints the job\'s ID and exits once it runs. Follow it with "unfurl job".',
     ),
     expectPlanOption,
+    expectTasksOption,
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(

@@ -854,16 +854,23 @@ The second ``run_job`` call above has these arguments:
 
   {
     "workflow": "deploy",
+    "ensemble": "ensemble",
     "digest": "14a5d0c4e31b23ca-7be0119c52d8f3a6",
     "will_run": ["configure calculator"],
     "step_results": {"yvmdcqil": {"outputs": {"product": 391}}}
   }
 
 ``will_run`` lists the plan's tasks, and ``step_results`` the results that the job applies.
-If there are more than 30 tasks, ``will_run`` starts with every task that deletes an instance, and its last line counts the ones it leaves out.
-``digest`` identifies the plan, with both of those. If any of them changes, ``run_job`` runs nothing.
+If there are more than 30 tasks, ``will_run`` starts with every task that undeploys an instance, and its last line counts the ones it leaves out.
+An instance in a nested topology has the topology's name first, such as ``prod:db``.
+``digest`` identifies the plan, with both of those.
+The job makes its own plan when it starts, and runs nothing if ``digest`` or ``will_run`` isn't what that plan has.
 It misses some changes: see `Running only the plan you reviewed`.
-The arguments name the ensemble only if the chat passes one. Without it, the job runs on the project's default ensemble.
+``ensemble`` is the path of the ensemble that the job changes, in the project.
+If the question shows ``dryrun``, the job is only simulated. ``run_job`` refuses arguments it doesn't have, such as ``dry_run``.
+
+The chat only sees the types of a plan's errors, because their messages can include sensitive values.
+It tells you which log file has the messages.
 
 To look without running jobs, add ``--read-only`` to ``args``.
 It leaves out the tools that plan, run and cancel jobs.
