@@ -59,9 +59,14 @@ class Terminal:
         os.close(child_fd)
         self.output = ""
 
+    def _has_output(self, timeout: float) -> bool:
+        poll = select.poll()  # select.select() can't watch a descriptor over 1023
+        poll.register(self._fd, select.POLLIN)
+        return bool(poll.poll(timeout * 1000))
+
     def _read(self, timeout: float) -> bool:
         """Read some output. False if there's no more."""
-        if select.select([self._fd], [], [], timeout)[0]:
+        if self._has_output(timeout):
             try:
                 data = os.read(self._fd, 65536)
             except OSError:  # Linux raises it when the command has ended
@@ -90,7 +95,7 @@ class Terminal:
         deadline = time.monotonic() + timeout
         while self._read(0.2) and self.process.poll() is None:
             assert time.monotonic() < deadline, self.output
-        while select.select([self._fd], [], [], 0)[0] and self._read(0):
+        while self._has_output(0) and self._read(0):
             pass
         code = self.process.wait(timeout)
         os.close(self._fd)

@@ -491,7 +491,11 @@ def test_the_end_of_a_running_job(interruptible: Path, maybe_runtime: None, endi
     assert job_json("status")["outcome"] == "interrupted"  # it wasn't killed
 
 
-def test_the_end_of_the_question(project: Path, maybe_runtime: None, ending: str) -> None:
+def test_the_end_of_the_question(
+    project: Path, maybe_runtime: None, ending: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # .coveragerc's sigterm setting replaces unfurl's own SIGTERM handler
+    monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
     ask(project)
     terminal = _start(ending)
     terminal.read_until(QUESTION)
