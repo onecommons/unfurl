@@ -120,6 +120,14 @@ def test_everything_a_kept_host_needs_is_kept(leftover: Path, reverse: bool) -> 
     assert sorted(summary["not_deleted"]) == ["base", "base2", "host", "spare"]
 
 
+def test_prune_refuses_a_template(leftover: Path, caplog: pytest.LogCaptureFixture) -> None:
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["--home", "", "deploy", "--approve", "--dirty=ok", "--prune", "--template=other"]
+    )
+    assert result.exit_code == 64
+    assert "--prune can't be used with --template" in caplog.text
+
+
 def test_teardown_of_only_the_host_reports_it(leftover: Path) -> None:
     code, tasks, summary, stderr = job("teardown", "--instance", "host")
     assert (code, tasks, summary["not_deleted"]) == (64, [], ["host"])
