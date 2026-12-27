@@ -2,10 +2,14 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from tosca.python2yaml import python_src_to_yaml_obj
 
 from unfurl.ai.providers import PROVIDERS
+from unfurl.configurators import templates
+from unfurl.dsl import get_allowed_modules
 from unfurl.job import JobOptions, Runner
 from unfurl.util import which
 from unfurl.yamlmanifest import YamlManifest
@@ -2536,3 +2540,25 @@ def test_a_caller_mode_step_result_carries_usage(tmp_path, caplog):
         assert job.status.name == "ok"
         assert summary["usage"]["totals"] == {"input_tokens": 900}
         assert summary["tasks"][0]["usage"] == {"input_tokens": 900}
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(p.stem for p in Path(templates.__file__).parent.glob("*.py") if p.stem != "__init__"),
+)
+def test_safe_mode_loads_each_template_module(name: str, tmp_path: Path) -> None:
+    source = f"import tosca\nfrom unfurl.configurators.templates.{name} import *\n"
+    path = tmp_path / "service_template.py"
+    python_src_to_yaml_obj(
+        source,
+        dict(__file__=str(path)),
+        str(tmp_path),
+        "service_template.service_template",
+        safe_mode=True,
+        modules=get_allowed_modules(),
+    )
+
+
+def test_safe_mode_loads_an_ensemble_with_a_prompt() -> None:
+    manifest = YamlManifest(ENSEMBLE_PROMPT, safe_mode=True)
+    assert manifest.tosca and manifest.tosca.topology.get_node_template("test_node")

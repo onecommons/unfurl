@@ -21,10 +21,7 @@ from ..ai.providers import (
     CAP_VARIABLE,
     complete,
     CompletionError,
-    DEFAULT_MAX_TOKENS,
-    Effort,
     envelope_usage,
-    EFFORTS,
     executor_settings,
     from_api_value,
     is_api_provider,
@@ -37,6 +34,7 @@ from ..ai.providers import (
     supports_timeout,
     to_api_schema,
 )
+from ..tosca_plugins.prompt_options import DEFAULT_MAX_TOKENS, Effort, EFFORTS
 from .shell import ShellConfigurator
 
 

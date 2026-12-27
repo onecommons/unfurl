@@ -44,6 +44,7 @@ from ..eval import RefContext, set_eval_func
 from ..logs import SensitiveFilter
 from ..runtime import ArtifactInstance
 from ..to_json import VALUE_TYPES, map_constraints
+from ..tosca_plugins.prompt_options import ACCESS_LEVELS, AccessLevel, Effort
 from ..util import find_schema_errors
 
 if TYPE_CHECKING:
@@ -283,9 +284,6 @@ def outputs_from_reply(
     return outputs
 
 
-AccessLevel = Literal["none", "read", "write", "full"]
-ACCESS_LEVELS: Tuple[AccessLevel, ...] = ("none", "read", "write", "full")
-
 # what caps a prompt's access, named in warnings: the variable, or the ai setting
 CAP_VARIABLE = "UNFURL_PROMPT_MAX_ACCESS"
 CAP_SETTING = "ai.max_access"
@@ -496,11 +494,6 @@ ANY_LLM_REQUIREMENT = f"{ANY_LLM_PACKAGE}>={'.'.join(map(str, MIN_ANY_LLM))}"
 
 # the settings --prompt-executor can set after an api: provider, as key=value
 EXECUTOR_SETTINGS = ("model", "api_base")
-
-Effort = Literal["low", "medium", "high", "xhigh", "max"]
-EFFORTS: Tuple[Effort, ...] = ("low", "medium", "high", "xhigh", "max")
-
-DEFAULT_MAX_TOKENS = 16000
 
 # any-llm-sdk and its dependency openresponses-types need it
 MIN_PYTHON = (3, 11)

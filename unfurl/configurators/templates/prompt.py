@@ -8,7 +8,7 @@ asked to satisfy, and the provider's response becomes the operation's outputs.
 """
 
 import json
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import tosca
 
@@ -22,9 +22,7 @@ from unfurl.ai.providers import (
     CliSettings,
     command_words,
     DEFAULT_PROVIDERS,
-    DEFAULT_MAX_TOKENS,
     effective_access,
-    Effort,
     effort_flags,
     enforce_max_access,
     is_api_provider,
@@ -38,6 +36,7 @@ from unfurl.ai.providers import (
     unavailable_reason,
 )
 from unfurl.logs import is_sensitive
+from unfurl.tosca_plugins.prompt_options import AccessLevel, DEFAULT_MAX_TOKENS, Effort
 from unfurl.util import wrap_sensitive_value
 
 # How to read each provider's response:
@@ -70,7 +69,7 @@ class PromptArtifact(unfurl.artifacts.ShellExecutable):
     "How hard the model thinks: low, medium, high, xhigh or max. If unset, the provider chooses."
     max_tokens: int = DEFAULT_MAX_TOKENS
     "The most tokens an api: provider's reply may use."
-    access: Literal["none", "read", "write", "full"] = "none"
+    access: AccessLevel = "none"
     """What the agent may do: none, read files, write files in its workspace, or anything.
     Above none, the prompt needs an agent CLI. UNFURL_PROMPT_MAX_ACCESS and the
     environment's ai.max_access setting cap it."""
