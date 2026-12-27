@@ -376,15 +376,20 @@ def _records_the_interruption(project: Path, phase: str, code: int) -> None:
     assert first["status"] == "error"
 
 
-def interruptible(project: Path) -> None:
+@pytest.fixture
+def interruptible(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project whose first task runs until it gets a signal."""
+    # .coveragerc's sigterm setting replaces unfurl's own SIGTERM handler
+    monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
     path = project / "ensemble.yaml"
     path.write_text(
         path.read_text().replace('command: "true"', f'command: "{CLEANUP % (project, project)}"')
     )
+    return project
 
 
-def test_cancel_now(project: Path, caplog: pytest.LogCaptureFixture) -> None:
-    interruptible(project)
+def test_cancel_now(interruptible: Path, caplog: pytest.LogCaptureFixture) -> None:
+    project = interruptible
     job_id = json.loads(detach(project, "--output", "json").stdout)["job"]
     running_task(project)
     assert job("cancel", job_id, "--now").exit_code == 0
@@ -401,8 +406,10 @@ def test_cancel_now(project: Path, caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.parametrize("sig, code", [(signal.SIGTERM, 143), (signal.SIGINT, 1)])
-def test_a_signal_saves_what_the_job_did(project: Path, sig: signal.Signals, code: int) -> None:
-    interruptible(project)
+def test_a_signal_saves_what_the_job_did(
+    interruptible: Path, sig: signal.Signals, code: int
+) -> None:
+    project = interruptible
     process = start(project, "deploy", *ENV_OPTIONS, "ensemble.yaml")
     running_task(project)
     process.send_signal(sig)
@@ -411,8 +418,8 @@ def test_a_signal_saves_what_the_job_did(project: Path, sig: signal.Signals, cod
     _records_the_interruption(project, "interrupted", code)
 
 
-def test_a_signal_stops_a_background_task(project: Path) -> None:
-    interruptible(project)
+def test_a_signal_stops_a_background_task(interruptible: Path) -> None:
+    project = interruptible
     path = project / "ensemble.yaml"
     path.write_text(path.read_text().replace("shell: true", "shell: true\n                  background: true"))
     process = start(project, "deploy", *ENV_OPTIONS, "ensemble.yaml")
