@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import (
     Annotated,
     Dict,
@@ -42,6 +43,8 @@ T = TypeVar("T")
 
 COMMAND_TIMEOUT = 120  # seconds
 PLAN_TIMEOUT = 600  # planning can install tools
+MAX_WAIT = 45  # chat apps give up on a call that takes much longer
+SHORT_JOB = 10  # how long run_job waits for its job
 # errors that only have a tool's arguments, a digest, paths and names. Others can hold sensitive values,
 # or be lines that another program printed.
 SHOWN_ERRORS = re.compile(
@@ -59,7 +62,7 @@ The status tools read what Unfurl recorded; they don't check live resources. A j
 
 JOB_INSTRUCTIONS = """
 
-To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. Then call wait_job until the job ends. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
+To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. If it returns before the job ends, call wait_job until it does. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
 
 EnsembleName = Annotated[
     str,
@@ -528,6 +531,13 @@ class ProjectCommands:
             raise ToolError("The plan has nothing to do, so no job started")
         return _STARTED.validate_json(done.stdout)
 
+    def wait_for_short_job(self, file: str, job_id: str, seconds: float) -> JobStatus:
+        """Wait up to this many seconds for a job that just started, then show how it's going."""
+        try:
+            return self.job("wait", file, job_id, f"--timeout={max(seconds, 0):.1f}")
+        except ToolError as err:
+            raise ToolError(f"Job {job_id} started. Follow it with wait_job: {err}") from None
+
     def job(
         self, command: Literal["status", "wait"], file: str, job_id: str, *args: str
     ) -> JobStatus:
@@ -605,7 +615,7 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         instances: Instances = None,
         dryrun: DryRun = False,
         step_results: StepResults = None,
-    ) -> StartedJob:
+    ) -> JobStatus:
         """Run a plan that the user approved. This changes or destroys real resources.
 
         Call plan first and show the user what will run and any step results you will report. Every
@@ -615,10 +625,16 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         a plan, so your client's question is the only check.
 
         Pass the same arguments as to plan. If they're different, or the plan has changed since,
-        nothing runs. The job runs in the background: follow it with wait_job. If this call fails
-        without saying why, look for the job with list_jobs before you try again."""
+        nothing runs. The job runs in the background. The result is the same as wait_job's: while
+        the phase is running, call wait_job. If this call fails without saying why, look for the
+        job with list_jobs before you try again."""
         file, _ = commands.find_ensemble(ensemble)
-        return commands.start_job(file, workflow, digest, will_run, instances, dryrun, step_results)
+        begun = time.monotonic()
+        started = commands.start_job(
+            file, workflow, digest, will_run, instances, dryrun, step_results
+        )
+        left = MAX_WAIT - (time.monotonic() - begun)
+        return commands.wait_for_short_job(file, started["job"], min(SHORT_JOB, left))
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -724,7 +740,7 @@ def create_server(project_path: str, read_only: bool = False) -> MCPServer:
     def wait_job(
         job_id: JobId = "",
         ensemble: EnsembleName = "",
-        seconds: Annotated[int, Field(ge=0, le=45)] = 30,
+        seconds: Annotated[int, Field(ge=0, le=MAX_WAIT)] = 30,
     ) -> JobStatus:
         """Wait until a job ends, or for this many seconds, then show how it's going.
 

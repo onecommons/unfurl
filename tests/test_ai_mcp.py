@@ -20,6 +20,7 @@ if sys.version_info < (3, 11):
     pytest.skip("the mcp package needs Python 3.11", allow_module_level=True)
 
 from mcp import Client, StdioServerParameters
+from mcp.server.mcpserver.exceptions import ToolError
 
 from unfurl.ai.mcp_server import (
     ProjectCommands,
@@ -163,10 +164,9 @@ def _run_plan(**args: Any) -> Any:
     """Plan a job, run it and wait for it."""
     (planned,) = _call(("plan", args))
     assert isinstance(planned, dict) and planned["digest"], planned
-    (started,) = _call(("run_job", {**args, **_reviewed(planned)}))
-    assert isinstance(started, dict), started
-    (job,) = _call(("wait_job", {"job_id": started["job"]}))
-    assert job["job"] == started["job"]
+    (job,) = _call(("run_job", {**args, **_reviewed(planned)}))
+    assert isinstance(job, dict), job
+    assert job["phase"] != "running" and [job] == _call(("wait_job", {"job_id": job["job"]}))
     return planned, job
 
 
@@ -384,6 +384,7 @@ def test_a_job_outlives_its_server_and_can_be_cancelled(project):
     _write("ensemble/ensemble.yaml", ENSEMBLE % command)
     (planned,) = _call(("plan", DEPLOY))
     (started,) = _call(("run_job", {**DEPLOY, **_reviewed(planned)}))
+    assert started["phase"] == "running"
     job = {"job_id": started["job"]}
     try:
         running, locked, cancelled = _call(
@@ -401,6 +402,12 @@ def test_a_job_outlives_its_server_and_can_be_cancelled(project):
     assert [t["instance"] for t in ended["finished"]] == ["first"]
     (error,) = _call(("cancel_job", job))
     assert error.endswith("isn't running, it's cancelled")
+
+
+def test_a_started_job_is_named_if_waiting_for_it_fails(project):
+    commands = ProjectCommands(".")
+    with pytest.raises(ToolError, match="Job A1 started. Follow it with wait_job: No job A1 ran"):
+        commands.wait_for_short_job("ensemble/ensemble.yaml", "A1", -1)
 
 
 def test_a_job_that_waits_for_a_step(project):

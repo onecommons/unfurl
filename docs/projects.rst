@@ -825,7 +825,7 @@ For example, this ensemble has a prompt operation:
 
 1. Ask the chat to deploy. It plans the job and shows you the tasks. Planning runs no tasks, but it can install tools.
 2. Approve the plan. The chat calls ``run_job``, and your chat app asks you to allow the call.
-3. The chat waits for the job. The job runs in the background, so it continues if you close the chat.
+3. ``run_job`` waits up to 10 seconds for the job, so a short job's result comes at once. The chat waits for a longer one with ``wait_job``. The job runs in the background, so it continues if you close the chat.
 4. The job stops at the prompt operation with a `pending step<Pending steps>`. The chat answers the prompt, "What is 17 multiplied by 23?".
 5. The chat plans again with the result, ``{"product": 391}``.
 6. Approve the new plan. The second job applies the result and completes.
