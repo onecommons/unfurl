@@ -11,6 +11,8 @@ import requests
 from click.testing import CliRunner, Result
 from git import Repo
 
+from tosca.python2yaml import python_src_to_yaml_obj
+
 from tests.server_utils import HOST, _start_gui_server, _terminate_process
 from unfurl.__main__ import cli
 from unfurl.localenv import LocalEnv
@@ -182,3 +184,68 @@ def test_a_plan_after_a_gui_export(project: Path) -> None:
     conversion = project / "ens" / "__pycache__" / "service_template.yaml"
     assert "implementation: safe_mode" in conversion.read_text()
     assert planned() == ["extra", "thing"]
+
+
+SKIP_HINT = ' (use "if not tosca.safe_mode()" to skip this code there)'
+
+
+@pytest.mark.parametrize(
+    "source, line, message",
+    [
+        ("import os\nos.path.exists('a')", 2, "os.path.exists isn't available in safe mode" + SKIP_HINT),
+        ("import os\nos.listdir('.')", 2, "os.listdir isn't available in safe mode" + SKIP_HINT),
+        (
+            "\nfrom os.path import exists",
+            2,
+            "os.path.exists isn't available in safe mode" + SKIP_HINT,
+        ),
+        (
+            "import os\ndef check():\n    return os.path.exists('a')\n\ncheck()",
+            3,
+            "os.path.exists isn't available in safe mode" + SKIP_HINT,
+        ),
+        ("import os\nos.path.exsts('a')", 2, "module 'os.path' has no attribute 'exsts'"),
+    ],
+)
+def test_the_error_names_what_safe_mode_refused(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    source: str,
+    line: int,
+    message: str,
+) -> None:
+    path = tmp_path / "ensemble.py"
+    with pytest.raises((AttributeError, ImportError)) as raised:
+        python_src_to_yaml_obj(
+            source,
+            dict(__file__=str(path)),
+            str(tmp_path),
+            "service_template.ensemble",
+            safe_mode=True,
+        )
+    assert str(raised.value) == message
+    assert f"({path}, line {line}): {message}" in caplog.text
+
+
+def test_code_that_safe_mode_skips(tmp_path: Path) -> None:
+    (tmp_path / "backup").write_text("")
+    source = """\
+import os
+import tosca
+
+if not tosca.safe_mode():
+    from os.path import exists
+
+    if exists(os.path.join(os.path.dirname(__file__), "backup")):
+        restore = tosca.nodes.Root()
+"""
+    for safe_mode in (True, False):
+        converted = python_src_to_yaml_obj(
+            source,
+            dict(__file__=str(tmp_path / "ensemble.py")),
+            str(tmp_path),
+            "service_template.ensemble",
+            safe_mode=safe_mode,
+        )
+        templates = converted.get("topology_template", {}).get("node_templates", {})
+        assert ("restore" in templates) is not safe_mode

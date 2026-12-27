@@ -3,6 +3,7 @@
 import sys
 import os.path
 import logging
+import traceback
 from pathlib import Path
 from importlib.abc import Loader
 from importlib.machinery import ModuleSpec, PathFinder
@@ -470,6 +471,13 @@ class ToscaYamlLoader(Loader):
         )
 
 
+def _not_in_safe_mode(module_name: str, name: str) -> str:
+    return (
+        f"{module_name}.{name} isn't available in safe mode"
+        ' (use "if not tosca.safe_mode()" to skip this code there)'
+    )
+
+
 class ImmutableModule(ModuleType):
     """Immutable wrapper around allowed modules.
     This is only securely immutable when accessed through safe mode, otherwise it's trivial to circumvent."""
@@ -511,7 +519,11 @@ class ImmutableModule(ModuleType):
             try:
                 return super().__getattribute__("__sub_modules__")[__name]
             except KeyError:
-                raise AttributeError(__name)
+                if __name in vars(module):
+                    raise AttributeError(_not_in_safe_mode(mod_name, __name)) from None
+                raise AttributeError(
+                    f"module {mod_name!r} has no attribute {__name!r}"
+                ) from None
 
     def __set_sub_module(self, name, v):  # called as _ImmutableModule__set_sub_module
         super().__getattribute__("__sub_modules__")[name] = v
@@ -546,14 +558,9 @@ class DeniedModule(ModuleType):
             # the import machinery will try to access attributes on the fromlist
             # pretend it is a DeniedModule to defer ImportErrors until access
             return DeniedModule(__name, (), __package__=name)
-        try:
-            __package__ = object.__getattribute__(self, "__package__")
-        except Exception:
-            raise ImportError("Import of " + name + " is not permitted", name=name)
-        else:
-            raise ImportError(
-                f"Import of {name} in {__package__} is not permitted", name=name
-            )
+        package = object.__getattribute__(self, "__package__")
+        full_name = f"{package}.{name}" if package else name
+        raise ImportError(_not_in_safe_mode(full_name, __name), name=name)
 
     def __call__(self, *args, **kwargs):
         raise ImportError(
@@ -647,7 +654,7 @@ def _check_fromlist(module: ModuleType, fromlist):
                 name != "*" and name not in allowed
             ):  # and name not in _second_level_packages:
                 raise ImportError(
-                    f"Import of {name} from {module_name} is not permitted",
+                    _not_in_safe_mode(module_name, name),
                     name=module_name,
                 )
 
@@ -1741,22 +1748,27 @@ def restricted_exec(
         else:
             exec(code, namespace)
     except Exception as e:
-        if (
-            not SKIP_LOADER
-            and sys.version_info >= (3, 11)
-            and e.__traceback__
-            and e.__traceback__.tb_next
-        ):
+        # the lines of this module in the traceback, the innermost last
+        lines = [
+            line
+            for frame, line in traceback.walk_tb(e.__traceback__)
+            if frame.f_globals is temp_module.__dict__
+        ]
+        if not SKIP_LOADER and lines:
+            instructions = ""
+            if sys.version_info >= (3, 11):
+                instructions = "\n".join(
+                    f"{instr.opname:20} {instr.argrepr}"
+                    for instr in dis.get_instructions(code)  # type: ignore
+                    if instr.positions and instr.positions.lineno == lines[0]
+                )
             logger.error(
-                f"Error executing module {full_name} ({namespace.get('__file__')}): {e}\n%s",
-                "\n".join(
-                    [
-                        f"{instr.opname:20} {instr.argrepr}"
-                        for instr in dis.get_instructions(code)  # type: ignore
-                        if instr.positions
-                        and instr.positions.lineno == e.__traceback__.tb_next.tb_lineno
-                    ]
-                ),
+                "Error executing module %s (%s, line %s): %s\n%s",
+                full_name,
+                namespace.get("__file__"),
+                lines[-1],
+                e,
+                instructions,
             )
         raise
     finally:

@@ -5028,7 +5028,7 @@ def test_a_type_library_s_python_runs_in_the_sandbox(
     safe_mode_before = tosca.global_state.safe_mode
     _analyze_bare_library(cm, lib)
     assert not marker.exists()
-    assert "Import of os" in caplog.text and "is not permitted" in caplog.text
+    assert "isn't available in safe mode" in caplog.text
     assert tosca.global_state.safe_mode == safe_mode_before
 
 
@@ -5073,7 +5073,7 @@ def test_a_service_template_exported_in_safe_mode_runs_its_python_in_the_sandbox
     with pytest.raises(FatalToscaImportError, match="untrusted_lib_types.py"):
         to_service_template(localenv)
     assert not marker.exists()
-    assert "Import of os" in caplog.text and "is not permitted" in caplog.text
+    assert "isn't available in safe mode" in caplog.text
 
 
 def test_a_safe_mode_conversion_puts_back_the_import_resolver(
