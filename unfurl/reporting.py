@@ -662,7 +662,8 @@ class JobReporter:
         steps = job.json_summary().get("pending_steps")
         if steps:
             caller = job.prompt_executor_source if job.prompt_executor_setting.caller else None
-            console.print(escape(format_pending_steps(steps, caller)))
+            from_chat = job.jobOptions.approval_request is not None
+            console.print(escape(format_pending_steps(steps, caller, from_chat)))
         return console.export_text()
 
 
@@ -704,10 +705,13 @@ def _placeholder(schema: Mapping) -> Any:
     )
 
 
-def format_pending_steps(steps: List[ListedStep], caller: Optional[str] = None) -> str:
+def format_pending_steps(
+    steps: List[ListedStep], caller: Optional[str] = None, from_chat: bool = False
+) -> str:
     """Describe each pending step and how to report its result.
 
     ``caller`` names what put prompts in caller mode, if anything did.
+    ``from_chat`` is true for a job that a chat planned.
     """
     from .ai.providers import EXECUTOR_SETTING
 
@@ -716,12 +720,19 @@ def format_pending_steps(steps: List[ListedStep], caller: Optional[str] = None) 
     for step in steps:
         schema = step.get("outputs_schema")
         outputs = _placeholder(schema) if schema else {}
-        result = json.dumps({"outputs": outputs})
         lines += [
             f"  {step['operation']} on {step['target']}, {step.get('kind', 'manual')} step {step['step_id']}:",
             f"    {step['instructions']}",
-            f"    Result: --step-result {step['step_id']}='{result}'",
         ]
+        if not from_chat:
+            result = json.dumps({"outputs": outputs})
+            lines.append(f"    Result: --step-result {step['step_id']}='{result}'")
+    if from_chat:
+        lines.append(
+            "To continue, tell the chat that the job is done. It plans the next job with the"
+            ' results, and you approve that one with "unfurl job approve".'
+        )
+        return "\n".join(lines)
     lines.append(
         "To report a result, rerun the command that handed out the step,"
         " with the same ensemble and options, and add its --step-result."

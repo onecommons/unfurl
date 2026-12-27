@@ -282,6 +282,8 @@ def _steps(project: Path) -> str:
     terminal = approve()
     terminal.answer("y")
     assert terminal.wait() == 65
+    assert "To continue, tell the chat that the job is done." in terminal.output
+    assert "--step-result" not in terminal.output
     (step,) = job_json("status")["pending_steps"]
     return step["step_id"]
 
