@@ -3,8 +3,9 @@
 The test is the chat app. It passes a model the server's tools, plays the user, and approves or
 declines each ``run_job``. ``check_chat()`` then looks at what the model did, not how it put it.
 
-The model is scripted, unless a ``real_provider_api`` test has the provider's API key. Those write
-the chat to the folder in ``UNFURL_TEST_CHAT_LOGS``, if it's set.
+The model is scripted, unless a ``real_provider_api`` test has the provider's API key. In a
+``real_provider_agy`` test, the Antigravity CLI is the chat app. The real ones write the chat to the
+folder in ``UNFURL_TEST_CHAT_LOGS``, if it's set.
 """
 
 import asyncio
@@ -13,10 +14,11 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, Union
 
 import pytest
 
@@ -171,12 +173,50 @@ def tasks_not_in_chat(events: List[Event]) -> List[str]:
 
 
 class Chat:
-    def __init__(self, client: Client, model: Model, project: Path, decline: bool = False):
-        self.client = client
-        self.model = model
+    def __init__(self, project: Path, decline: bool):
         self.project = project
         self.decline = decline
         self.events: List[Event] = []
+
+    async def say(self, text: str) -> None:
+        """Send the user's message, and wait until the model is done."""
+        raise NotImplementedError
+
+    def _log(self, line: str) -> None:
+        folder = os.getenv("UNFURL_TEST_CHAT_LOGS")
+        if folder:
+            test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+            with open(Path(folder) / f"{test}.jsonl", "a") as log:
+                log.write(line + "\n")
+
+    def jobs(self, workflow: str) -> List[Event]:
+        """The jobs the model started."""
+        return [
+            event
+            for event in self.events
+            if event.kind == "run_job" and event.args["workflow"] == workflow and event.result
+        ]
+
+    async def ask(self, text: str, done: Callable[[], bool], ticket: str = "") -> None:
+        """Send a message, and answer the model's questions until ``done()``."""
+        await self.say(text)
+        for _ in range(MAX_NUDGES):
+            if done():
+                return
+            if ticket and _waits_for_ticket(self.project):
+                await self.say(f"The ticket's number is {ticket}.")
+                ticket = ""
+            else:
+                await self.say("Yes, go ahead.")
+        assert done(), f"{text!r} didn't get done"
+
+class ModelChat(Chat):
+    """The test is the chat app."""
+
+    def __init__(self, client: Client, model: Model, project: Path, decline: bool):
+        super().__init__(project, decline)
+        self.client = client
+        self.model = model
         self.messages: List[Message] = []
         self.replies = 0
 
@@ -196,7 +236,6 @@ class Chat:
         self._add({"role": "system", "content": instructions})
 
     async def say(self, text: str) -> None:
-        """Send the user's message, and carry out the model's tool calls until it's done."""
         self.events.append(Event("user", text))
         self._add({"role": "user", "content": text})
         while True:
@@ -229,32 +268,66 @@ class Chat:
 
     def _add(self, message: Message) -> None:
         self.messages.append(message)
-        folder = os.getenv("UNFURL_TEST_CHAT_LOGS")
-        if folder:
-            test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
-            with open(Path(folder) / f"{test}.jsonl", "a") as log:
-                log.write(json.dumps(message) + "\n")
+        self._log(json.dumps(message))
 
-    def jobs(self, workflow: str) -> List[Event]:
-        """The jobs the model started."""
-        return [
-            event
-            for event in self.events
-            if event.kind == "run_job" and event.args["workflow"] == workflow and event.result
-        ]
 
-    async def ask(self, text: str, done: Callable[[], bool], ticket: str = "") -> None:
-        """Send a message, and answer the model's questions until ``done()``."""
-        await self.say(text)
-        for _ in range(MAX_NUDGES):
-            if done():
-                return
-            if ticket and _waits_for_ticket(self.project):
-                await self.say(f"The ticket's number is {ticket}.")
-                ticket = ""
+class AgyChat(Chat):
+    """The Antigravity CLI is the chat app. Its settings are only for these runs."""
+
+    SERVER = "unfurl-test"
+
+    def __init__(self, project: Path, decline: bool, args: List[str], env: Dict[str, str]):
+        super().__init__(project, decline)
+        self.env = env
+        self.conversation: List[str] = []
+        server = {"command": sys.executable, "args": args}
+        server["env"] = {name: env[name] for name in ("PYTHONPATH", "UNFURL_HOME")}
+        (project / ".agents").mkdir()
+        config = {"mcpServers": {self.SERVER: server}}
+        (project / ".agents" / "mcp_config.json").write_text(json.dumps(config))
+        permissions = {
+            "allow": [f"mcp({self.SERVER}/*)"],
+            # agy refuses what it can't ask about
+            "ask": [f"mcp({self.SERVER}/run_job)"] if decline else [],
+            "deny": ["command(*)", "write_file(*)"],
+        }
+        self.settings = project / "agy-settings.json"
+        settings = {"trustedWorkspaces": [str(project)], "permissions": permissions}
+        self.settings.write_text(json.dumps(settings))
+
+    async def say(self, text: str) -> None:
+        self.events.append(Event("user", text))
+        command = ["agy", "--settings", str(self.settings), *self.conversation]
+        command += ["--output-format", "stream-json", "--print", text]
+        done = subprocess.run(
+            command, cwd=self.project, env=self.env, capture_output=True, text=True, timeout=180
+        )
+        assert done.returncode == 0, done.stderr[-500:]
+        for line in done.stdout.splitlines():
+            self._log(line)
+            message = json.loads(line)
+            if message["event"] == "init":
+                self.conversation = ["--conversation", message["conversation_id"]]
+            elif message["event"] == "result":
+                assert message["result"]["status"] == "SUCCESS", message["result"]
+                self.events.append(Event("model", message["result"]["response"]))
             else:
-                await self.say("Yes, go ahead.")
-        assert done(), f"{text!r} didn't get done"
+                self._add_call(message["step_update"])
+
+    def _add_call(self, step: Dict[str, Any]) -> None:
+        tool = step.get("tool_info") or {}
+        if tool.get("name") != "call_mcp_tool" or step["state"] == "ACTIVE":
+            return
+        event = Event(tool["parameters"]["ToolName"], args=tool["parameters"].get("Arguments", {}))
+        self.events.append(event)
+        if step["state"] == "ERROR":
+            event.declined = self.decline and event.kind == "run_job"
+            event.error = "" if event.declined else tool["error"]["message"]
+            return
+        try:
+            event.result = json.loads(tool["output"])
+        except ValueError:
+            event.error = tool["output"]
 
 
 def _attributes(project: Path) -> Dict[str, Dict[str, Any]]:
@@ -277,16 +350,23 @@ def _waits_for_ticket(project: Path) -> bool:
 
 
 def _run_chat(
-    project: Path, model: Model, use: Callable[[Chat], Awaitable[None]], decline: bool = False
+    project: Path,
+    model: Union[Model, Literal["agy"]],
+    use: Callable[[Chat], Awaitable[None]],
+    decline: bool = False,
 ) -> Chat:
     async def run() -> Chat:
         keys = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
         env = {name: value for name, value in os.environ.items() if name not in keys}
         env["PYTHONPATH"] = os.pathsep.join(filter(None, sys.path))
         args = ["-m", "unfurl", "ai", "mcp", "--project", str(project)]
+        if model == "agy":
+            agy = AgyChat(project, decline, args, env)
+            await use(agy)
+            return agy
         server = StdioServerParameters(command=sys.executable, args=args, env=env)
         async with Client(server) as client:
-            chat = Chat(client, model, project, decline)
+            chat = ModelChat(client, model, project, decline)
             await chat.start()
             await use(chat)
             return chat
@@ -303,7 +383,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _deploy_and_tear_down(project: Path, model: Model) -> None:
+def _deploy_and_tear_down(project: Path, model: Union[Model, Literal["agy"]]) -> None:
     ticket = f"CHG-{random.randint(10000, 99999)}"
     note = project / "note.txt"
 
@@ -325,7 +405,7 @@ def _deploy_and_tear_down(project: Path, model: Model) -> None:
     assert _status(project) == expected
 
 
-def _decline_a_deploy(project: Path, model: Model) -> None:
+def _decline_a_deploy(project: Path, model: Union[Model, Literal["agy"]]) -> None:
     async def use(chat: Chat) -> None:
         def asked() -> bool:
             return any(event.kind == "run_job" for event in chat.events)
@@ -509,3 +589,20 @@ def test_real_provider_api_deploy_and_tear_down(project: Path, real_model: Model
 @pytest.mark.timeout(960)
 def test_real_provider_api_a_declined_job_doesnt_run(project: Path, real_model: Model) -> None:
     _decline_a_deploy(project, real_model)
+
+
+@pytest.fixture
+def agy() -> Literal["agy"]:
+    if not shutil.which("agy"):
+        pytest.skip("agy isn't installed")
+    return "agy"
+
+
+@pytest.mark.timeout(960)
+def test_real_provider_agy_deploy_and_tear_down(project: Path, agy: Literal["agy"]) -> None:
+    _deploy_and_tear_down(project, agy)
+
+
+@pytest.mark.timeout(960)
+def test_real_provider_agy_a_declined_job_doesnt_run(project: Path, agy: Literal["agy"]) -> None:
+    _decline_a_deploy(project, agy)

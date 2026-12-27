@@ -804,6 +804,42 @@ If your jobs need tools installed another way, such as ``kubectl`` or ``docker``
 Run ``echo $PATH`` in your terminal to get the value.
 Add other variables your jobs need to ``env``, such as ``KUBECONFIG``, or ``ASDF_DATA_DIR`` if asdf isn't in ``~/.asdf``.
 
+Set up the Antigravity CLI
+--------------------------
+
+``agy`` can run commands, so you can install the unfurl skill for it instead.
+Use the MCP server if you don't want ``agy`` to run ``unfurl`` commands itself.
+
+1. Add the server to ``.agents/mcp_config.json`` in your project, with your own paths:
+
+   .. code-block:: json
+
+     {
+       "mcpServers": {
+         "unfurl": {
+           "command": "/Users/you/.local/bin/unfurl",
+           "args": ["ai", "mcp", "--project", "/Users/you/my-project"]
+         }
+       }
+     }
+
+2. Add these permissions to ``~/.gemini/antigravity-cli/settings.json``:
+
+   .. code-block:: json
+
+     {
+       "permissions": {
+         "allow": ["mcp(unfurl/*)"],
+         "ask": ["mcp(unfurl/run_job)", "mcp(unfurl/cancel_job)"]
+       }
+     }
+
+3. Start ``agy`` in the project and enter ``/mcp``. Wait until it lists the server's tools.
+
+With the ``ask`` rules, ``agy`` asks you before each job, also in its auto mode.
+Without them, ``agy`` runs a job without asking.
+With ``--print``, ``agy`` can't ask you, so it refuses to run the job.
+
 What you can ask
 ----------------
 
