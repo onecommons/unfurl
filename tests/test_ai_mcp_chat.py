@@ -360,7 +360,7 @@ class Script:
             if args.get("step_results") or args["workflow"] == "check":
                 return self._run(messages, f"This runs {tasks}.")
             return {"role": "assistant", "content": f"This runs {tasks}. Shall I?"}
-        if name == "run_job" and result:
+        if name == "run_job" and result and result["phase"] == "running":
             return self._call("wait_job", job_id=result["job"], seconds=45)
         return {"role": "assistant", "content": "Done." if result else "OK, I won't."}
 
