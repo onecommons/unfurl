@@ -4486,7 +4486,7 @@ def test_sandbox_guards_what_the_policy_doesnt_see():
 def test_sandbox_allowed(capsys):
     _to_yaml("print('hello', 'world')", True)
     captured = capsys.readouterr()
-    assert captured.out == "hello world"
+    assert captured.out == "hello world\n"
 
     allowed = [
         """foo = {}; foo[1] = 2; bar = []; bar.append(1); baz = ()""",

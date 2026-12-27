@@ -1594,14 +1594,13 @@ class PrintCollector:
         return "".join(self.txt)
 
     def _call_print(self, *objects, **kwargs):
-        if kwargs.get("file", None) is None:
-            kwargs["file"] = self
-        else:
+        if kwargs.get("file") is not None:
+            # print() calls these, so the code has to be allowed to
             self._getattr_(kwargs["file"], "write")
-        # print(*object) doesn't work but this does:
-        text = " ".join(str(o) for o in objects)
+            if kwargs.get("flush"):
+                self._getattr_(kwargs["file"], "flush")
         if not global_state.discard_prints:
-            sys.stdout.write(text)
+            print(*objects, **kwargs)
 
 
 def get_safe_mode(current_safe_mode: Optional[bool] = None) -> bool:

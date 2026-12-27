@@ -1,5 +1,6 @@
 """A conversion from Python made in safe mode leaves out what operations do, so only safe mode can use it."""
 
+import io
 import os
 import re
 import sys
@@ -561,3 +562,40 @@ def test_a_blueprint_prints_once(project: Path, capsys: pytest.CaptureFixture[st
     os.utime(project / "ens" / "service_template.py", (time.time() + 5, time.time() + 5))
     load(safe_mode=True)
     assert "from the blueprint" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("safe_mode", [False, True])
+def test_print_in_a_blueprint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], safe_mode: bool
+) -> None:
+    source = """
+class Output:
+    text = ""
+    def write(self, text):
+        Output.text = Output.text + text
+print("a", 1)
+print()
+print("b", "c", sep="-", end="!")
+print("d", file=Output(), flush=False)
+print([Output.text])
+def f():
+    print("e", flush=True)
+f()
+"""
+    namespace = dict(__file__=str(tmp_path / "service_template.py"))
+    modules = dsl.get_allowed_modules() if safe_mode else None
+    python_src_to_yaml_obj(source, namespace, str(tmp_path), safe_mode=safe_mode, modules=modules)
+    assert capsys.readouterr().out == "a 1\n\nb-c!['d\\n']\ne\n"
+
+
+@pytest.mark.parametrize("refused", ["write", "flush"])
+def test_print_only_calls_what_the_blueprint_can_read(refused: str) -> None:
+    def guarded_getattr(target: object, name: str) -> object:
+        if name == refused:
+            raise AttributeError(name)
+        return getattr(target, name)
+
+    output = io.StringIO()
+    with pytest.raises(AttributeError):
+        tosca.loader.PrintCollector(guarded_getattr)._call_print("a", file=output, flush=True)
+    assert not output.getvalue()
