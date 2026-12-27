@@ -692,6 +692,14 @@ def test_teardown_with_an_unused_nested_topology(nested_project):
     _assert_status(Status.absent, nested1=Status.absent, nested2=Status.unknown)
 
 
+def test_a_plan_names_the_topology_of_nested_instances(nested_project):
+    args = ["--home", "", "plan", "--workflow=undeploy", "--output=json"]
+    result = CliRunner(mix_stderr=False).invoke(cli, args)
+    assert result.exit_code == 0, result.stderr
+    names = [node["instance"] for node in json.loads(result.stdout)]
+    assert names == ["nested1:nested", "nested1:inner", "nested2:nested", "nested2:inner", "external"]
+
+
 def test_teardown_one_nested_topology(nested_project):
     assert _run_tasks("teardown", "--instance", "nested1") == _DELETE_NESTED
     _assert_status(Status.ok, nested1=Status.absent, nested2=Status.ok)

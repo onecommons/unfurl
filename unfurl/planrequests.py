@@ -1316,7 +1316,7 @@ def _render_request(
         return None, None
 
 
-def _is_required(job: "Job", request: PlanRequest) -> bool:
+def is_required(job: "Job", request: PlanRequest) -> bool:
     # we dont require default templates that aren't referenced
     # (but skip this check if the job already specified specific instances)
     return job.jobOptions.workflow != "deploy" or job.is_filtered() or request.include_in_plan()
@@ -1371,7 +1371,7 @@ def _prepare_requests(
     may_change = {
         r.target.key
         for r in (*(r for r in prepared if id(r) in included), *get_render_requests(future_requests))
-        if not r.completed and _is_required(job, r)
+        if not r.completed and is_required(job, r)
     }
     unchanged = [r for r in prepared if isinstance(r, TaskRequest) and r.unchanged_reads]
     while True:
@@ -1395,7 +1395,7 @@ def _prepare_requests(
             request.may_run_after = sorted(
                 {names[key] for key in request.unchanged_reads if key in may_change}
             )
-            if _is_required(job, request):
+            if is_required(job, request):
                 job.defer(request)
     for request in unchanged:
         skip_request(job, request, NO_CHANGE)
@@ -1491,7 +1491,7 @@ def do_render_requests(
         request = render_requests.popleft()
         if request.completed or request.suspended:
             continue
-        if not _is_required(job, request):
+        if not is_required(job, request):
             logger.trace("request isn't required by the plan, skipping: %s", request)
             not_required.append(request)
         else:
