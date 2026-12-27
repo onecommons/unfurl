@@ -80,7 +80,7 @@ class RunRecord(TypedDict, total=False):
     summary: Dict[str, Any]
 
 
-def _now() -> str:
+def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
@@ -109,7 +109,7 @@ class RunFile:
             dryrun=job.dry_run,
             pid=os.getpid(),
             host=socket.gethostname(),
-            started=_now(),
+            started=utc_now(),
             options={k: options[k] for k in RECORDED_OPTIONS if options.get(k)},
         )
         self.set_paths(log, job.events.path if job.events else None)
@@ -166,7 +166,7 @@ class RunFile:
         if self._fd is None:
             return
         record = self.record
-        record["ended"] = _now()
+        record["ended"] = utc_now()
         record["outcome"] = outcome
         record["exit_code"] = exit_code
         record["summary"] = summary

@@ -19,6 +19,7 @@ from typing import (
     Callable,
     ContextManager,
     Iterable,
+    Iterator,
     Dict,
     List,
     NamedTuple,
@@ -61,8 +62,9 @@ from .util import (
     wrap_sensitive_value,
     save_to_tempfile,
 )
-from .merge import merge_dicts
+from .merge import Path as MergePath, merge_dicts
 from .yamlloader import (
+    FileValue,
     LoadIncludeAction,
     UnfurlVaultLib,
     YamlConfig,
@@ -625,6 +627,14 @@ class Project:
             if parent and parent is not self.parentProject
             else self.contexts
         )
+        return merge_dicts(
+            context or {},
+            self._merge_defaults(contexts, contextName),
+            replaceKeys=LocalConfig.replaceKeys,
+        )
+
+    @staticmethod
+    def _merge_defaults(contexts: Dict[str, dict], contextName: Optional[str]) -> dict:
         localContext = contexts.get("defaults") or {}
         if contextName and contextName != "defaults" and contexts.get(contextName):
             localContext = merge_dicts(
@@ -632,10 +642,30 @@ class Project:
                 contexts[contextName],
                 replaceKeys=LocalConfig.replaceKeys,
             )
+        return localContext
 
-        return merge_dicts(
-            context or {}, localContext, replaceKeys=LocalConfig.replaceKeys
-        )
+    def get_own_context(self, contextName: Optional[str]) -> dict:
+        """The named environment merged with defaults, without what this project inherits."""
+        return self._merge_defaults(self._own_contexts, contextName)
+
+    def find_own_values(self, contextName: Optional[str], *keys: str) -> List[FileValue]:
+        """What each of this project's files sets in the named environment, or else in defaults."""
+        found: Dict[Tuple[str, MergePath], FileValue] = {}
+        for name in (contextName or "defaults", "defaults"):
+            for setting in self.localConfig.config.find_values("environments", name, *keys):
+                # the position without the environment's name
+                position = setting.position[:1] + setting.position[2:]
+                found.setdefault((setting.file, position), setting)
+        return list(found.values())
+
+    def is_untracked_local_config(self, included: FileValue) -> bool:
+        """Whether this is the whole of the project's local/unfurl.yaml, and git doesn't track it."""
+        path = os.path.join(os.path.realpath(self.projectRoot), "local", DefaultNames.LocalConfig)
+        if included.position or os.path.realpath(included.file) != path:
+            return False
+        # local can be a repository or a submodule
+        repo = Repo.find_containing_repo(os.path.dirname(path))
+        return not repo or (isinstance(repo, GitRepo) and not repo.may_track(path))
 
     def add_context(self, name: str, value: dict):
         yaml_config = self.localConfig.config
@@ -1870,6 +1900,20 @@ class LocalEnv:
             parent = self._ensemble_project if project is self.project else None
             return project.get_context(self.manifest_environment_name, context, parent)
         return context
+
+    def get_own_projects(self) -> Iterator[Project]:
+        """The projects whose environments ``get_context`` merges."""
+        project = self.project or self.homeProject
+        parent = self._ensemble_project if project is self.project else None
+        while project:
+            yield project
+            project, parent = parent or project.parentProject, None
+
+    def only_user_sets(self, project: Project, setting: FileValue) -> bool:
+        """Whether the setting is in the home project, or in the project's untracked local/unfurl.yaml."""
+        if project is self.homeProject:
+            return is_relative_to(setting.file, project.projectRoot)
+        return project.is_untracked_local_config(setting)
 
     @staticmethod
     def get_runtime(

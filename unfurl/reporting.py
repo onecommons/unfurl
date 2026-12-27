@@ -156,6 +156,11 @@ def will_run_summary(plan: Sequence[dict]) -> List[str]:
     return undeploys + others[:shown] + more
 
 
+def planned_tasks(plan: Sequence[dict]) -> List[str]:
+    """Like `will_run_summary`, but with every task, in the plan's order."""
+    return [line for line, _ in _will_run_lines(plan, "", "")]
+
+
 def _will_run_lines(
     items: Sequence[dict], instance: str, workflow: str
 ) -> Iterator[Tuple[str, bool]]:
@@ -281,6 +286,11 @@ class JobReporter:
     def will_run(job: "Job") -> List[str]:
         """What the tasks in the job's plan do. See `will_run_summary`."""
         return will_run_summary(JobReporter._plan_summary_list(job, False))
+
+    @staticmethod
+    def planned_tasks(job: "Job") -> List[str]:
+        """Every task in the job's plan that isn't skipped. See `planned_tasks`."""
+        return planned_tasks(JobReporter._plan_summary_list(job, False))
 
     @staticmethod
     def _plan_summary_list(job: "Job", include_rendered: bool) -> List[dict]:

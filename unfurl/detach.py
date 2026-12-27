@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .job import Job
 from .jobruns import RunFile
@@ -83,13 +83,14 @@ def _redirect_output(path: str) -> None:
     os.close(fd)
 
 
-def _child_command() -> List[str]:
+def unfurl_command(args: Sequence[str]) -> List[str]:
+    """The command that runs this Unfurl with other arguments."""
     script = sys.argv[0]
     if os.path.basename(script) == "__main__.py":
         # without -P, the child can import modules from the current directory
         safe = ["-P"] if sys.version_info >= (3, 11) and sys.flags.safe_path else []
-        return [sys.executable, *safe, "-m", "unfurl", *sys.argv[1:]]
-    return [sys.executable, script, *sys.argv[1:]]
+        return [sys.executable, *safe, "-m", "unfurl", *args]
+    return [sys.executable, script, *args]
 
 
 def run_detached(
@@ -103,7 +104,7 @@ def run_detached(
     child_reads, answers_fd = os.pipe()
     messages_fd, child_writes = os.pipe()
     process = subprocess.Popen(
-        _child_command(),
+        unfurl_command(sys.argv[1:]),
         env={**os.environ, _PIPES_VAR: f"{child_reads},{child_writes}"},
         stdin=subprocess.DEVNULL,
         pass_fds=(child_reads, child_writes),

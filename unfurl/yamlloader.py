@@ -27,6 +27,7 @@ from typing import (
     cast,
     TYPE_CHECKING,
     Dict,
+    NamedTuple,
     overload,
 )
 from typing_extensions import Literal
@@ -45,6 +46,7 @@ from ruamel.yaml.constructor import ConstructorError
 from .lock import Lock
 
 from .util import (
+    JsonValue,
     UnfurlBadDocumentError,
     UnfurlSchemaError,
     path_startswith,
@@ -68,6 +70,7 @@ from .merge import (
     _cache_anchors,
     restore_includes,
     Includes,
+    Path as MergePath,
 )
 from .repo import (
     Repo,
@@ -1806,6 +1809,16 @@ class LoadIncludeAction:
         self.check_include = check_include
 
 
+class FileValue(NamedTuple):
+    """A value in a file that a config loaded, before the config's files are merged."""
+
+    position: MergePath
+    """Where the config includes the file, or () for the config's own file."""
+    file: str
+    """A path or url. It ends with "#" and the fragment, if only a part of the file is included."""
+    value: JsonValue
+
+
 class YamlConfig:
     # set when the Rust loader loaded the document: its text, parsed with
     # ruamel only to save (see `_tree_to_dump()`); class defaults so cached
@@ -1813,6 +1826,7 @@ class YamlConfig:
     _source_text: Optional[str] = None
     _save_tree: Optional[CommentedMap] = None
     _save_parse: "Optional[Future[CommentedMap]]" = None
+    _included: Sequence[FileValue] = ()
 
     def __init__(
         self,
@@ -1942,6 +1956,7 @@ class YamlConfig:
     def _expand(self) -> Tuple[Includes, Mapping]:
         find_anchor(self.config, None)  # create _anchorCache
         self._cachedDocIncludes: Dict[str, Tuple[str, dict, str]] = {}
+        self._included = []
         return expand_doc(
             self.config,
             cls=make_map_with_base(self.config, self.baseDirs[0], CommentedMap),
@@ -2148,6 +2163,7 @@ class YamlConfig:
 
         if key in self._cachedDocIncludes:
             path, _template, directive = self._cachedDocIncludes[key]
+            self._add_included(check_or_path or (), path, key, _template)
             baseDir = os.path.dirname(path)
             self.baseDirs.append(baseDir)
             return value, _template, baseDir
@@ -2176,4 +2192,22 @@ class YamlConfig:
         self.baseDirs.append(newBaseDir)
 
         self._cachedDocIncludes[key] = (path, template, directive)
+        self._add_included(check_or_path or (), path, key, template)
         return value, template, newBaseDir
+
+    def _add_included(self, position: MergePath, path: str, key: str, template: JsonValue) -> None:
+        fragment = key.partition("#")[2]
+        file = f"{path}#{fragment}" if fragment else path
+        self._included = [*self._included, FileValue(position, file, template)]
+
+    def find_values(self, *keys: str) -> Iterator[FileValue]:
+        """The value at ``keys`` in this config's own file and in each file it includes."""
+        for position, file, value in [FileValue((), self.path or "", self.config), *self._included]:
+            if keys[: len(position)] != tuple(position):
+                continue
+            for key in keys[len(position) :]:
+                if not isinstance(value, dict) or key not in value:
+                    break
+                value = value[key]
+            else:
+                yield FileValue(position, file, value)

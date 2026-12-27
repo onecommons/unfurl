@@ -180,6 +180,11 @@
               "enum": ["none", "read", "write", "full"],
               "description": "The most a prompt's agent may do. If UNFURL_PROMPT_MAX_ACCESS is also set, the lower of the two applies."
             },
+            "approve_jobs": {
+              "type": "string",
+              "enum": ["chat", "terminal"],
+              "description": "Where you approve the jobs that a chat plans with \"unfurl ai mcp\": \"terminal\" (default), with \"unfurl job approve\", or \"chat\". \"chat\" only counts in your home project, or in the project's local/unfurl.yaml if git doesn't track that file. \"terminal\" in any file wins."
+            },
             "providers": {
               "type": "object",
               "description": "Settings for each provider, by name. See :ref:`Provider settings`.",

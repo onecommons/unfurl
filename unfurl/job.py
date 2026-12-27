@@ -28,6 +28,7 @@ from typing import (
     List,
     Dict,
     Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -116,6 +117,7 @@ from . import display
 from . import configurators  # need to import configurators even though it is unused
 from .ai.providers import (
     AiSettings,
+    ApproveJobs,
     PromptExecutor,
     ai_settings,
     check_executor,
@@ -242,6 +244,8 @@ class JobOptions:
     expect_plan: Optional[str] = None
     # only run if this job's plan has these tasks (see will_run_summary()). Jobs don't record it
     expect_tasks: Optional[List[str]] = None
+    # the hash of the request that this job asks the user to approve. Jobs don't record it
+    approval_request: Optional[str] = None
     step: bool = False
     interactive: bool = False
     prompt_executor: str = "agent"
@@ -1255,6 +1259,50 @@ def local_ai_settings(local_env: Optional[LocalEnv]) -> AiSettings:
         return ai_settings(local_env.get_context().get("ai"))
     except ValueError as err:
         raise UnfurlError(f"invalid ai settings in the environment: {err}")
+
+
+class JobApproval(NamedTuple):
+    where: ApproveJobs
+    why: str = ""
+    """Why it's in a terminal although a file says "chat"."""
+
+
+def approve_jobs_setting(local_env: LocalEnv) -> JobApproval:
+    """Where the user approves a chat's jobs.
+
+    It's in a terminal, unless a file that only the user sets says "chat" and no file says "terminal".
+    """
+    merged = local_ai_settings(local_env).get("approve_jobs")
+    environment = local_env.manifest_environment_name
+    terminal = chat = ignored = ""
+    for project in local_env.get_own_projects():
+        for setting in project.find_own_values(environment, "ai", "approve_jobs"):
+            # a url can have credentials
+            file = "a remote file" if "://" in setting.file else setting.file
+            try:
+                where = ai_settings({"approve_jobs": setting.value})["approve_jobs"]
+            except ValueError as err:
+                raise UnfurlError(f"invalid ai settings in the environment: {err}")
+            if where == "terminal":
+                terminal = file
+            elif local_env.only_user_sets(project, setting):
+                chat = file
+            else:
+                ignored = file
+        # a file can also take it from another part of itself
+        own = project.get_own_context(environment).get("ai")
+        if isinstance(own, dict) and own.get("approve_jobs") == "terminal":
+            terminal = terminal or project.projectRoot
+    if terminal and (chat or ignored):
+        why = f"approve_jobs is chat in {chat or ignored}, but terminal in {terminal}, which wins"
+        return JobApproval("terminal", why)
+    if ignored and not chat:
+        return JobApproval(
+            "terminal",
+            f"approve_jobs: chat has no effect in {ignored}. It only counts in the home project, or"
+            " in the project's local/unfurl.yaml if git doesn't track that file",
+        )
+    return JobApproval("chat" if chat and merged == "chat" else "terminal")
 
 
 def read_ai_settings(manifest: "YamlManifest") -> AiSettings:
@@ -3504,7 +3552,8 @@ def _render(job: Job):
         not_deleted = list(job.get_not_deleted())
         if not_deleted:
             extra["not_deleted"] = not_deleted
-        if job.jobOptions.planOnly or job.jobOptions.expect_plan:
+        options = job.jobOptions
+        if options.planOnly or options.expect_plan or options.approval_request is not None:
             job.plan_digest = JobReporter.plan_digest(job)
             extra["plan_digest"] = job.plan_digest
         job.emit("planned", plan=job._json_plan_summary(), **extra)

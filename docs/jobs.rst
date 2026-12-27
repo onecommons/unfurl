@@ -577,7 +577,7 @@ The job writes its log and events to the ensemble's ``jobs`` directory from the 
 A job in the background can't ask for a password.
 ``--detach`` can't be used with ``--interactive``, on Windows, or if the project's runtime isn't a Python virtual environment.
 A background job still stops if the machine or its container stops.
-A chat app starts background jobs too: see `Use a project from a chat app`.
+A chat app starts background jobs too, if you `approve jobs in the chat <Approve jobs in the chat>`.
 
 These commands work for every job that runs in the same copy of the ensemble, with or without ``--detach``.
 Name the ensemble with ``--ensemble`` if it isn't in the current directory.
@@ -586,6 +586,7 @@ Name the ensemble with ``--ensemble`` if it isn't in the current directory.
 :unfurl job status [ID]: The job's phase and which tasks run, wait and have finished. Without an ID, it's the latest job. With ``--output json``, a job that ended also has ``pending_steps``: the steps it handed out that still need a result.
 :unfurl job wait [ID]: Wait until the job ends. The exit code is the job's own, so start the job with ``--jobexitcode error`` if you want to know whether it failed. With ``--timeout``, the exit code is 75 if the job is still running after that many seconds.
 :unfurl job cancel ID: Stop the job after its current task. The rest of its tasks are paused, and the next job continues with them. With ``--now``, the job also interrupts its current task.
+:unfurl job approve [ENSEMBLE]: Review the job that a chat planned, and run it in this terminal if you say yes. See `Approve jobs in a terminal`.
 
 A job's phase is one of:
 

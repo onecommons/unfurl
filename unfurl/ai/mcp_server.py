@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -34,9 +35,12 @@ from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
 from .. import DefaultNames, __version__
+from ..approval import job_options, remove_request, save_request
+from ..job import JobApproval, approve_jobs_setting
+from ..jobruns import find_runs, utc_now
 from ..localenv import LocalEnv, Project
 from ..logs import SensitiveFilter
-from ..reporting import will_run_summary
+from ..reporting import planned_tasks, will_run_summary
 from ..util import UnfurlError
 
 T = TypeVar("T")
@@ -62,7 +66,13 @@ The status tools read what Unfurl recorded; they don't check live resources. A j
 
 JOB_INSTRUCTIONS = """
 
-To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. If it returns before the job ends, call wait_job until it does. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan. Your client may run tools without asking the user, so never call run_job until the user has approved that plan in the chat."""
+To change an ensemble, call plan and show the user what will run. They approve each plan, usually in a terminal.
+
+If the plan has approve_command, show the user that command, ask them to run it in a terminal and to tell you when it's done. The job runs there, and run_job refuses it. Don't say that the job ran until you have called job_status after they tell you: if its job is still the plan's latest_job, no new job ran, for example because the user said no. If the plan has why_terminal, tell the user. Never change the approve_jobs setting yourself.
+
+If the plan has no approve_command, the user approves it in the chat. Once they do, call run_job with the plan's ensemble, digest and will_run. If it returns before the job ends, call wait_job until it does. Your client may run tools without asking the user, so never call run_job until the user has approved that plan in the chat.
+
+If a job handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
 
 EnsembleName = Annotated[
     str,
@@ -224,6 +234,9 @@ class Plan(TypedDict):
     tasks: List[PlannedTask]
     digest: Optional[str]
     log: NotRequired[str]
+    approve_command: NotRequired[str]
+    why_terminal: NotRequired[str]
+    latest_job: NotRequired[Optional[str]]
 
 
 class _PlannedEvent(TypedDict):
@@ -309,24 +322,6 @@ def _planned_tasks(items: Sequence[JsonValue], instance: JsonValue = "") -> Iter
             yield _TASK.validate_python(found)
 
 
-def _job_options(
-    folder: str,
-    instances: Optional[List[str]],
-    dryrun: bool,
-    step_results: Optional[Dict[str, StepResult]],
-) -> List[str]:
-    """The options that a job and its plan share. Results go in files in ``folder``."""
-    options = [f"--instance={name}" for name in instances or []]
-    if dryrun:
-        options.append("--dryrun")
-    for step_id, result in (step_results or {}).items():
-        path = os.path.join(folder, f"{step_id}.json")
-        with open(path, "w") as f:
-            json.dump(result, f)
-        options.append(f"--step-result={step_id}=@{path}")
-    return options
-
-
 def _pending_step(listed: _Step) -> PendingStep:
     manual = listed.get("kind") == "manual"
     return {**listed, "carried_out_by": "the user" if manual else "you"}
@@ -345,6 +340,10 @@ def _concrete_instances(node: _StatusNode) -> Iterator[Instance]:
                 instance["target"] = child["target"]
             yield instance
         yield from _concrete_instances(child)
+
+
+def _approve_command(file: str) -> str:
+    return f"unfurl job approve {shlex.quote(file)}"
 
 
 def _reviewed_digest(will_run: List[str], step_results: Optional[Dict[str, StepResult]]) -> str:
@@ -456,7 +455,11 @@ class ProjectCommands:
         dryrun: bool,
         step_results: Optional[Dict[str, StepResult]],
     ) -> Plan:
-        """Plan a job. There's no digest if it can't run."""
+        """Plan a job. There's no digest if it can't run.
+
+        If the user approves jobs in a terminal, save it for ``unfurl job approve``."""
+        remove_request(file)
+        approval = self.job_approval(file)
         with tempfile.TemporaryDirectory() as folder:
             events = os.path.join(folder, "events.jsonl")
             done = self.run(
@@ -465,7 +468,7 @@ class ProjectCommands:
                 f"--workflow={'undeploy' if workflow == 'teardown' else workflow}",
                 "--jobexitcode=abort",
                 f"--events={events}",
-                *_job_options(folder, instances, dryrun, step_results),
+                *job_options(folder, instances, dryrun, step_results),
                 file,
                 timeout=PLAN_TIMEOUT,
             )
@@ -491,7 +494,37 @@ class ProjectCommands:
         log = _log_path(done)
         if log and any("errors" in task for task in tasks):
             found["log"] = log
+        if approval.where == "terminal" and not done.returncode:
+            save_request(
+                file,
+                {
+                    "planned": utc_now(),
+                    "workflow": workflow,
+                    "instances": instances or [],
+                    "dryrun": dryrun,
+                    "step_results": step_results or {},
+                    "digest": planned["plan_digest"],
+                    "tasks": planned_tasks(planned["plan"]),
+                },
+            )
+            runs = find_runs(file)
+            found["approve_command"] = _approve_command(file)
+            if approval.why:
+                found["why_terminal"] = approval.why
+            found["latest_job"] = runs[0].id if runs else None
         return found
+
+    def job_approval(self, file: str) -> JobApproval:
+        """Where the user approves the ensemble's jobs, as its settings are now."""
+        try:
+            with self._lock:
+                return approve_jobs_setting(LocalEnv(file, readonly=True))
+        except UnfurlError:
+            # the error can quote a setting's value
+            raise ToolError(
+                "The ai settings of this ensemble's environment can't be read or are invalid, so no"
+                f" job can run. The user can see why with: unfurl ai providers --ensemble {shlex.quote(file)}"
+            ) from None
 
     def start_job(
         self,
@@ -504,6 +537,13 @@ class ProjectCommands:
         step_results: Optional[Dict[str, StepResult]],
     ) -> StartedJob:
         """Start a job in the background if its own plan has this digest and will_run."""
+        approval = self.job_approval(file)
+        if approval.where == "terminal":
+            raise ToolError(
+                "No job started: the user approves this ensemble's jobs in a terminal. After you"
+                f" call plan, ask them to run this command there: {_approve_command(file)}"
+                + (f"\n{approval.why}" if approval.why else "")
+            )
         plan_digest, _, reviewed = digest.partition("-")
         if reviewed != _reviewed_digest(will_run, step_results):
             raise ToolError(
@@ -521,7 +561,7 @@ class ProjectCommands:
                 f"--expect-plan={plan_digest}",
                 # the digest isn't a secret: a chat can make one up that matches another will_run
                 f"--expect-tasks={json.dumps(will_run)}",
-                *_job_options(folder, instances, dryrun, step_results),
+                *job_options(folder, instances, dryrun, step_results),
                 file,
                 timeout=PLAN_TIMEOUT,
             )
@@ -587,7 +627,13 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         there's nothing to run. If digest is null, the job can't run. A
         task's errors has only their types: the user can read the messages in the file that log
         names. If there is a digest, a task with errors may not run, but the others do. Tell the user about
-        not_deleted: instances that a teardown leaves because templates are missing."""
+        not_deleted: instances that a teardown leaves because templates are missing.
+
+        If there is an approve_command, as there is by default, don't call run_job: show the user
+        that command, ask them to run it in a terminal, and to tell you when it's done. Then call
+        job_status. If its job is still latest_job, the ensemble's last job before this plan, no
+        new job ran. If there is a why_terminal, tell the user: it says why a setting that asks for
+        approval in the chat doesn't apply."""
         file, _ = commands.find_ensemble(ensemble)
         return commands.plan(file, workflow, instances, dryrun, step_results)
 
@@ -616,14 +662,18 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         dryrun: DryRun = False,
         step_results: StepResults = None,
     ) -> JobStatus:
-        """Run a plan that the user approved. This changes or destroys real resources.
+        """Run a plan that the user approved in the chat. This changes or destroys real resources.
+
+        It refuses a plan that has an approve_command: the user runs that command instead. That's
+        the default, unless the user sets approve_jobs to chat.
 
         Call plan first, show the user what will run and any step results you will report, and
         wait for their yes in the chat: your client may not ask them. Every plan needs its own
         approval, also one that continues a job that handed out steps.
 
         Users: don't choose "always allow" for this tool, and turn off any mode that runs tools
-        without asking, such as auto mode. Unfurl can't tell whether you approved a plan.
+        without asking, such as auto mode. Unfurl can't tell whether you approved a plan in the
+        chat. To approve jobs in a terminal, remove approve_jobs from your settings.
 
         Pass the same arguments as to plan. If they're different, or the plan has changed since,
         nothing runs. The job runs in the background. The result is the same as wait_job's: while
@@ -736,7 +786,8 @@ def create_server(project_path: str, read_only: bool = False) -> MCPServer:
 
         The phase is running, waiting_for_caller (it ended with tasks that wait for a result
         or are paused), completed, failed, cancelled, interrupted or unknown (it ran on
-        another machine). log is a file on the user's computer."""
+        another machine). log is a file on the user's computer. If the job lists pending_steps,
+        do the ones carried_out_by you: don't ask the user for their results."""
         file, _ = commands.find_ensemble(ensemble)
         return commands.job("status", file, job_id)
 

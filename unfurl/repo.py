@@ -1766,6 +1766,12 @@ class GitRepo(Repo):
         )[1]
         return [name for name in out.split("\0") if name]
 
+    def may_track(self, path: str) -> bool:
+        """Whether git tracks this file, with its name in any case, or can't tell."""
+        rel_path = os.path.relpath(path, self.working_dir)
+        status, out, _ = self.run_cmd(["ls-files", "-z", "--", f":(top,icase,literal){rel_path}"])
+        return bool(status or out)
+
     def remove_tracked_dir(self, rel_path: str) -> List[str]:
         """Stage removal of the files git tracks under rel_path; return them."""
         tracked = self.list_tracked(rel_path)

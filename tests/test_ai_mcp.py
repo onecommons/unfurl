@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
@@ -27,6 +28,7 @@ from unfurl.ai.mcp_server import (
     _error_message,
     _reviewed_digest,
 )
+from unfurl.approval import _request_path
 from unfurl.reporting import MAX_WILL_RUN, will_run_summary
 from unfurl.util import UnfurlError
 
@@ -102,10 +104,13 @@ def _call(*calls: Call) -> List[Any]:
 
 
 @pytest.fixture
-def project():
+def project(tmp_path, monkeypatch):
+    """The user approves jobs in the chat, unless a test changes that."""
     runner = CliRunner()
     with runner.isolated_filesystem():
         init_project(runner)
+        _approve_in("chat", str(tmp_path / "home"))
+        monkeypatch.setenv("UNFURL_HOME", str(tmp_path / "home"))
         yield runner
 
 
@@ -151,6 +156,8 @@ def test_the_tools_and_their_hints(project):
     assert "always allow" in tools["run_job"].description
     assert "auto mode" in tools["run_job"].description
     assert "until the user has approved that plan" in instructions
+    assert "approve_command" in instructions and "approve_command" in tools["plan"].description
+    assert "Never change the approve_jobs setting" in instructions
 
 
 STEPS = MANIFEST.replace("CHANGE", "the DNS change").replace("INSTRUCTIONS", "Approve it")
@@ -583,3 +590,215 @@ def test_will_run_names_the_tasks_that_arent_skipped():
     assert found[-1] == f"and 8 {more}"
     teardown = [{**task, "operation": "delete"} for task in many]
     assert len(will_run_summary(teardown)) == len(teardown)
+
+
+def _approve_in(where: str, folder: str = ".") -> None:
+    """Set approve_jobs in the project in this folder."""
+    os.makedirs(folder, exist_ok=True)
+    config = {
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "Project",
+        "ensembles": [{"file": "ensemble/ensemble.yaml"}] if folder == "." else [],
+        "environments": {"defaults": {"ai": {"approve_jobs": where}}},
+    }
+    _write(f"{folder}/unfurl.yaml", json.dumps(config))
+
+
+ENSEMBLE_FILE = "ensemble/ensemble.yaml"
+
+
+def test_a_job_approved_in_a_terminal(project):
+    from tests.test_closed_terminal import QUESTION, Terminal
+    from tests.test_job_approve import WARNING
+
+    _write(ENSEMBLE_FILE, STEPS)
+    _approve_in("terminal")
+    (planned,) = _call(("plan", DEPLOY))
+    assert "which wins" in planned["why_terminal"]  # the home project says "chat"
+    path = os.path.realpath(ENSEMBLE_FILE)
+    assert planned["approve_command"] == f"unfurl job approve {path}"
+    assert planned["latest_job"] is None
+
+    def in_terminal() -> Any:
+        command = planned["approve_command"].split()[1:]
+        # from another folder
+        return Terminal(sys.executable, "-m", "unfurl", *command, cwd=Path(path).parent)
+
+    terminal = in_terminal()
+    assert WARNING not in terminal.read_until(QUESTION)
+    terminal.answer("y")
+    assert terminal.wait() == 65
+    (job,) = _call(("job_status", {}))
+    assert job["phase"] == "waiting_for_caller"
+    (step,) = job["pending_steps"]
+    results = {step["step_id"]: {"outputs": {"ticket": "T1"}}}
+    (planned,) = _call(("plan", {**DEPLOY, "step_results": results}))
+    assert planned["latest_job"] == job["job"]
+    terminal = in_terminal()
+    assert WARNING not in terminal.read_until(QUESTION) and '"T1"' in terminal.output
+    terminal.answer("n")
+    assert terminal.wait() == 1
+    assert _call(("job_status", {}))[0]["job"] == planned["latest_job"]
+    (planned,) = _call(("plan", {**DEPLOY, "step_results": results}))
+    terminal = in_terminal()
+    terminal.answer("y")
+    assert terminal.wait() == 0
+    (job,) = _call(("job_status", {}))
+    assert job["phase"] == "completed" and job["job"] != planned["latest_job"]
+
+
+def test_a_prompt_step_approved_in_a_terminal(project):
+    from tests.test_closed_terminal import QUESTION, Terminal
+    from tests.test_job_approve import WARNING
+
+    example = Path(__file__).parent.parent / "docs/examples/configurators-9.yaml"
+    _write(ENSEMBLE_FILE, example.read_text())
+    _approve_in("terminal")
+
+    def approve(planned: Dict[str, Any]) -> Any:
+        command = planned["approve_command"].split()[1:]
+        terminal = Terminal(sys.executable, "-m", "unfurl", *command)
+        assert WARNING not in terminal.read_until(QUESTION)
+        terminal.answer("y")
+        return terminal
+
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["will_run"] == ["configure calculator"]
+    assert approve(planned).wait() == 65
+    job, waited = _call(("job_status", {}), ("wait_job", {"seconds": 1}))
+    assert job == waited and job["phase"] == "waiting_for_caller"
+    (step,) = job["pending_steps"]
+    assert step["kind"] == "prompt" and step["carried_out_by"] == "you"
+    assert "17 multiplied by 23" in step["instructions"]
+    results = {step["step_id"]: {"outputs": {"product": 391}}}
+    (planned,) = _call(("plan", {**DEPLOY, "step_results": results}))
+    assert planned["latest_job"] == job["job"]
+    terminal = approve(planned)
+    assert '(configure calculator): {"outputs": {"product": 391}}\n' in terminal.output
+    assert terminal.wait() == 0
+    done, status = _call(("job_status", {}), ("ensemble_status", {}))
+    assert done["phase"] == "completed" and done["job"] != job["job"]
+    assert not done["pending_steps"] and status["status"] == "ok"
+    assert "product: 391" in Path(ENSEMBLE_FILE).read_text()
+
+
+def test_run_job_starts_nothing_if_jobs_are_approved_in_a_terminal(project):
+    _write(ENSEMBLE_FILE, FAILING)
+    _approve_in("chat")
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["digest"] and not {"approve_command", "latest_job"} & set(planned)
+    request = _request_path(ENSEMBLE_FILE)
+    assert not os.path.exists(request)
+
+    async def use(client: Client) -> List[str]:
+        _approve_in("terminal")  # the server is running
+        errors = []
+        for workflow in ("deploy", "teardown", "stop", "check", "discover"):
+            for dryrun in (False, True):
+                args = {"workflow": workflow, "dryrun": dryrun, **_reviewed(planned)}
+                result = await client.call_tool("run_job", args)
+                assert result.is_error
+                errors.append(result.content[0].text)
+        return errors
+
+    for error in _with_client(use):
+        assert "No job started" in error and "unfurl job approve /" in error
+    assert _call(("list_jobs", {})) == [[]]
+    assert not os.path.exists(request)
+
+
+def test_a_new_plan_replaces_the_request(project):
+    def ask() -> None:
+        _approve_in("terminal")
+        _write(ENSEMBLE_FILE, FAILING)
+        assert _call(("plan", DEPLOY))[0]["approve_command"]
+        assert os.stat(request).st_mode & 0o777 == 0o600
+
+    request = _request_path(ENSEMBLE_FILE)
+    ask()
+    first = Path(request).read_text()
+    ask()
+    assert Path(request).read_text() != first
+    # a plan with errors has no digest
+    _write(ENSEMBLE_FILE, ENSEMBLE.replace('command: "%s"', "command: {eval: {secret: missing}}"))
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["digest"] is None and "approve_command" not in planned
+    assert not os.path.exists(request)
+    ask()
+    _write(ENSEMBLE_FILE, SENSITIVE.replace("TYPE", "integer"))
+    assert isinstance(_call(("plan", DEPLOY))[0], str)
+    assert not os.path.exists(request)
+    ask()
+    _approve_in("chat")
+    assert "approve_command" not in _call(("plan", DEPLOY))[0]
+    assert not os.path.exists(request)
+
+
+def test_a_terminal_is_the_default(project, monkeypatch):
+    _write(ENSEMBLE_FILE, FAILING)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["approve_command"] and "why_terminal" not in planned
+    assert "No job started" in _call(("run_job", {**DEPLOY, **_reviewed(planned)}))[0]
+
+
+def test_the_chat_says_why_its_approval_doesnt_count(project, monkeypatch):
+    _write(ENSEMBLE_FILE, FAILING)
+    _approve_in("chat")  # in a file that git tracks
+    (planned,) = _call(("plan", DEPLOY))
+    assert "approve_command" not in planned  # the home project says "chat" too
+    monkeypatch.setenv("UNFURL_HOME", "")
+    (planned,) = _call(("plan", DEPLOY))
+    why = planned["why_terminal"]
+    assert planned["approve_command"] and "unfurl.yaml. It only counts in the home project" in why
+    assert why in _call(("run_job", {**DEPLOY, **_reviewed(planned)}))[0]
+
+
+def test_the_home_projects_terminal_wins(project, monkeypatch):
+    _write(ENSEMBLE_FILE, FAILING)
+    _approve_in("chat")
+    _approve_in("terminal", "home")
+    monkeypatch.setenv("UNFURL_HOME", os.path.abspath("home"))
+    (planned,) = _call(("plan", DEPLOY))
+    assert planned["approve_command"] and "which wins" in planned["why_terminal"]
+    assert "No job started" in _call(("run_job", {**DEPLOY, **_reviewed(planned)}))[0]
+
+
+def test_invalid_settings_stop_run_job(project):
+    _write(ENSEMBLE_FILE, FAILING)
+    (planned,) = _call(("plan", DEPLOY))
+    config = {
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "Project",
+        "ensembles": [{"file": ENSEMBLE_FILE}],
+        "environments": {"defaults": {"ai": {"executor": ["MARKER"]}}},
+    }
+    _write("unfurl.yaml", json.dumps(config))
+    error, jobs = _call(("run_job", {**DEPLOY, **_reviewed(planned)}), ("list_jobs", {}))
+    assert "ai settings" in error and "MARKER" not in error
+    assert jobs == []
+    _approve_in("chat")
+
+    async def use(client: Client) -> Any:
+        _approve_in("Terminal")  # the server can't start with it
+        return await client.call_tool("run_job", {**DEPLOY, **_reviewed(planned)})
+
+    assert _with_client(use).is_error
+    _approve_in("chat")
+    assert _call(("list_jobs", {})) == [[]]
+
+
+def test_cancel_a_job_without_the_terminal(project):
+    _approve_in("terminal")
+    go = os.path.abspath("go")
+    _write(ENSEMBLE_FILE, ENSEMBLE % f"until test -e {go}; do sleep 0.1; done")
+    command = [sys.executable, "-m", "unfurl", "deploy", "--detach", "--approve", "--output=json"]
+    done = subprocess.run([*command, ENSEMBLE_FILE], capture_output=True, text=True)
+    job = {"job_id": json.loads(done.stdout)["job"]}
+    try:
+        (cancelled,) = _call(("cancel_job", job))
+        assert "will stop after its current task" in cancelled
+    finally:
+        _write("go", "")
+        (ended,) = _call(("wait_job", {**job, "seconds": 45}))
+    assert ended["phase"] == "cancelled"

@@ -715,9 +715,13 @@ class CliSettings(TypedDict, total=False):
     response_format: ResponseFormat
 
 
+ApproveJobs = Literal["chat", "terminal"]
+
+
 class AiSettings(TypedDict, total=False):
     executor: Union[str, List[str]]
     max_access: AccessLevel
+    approve_jobs: ApproveJobs
     api_providers: Dict[str, ApiSettings]
     cli_providers: Dict[str, CliSettings]
 
@@ -843,6 +847,8 @@ def ai_settings(value: JsonValue) -> AiSettings:
     max_access = _access_level(value.get("max_access"))
     if max_access:
         settings["max_access"] = max_access
+    if "approve_jobs" in value:
+        settings["approve_jobs"] = "chat" if value["approve_jobs"] == "chat" else "terminal"
     return settings
 
 

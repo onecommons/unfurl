@@ -55,7 +55,7 @@ from . import (
     is_version_unreleased,
 )
 from . import init as initmod
-from . import job_cli
+from . import approval, job_cli
 from . import logs, version_tuple
 from .detach import DetachedCaller, run_detached
 from .job import start_job, Job
@@ -464,6 +464,9 @@ expectTasksOption = click.option(
     "--expect-tasks", metavar="JSON", callback=_parse_expected_tasks, hidden=True
 )
 
+# for "unfurl job approve": always ask, and show the chat's request that has this hash
+approvalRequestOption = click.option("--approval-request", metavar="HASH", hidden=True)
+
 readonlyJobControlOptions = option_group(
     eventsOption,
     click.option(
@@ -526,6 +529,7 @@ readonlyJobControlOptions = option_group(
     ),
     expectPlanOption,
     expectTasksOption,
+    approvalRequestOption,
     rich_group=job_control_group_label,
 )
 jobControlOptions = option_group(
@@ -990,7 +994,10 @@ def _run_remote(runtime, options, ensemble):
     else:
         env, remote, shell = _remote_cmd(runtime, cmdLine, version_check)
     logger.debug("executing remote command: %s", remote)
-    rv = subprocess.call(remote, env=env, shell=shell)
+    if options.get("approval_request") is not None:
+        rv = approval.run_and_wait(remote, env, shell)
+    else:
+        rv = subprocess.call(remote, env=env, shell=shell)
     if options.get("standalone_mode") is False:
         return rv
     else:
@@ -1214,11 +1221,37 @@ def _start_detached(options: dict) -> int:
     return _exit_with(code, options)
 
 
+REQUEST_REPLACED = (
+    "the chat's request was replaced or removed, so no job started."
+    ' To see the new one, run "unfurl job approve" again.'
+)
+
+
 def _abort_run_file(run_file: RunFile, job: Job, options: dict) -> None:
     """Record that the job ended with an exception."""
     job.aborted = True
     events_path = job.events.path if job.events else None
     _finish_run_file(run_file, job, 1, options["logfile"], events_path)
+
+
+def _ask_for_approval(job: Job, request_hash: str) -> bool:
+    """Show the chat's request and this job's plan, then ask."""
+    ensemble = job.manifest.path or ""
+    request, found = approval.load_request(ensemble)
+    if not request or found != request_hash:
+        raise UnfurlError(REQUEST_REPLACED)
+    click.echo(approval.describe_request(job, request))
+    if yesno("proceed with job?"):
+        return True
+    if sys.stdin.isatty():  # if the terminal closed, the user didn't answer
+        approval.take_request(ensemble, request_hash)
+    return False
+
+
+def _start_approved(run_file: RunFile, ensemble: str, request_hash: str) -> None:
+    if not approval.take_request(ensemble, request_hash):
+        raise UnfurlError(REQUEST_REPLACED)
+    run_file.start()
 
 
 def _run_local(ensemble: Optional[str], options: dict):
@@ -1234,6 +1267,9 @@ def _run_local(ensemble: Optional[str], options: dict):
             raise click.UsageError(
                 "--interactive needs a terminal; use --run-until or --step"
             )
+    request_hash = options.get("approval_request")
+    if request_hash is not None and not sys.stdin.isatty():
+        raise click.UsageError("--approval-request needs a terminal")
     caller = None
     if options.get("detach"):
         caller = DetachedCaller.from_environ()
@@ -1266,19 +1302,27 @@ def _run_local(ensemble: Optional[str], options: dict):
                 interrupted,
             )
         if not job.unexpectedAbort and not job.jobOptions.planOnly and proceed:
-            # --interactive asks before each task instead
-            if (
-                options.get("approve")
-                or options.get("interactive")
-                or (
-                    caller.ask("proceed with job?")
-                    if caller
-                    else yesno("proceed with job?", err=_json_output(options))
+            if request_hash is not None:
+                approved = _ask_for_approval(job, request_hash)
+            else:
+                # --interactive asks before each task instead
+                approved = (
+                    options.get("approve")
+                    or options.get("interactive")
+                    or (
+                        caller.ask("proceed with job?")
+                        if caller
+                        else yesno("proceed with job?", err=_json_output(options))
+                    )
                 )
-            ):
+            if approved:
                 assert rendered
                 run_file = RunFile(job, options["logfile"], options)
-                if caller:
+                if request_hash is not None:
+                    job.on_start = functools.partial(
+                        _start_approved, run_file, job.manifest.path or "", request_hash
+                    )
+                elif caller:
                     job.on_start = functools.partial(caller.start, job, run_file, options)
                 else:
                     job.on_start = run_file.start
@@ -1294,6 +1338,8 @@ def _run_local(ensemble: Optional[str], options: dict):
                     raise
             else:
                 declined = True
+        elif request_hash is not None and not job.aborted:
+            click.echo("The plan has nothing to do, so no job started.")
         if job.unexpectedAbort:
             click.echo("Job unexpected aborted", err=_json_output(options))
             if verbose > 0:
@@ -1331,6 +1377,8 @@ def _run_local(ensemble: Optional[str], options: dict):
         _finish_run_file(run_file, job, _exit_code(job, options), log_path, events_path)
     if job and job.interrupted:
         raise job.interrupted
+    if request_hash is not None and declined:
+        return _exit_with(1, options)
     if caller and job and not caller.started:
         if declined:
             return _exit_with(1, options)

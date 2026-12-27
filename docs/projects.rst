@@ -281,13 +281,19 @@ Put it in an environment in `unfurl.yaml`, or in your home project's `unfurl.yam
           api:ollama: {model: llama3.3, api_base: "http://gpu-box:11434"}
           claude: {extra_flags: ["--model", "opus"]}
 
-It has three keys:
+It has four keys:
 
 :executor: How to run prompts. It takes the same values as ``--prompt-executor``: ``agent``, ``caller``, or a provider followed by its arguments, like ``claude --model opus``.
   It also takes a list of providers, like ``[api:anthropic, claude]``.
   Unfurl tries them in that order. See `Choosing who runs a prompt`.
 :max_access: The most a prompt's agent may do: ``none``, ``read``, ``write`` or ``full``.
   See `Prompt access`.
+:approve_jobs: Where you approve the jobs that a chat plans with ``unfurl ai mcp``:
+
+  * ``terminal`` (default): In a terminal, with ``unfurl job approve``. The chat can plan a job but can't start it. See `Approve jobs in a terminal`.
+  * ``chat``: In the chat. Unfurl can't check that you did, so set your chat app to ask before every ``run_job`` call. It only has an effect in some files: see `Approve jobs in the chat`.
+
+  It doesn't affect jobs that you, a script or an agent with a shell start with commands such as ``unfurl deploy``.
 :providers: Settings for each provider, by name. See `Provider settings`.
 
 Unfurl reports a value of the wrong type when it loads `unfurl.yaml`, and ignores keys it doesn't know.
@@ -301,6 +307,7 @@ A more specific environment overrides individual settings of a provider.
 For example, a named environment can set ``api:anthropic``'s ``model`` and keep the ``api_base`` from ``defaults``.
 ``executor``, ``extra_flags``, ``packages`` and a ``command`` list replace the ones they override instead of adding to them.
 So a named environment's ``executor: [codex]`` replaces an ``executor`` list in ``defaults``.
+``approve_jobs`` is an exception: if any file sets it to ``terminal`` for the environment, ``chat`` in another file has no effect.
 
 The command line wins over these settings:
 
@@ -836,9 +843,11 @@ Use the MCP server if you don't want ``agy`` to run ``unfurl`` commands itself.
 
 3. Start ``agy`` in the project and enter ``/mcp``. Wait until it lists the server's tools.
 
-With the ``ask`` rules, ``agy`` asks you before each job, also in its auto mode.
-Without them, ``agy`` runs a job without asking.
-With ``--print``, ``agy`` can't ask you, so it refuses to run the job.
+You `approve jobs in a terminal <Approve jobs in a terminal>` by default. If you `approve them in the chat <Approve jobs in the chat>`, you need the ``ask`` rules:
+
+* With them, ``agy`` asks you before each job, also in its auto mode.
+* Without them, ``agy`` runs a job without asking.
+* With ``--print``, ``agy`` can't ask you, so it refuses to run the job.
 
 What you can ask
 ----------------
@@ -859,12 +868,11 @@ For example, this ensemble has a prompt operation:
 .. literalinclude:: ./examples/configurators-9.yaml
   :language: yaml
 
-1. Ask the chat to deploy. It plans the job and shows you the tasks. Planning runs no tasks, but it can install tools.
-2. Approve the plan. The chat calls ``run_job``, and your chat app asks you to allow the call, unless it's in a mode that `runs tools without asking <Approve each plan>`.
-3. ``run_job`` waits up to 10 seconds for the job, so a short job's result comes at once. The chat waits for a longer one with ``wait_job``. The job runs in the background, so it continues if you close the chat.
-4. The job stops at the prompt operation with a `pending step<Pending steps>`. The chat answers the prompt, "What is 17 multiplied by 23?".
-5. The chat plans again with the result, ``{"product": 391}``.
-6. Approve the new plan. The second job applies the result and completes.
+1. Ask the chat to deploy. It plans the job, and shows you the tasks and an ``unfurl job approve`` command. Planning runs no tasks, but it can install tools.
+2. Run that command in a terminal, check the tasks and press ``y``. The job runs in that terminal. See `Approve jobs in a terminal`.
+3. The job stops at the prompt operation with a `pending step<Pending steps>`. Tell the chat that the job is done. It reads the result and answers the prompt, "What is 17 multiplied by 23?".
+4. The chat plans again with its answer, ``{"product": 391}``.
+5. Approve the new plan in the same way. The second job applies the answer and completes.
 
 A step of kind ``prompt`` is for the chat, and a step of kind ``manual`` is for you.
 For a ``manual`` step, the chat shows you the instructions and asks you for the outputs.
@@ -875,11 +883,69 @@ Approving a plan doesn't cover what it does there.
 The chat can run the ``deploy``, ``teardown``, ``stop``, ``check`` and ``discover`` workflows.
 Ask it to check the project if you want to know what live resources exist: ``check`` updates the recorded status.
 
-Approve each plan
------------------
+The chat only sees the types of a plan's errors, because their messages can include sensitive values.
+It tells you which log file has the messages.
+
+To look without running jobs, add ``--read-only`` to ``args``.
+It leaves out the tools that plan, run and cancel jobs.
+A cloud map search can still clone the cloud map into the project.
+
+Approve jobs in a terminal
+--------------------------
+
+You approve each job in a terminal, unless you choose to `approve jobs in the chat <Approve jobs in the chat>`.
+The chat can't start a job itself.
+
+1. Ask the chat to plan a job. It shows you the tasks and a command, such as ``unfurl job approve /Users/you/my-project/ensemble/ensemble.yaml``.
+2. Run that command in a terminal. In the project's folder, ``unfurl job approve`` is enough for its default ensemble.
+3. Check the tasks and step results that it shows, and press ``y``. The job runs in that terminal.
+4. Tell the chat that the job is done. The chat reads the result.
+
+``unfurl job approve`` makes its own plan, in your shell, and runs the plan that it shows.
+If that plan isn't the one that the chat made, it says what's different before it asks.
+Your shell's environment variables can cause a difference, because a desktop app doesn't have them.
+
+It always asks, also for ``check``. ``UNFURL_APPROVE`` has no effect on it.
+The chat's request is gone once the job starts or you say no. To run the job again, ask the chat for a new plan.
+A new plan also replaces the request.
+
+Every job needs a new approval, including one that continues after a step.
+The chat can still cancel a job.
+
+An agent that can run commands or write files can change the setting or run ``unfurl deploy --approve``.
+Use the agent's own permission rules to prevent that.
+
+Approve jobs in the chat
+------------------------
+
+To approve jobs in the chat, set ``approve_jobs`` to ``chat`` in the environment's `ai<prompt_ai_settings>` section:
+
+.. code-block:: YAML
+
+  environments:
+    production:
+      ai:
+        approve_jobs: chat
+
+It only has an effect in one of these files:
+
+* A file in your home project, such as ``~/.unfurl_home/unfurl.yaml``. It applies to all your projects.
+* The project's ``local/unfurl.yaml``, if git doesn't track that file. The project's `unfurl.yaml` has to include it, as it does in a project that ``unfurl init`` created: ``+?include-local: local/unfurl.yaml``.
+
+``chat`` has no effect in any other file, such as the project's `unfurl.yaml` or a file that ``local/unfurl.yaml`` includes, because someone else can write those.
+``terminal`` in any file wins over ``chat``.
+If ``chat`` has no effect, the chat tells you why when it plans a job.
+Unfurl ignores a key it doesn't know, so a misspelled ``approve_jobs`` means ``terminal``.
+
+The setting applies at once. You don't need to restart the server.
+
+The chat then calls ``run_job`` after you approve a plan, and your chat app asks you to allow the call.
+``run_job`` waits up to 10 seconds for the job, so a short job's result comes at once.
+The chat waits for a longer one with ``wait_job``.
+The job runs in the background, so it continues if you close the chat.
 
 Every new plan needs your approval, including a plan that only continues a job.
-Unfurl can't tell whether you approved a plan.
+Unfurl can't tell whether you approved a plan in the chat.
 Only your chat app can make sure that you're asked before ``run_job``.
 Set your app to ask before every ``run_job`` call, and **never choose "always allow" for it**.
 
@@ -887,10 +953,10 @@ Set your app to ask before every ``run_job`` call, and **never choose "always al
 
   In a mode that runs tools without asking, such as auto mode in Claude Desktop, your app may not ask before ``run_job``.
   Unfurl tells the model to wait for your approval in the chat, but nothing enforces that.
-  Turn that mode off before you work on real resources, or start the server with ``--read-only``.
+  Don't use that mode together with ``approve_jobs: chat``.
 
 Your app's question shows the arguments of ``run_job``, so check them each time.
-The second ``run_job`` call above has these arguments:
+In the example above, the second ``run_job`` call has these arguments:
 
 .. code-block:: json
 
@@ -911,18 +977,11 @@ It misses some changes: see `Running only the plan you reviewed`.
 ``ensemble`` is the path of the ensemble that the job changes, in the project.
 If the question shows ``dryrun``, the job is only simulated. ``run_job`` refuses arguments it doesn't have, such as ``dry_run``.
 
-The chat only sees the types of a plan's errors, because their messages can include sensitive values.
-It tells you which log file has the messages.
-
-To look without running jobs, add ``--read-only`` to ``args``.
-It leaves out the tools that plan, run and cancel jobs.
-A cloud map search can still clone the cloud map into the project.
-
 Limits
 ------
 
 * The tools can't pass ``--force``, ``--prune``, ``--var``, ``--commit`` or ``--use-environment`` to a job.
-* ``run_job`` needs a local or ``venv:`` `runtime <Execution Runtime>`, because it runs jobs with ``--detach``. See `background jobs`.
+* The chat can't plan or run jobs with a ``docker:`` `runtime <Execution Runtime>`, only with a local or ``venv:`` one. ``unfurl job approve`` can't apply step results with it either.
 
 Browser-based Admin User Interface
 ==================================
