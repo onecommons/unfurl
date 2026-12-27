@@ -24,13 +24,17 @@
       background-color: var(--gl-background-color-strong);
     }
 
+    .super-topbar ul {
+      gap: 4px;
+    }
+
     .super-topbar .top-nav-button {
       display: flex;
       align-items: center;
       gap: 8px;
       padding: 6px 12px;
       border: 0;
-      /* reserved in both themes so the active state does not change the height */
+      /* reserved so the active state does not change the height */
       border-bottom: 2px solid transparent;
       border-radius: 0;
       background: transparent;
@@ -42,9 +46,10 @@
     }
 
     /*
-     * 15.11 gave .active the same treatment as :hover, but a different one per
-     * theme: an underline in light (framework/header.scss) and a filled pill in
-     * dark (oc/app/assets/stylesheets/onecommons_dark_mode_overrides.scss).
+     * As in 15.11, .active is an underline in light (framework/header.scss) and
+     * a filled pill in dark
+     * (oc/app/assets/stylesheets/onecommons_dark_mode_overrides.scss). Unlike
+     * 15.11, :hover is a grey pill in dark, so it doesn't look like .active.
      * $uf_primary_teal is #00D2D9 in onecommons_variables.scss.
      */
     .super-topbar .top-nav-button:hover,
@@ -53,10 +58,17 @@
       color: var(--gl-text-color-default);
     }
 
-    :root.gl-dark .super-topbar .top-nav-button:hover,
-    :root.gl-dark .super-topbar .top-nav-button.active {
-      border-bottom-color: transparent;
+    :root.gl-dark .super-topbar .top-nav-button {
+      padding: 4px 12px;
+      border-bottom-width: 0;
       border-radius: 4px;
+    }
+
+    :root.gl-dark .super-topbar .top-nav-button:hover {
+      background-color: rgba(255, 255, 255, 0.12);
+    }
+
+    :root.gl-dark .super-topbar .top-nav-button.active {
       background-color: #00d2d9;
       color: #121212;
     }
