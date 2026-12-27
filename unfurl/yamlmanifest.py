@@ -477,7 +477,7 @@ class YamlManifest(ReadOnlyManifest):
     lockfile = None
     lfs_locked: Optional[str] = None
     lfs_url: Optional[str] = None
-    CACHE_VERSION = 10
+    CACHE_VERSION = 11
 
     def __init__(
         self,
@@ -1517,6 +1517,10 @@ class YamlManifest(ReadOnlyManifest):
         use_cache = os.getenv("UNFURL_USE_CACHE") or ""
         if "nosave" not in use_cache and self.manifest.path:
             pickle_path = self.get_manifest_cache_path(self.manifest.path)
+            if not self.cacheable:
+                if os.path.exists(pickle_path):
+                    os.remove(pickle_path)
+                return
             os.makedirs(os.path.dirname(pickle_path), mode=0o700, exist_ok=True)
             # config_file_changed() only compares the file's size
             self.cache_mtimes[self.manifest.path] = os.path.getmtime(self.manifest.path)

@@ -89,6 +89,7 @@ class _LocalState(threading.local):
         # subtypes can registry themselves, so we can map TOSCA template names to instances
         # section_name => Map((module_name, template_name) => instance)
         self._all_templates: Dict[str, Dict[Tuple[str, str], "_ToscaType"]] = {}
+        self.discard_prints = False
         self.__dict__.update(kw)
 
 

@@ -1,6 +1,7 @@
 # Copyright (c) 2023 Adam Souzis
 # SPDX-License-Identifier: MIT
 import dataclasses
+from contextlib import nullcontext
 import inspect
 import io
 import itertools
@@ -63,6 +64,7 @@ from .loader import (
     get_allowed_modules,
 )
 from . import PATCH, WritePolicy, Repository, yaml_path_for
+from .reads import keep_reads, record_reads
 from ._yaml_visitor import YamlVisitor, requirement_node_name
 
 logger = logging.getLogger("tosca")
@@ -111,6 +113,7 @@ class PythonToYaml(YamlVisitor):
         modules=None,
         write_policy=WritePolicy.never,
         import_resolver=None,
+        save_imports=True,
     ):
         self.globals = namespace
         # use dict because python sets don't preserve insertion order
@@ -132,6 +135,7 @@ class PythonToYaml(YamlVisitor):
         else:
             self.modules = modules
         self.write_policy = write_policy
+        self.save_imports = save_imports
         self.import_resolver = import_resolver
         self.templates: List[ToscaType] = []
         self.current_module = None
@@ -360,6 +364,8 @@ class PythonToYaml(YamlVisitor):
     def _imported_module2yaml(self, module: ModuleType) -> Path:
         path = Path(get_module_path(module))
         yaml_path = yaml_path_for(path)
+        if not self.save_imports:
+            return yaml_path
         if module.__name__.startswith("unfurl"):
             logger.debug(
                 "skipping saving imported python module as YAML: "
@@ -380,17 +386,19 @@ class PythonToYaml(YamlVisitor):
         with open(path) as sf:
             src = sf.read()
         namespace: dict = dict(__file__=str(path))
-        yaml_dict = python_src_to_yaml_obj(
-            src,
-            namespace,
-            base_dir,
-            module.__name__,
-            self.yaml_cls,
-            self.safe_mode,
-            self.modules,
-            self.write_policy,
-            self.import_resolver,
-        )
+        # this runs the module again, but not the calls that others made to its functions
+        with keep_reads(str(path)):
+            yaml_dict = python_src_to_yaml_obj(
+                src,
+                namespace,
+                base_dir,
+                module.__name__,
+                self.yaml_cls,
+                self.safe_mode,
+                self.modules,
+                self.write_policy,
+                self.import_resolver,
+            )
         _write_yaml(
             self.write_policy,
             yaml_dict,
@@ -1216,7 +1224,8 @@ class _OperationProxy:
 # the format of the dependencies file Unfurl writes beside a conversion in __pycache__
 # 2: all the blueprint modules that were loaded, not only those with TOSCA types
 # 3: the conversion's header says if it was made in safe mode
-DEPENDENCIES_FORMAT = 3
+# 4: if the blueprint reads something outside it
+DEPENDENCIES_FORMAT = 4
 
 
 def _recorded_sources(converted: Path) -> Optional[List[str]]:
@@ -1254,8 +1263,10 @@ def python_src_to_yaml_obj(
     write_policy=WritePolicy.never,
     import_resolver=None,
     dependencies: Optional[List[str]] = None,
+    save_imports: bool = True,
 ) -> dict:
-    """Convert ``python_src`` to a TOSCA YAML document. If ``dependencies`` is given, the
+    """Convert ``python_src`` to a TOSCA YAML document and, with ``save_imports``, convert and save
+    the modules it imports that have no YAML yet. If ``dependencies`` is given, the
     source files of the blueprint modules loaded by then are appended to it, which can include
     modules that another conversion imported."""
     if modules is None:
@@ -1283,8 +1294,10 @@ def python_src_to_yaml_obj(
         modules,
         write_policy,
         import_resolver,
+        save_imports,
     )
-    yaml_dict = converter.module2yaml()
+    with nullcontext() if safe_mode else record_reads():
+        yaml_dict = converter.module2yaml()
     if dependencies is not None:
         dependencies.extend(
             dict.fromkeys([*converter.dependencies, *_blueprint_sources(modules)])

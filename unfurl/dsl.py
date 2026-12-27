@@ -54,6 +54,7 @@ from typing import (
     cast,
     TYPE_CHECKING,
 )
+from typing_extensions import TypedDict
 import tosca
 from tosca import (
     InstanceProxy,
@@ -99,6 +100,7 @@ from .merge import copy as copy_map
 from .support import Status
 from .repo import RepoView
 from .util import UnfurlError, UnfurlTaskError, get_base_dir
+from tosca.reads import OutsideRead, reads_of
 from tosca.python2yaml import (
     DEPENDENCIES_FORMAT,
     _OperationProxy,
@@ -169,6 +171,28 @@ def _dependencies_path(yaml_path: str) -> Optional[str]:
     return yaml_path[: -len(".yaml")] + ".deps.json"
 
 
+class ConversionRecord(TypedDict, total=False):
+    """What a conversion's dependencies file records."""
+
+    format: int
+    unfurl: str
+    sources: List[str]
+    repositories: Dict[str, str]
+    reads_outside: bool
+
+
+def read_dependencies(yaml_path: str) -> ConversionRecord:
+    """What's recorded about the conversion at ``yaml_path``: empty if nothing is."""
+    deps_path = _dependencies_path(yaml_path)
+    if not deps_path:
+        return {}
+    try:
+        with open(deps_path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def _source_repositories(
     import_resolver: "ImportResolver", sources: List[str]
 ) -> Dict[str, str]:
@@ -201,7 +225,10 @@ def _source_repositories(
 
 
 def _write_dependencies(
-    yaml_path: str, sources: List[str], repositories: Dict[str, str]
+    yaml_path: str,
+    sources: List[str],
+    repositories: Dict[str, str],
+    reads_outside: bool,
 ) -> None:
     deps_path = _dependencies_path(yaml_path)
     if not deps_path:
@@ -215,6 +242,7 @@ def _write_dependencies(
                 unfurl=__version__(True),
                 sources=sources,
                 repositories=repositories,
+                reads_outside=reads_outside,
             ),
             f,
             indent=1,
@@ -229,38 +257,33 @@ def conversion_sources(path: str) -> List[str]:
     if python_path.suffix != ".py" or not python_path.is_file():
         return []
     sources = [str(python_path)]
-    deps_path = _dependencies_path(str(yaml_path_for(python_path)))
-    if not deps_path:
-        return sources
-    try:
-        with open(deps_path) as f:
-            return sources + (json.load(f).get("sources") or [])
-    except (OSError, ValueError):
-        return sources
+    return sources + (read_dependencies(str(yaml_path_for(python_path))).get("sources") or [])
 
 
 def dependencies_changed(
-    yaml_path: str, import_resolver: Optional["ImportResolver"] = None
+    yaml_path: str,
+    recorded: ConversionRecord,
+    import_resolver: Optional["ImportResolver"] = None,
+    ignore_reads: bool = False,
 ) -> bool:
     """Whether what the conversion cached at ``yaml_path`` was generated from changed
     after it, besides its own source: a blueprint module that was loaded (its code can
     create templates and its values can be used in them), the copy of a repository it
-    came from, or the version of unfurl that converted it.
-    Only for a conversion in ``__pycache__``, where they're recorded."""
-    deps_path = _dependencies_path(yaml_path)
-    if not deps_path:
+    came from, or the version of unfurl that converted it. What a blueprint reads from outside
+    counts as changed, except in safe mode, which can't read it, or with ``ignore_reads``.
+    Only for a conversion in ``__pycache__``, where they're recorded: ``recorded`` is what
+    ``read_dependencies()`` returns."""
+    if not _dependencies_path(yaml_path):
         return False
     from . import __version__
 
-    try:
-        with open(deps_path) as f:
-            recorded = json.load(f)
-    except (OSError, ValueError):
-        return True  # converted before they were recorded
     if recorded.get("format") != DEPENDENCIES_FORMAT:
-        return True
+        return True  # or converted before they were recorded
     if recorded.get("unfurl") != __version__(True):
         return True
+    if recorded.get("reads_outside") and not ignore_reads:
+        if not import_resolver or not import_resolver.get_safe_mode():
+            return True
     repositories = recorded.get("repositories")
     if repositories is None:
         return True  # recorded before the repositories were
@@ -381,6 +404,36 @@ def get_module_name(path: str, repo_view: Optional[RepoView], base_dir: str) -> 
     return package + "." + Path(path).stem
 
 
+_warned_reads: Set[str] = set()
+
+
+def _warn_about_reads(reads: List[OutsideRead]) -> None:
+    by_file: Dict[str, List[str]] = {}
+    for read in reads:
+        by_file.setdefault(read.path, []).append(f"{read.name} (line {read.line})")
+    for path, names in by_file.items():
+        if path not in _warned_reads:
+            _warned_reads.add(path)
+            logger.warning(
+                "%s calls %s when it is imported, so its generated TOSCA template cannot be cached.",
+                path,
+                ", ".join(names),
+            )
+
+
+def _changed_since_conversion(
+    path: str, yaml_path: str, import_resolver: "ImportResolver"
+) -> bool:
+    """Whether ``path``, or something it's converted from, changed after ``yaml_path`` was saved."""
+    return (
+        not os.path.isfile(yaml_path)
+        or not is_newer_than(yaml_path, path)
+        or dependencies_changed(
+            yaml_path, read_dependencies(yaml_path), import_resolver, ignore_reads=True
+        )
+    )
+
+
 def convert_to_yaml(
     import_resolver: "ImportResolver",
     contents: str,
@@ -407,6 +460,13 @@ def convert_to_yaml(
     if import_resolver.manifest.modules is None:
         import_resolver.manifest.modules = get_allowed_modules()
     dependencies: List[str] = []
+    safe_mode_error = ""
+    check_safe_mode = (
+        not safe_mode
+        and tosca.loader.FORCE_SAFE_MODE != "never"
+        and not module_name.startswith("unfurl.")
+        and _changed_since_conversion(path, yaml_path, import_resolver)
+    )
     with tosca.loader.using_resolver(import_resolver, base_dir):
         yaml_src = python_src_to_yaml_obj(
             contents,
@@ -421,6 +481,22 @@ def convert_to_yaml(
             import_resolver,
             dependencies,
         )
+        if check_safe_mode:
+            with import_resolver.in_safe_mode():
+                safe_mode_error = tosca.loader.safe_mode_error(
+                    contents,
+                    path,
+                    base_dir,
+                    module_name,
+                    import_resolver.manifest.modules,
+                    import_resolver,
+                )
+    if safe_mode_error:
+        logger.warning("The GUI can't load %s", safe_mode_error)
+    reads = [] if safe_mode else reads_of([path, *dependencies])
+    if reads:
+        _warn_about_reads(reads)
+        import_resolver.manifest.disable_cache(yaml_path)
     # the dependencies file isn't written if the conversion isn't saved
     cache_mtimes = import_resolver.manifest.cache_mtimes
     for dependency in dependencies:
@@ -431,7 +507,10 @@ def convert_to_yaml(
         source = os.path.realpath(path)
         recorded = [d for d in dependencies if d != source]
         _write_dependencies(
-            yaml_path, recorded, _source_repositories(import_resolver, recorded)
+            yaml_path,
+            recorded,
+            _source_repositories(import_resolver, recorded),
+            bool(reads),
         )
     logger.verbose("Saving imported python module as YAML at %s", yaml_path)
     if os.getenv("UNFURL_TEST_PRINT_YAML_SRC"):

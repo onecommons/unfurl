@@ -90,6 +90,8 @@ if TYPE_CHECKING:
 
 logger = getLogger("unfurl")
 
+NOT_CACHEABLE = -1.0  # in place of a file's time
+
 _basepath = os.path.abspath(os.path.dirname(__file__))
 
 _TI = TypeVar("_TI", bound=EntityInstance)
@@ -337,6 +339,15 @@ class Manifest(AttributeManager):
         for tpl in [spec, t.topology_template.custom_defs, t.nested_tosca_tpls]:
             m.update(json.dumps(tpl, sort_keys=True).encode("utf-8"))
         return m.hexdigest()
+
+    def disable_cache(self, path: str) -> None:
+        """Don't save this manifest, or one that imports it, in the manifest cache, because of the file at ``path``."""
+        # not the path itself, whose time the loader records
+        self.cache_mtimes[f"{path}#reads"] = NOT_CACHEABLE
+
+    @property
+    def cacheable(self) -> bool:
+        return NOT_CACHEABLE not in self.cache_mtimes.values()
 
     def find_invalidated_cache(self) -> Iterable[str]:
         for path, cached_mtime in self.cache_mtimes.items():

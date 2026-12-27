@@ -222,7 +222,9 @@ The following environment variables can be set to enable debugging features, tes
 :abort: Stop with an error if Unfurl can't save an ensemble to the cache. (By default, it logs the error and carries on.)
 :keep_corrupt: When saving to the cache fails, keep the incomplete cache file instead of removing it.
 
-Unfurl also saves the YAML it converts a Python blueprint to (in ``__pycache__``), and converts it again only when the blueprint or a file it imports changes. It doesn't notice that a check such as ``os.path.exists()`` in the blueprint would now give a different answer, even with ``noload``. After adding or removing a file that a blueprint checks for, or changing a file that it reads, such as a JSON file, touch the blueprint. If Unfurl saves the YAML next to the blueprint instead (for example, because ``PYTHONDONTWRITEBYTECODE`` is set), it doesn't notice changes to the files the blueprint imports, either.
+Unfurl also saves the YAML it converts a Python blueprint to (in ``__pycache__``), and converts it again only when the blueprint or a file it imports changes. If the blueprint reads something else while it's converted, such as an environment variable or whether a file exists, its result can depend on the machine. Unfurl then logs a warning that names the call and its line, converts the blueprint on every load, and doesn't save the ensemble to the cache. It can miss a read that isn't written directly, such as ``getattr(os, "getenv")`` or a name from ``from os import *``: touch the blueprint after what it reads changes. Reading the value in an operation's function that runs during the job avoids this.
+
+If Unfurl saves the YAML next to the blueprint instead (for example, because ``PYTHONDONTWRITEBYTECODE`` is set), it doesn't notice changes to the files the blueprint imports or to what it reads. Touch the blueprint after such a change.
 
 **UNFURL_VALIDATION_MODE** Disable/enable additional validation of ensemble. It can contain include any of the following strings:
 

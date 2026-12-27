@@ -1,5 +1,6 @@
 # Copyright (c) 2023 Adam Souzis
 # SPDX-License-Identifier: MIT
+import contextlib
 import sys
 import os.path
 import logging
@@ -48,6 +49,7 @@ import functools
 import string
 import _string
 from toscaparser.imports import ImportResolver
+from . import reads
 from RestrictedPython import CompileResult
 from RestrictedPython import RestrictingNodeTransformer
 from RestrictedPython import safe_builtins
@@ -792,10 +794,19 @@ def get_descriptions(body):
 
 
 def default_guarded_getattr(ob, name):
-    try:
-        return getattr(ob, name)
-    except AttributeError:
-        raise
+    value = getattr(ob, name)
+    if isinstance(ob, ModuleType) and not isinstance(value, ModuleType):
+        reads.record_attribute(ob, name, __os_path_safe__, sys._getframe(1))
+    return value
+
+
+def _guarded_name(module: str, name: str, value: object) -> object:
+    """``value``, after recording it if it's what ``from module import name`` got: the name can be a
+    parameter or another variable instead."""
+    imported = getattr(sys.modules.get(module), name, None)
+    if value is imported and not isinstance(value, ModuleType):
+        reads.record_read(module, name, __os_path_safe__, sys._getframe(1))
+    return value
 
 
 def default_guarded_getitem(ob, index):
@@ -1312,6 +1323,22 @@ def safe_guarded_write(ob: object, modules: Mapping[str, ModuleType]) -> object:
 class ToscaDslNodeTransformer(RestrictingNodeTransformer):
     def __init__(self, errors=None, warnings=None, used_names=None):
         super().__init__(errors, warnings, used_names)
+        self._outside_names: Dict[ast.AST, Tuple[str, str]] = {}
+
+    def visit_Module(self, node: ast.Module) -> Any:
+        self._outside_names = self._find_outside_names(node)
+        return super().visit_Module(node)
+
+    def _find_outside_names(self, tree: ast.Module) -> Dict[ast.AST, Tuple[str, str]]:
+        return reads.outside_names(tree, __os_path_safe__)
+
+    def visit_Name(self, node: ast.Name) -> Any:
+        visited = super().visit_Name(node)
+        if node not in self._outside_names:
+            return visited
+        origin = [ast.Constant(value) for value in self._outside_names[node]]
+        call = ast.Call(ast.Name("_name_", ast.Load()), [*origin, node], [])
+        return ast.fix_missing_locations(ast.copy_location(call, node))
 
     def _name_ok(self, node, name) -> bool:
         return True
@@ -1390,6 +1417,9 @@ ALLOWED_FUNC_NAMES = (
 
 
 class SafeToscaDslNodeTransformer(ToscaDslNodeTransformer):
+    def _find_outside_names(self, tree: ast.Module) -> Dict[ast.AST, Tuple[str, str]]:
+        return {}  # safe mode refuses to use them
+
     def _name_ok(self, node, name: str) -> bool:
         if isinstance(node, (ast.Attribute, ast.Name)) and isinstance(
             node.ctx, ast.Load
@@ -1569,7 +1599,9 @@ class PrintCollector:
         else:
             self._getattr_(kwargs["file"], "write")
         # print(*object) doesn't work but this does:
-        sys.stdout.write(" ".join(str(o) for o in objects))
+        text = " ".join(str(o) for o in objects)
+        if not global_state.discard_prints:
+            sys.stdout.write(text)
 
 
 def get_safe_mode(current_safe_mode: Optional[bool] = None) -> bool:
@@ -1606,6 +1638,65 @@ def _compile_restricted(
     policy(errors, warnings, used_names).visit(tree)
     code = None if errors else compile(tree, "<string>", "exec", dont_inherit=True)
     return CompileResult(code, tuple(errors), warnings, used_names)
+
+
+def _blueprint_lines(error: BaseException) -> List[Tuple[str, int]]:
+    """The files and lines of blueprint code in the error's traceback, the innermost last."""
+    return [
+        (frame.f_globals.get("__file__") or "", line)
+        for frame, line in traceback.walk_tb(error.__traceback__)
+        if "_getattr_" in frame.f_globals
+    ]
+
+
+def safe_mode_error(
+    python_src: str,
+    path: str,
+    base_dir: str,
+    full_name: str,
+    modules: Dict[str, ModuleType],
+    import_resolver: Optional[ImportResolver] = None,
+) -> str:
+    """Why safe mode can't convert the file at ``path``, or "". The conversion isn't saved, and the
+    modules, templates and types already loaded stay as they are."""
+    from ._tosca import _ToscaType
+    from .python2yaml import python_src_to_yaml_obj
+
+    saved = (global_state.modules, global_state._all_templates)
+    saved_types = dict(_ToscaType._all__types)
+    saved_modules = dict(modules)
+    global_state._all_templates = {}
+    global_state.discard_prints = True  # the normal conversion printed it
+    previously_disabled = logger.disabled
+    logger.disabled = True  # the caller reports the error
+    try:
+        python_src_to_yaml_obj(
+            python_src,
+            dict(__file__=path),
+            base_dir,
+            full_name,
+            safe_mode=True,
+            modules=modules,
+            import_resolver=import_resolver,
+            save_imports=False,
+        )
+    except Exception as error:
+        # drop modules whose import didn't finish
+        modules.clear()
+        modules.update(saved_modules)
+        lines = _blueprint_lines(error)
+        if not lines:
+            return f"{path}: {error}"
+        source, line = lines[-1]
+        imported_by = "" if source == path else f"{path}: "
+        return f"{imported_by}{source}, line {line}: {error}"
+    finally:
+        logger.disabled = previously_disabled
+        global_state.discard_prints = False
+        global_state.modules, global_state._all_templates = saved
+        _ToscaType._all__types.clear()
+        _ToscaType._all__types.update(saved_types)
+    return ""
 
 
 def restricted_exec(
@@ -1677,6 +1768,7 @@ def restricted_exec(
     namespace.update(
         {
             "_getattr_": getattr_,
+            "_name_": _guarded_name,
             "_getitem_": default_guarded_getitem,
             "_getiter_": default_guarded_getiter,
             "_apply_": default_guarded_apply,
@@ -1729,6 +1821,8 @@ def restricted_exec(
         # so to make it happy add a dummy one if its missing
         sys.modules[full_name] = temp_module
         remove_temp_module = True
+    if not safe_mode:
+        reads.forget_reads(temp_module.__dict__.get("__file__") or "")
     previous_safe_mode = global_state.safe_mode
     previous_mode = global_state.mode
     _executing_modules.append(full_name)
@@ -1743,7 +1837,8 @@ def restricted_exec(
             assert result.code, "compiling only fails with errors, raised above"
             code = result.code
         if temp_module:
-            exec(code, temp_module.__dict__)
+            with contextlib.nullcontext() if safe_mode else reads.record_reads():
+                exec(code, temp_module.__dict__)
             namespace.update(temp_module.__dict__)
         else:
             exec(code, namespace)
