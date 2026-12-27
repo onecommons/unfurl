@@ -2076,8 +2076,13 @@ def _get_config_spec_args_from_implementation(
     guessing = ""
     if implementation == "safe_mode" and not safe_mode:
         # "safe_mode" is a special value that is used for implementation when generating TOSCA YAML in safe mode.
-        logger.error(f"Safe mode implementation no-op stub found for {iDef.name} -- are you accidentally running in safe_mode?")
-        return None
+        kw["className"] = implementation
+        kw["load_error"] = (
+            f'Operation "{iDef.name}" was converted from Python in safe mode, which leaves out what it does.'
+            " Delete the generated YAML file to convert it again."
+        )
+        logger.error(kw["load_error"])
+        return kw
     if isinstance(implementation, dict):
         # operation_instance = find_operation_host(
         #     target, implementation.get("operation_host") or operation_host

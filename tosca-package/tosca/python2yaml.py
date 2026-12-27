@@ -392,7 +392,12 @@ class PythonToYaml(YamlVisitor):
             self.import_resolver,
         )
         _write_yaml(
-            self.write_policy, yaml_dict, str(path), str(yaml_path), module.__name__
+            self.write_policy,
+            yaml_dict,
+            str(path),
+            str(yaml_path),
+            module.__name__,
+            self.safe_mode,
         )
         logger.info("saving imported python module as YAML at %s", yaml_path)
         return yaml_path
@@ -1210,7 +1215,8 @@ class _OperationProxy:
 
 # the format of the dependencies file Unfurl writes beside a conversion in __pycache__
 # 2: all the blueprint modules that were loaded, not only those with TOSCA types
-DEPENDENCIES_FORMAT = 2
+# 3: the conversion's header says if it was made in safe mode
+DEPENDENCIES_FORMAT = 3
 
 
 def _recorded_sources(converted: Path) -> Optional[List[str]]:
@@ -1324,7 +1330,7 @@ def python_to_yaml(
             sys.path.pop(sys.path.index(base_dir))
         except ValueError:
             pass
-    _write_yaml(write_policy, tosca_tpl, src_path, dest_path, module_name)
+    _write_yaml(write_policy, tosca_tpl, src_path, dest_path, module_name, safe_mode)
     if dest_path:
         logger.info("converted Python to YAML at %s", dest_path)
     return tosca_tpl
@@ -1336,10 +1342,11 @@ def _write_yaml(
     src_path: str,
     dest_path: Optional[str] = None,
     module_name: str = "",
+    safe_mode: bool = False,
 ):
     dump = _conversion_dumper()
     prologue = write_policy.generate_comment(
-        "tosca.python2yaml", src_path, module_name
+        "tosca.python2yaml", src_path, module_name, safe_mode
     )
     if dest_path:
         output = io.StringIO()

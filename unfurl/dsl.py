@@ -128,7 +128,11 @@ _warned_edited_yaml: Set[str] = set()
 
 
 def is_python_file_newer(
-    yaml_contents: str, path: str, repo_view: Optional[RepoView], base_dir: str
+    yaml_contents: str,
+    path: str,
+    repo_view: Optional[RepoView],
+    base_dir: str,
+    safe_mode: bool = False,
 ) -> Optional[str]:
     yaml_path = Path(path)
     python_path = yaml_path.parent / (yaml_path.stem + ".py")
@@ -137,7 +141,7 @@ def is_python_file_newer(
     if not python_path.exists():
         return None
     if is_newer_than(path, python_path) and _was_converted_as(
-        yaml_contents, path, str(python_path), repo_view, base_dir
+        yaml_contents, path, str(python_path), repo_view, base_dir, safe_mode
     ):
         return ""  # skip if yaml file is newer
     # only overwrite if the yaml file wasn't modified by another process
@@ -279,11 +283,12 @@ def is_yaml_file_newer(
     python_path: str,
     repo_view: Optional[RepoView],
     base_dir: str,
+    safe_mode: bool,
 ) -> bool:
     if not WritePolicy.is_auto_generated(yaml_contents):
         return False  # don't use yaml
     return is_newer_than(yaml_path, python_path) and _was_converted_as(
-        yaml_contents, yaml_path, python_path, repo_view, base_dir
+        yaml_contents, yaml_path, python_path, repo_view, base_dir, safe_mode
     )
 
 
@@ -293,14 +298,17 @@ def _was_converted_as(
     python_path: str,
     repo_view: Optional[RepoView],
     base_dir: str,
+    safe_mode: bool,
 ) -> bool:
-    """Whether YAML generated from ``python_path`` was converted as the module that ``convert_to_yaml()`` would convert it as now."""
+    """Whether ``convert_to_yaml()`` would convert ``python_path`` as the same module now, and what the YAML leaves out in safe mode isn't needed."""
     if not WritePolicy.ok_to_modify_auto_generated(yaml_contents, yaml_path):
         return True  # edited after it was generated, so keep it
     try:
         module_name = get_module_name(python_path, repo_view, base_dir)
     except ValueError:
         return True  # outside base_dir, so it can't be regenerated
+    if not safe_mode and WritePolicy.generated_in_safe_mode(yaml_contents):
+        return False
     return WritePolicy.generated_module_name(yaml_contents) == module_name
 
 
@@ -313,7 +321,9 @@ def maybe_reconvert(
 ) -> Optional[dict]:
     "If the YAML was generated from a Python file, regenerate if Python file is newer."
     # path is a yaml file
-    python_path = is_python_file_newer(yaml_contents, path, repo_view, base_dir)
+    python_path = is_python_file_newer(
+        yaml_contents, path, repo_view, base_dir, import_resolver.get_safe_mode()
+    )
     if not python_path:
         return None
     # reconstruct context
@@ -417,7 +427,7 @@ def convert_to_yaml(
         if os.path.isfile(dependency):
             cache_mtimes.setdefault(dependency, os.path.getmtime(dependency))
     if write_policy.can_overwrite(path, yaml_path):
-        _write_yaml(write_policy, yaml_src, path, yaml_path, module_name)
+        _write_yaml(write_policy, yaml_src, path, yaml_path, module_name, safe_mode)
         source = os.path.realpath(path)
         recorded = [d for d in dependencies if d != source]
         _write_dependencies(

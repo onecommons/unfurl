@@ -1129,7 +1129,7 @@ def test_recorded_templates_stay_out_of_the_cached_documents(
     assert job and not job.unexpectedAbort, job and job.unexpectedAbort
     assert job.status == status, job.summary()
     manifest._save_cache()
-    nested = [doc for (path, _), (doc, _) in manifest.cache.items() if "nested1" in path]
+    nested = [doc for (_, (path, _)), (doc, _) in manifest.cache.items() if "nested1" in path]
     assert nested
     for doc in nested:
         assert list(doc["topology_template"]["node_templates"]) == ["nested", "inner"]
