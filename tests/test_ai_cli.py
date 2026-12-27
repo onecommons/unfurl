@@ -5,11 +5,14 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+from types import ModuleType
 
 import pytest
 from click.testing import CliRunner
 
 from unfurl.ai import providers, setup
+from unfurl.ai.setup import run_installer  # conftest.py replaces the module's
 from tests.utils import plain
 from tests.test_prompt import (  # noqa: F401 (fixtures)
     _FakeCompletion,
@@ -484,6 +487,30 @@ def _missing_packages(monkeypatch):
     monkeypatch.setattr(providers, "any_llm_installed", lambda: False)
 
 
+@pytest.mark.parametrize(
+    "version,new_enough", [("1.54.9", False), ("0.99.0", False), ("1.55.0", True), ("2.0.0", True)]
+)
+def test_an_old_any_llm_is_installed_again(monkeypatch, version, new_enough):
+    monkeypatch.setitem(sys.modules, "any_llm", ModuleType("any_llm"))
+    monkeypatch.setattr(providers, "python_too_old", lambda: False)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: version)
+    assert providers.any_llm_installed() == new_enough
+    if not new_enough:
+        missing = providers.api_status("api:anthropic", [], {})["missing_packages"]
+        assert missing == ["any-llm-sdk>=1.55"]
+
+
+def test_the_ai_extra_installs_what_api_providers_need():
+    requirements = Path(__file__).parent.parent / "ai-requirements.txt"
+    assert f"\n{providers.ANY_LLM_REQUIREMENT};" in requirements.read_text()
+
+
+def test_installing_without_pip_suggests_the_ai_extra():
+    no_pip = [sys.executable, "-c", "raise SystemExit('python: No module named pip')"]
+    with pytest.raises(setup.SetupError, match=r"has no pip.*unfurl\[ai\]"):
+        run_installer(setup.Installer("pip", no_pip, {}), ["any-llm-sdk"])
+
+
 def test_set_installs_the_missing_packages(fake_any_llm, no_asdf, installs, monkeypatch, tmp_path):
     _missing_packages(monkeypatch)
     project = tmp_path / "venvproject"
@@ -502,7 +529,7 @@ def test_set_installs_the_missing_packages(fake_any_llm, no_asdf, installs, monk
     ((installer, packages),) = installs
     assert installer.name == "pipenv"
     assert installer.env == {"PIPENV_PIPFILE": str(project / "Pipfile")}
-    assert packages == ["any-llm-sdk", "ollama-client"]
+    assert packages == ["any-llm-sdk>=1.55", "ollama-client"]
     report = json.loads(result.stdout)
     assert report["install"]["status"] == "installed"
 
@@ -520,10 +547,10 @@ def test_set_can_skip_installing(fake_any_llm, no_asdf, installs, monkeypatch, o
     assert not installs
     if option == "--dryrun":
         assert not changed
-        assert "Would write" in result.stdout and "Would install any-llm-sdk" in result.stdout
+        assert "Would write" in result.stdout and "Would install any-llm-sdk>=1.55" in result.stdout
     else:
         assert changed
-        assert "Didn't install any-llm-sdk (--no-install)." in result.stdout
+        assert "Didn't install any-llm-sdk>=1.55 (--no-install)." in result.stdout
 
 
 def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, monkeypatch):
@@ -539,7 +566,7 @@ def test_a_failed_install_says_the_settings_were_saved(fake_any_llm, no_asdf, mo
         result = _invoke(runner, ["ai", "providers", "set", "api:anthropic", "model=m"])
         assert _ai("local/unfurl.yaml") == {"providers": {"api:anthropic": {"model": "m"}}}
     assert result.exit_code == 1
-    assert "The settings were saved, but installing any-llm-sdk failed: pip install failed" in result.stdout
+    assert "The settings were saved, but installing any-llm-sdk>=1.55 failed: pip install failed" in result.stdout
 
 
 def test_set_refuses_an_api_provider_on_old_python(no_asdf, installs, monkeypatch):

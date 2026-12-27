@@ -129,6 +129,12 @@ By default, Unfurl creates an [Unfurl home](https://docs.unfurl.run/projects.htm
 pipx install unfurl[full]
 ```
 
+The "full" option includes the "ai" option, which only adds what Unfurl needs to run prompts through a model's API:
+
+```
+pipx install unfurl[ai]
+```
+
 You can also install `unfurl` directly from this repository to get the latest code:
 
 ```

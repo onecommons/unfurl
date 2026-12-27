@@ -55,7 +55,8 @@ path = "rust/server/Cargo.toml"
 [tool.setuptools.dynamic]
 readme = {file = ["README.md"], content-type = "text/markdown"}
 dependencies = {file = ["requirements.txt", "tosca-parser/requirements.txt"]}
-optional-dependencies.full = { file = ["full-requirements.txt"] }
+optional-dependencies.ai = { file = ["ai-requirements.txt"] }
+optional-dependencies.full = { file = ["full-requirements.txt", "ai-requirements.txt"] }
 optional-dependencies.server = { file = ["server-requirements.txt"] }
 
 [project.urls]

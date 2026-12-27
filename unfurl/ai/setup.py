@@ -103,6 +103,11 @@ def run_installer(installer: Installer, packages: List[str]) -> None:
     )
     if result.returncode:
         detail = (result.stderr or result.stdout).strip().splitlines()
+        if detail and detail[-1].endswith("No module named pip"):
+            raise SetupError(
+                "Unfurl's Python environment has no pip."
+                " Reinstall Unfurl with its ai extra, for example: uv tool install 'unfurl[ai]'"
+            )
         raise SetupError(
             f"{installer.name} install failed with exit code {result.returncode}"
             + (f": {detail[-1]}" if detail else "")
