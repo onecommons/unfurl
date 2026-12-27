@@ -108,6 +108,8 @@ class artifact_AnsibleCollection(tosca.artifacts.Root):
     _type_name = "artifact.AnsibleCollection"
     version = ""
     """Full version specifier (e.g. "==1.0")"""
+    fallback: List[str] = Property(factory=lambda: [])
+    """Sources to install if Ansible Galaxy can't, such as "git+https://example.com/collection.git,1.0". Include the collections that this one depends on."""
 
     def check(self, **kw: Any) -> Any:
         return unfurl.configurators.CmdConfigurator(
@@ -135,7 +137,10 @@ readyState: absent
             cmd=Eval(
                 (
                     "{{__python_executable}} -m ansible.cli.galaxy collection install "
-                    "{{SELF.file}}{{SELF.version}}"
+                    "'{{SELF.file}}{{SELF.version}}'"
+                    "{% if SELF.fallback %} || {{__python_executable}} -m ansible.cli.galaxy "
+                    "collection install "
+                    "{{ SELF.fallback | map('quote') | join(' ') }}{% endif %}"
                 )
             ),
             resultTemplate=Eval(
@@ -223,6 +228,9 @@ setattr(
         "kubernetes.core",
         file="kubernetes.core",
         version="==2.4.0",
+        fallback=[
+            "git+https://github.com/ansible-collections/kubernetes.core.git,2.4.0",
+        ],
     ),
 )
 setattr(
@@ -232,6 +240,10 @@ setattr(
         "community.docker",
         file="community.docker",
         version="==3.12.1",
+        fallback=[
+            "git+https://github.com/ansible-collections/community.docker.git,3.12.1",
+            "git+https://github.com/ansible-collections/community.library_inventory_filtering.git,1.0.1",
+        ],
     ),
 )
 setattr(
@@ -241,6 +253,9 @@ setattr(
         "ansible.utils",
         file="ansible.utils",
         version="==2.10.3",
+        fallback=[
+            "git+https://github.com/ansible-collections/ansible.utils.git,v2.10.3",
+        ],
     ),
 )
 

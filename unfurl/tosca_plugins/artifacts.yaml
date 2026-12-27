@@ -102,6 +102,14 @@ artifact_types:
         type: string
         description: Full version specifier (e.g. "==1.0")
         default: ""
+      fallback:
+        type: list
+        entry_schema:
+          type: string
+        description: >-
+          Sources to install if Ansible Galaxy can't, such as "git+https://example.com/collection.git,1.0".
+          Include the collections that this one depends on.
+        default: []
     interfaces:
       Install:
         check:
@@ -125,7 +133,7 @@ artifact_types:
           implementation:
             className: Cmd
           inputs:
-            cmd: "{{__python_executable}} -m ansible.cli.galaxy collection install {{SELF.file}}{{SELF.version}}"
+            cmd: "{{__python_executable}} -m ansible.cli.galaxy collection install '{{SELF.file}}{{SELF.version}}'{% if SELF.fallback %} || {{__python_executable}} -m ansible.cli.galaxy collection install {{ SELF.fallback | map('quote') | join(' ') }}{% endif %}"
             resultTemplate:
               eval:
                 python: unfurl.configurators.ansible.reload_collections
@@ -202,15 +210,22 @@ topology_template:
           file: kubernetes.core
           properties:
             version: "==2.4.0"
+            fallback:
+              - git+https://github.com/ansible-collections/kubernetes.core.git,2.4.0
 
         community.docker:
           type: artifact.AnsibleCollection
           file: community.docker
           properties:
             version: "==3.12.1"
+            fallback:
+              - git+https://github.com/ansible-collections/community.docker.git,3.12.1
+              - git+https://github.com/ansible-collections/community.library_inventory_filtering.git,1.0.1
 
         ansible.utils:
           type: artifact.AnsibleCollection
           file: ansible.utils
           properties:
             version: "==2.10.3"
+            fallback:
+              - git+https://github.com/ansible-collections/ansible.utils.git,v2.10.3
