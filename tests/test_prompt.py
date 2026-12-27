@@ -1078,7 +1078,7 @@ def test_api_provider_missing_package_says_how_to_install(fake_any_llm, monkeypa
     _without_any_llm(monkeypatch)
     job = _run(_multiply(), prompt_executor="api:anthropic")
     assert job.status.name == "error"
-    assert "run pip install 'any-llm-sdk'" in caplog.text
+    assert "run pip install 'any-llm-sdk>=1.55'" in caplog.text
     assert not fake_any_llm.calls
 
 
@@ -1823,7 +1823,7 @@ def test_a_missing_package_with_no_other_provider_names_the_pip_command(
     _without_any_llm(monkeypatch)
     job = _api_run()
     assert job.status.name == "error"
-    assert "api:anthropic needs Python packages that aren't installed: run pip install 'any-llm-sdk'" in caplog.text
+    assert "api:anthropic needs Python packages that aren't installed: run pip install 'any-llm-sdk>=1.55'" in caplog.text
     assert not fake_any_llm.calls
 
 
@@ -1832,7 +1832,7 @@ def test_the_pip_command_names_any_llm_and_a_providers_packages(fake_any_llm, mo
     ollama = {"api:ollama": {"model": "llama3.3", "packages": ["ollama-client"]}}
     job = _run(_multiply("api:ollama"), {"providers": ollama})
     assert job.status.name == "error"
-    assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text
+    assert "run pip install 'any-llm-sdk>=1.55' 'ollama-client'" in caplog.text
 
 
 # an environment's ai settings
@@ -2258,7 +2258,7 @@ def test_the_pip_command_names_the_packages_in_ai_providers(fake_any_llm, no_asd
         _ai_project(runner, ai, _multiply("api:ollama"))
         result, job, summary = run_job_cmd(runner, ["deploy", "--approve"], 1)
         assert job.status.name == "error"
-    assert "run pip install 'any-llm-sdk' 'ollama-client'" in caplog.text
+    assert "run pip install 'any-llm-sdk>=1.55' 'ollama-client'" in caplog.text
 
 
 # an agent CLI is found where the task runs it, not on Unfurl's own PATH

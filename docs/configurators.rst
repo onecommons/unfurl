@@ -445,11 +445,11 @@ An ``api:`` provider is available when its Python packages are installed and its
   Some providers need more, listed in their ``packages`` setting. ``api:anthropic`` and ``api:openai`` need nothing more.
   A job doesn't install them. ``unfurl ai providers set`` does, when you set the provider up.
   See `Set up a provider`.
-  You can also install them yourself into the Python environment Unfurl runs in, for example:
+  You can also install ``any-llm-sdk`` with Unfurl, using its ``ai`` extra:
 
   .. code-block:: shell
 
-    pip install any-llm-sdk
+    pipx install 'unfurl[ai]'
 
   If a package is missing, Unfurl tries the next provider.
   If no provider is available, the task fails, and its error names the ``pip install`` command to run.

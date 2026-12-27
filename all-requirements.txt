@@ -3,3 +3,4 @@
 -r tosca-parser/requirements.txt
 -r requirements.txt
 -r full-requirements.txt
+-r ai-requirements.txt

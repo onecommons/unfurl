@@ -9,9 +9,11 @@ DSL template module because the DSL loader runs that module without file access.
 """
 
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -473,6 +475,8 @@ DEFAULT_PROVIDERS: Dict[str, Union[str, ApiSettings]] = {
 # every api: provider needs it; a provider's ``packages`` setting names what else it needs.
 # Unfurl doesn't install them: the task fails with the pip install command to run.
 ANY_LLM_PACKAGE = "any-llm-sdk"
+MIN_ANY_LLM = (1, 55)  # as in ai-requirements.txt
+ANY_LLM_REQUIREMENT = f"{ANY_LLM_PACKAGE}>={'.'.join(map(str, MIN_ANY_LLM))}"
 
 # the settings --prompt-executor can set after an api: provider, as key=value
 EXECUTOR_SETTINGS = ("model", "api_base")
@@ -555,10 +559,17 @@ def packages_for(name: str, operator: Optional[ApiSettings]) -> List[str]:
 
 
 def any_llm_installed() -> bool:
-    if "any_llm" in sys.modules:
-        return True
-    importlib.invalidate_caches()
-    return importlib.util.find_spec("any_llm") is not None
+    """Whether any-llm is installed, and new enough."""
+    if "any_llm" not in sys.modules:
+        importlib.invalidate_caches()
+        if importlib.util.find_spec("any_llm") is None:
+            return False
+    try:
+        installed = importlib.metadata.version(ANY_LLM_PACKAGE)
+    except importlib.metadata.PackageNotFoundError:
+        return True  # not installed as a package, so its version isn't known
+    numbers = re.match(r"(\d+)\.(\d+)", installed)
+    return not numbers or (int(numbers[1]), int(numbers[2])) >= MIN_ANY_LLM
 
 
 def _forget_provider_modules(provider: str) -> None:
@@ -640,7 +651,7 @@ def api_status(name: str, packages: List[str], environ: Mapping[str, str]) -> Ap
         )
         return status
     if not any_llm_installed():
-        missing = [ANY_LLM_PACKAGE] + packages
+        missing = [ANY_LLM_REQUIREMENT] + packages
     else:
         try:
             cls = provider_class(name)
