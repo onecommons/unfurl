@@ -29,6 +29,7 @@ from .planrequests import (
     TaskRequestGroup,
     JobRequest,
     get_render_requests,
+    is_required,
 )
 from .support import Status
 from .logs import SensitiveFilter, getLogger, getConsole
@@ -157,7 +158,7 @@ class JobReporter:
     ) -> List[dict]:
         new_summary_list: List[dict] = []
         node = dict(
-            instance=target.name,
+            instance=target.nested_name,
             status=str(target.status),
             state=str(target.state),
             managed=target.created,
@@ -172,7 +173,7 @@ class JobReporter:
         target: Optional[NodeInstance],
         parent_summary_list: List[dict],
         include_rendered: bool,
-        workflow: str,
+        job: "Job",
         step_results: Collection[str] = (),
     ) -> None:
         summary_list = parent_summary_list
@@ -183,7 +184,7 @@ class JobReporter:
             if isinstance(request, TaskRequestGroup) and not request.children:
                 continue  # don't include in the plan
             if request.target is not target:
-                if workflow == "deploy" and not request.include_in_plan():
+                if not is_required(job, request):
                     continue
                 # target changed, add it to the parent's list
                 # switch to the "plan" member of the new target
@@ -201,7 +202,7 @@ class JobReporter:
                     target,
                     sequence,
                     include_rendered,
-                    workflow,
+                    job,
                     step_results,
                 )
             else:
@@ -241,7 +242,7 @@ class JobReporter:
                 None,
                 summary,
                 include_rendered,
-                job.jobOptions.workflow,
+                job,
                 job.step_results,
             )
         if not pretty:
@@ -255,8 +256,7 @@ class JobReporter:
         plan: List[dict] = []
         inputs: List[Any] = []
         if job.plan_requests:
-            workflow = job.jobOptions.workflow
-            JobReporter._list_plan_summary(job.plan_requests, None, plan, False, workflow)
+            JobReporter._list_plan_summary(job.plan_requests, None, plan, False, job)
             for req in get_render_requests(job.plan_requests):
                 if isinstance(req, TaskRequest):
                     inputs.append(JobReporter._planned_inputs(req))
@@ -366,13 +366,12 @@ class JobReporter:
                     nodeStr = f'Job for "{request.name}":'
                     output.append(" " * indent + nodeStr)
                     continue
-                if not job.is_filtered() and job.jobOptions.workflow == "deploy":
-                    if not request.include_in_plan():
-                        logger.trace(
-                            'excluding "%s" from plan: not required',
-                            request.target.template.nested_name,
-                        )
-                        continue
+                if not is_required(job, request):
+                    logger.trace(
+                        'excluding "%s" from plan: not required',
+                        request.target.template.nested_name,
+                    )
+                    continue
                 if request.target is not target:
                     target = request.target
                     assert target
