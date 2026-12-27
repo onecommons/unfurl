@@ -1,12 +1,13 @@
 """Kill processes the tests leaked, e.g. tofu and its provider plugins, when the session ends.
-Also the cloudmap store fixtures."""
+Skip the tests that fail because Ansible Galaxy is down. Also the cloudmap store fixtures."""
 
 import io
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Dict, Iterator, List, Tuple
+from typing import Dict, Generator, Iterator, List, Tuple
 
 import pytest
 
@@ -116,6 +117,29 @@ def _no_real_installer(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(setup, "run_installer", refuse)
+
+
+# what ansible-galaxy prints if Galaxy answers with a server error or can't be reached
+GALAXY_IS_DOWN = re.compile(
+    r"\(https://galaxy\.ansible\.com\S*\) \(HTTP Code: 5\d\d"
+    r"|Unknown error when attempting to call Galaxy at 'https://galaxy\.ansible\.com"
+)
+
+
+def skip_if_galaxy_is_down(report: pytest.TestReport) -> None:
+    """Turn a failure into a skip if the test's output says that Ansible Galaxy is down."""
+    output = [report.longreprtext, *(text for _, text in report.sections)]
+    if report.failed and any(GALAXY_IS_DOWN.search(text) for text in output):
+        path, line, _ = report.location
+        report.outcome = "skipped"
+        report.longrepr = (path, line or 0, "Skipped: Ansible Galaxy is down")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport() -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    skip_if_galaxy_is_down(report)
+    return report
 
 
 def pytest_configure(config: pytest.Config) -> None:
