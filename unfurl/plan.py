@@ -580,8 +580,11 @@ class Plan:
     ) -> Iterator[Union[TaskRequest, TaskRequestGroup]]:
         # called by prune and the undeploy plan
         seen: Dict[int, str] = {}
+        kept: Set[int] = set()
         test = partial(self.should_delete, include_test)
-        for child, reason in select_dependents(self.root, test, seen, self.kept_for_leftovers):
+        for child, reason in select_dependents(
+            self.root, test, seen, kept, self.kept_for_leftovers
+        ):
             if reason != "cancelled":
                 # eventually calls execute_default_undeploy() unless custom workflow
                 yield from self._generate_delete_configurations(child, reason)
@@ -1530,9 +1533,11 @@ def select_dependents(
     resource: EntityInstance,
     include_test,
     seen: Dict[int, str],
+    kept: Set[int],
     kept_for_leftovers: Dict[int, Tuple[EntityInstance, List[str]]],
 ) -> Iterator[Tuple[EntityInstance, str]]:
     # yields resource, include_reason
+    # kept: the id() of each resource yielded as "cancelled"
     cancelled = []
     leftovers: List[str] = []
     root_include_reason = include_test(resource, seen)
@@ -1541,6 +1546,8 @@ def select_dependents(
         if root_include_reason and root_include_reason != "cancelled"
         else "(skipped)"
     )
+    if root_include_reason == "cancelled":
+        kept.add(id(resource))
     logger.trace("checking for deletion %s: %s", resource.key, root_include_reason)
     dependents = list(resource.get_operational_dependents())
     nested_root = get_nested_root(resource)
@@ -1549,9 +1556,13 @@ def select_dependents(
     for dep in dependents:
         assert isinstance(dep, EntityInstance)
         if id(dep) in seen:
+            if id(dep) in kept:
+                cancelled.append(dep)
+                if id(dep) in kept_for_leftovers:
+                    leftovers += kept_for_leftovers[id(dep)][1]
             continue
         for child, include_reason in select_dependents(
-            dep, include_test, seen, kept_for_leftovers
+            dep, include_test, seen, kept, kept_for_leftovers
         ):
             if include_reason != "cancelled":
                 yield child, include_reason
@@ -1565,6 +1576,7 @@ def select_dependents(
         kept_for_leftovers[id(resource)] = (resource, list(dict.fromkeys(leftovers)))
     if cancelled:
         # this resource has a dependent we don't want to delete, so cancel deleting the resource
+        kept.add(id(resource))
         if root_include_reason and root_include_reason != "cancelled":
             logger.info(
                 'skip instance "%s" for removal: required instances depend on it: %s (use --force to override)',
