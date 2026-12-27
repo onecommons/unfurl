@@ -373,8 +373,8 @@ def ai_mcp(project: str, read_only: bool) -> None:
     status, jobs and pending steps, search its cloud map, and plan, run and cancel jobs. An
     agent with a shell needs the skill instead: see "unfurl ai skill install".
 
-    Set your client to ask before each run_job call: that's the only check that you approved
-    the plan it runs.
+    Set your client to ask before each run_job call, and turn off any mode that runs tools
+    without asking, such as auto mode: Unfurl can't tell whether you approved a plan.
 
     It needs Python 3.11 or later."""
     if sys.version_info < (3, 11):

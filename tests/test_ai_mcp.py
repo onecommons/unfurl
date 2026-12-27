@@ -149,6 +149,8 @@ def test_the_tools_and_their_hints(project):
         )
         assert bool(tool.annotations.destructive_hint) is changes
     assert "always allow" in tools["run_job"].description
+    assert "auto mode" in tools["run_job"].description
+    assert "until the user has approved that plan" in instructions
 
 
 STEPS = MANIFEST.replace("CHANGE", "the DNS change").replace("INSTRUCTIONS", "Approve it")

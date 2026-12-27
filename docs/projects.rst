@@ -824,7 +824,7 @@ For example, this ensemble has a prompt operation:
   :language: yaml
 
 1. Ask the chat to deploy. It plans the job and shows you the tasks. Planning runs no tasks, but it can install tools.
-2. Approve the plan. The chat calls ``run_job``, and your chat app asks you to allow the call.
+2. Approve the plan. The chat calls ``run_job``, and your chat app asks you to allow the call, unless it's in a mode that `runs tools without asking <Approve each plan>`.
 3. ``run_job`` waits up to 10 seconds for the job, so a short job's result comes at once. The chat waits for a longer one with ``wait_job``. The job runs in the background, so it continues if you close the chat.
 4. The job stops at the prompt operation with a `pending step<Pending steps>`. The chat answers the prompt, "What is 17 multiplied by 23?".
 5. The chat plans again with the result, ``{"product": 391}``.
@@ -844,8 +844,14 @@ Approve each plan
 
 Every new plan needs your approval, including a plan that only continues a job.
 Unfurl can't tell whether you approved a plan.
-Your chat app's question before ``run_job`` is the only check.
+Only your chat app can make sure that you're asked before ``run_job``.
 Set your app to ask before every ``run_job`` call, and **never choose "always allow" for it**.
+
+.. warning::
+
+  In a mode that runs tools without asking, such as auto mode in Claude Desktop, your app may not ask before ``run_job``.
+  Unfurl tells the model to wait for your approval in the chat, but nothing enforces that.
+  Turn that mode off before you work on real resources, or start the server with ``--read-only``.
 
 Your app's question shows the arguments of ``run_job``, so check them each time.
 The second ``run_job`` call above has these arguments:
