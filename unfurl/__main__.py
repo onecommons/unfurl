@@ -1391,7 +1391,7 @@ deployFilterOptions = option_group(
         "--prune",
         default=False,
         is_flag=True,
-        help="Destroy instances that are no longer used. It can't delete ones whose templates were removed from the blueprint: tear those down first.",
+        help="Destroy instances that are no longer used. It can't delete ones whose templates were removed from the blueprint: tear those down first. Can't be used with --template.",
     ),
     destroyUnmanagedOption,
     click.option(

@@ -1470,6 +1470,11 @@ class Job(ConfigChange):
         return task
 
     def validate_job_options(self) -> None:
+        if self.jobOptions.prune and self.jobOptions.template:
+            raise UnfurlError(
+                "--prune can't be used with --template: it would delete the instances of the other"
+                " templates. Use --instance to prune only some instances."
+            )
         if self.jobOptions.instance and not self.rootResource.find_resource(
             self.jobOptions.instance
         ):
