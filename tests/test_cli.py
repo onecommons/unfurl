@@ -1,3 +1,4 @@
+import errno
 import os
 import re
 import traceback
@@ -775,3 +776,21 @@ def test_skill_install_wont_replace_its_source(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "is the skill's source" in result.output
     assert (source / "SKILL.md").read_text() == "skill"
+
+
+def test_serve_address_in_use(monkeypatch):
+    from unfurl.server import serve
+
+    def bind_fails(*args):
+        raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    monkeypatch.setattr(serve, "serve", bind_fails)
+    # the command sets these, so have monkeypatch restore them
+    monkeypatch.setenv("UNFURL_SERVE_PATH", ".")
+    monkeypatch.setenv("UNFURL_CLONE_ROOT", "./repos")
+    result = CliRunner().invoke(
+        cli, ["serve", "--port", "8099", "."], env={"COLUMNS": "1000"}
+    )
+    assert result.exit_code == 1, result.output
+    assert "Can't listen on localhost port 8099" in result.output
+    assert "address already in use" in result.output

@@ -7,6 +7,7 @@ Applies a Unfurl ensemble
 For each configuration, run it if required, then record the result
 """
 
+import errno
 import functools
 import getpass
 import json
@@ -2598,16 +2599,28 @@ def serve(
         os.environ["UNFURL_CLOUD_SERVER"] = cloud_server
     from .server import serve
 
-    serve.serve(
-        address,
-        port,
-        secret,
-        clone_root,
-        project_or_ensemble_path,
-        options,
-        cloud_server,
-        gui,
-    )
+    try:
+        serve.serve(
+            address,
+            port,
+            secret,
+            clone_root,
+            project_or_ensemble_path,
+            options,
+            cloud_server,
+            gui,
+        )
+    except OSError as err:
+        if err.errno != errno.EADDRINUSE:
+            raise
+        ports = str(port)
+        if serve.app.config.get("CACHE_TYPE") == "RedisCache":
+            # the proxy listens on port and Python on the backend port
+            ports += f" or {serve._backend_port(port)}"
+        raise click.ClickException(
+            f"Can't listen on {address} port {ports}: address already in use. "
+            "Stop the other server or use --port to choose another port."
+        ) from err
 
 
 info_cli.add_command(job_cli.job)
