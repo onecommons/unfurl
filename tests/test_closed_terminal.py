@@ -1,4 +1,4 @@
-"""A job saves its state when its terminal closes."""
+"""A job saves its state when its terminal closes or its output can't be written."""
 
 import contextlib
 import os
@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional
 
 import pytest
 
@@ -122,11 +122,11 @@ def logging_as_usual(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _trap_hangup(project: Path) -> None:
-    """Make the task record its pid, and clean up after a SIGHUP too."""
+    """Make the task record its pid, and clean up after a SIGHUP or SIGINT too."""
     path = project / "ensemble.yaml"
     text = path.read_text()
     assert "exit 1' TERM; " in text
-    path.write_text(text.replace("exit 1' TERM; ", f"exit 1' TERM HUP; echo $$ > {project}/pid; "))
+    path.write_text(text.replace("exit 1' TERM; ", f"exit 1' TERM HUP INT; echo $$ > {project}/pid; "))
 
 
 @contextlib.contextmanager
@@ -189,6 +189,56 @@ def test_output_to_a_file_continues(interruptible: Path, tmp_path: Path) -> None
     assert process.wait(60) == 129
     assert len(output.read_text()) > before
     _saved(interruptible)
+
+
+def _piped(project: Path, redirect: str) -> List[str]:
+    deploy = shlex.join([*DEPLOY, "--approve"])
+    return ["/bin/sh", "-c", f"{deploy} {redirect} | tee {project}/output"]
+
+
+@pytest.mark.parametrize("redirect", ["", "2>&1"])
+def test_closing_the_terminal_of_a_piped_deploy(
+    interruptible: Path, logging_as_usual: None, redirect: str
+) -> None:
+    with _running_deploy(interruptible, *_piped(interruptible, redirect)) as terminal:
+        terminal.close()
+        terminal.process.wait(60)
+        terminal.check_nothing_runs()
+    _saved(interruptible)
+
+
+@pytest.mark.parametrize("redirect", ["", "2>&1"])
+def test_ctrl_c_in_a_piped_deploy(
+    interruptible: Path, logging_as_usual: None, redirect: str
+) -> None:
+    """It stops the program that reads the output too."""
+    with _running_deploy(interruptible, *_piped(interruptible, redirect)) as terminal:
+        terminal.send("\x03")
+        terminal.wait()
+        terminal.check_nothing_runs()
+    _records_the_interruption(interruptible, "interrupted", 1)
+    assert job_json("status")["outcome"] == "interrupted"
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_a_deploy_continues_without_a_reader(
+    project: Path, logging_as_usual: None, output: str
+) -> None:
+    path, go = project / "ensemble.yaml", project / "go"
+    path.write_text(test_events.ENSEMBLE % f"echo > {project}/up; until [ -e {go} ]; do sleep 0.1; done")
+    reader, writer = os.pipe()
+    command = [*DEPLOY, "--approve", "--output", output]
+    process = subprocess.Popen(command, stdout=writer, stderr=writer, start_new_session=True)
+    os.close(writer)
+    try:
+        running_task(project)
+    finally:
+        os.close(reader)
+        go.touch()
+    assert process.wait(60) == 0
+    ended = job_json("status")
+    assert ended["phase"] == "completed" and ended["exit_code"] == 0
+    assert [task["instance"] for task in ended["finished"]] == ["first", "second"]
 
 
 def test_a_detached_job_continues(project: Path, logging_as_usual: None) -> None:

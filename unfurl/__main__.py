@@ -10,6 +10,7 @@ For each configuration, run it if required, then record the result
 import errno
 import functools
 import getpass
+import io
 import json
 import logging
 import os
@@ -25,7 +26,17 @@ import sys
 import traceback
 from pathlib import Path
 from types import FrameType
-from typing import Any, Callable, Dict, Optional, List, Tuple, Union, TYPE_CHECKING
+from typing import (
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Optional,
+    List,
+    Tuple,
+    Union,
+    TYPE_CHECKING,
+)
 from click import Context
 from click.core import ParameterSource
 from rich_click.utils import OptionGroupDict, CommandGroupDict
@@ -118,6 +129,7 @@ click.rich_click.OPTION_GROUPS = {
 
 
 if TYPE_CHECKING:
+    from _typeshed import ReadableBuffer
     from .repo import RepoView
     from .yamlmanifest import YamlManifest
 
@@ -1277,16 +1289,16 @@ def _run_local(ensemble: Optional[str], options: dict):
             return _start_detached(options)
     # with --output json, stdout carries only the summary: send anything the job
     # prints, such as a command's output, to stderr
-    quiet_stdout = (
-        contextlib.redirect_stdout(sys.stderr)
-        if _json_output(options)
-        else contextlib.nullcontext()
-    )
+    def quiet_stdout() -> ContextManager[object]:
+        if _json_output(options):
+            return contextlib.redirect_stdout(sys.stderr)
+        return contextlib.nullcontext()
+
     options["_events_path"] = options.get("events") or options["logfile"] + ".events.jsonl"
     if verbose > -1 and not caller:
         # so the job can be followed while it runs; it's moved when the job ends
         click.echo("Events: " + options["_events_path"], err=_json_output(options))
-    with quiet_stdout:
+    with quiet_stdout():
         job, rendered, proceed = start_job(ensemble, options)
     _latestJobs.append(job)  # testing only
     summary = ""
@@ -1317,6 +1329,7 @@ def _run_local(ensemble: Optional[str], options: dict):
                 )
             if approved:
                 assert rendered
+                _ignore_closed_pipes()
                 run_file = RunFile(job, options["logfile"], options)
                 if request_hash is not None:
                     job.on_start = functools.partial(
@@ -1328,7 +1341,7 @@ def _run_local(ensemble: Optional[str], options: dict):
                     job.on_start = run_file.start
                 job.is_cancelled = run_file.is_cancelled
                 try:
-                    with quiet_stdout:
+                    with quiet_stdout():
                         job.run(rendered)
                 except (KeyboardInterrupt, SystemExit):
                     if not job.interrupted:
@@ -2750,6 +2763,45 @@ def _discard_terminal_output() -> None:
         if not is_file:
             os.dup2(devnull, fd)
     os.close(devnull)
+
+
+class _PipeOutput(io.FileIO):
+    """Discards what's written after the pipe's reader has ended."""
+
+    def write(self, data: "ReadableBuffer", /) -> int:
+        try:
+            return super().write(data)
+        except BrokenPipeError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, self.fileno())
+            os.close(devnull)
+            return super().write(data)
+
+
+def _ignore_closed_pipes() -> None:
+    """Keep a job running and saving its state if it can't write to stdout or stderr anymore."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        try:
+            fd = stream.fileno()
+            is_pipe = stat.S_ISFIFO(os.fstat(fd).st_mode)
+        except (OSError, ValueError):  # not a file
+            continue
+        if not is_pipe or not isinstance(stream, io.TextIOWrapper):
+            continue
+        with contextlib.suppress(BrokenPipeError):
+            stream.flush()
+        output = io.TextIOWrapper(
+            io.BufferedWriter(_PipeOutput(fd, "w", closefd=False)),
+            encoding=stream.encoding,
+            errors=stream.errors,
+            line_buffering=stream.line_buffering,
+            write_through=stream.write_through,
+        )
+        setattr(sys, name, output)
+        for handler in logging.getLogger().handlers:
+            if isinstance(handler, logging.StreamHandler) and handler.stream is stream:
+                handler.setStream(output)
 
 
 def _exit_on_signal(signum: int, frame: Optional[FrameType]) -> None:
