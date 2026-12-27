@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -463,9 +464,12 @@ def test_dryrun_runs_no_prompt(mock_claude):
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_real_provider(provider):
+def test_real_provider(provider, tmp_path, monkeypatch):
     if not which(provider):
         pytest.skip(f"{provider} isn't installed")
+    # the ensemble is made in the temp folder, and codex only runs in a git repository
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setenv("UNFURL_TMPDIR", str(tmp_path))
     job = _run(_multiply(provider))
     assert job.status.name == "ok", job.workDone and _task(job).result
     assert _task(job).outputs == {"product": 391}
@@ -1764,6 +1768,31 @@ def test_an_api_call_renders_no_cli_files(fake_any_llm):
         str(p) for p in base.rglob("*") if p.name in ("last_message.txt", "response_schema.json")
     ]
     assert not written, written
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize(
+    "stderr,shown",
+    [
+        ("warming up\\nNot inside a trusted directory\\n", ": Not inside a trusted directory"),
+        ("can't clone https://me:hunter2@example.com/x", ": can't clone https://me:XXXXX@example.com/x"),
+        ("", ""),
+    ],
+)
+def test_a_failed_provider_command_shows_its_error(tmp_path, monkeypatch, provider, stderr, shown):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / provider
+    script.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nsys.stderr.write(\"{stderr}\")\nsys.exit(3)\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    job = _run(_multiply(provider))
+    assert job.status.name == "error"
+    error = str(_task(job)._errors[-1])
+    assert error.endswith(f"the provider's command failed with exit code 3{shown}")
+    assert "hunter2" not in error
 
 
 def test_a_codex_run_starts_with_an_empty_last_message(tmp_path, monkeypatch):

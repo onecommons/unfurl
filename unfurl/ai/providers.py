@@ -41,6 +41,7 @@ from typing_extensions import TypedDict, TypeGuard
 
 from ..configurator import Usage
 from ..eval import RefContext, set_eval_func
+from ..logs import SensitiveFilter
 from ..runtime import ArtifactInstance
 from ..to_json import VALUE_TYPES, map_constraints
 from ..util import find_schema_errors
@@ -153,10 +154,14 @@ def _strip_fence(text: str) -> str:
     return text.strip()
 
 
+class EmptyReply(ValueError):
+    """The provider's command wrote no reply."""
+
+
 def parse_object(text: str, source: str) -> Dict[str, Any]:
     text = _strip_fence((text or "").strip())
     if not text:
-        raise ValueError(f"the prompt's {source} was empty")
+        raise EmptyReply(f"the prompt's {source} was empty")
     try:
         value = json.loads(text)
     except json.JSONDecodeError:
@@ -233,19 +238,30 @@ def parse_outputs(ctx: RefContext) -> Optional[Dict[str, Any]]:
     implementation = ctx.resolve_reference("implementation")
     if not isinstance(implementation, ArtifactInstance):
         raise ValueError("parse_outputs needs a PromptArtifact implementation")
+    try:
+        outputs = _read_reply(ctx, implementation)
+    except EmptyReply:
+        exit_code = ctx.resolve_reference("returncode")
+        if not exit_code:
+            raise
+        message = f"the provider's command failed with exit code {exit_code}"
+        stderr = SensitiveFilter.redact(ctx.resolve_reference("stderr") or "")
+        lines = str(stderr).strip().splitlines()
+        raise ValueError(f"{message}: {lines[-1][:200]}" if lines else message)
+    return outputs_from_reply(outputs, implementation.attributes["outputs_schema_json"])
+
+
+def _read_reply(ctx: RefContext, implementation: ArtifactInstance) -> Dict[str, Any]:
     response_format = implementation.attributes["response_format"]
     if response_format == "last_message":
         with open(implementation.attributes["last_message_file"]) as f:
-            outputs = parse_object(f.read(), "last message")
-    else:
-        stdout = ctx.resolve_reference("stdout")
-        if not isinstance(stdout, str):
-            raise ValueError("the provider's output wasn't text")
-        if response_format == "envelope":
-            outputs = _parse_envelope(stdout)
-        else:
-            outputs = parse_object(stdout, "output")
-    return outputs_from_reply(outputs, implementation.attributes["outputs_schema_json"])
+            return parse_object(f.read(), "last message")
+    stdout = ctx.resolve_reference("stdout")
+    if not isinstance(stdout, str):
+        raise ValueError("the provider's output wasn't text")
+    if response_format == "envelope":
+        return _parse_envelope(stdout)
+    return parse_object(stdout, "output")
 
 
 def outputs_from_reply(
