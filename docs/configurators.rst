@@ -360,6 +360,9 @@ Unfurl accepts a JSON object wrapped in a Markdown code fence.
 For ``claude`` and ``agy``, Unfurl reads the answer from ``structured_output``, or else from the ``result`` (``claude``) or ``response`` (``agy``) text.
 For ``codex``, Unfurl reads the answer from the file that ``--output-last-message`` writes.
 
+If the CLI fails without a reply, the task's error shows its exit code and the last line it wrote to stderr.
+For example, ``codex`` exits with "Not inside a trusted directory" if the project isn't in a git repository.
+
 During a dry run (``--dryrun``), Unfurl skips the operation and doesn't call the agent.
 
 Choosing who runs a prompt
