@@ -96,8 +96,9 @@ RUN GCLOUD_ARCH="$(case "$TARGETARCH" in amd64) echo x86 ;; arm64) echo arm ;; *
     rm -rf /google-cloud-sdk/.install/.backup
 
 COPY --from=build /wheels /wheels
+COPY docker/aux/install-collections.py /tmp/
 
 RUN pip install --no-cache-dir --no-index --find-links /wheels -r /wheels/requirements.txt && \
     pip install --no-cache-dir --no-index --no-deps /wheels/unfurl-*.whl && \
-    ansible-galaxy collection install ansible.utils community.docker kubernetes.core && \
-    unfurl version && rm -rf /wheels
+    python /tmp/install-collections.py ~/.ansible/collections && \
+    unfurl version && rm -rf /wheels /tmp/install-collections.py

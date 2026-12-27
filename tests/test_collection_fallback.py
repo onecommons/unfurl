@@ -1,10 +1,12 @@
 """Ansible collections install from their fallback sources if Galaxy can't provide them."""
 
+import importlib.util
 import json
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from types import ModuleType
 from typing import Iterator, List
 
 import pytest
@@ -18,6 +20,7 @@ from unfurl.yamlloader import yaml
 from unfurl.yamlmanifest import YamlManifest
 
 ARTIFACTS = Path(unfurl.__file__).parent / "tosca_plugins" / "artifacts.yaml"
+SCRIPT = Path(__file__).parent.parent / "docker" / "aux" / "install-collections.py"
 
 ENSEMBLE = """
 apiVersion: %s
@@ -162,3 +165,50 @@ def test_builtin_collections(monkeypatch: pytest.MonkeyPatch) -> None:
     ]["create"]
     cmd = artifacts.artifact_AnsibleCollection("c", file="a.b").create()._inputs["cmd"]
     assert getattr(cmd, "expr", cmd) == create["inputs"]["cmd"]
+
+
+@pytest.fixture
+def script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("install_collections", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_image_uses_the_builtin_collections(script: ModuleType) -> None:
+    pins = script.load_pins(ARTIFACTS)
+    assert sorted(pins["versions"]) == [
+        "ansible.utils",
+        "community.docker",
+        "kubernetes.core",
+    ]
+    assert all(version.startswith("==") for version in pins["versions"].values())
+    assert len(pins["sources"]) == len(set(pins["sources"])) == 4
+
+
+def test_image_finds_problems(tmp_path: Path, script: ModuleType) -> None:
+    def add(name: str, version: str, needs: str = "", ansible: str = ">=2.9") -> None:
+        folder = tmp_path / "testing" / name
+        (folder / "meta").mkdir(parents=True, exist_ok=True)
+        info = dict(namespace="testing", name=name, version=version)
+        dependencies = {"testing.needed": needs} if needs else {}
+        manifest = {"collection_info": {**info, "dependencies": dependencies}}
+        (folder / "MANIFEST.json").write_text(json.dumps(manifest))
+        (folder / "meta" / "runtime.yml").write_text(f"requires_ansible: '{ansible}'")
+
+    def problems(version: str = "==1.0.0") -> List[str]:
+        return script.find_problems(tmp_path, {"testing.main": version}, "2.16.20")
+
+    assert problems() == ["unfurl needs testing.main ==1.0.0, which isn't installed"]
+    add("main", "1.0.0", ">=2.0.0")
+    assert problems() == [
+        "testing.main needs testing.needed >=2.0.0, which isn't installed"
+    ]
+    add("needed", "1.9.0")
+    assert problems() == ["testing.main needs testing.needed >=2.0.0, not 1.9.0"]
+    add("needed", "2.1.0")
+    assert problems() == []
+    assert problems("==1.1.0") == ["unfurl needs testing.main ==1.1.0, not 1.0.0"]
+    add("needed", "2.1.0", ansible=">=2.17.0")
+    assert problems() == ["testing.needed needs ansible-core >=2.17.0, not 2.16.20"]
