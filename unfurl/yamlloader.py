@@ -14,6 +14,7 @@ import os
 from types import ModuleType
 from contextlib import contextmanager
 from typing import (
+    Iterable,
     Iterator,
     Any,
     Mapping,
@@ -170,6 +171,27 @@ def rust_yaml_enabled() -> bool:
             )
         return False
     return True
+
+
+FileStamps = Dict[str, Optional[Tuple[int, int]]]
+"""Files' modification times and sizes, or None for a file that doesn't exist."""
+
+
+def stamp_files(paths: Iterable[str]) -> FileStamps:
+    stamps: FileStamps = {}
+    for path in paths:
+        try:
+            info = os.stat(path)
+        except OSError:
+            stamps[path] = None
+        else:
+            stamps[path] = (info.st_mtime_ns, info.st_size)
+    return stamps
+
+
+def files_changed(stamps: FileStamps) -> bool:
+    """Whether a file was changed, created or deleted since ``stamp_files()``."""
+    return stamp_files(stamps) != stamps
 
 
 def _is_generated(path: str) -> bool:
@@ -1749,17 +1771,27 @@ class ImportResolver(toscaparser.imports.ImportResolver):
             raise UnfurlError(msg, True)
 
 
+def _files_loaded_from(path: str) -> List[str]:
+    """The files that decide what loading ``path`` returns."""
+    from .dsl import conversion_sources
+
+    sources = conversion_sources(path)
+    if python_path_for(Path(path)) and _is_generated(path):
+        return sources  # it's rewritten even when nothing changed
+    return [path, *sources]
+
+
 class SimpleCacheResolver(ImportResolver):
-    def set_cache(self, path, val):
+    def set_cache(self, path, val, files: Optional[FileStamps] = None):
         # what a file loads as depends on the mode
-        self.manifest.cache[(self.get_safe_mode(), path)] = (val, 0)
+        self.manifest.cache[(self.get_safe_mode(), path)] = (val, 0, files or {})
 
     def get_cache(self, doc_key):
         cache = self.manifest.cache
         doc_key = (self.get_safe_mode(), doc_key)
         if doc_key in cache:
-            val, count = cache[doc_key]
-            cache[doc_key] = (val, count + 1)
+            val, count, files = cache[doc_key]
+            cache[doc_key] = (val, count + 1, files)
             return val
         return None
 
@@ -1778,11 +1810,14 @@ class SimpleCacheResolver(ImportResolver):
 
         doc = self.get_cache((path, fragment))
         if doc is None:
+            files = stamp_files(_files_loaded_from(path))
             doc, cacheable = self._really_load_yaml(
                 path, True, fragment, repo_view, base
             )
             if cacheable:
-                self.set_cache((path, fragment), doc)
+                # converting a file can find more sources
+                files = {**stamp_files(_files_loaded_from(path)), **files}
+                self.set_cache((path, fragment), doc, files)
             # Record mtime for cache invalidation (even if not cacheable)
             if os.path.isfile(path):
                 if not (python_path_for(Path(path)) and _is_generated(path)):
@@ -1827,6 +1862,7 @@ class YamlConfig:
     _save_tree: Optional[CommentedMap] = None
     _save_parse: "Optional[Future[CommentedMap]]" = None
     _included: Sequence[FileValue] = ()
+    _missing_includes: Sequence[str] = ()
 
     def __init__(
         self,
@@ -2091,6 +2127,15 @@ class YamlConfig:
                 return k, template
         return None, None
 
+    def get_files(self) -> List[str]:
+        """The local files this was loaded from, and the optional includes that don't exist."""
+        included = [path for path, _, _ in self._cachedDocIncludes.values()]
+        files = [self.path] if self.path else []
+        for path in included:
+            if "://" not in path:
+                files.extend(_files_loaded_from(path))
+        return [*files, *self._missing_includes]
+
     def save_include(self, key: str) -> None:
         path, template, directive = self._cachedDocIncludes[key]
         if self.readonly:
@@ -2180,6 +2225,9 @@ class YamlConfig:
             msg = f"unable to load document include: {templatePath} (base: {baseDir})"
             raise UnfurlError(msg, True)
         if template is None:
+            if "://" not in key:
+                missing = os.path.join(baseDir, key.partition("#")[0])
+                self._missing_includes = [*self._missing_includes, missing]
             return value, template, baseDir
 
         if path.startswith("http"):  # its an url, don't change baseDir

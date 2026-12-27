@@ -2689,6 +2689,9 @@ def _make_readonly_localenv(
             # not an ensemble: exported by to_json.to_service_template
             overrides["format"] = "service_template"
         clone_location = os.path.join(clone_root, deployment_path)
+        if gui_local_env:
+            # these outlive the request, and files change while the server runs
+            (parent_localenv or gui_local_env).refresh()
         # if UNFURL_CURRENT_WORKING_DIR is set, use it as the home project so we don't clone remote projects that are local
         if app.config.get("UNFURL_CURRENT_WORKING_DIR", clone_root) != clone_root:
             home_dir = app.config.get("UNFURL_CURRENT_WORKING_DIR")
@@ -2705,14 +2708,10 @@ def _make_readonly_localenv(
         outside = _ensemble_outside_error(local_env, clone_root)
         if outside:
             return outside, None
-        # In standalone gui mode the parent LocalEnv caches YamlManifest
-        # objects by path in `_manifests`. When the on-disk manifest is
-        # modified out-of-band (e.g. by a `unfurl deploy` CLI run), the
-        # cached YamlManifest still has the pre-change state —-
-        # so evict the cached manifest so the next get_manifest()
-        # call re-reads from disk.
-        if gui_local_env and local_env.manifestPath:
-            local_env._manifests.pop(local_env.manifestPath, None)
+        if gui_local_env:
+            # don't share the parent's manifests: a deploy from the CLI can have
+            # changed this ensemble, or one it imports
+            local_env._manifests = {}
     except UnfurlError as e:
         logger.error("error loading project at %s", clone_location, exc_info=True)
         return e, None

@@ -243,8 +243,8 @@ def test_the_gui_rebuilds_an_export_older_than_the_page():
 
 
 def test_the_gui_saves_a_deployment_it_has_exported():
-    """The export's readonly manifest, which the gui's LocalEnv keeps, isn't
-    the one a write saves."""
+    """A save uses the ensemble on disk, not an export's readonly manifest or
+    the one an earlier save loaded."""
     runner = CliRunner()
     with runner.isolated_filesystem():
         p = None
@@ -277,22 +277,31 @@ def test_the_gui_saves_a_deployment_it_has_exported():
                 params=dict(target, format="deployment", auth_project=project),
             )
             assert res.status_code == 200, res.text
-            res = requests.post(
-                f"{base}/update_ensemble?auth_project={project}",
-                json=dict(
-                    target,
-                    patch=[
-                        {
-                            "name": "container_service",
-                            "__typename": "ResourceTemplate",
-                            "title": "changed",
-                        }
-                    ],
-                ),
-            )
-            assert res.status_code == 200, res.text
-            with open(ensemble_path) as f:
-                assert "changed" in f.read()
+
+            def save(title: str) -> str:
+                target["latest_commit"] = GitRepo(Repo(project_root)).revision
+                res = requests.post(
+                    f"{base}/update_ensemble?auth_project={project}",
+                    json=dict(
+                        target,
+                        patch=[
+                            {
+                                "name": "container_service",
+                                "__typename": "ResourceTemplate",
+                                "title": title,
+                            }
+                        ],
+                    ),
+                )
+                assert res.status_code == 200, res.text
+                with open(ensemble_path) as f:
+                    return f.read()
+
+            assert "changed" in save("changed")
+            with open(ensemble_path, "a") as f:
+                f.write("jobsLog: elsewhere.tsv\n")
+            saved = save("again")
+            assert "again" in saved and "elsewhere.tsv" in saved
         finally:
             if p:
                 _terminate_process(p)

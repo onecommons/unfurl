@@ -64,13 +64,16 @@ from .util import (
 )
 from .merge import Path as MergePath, merge_dicts
 from .yamlloader import (
+    FileStamps,
     FileValue,
     LoadIncludeAction,
     UnfurlVaultLib,
     YamlConfig,
+    files_changed,
     is_inside,
     make_vault_lib_ex,
     make_yaml,
+    stamp_files,
 )
 from . import DefaultNames, get_home_config_path
 from urllib.parse import quote, unquote, urlparse, urlunsplit, urlsplit
@@ -107,6 +110,7 @@ class Project:
     """
 
     project_repoview: RepoView
+    _config_files: FileStamps = {}
 
     def __init__(
         self,
@@ -121,6 +125,8 @@ class Project:
         if os.path.isdir(path):
             path = os.path.join(path, DefaultNames.LocalConfig)
         self.projectRoot = os.path.dirname(os.path.abspath(path))
+        self._config_path = os.path.abspath(path)
+        before = stamp_files([self._config_path])
         self.overrides = overrides or {}
         # set by the server (see _make_readonly_localenv): the project being
         # loaded is untrusted, so its includes must not reach out of it
@@ -138,6 +144,7 @@ class Project:
             )
         else:
             self.localConfig = LocalConfig(readonly=bool(readonly), safe_mode=safe_mode)
+        self._stamp_config(before)
         self._set_repos()
         # XXX this might save the local config to disk -- constructing a Project object shouldn't do that
         # especially since the localenv call this might not have found the ensemble yet
@@ -166,12 +173,38 @@ class Project:
 
     def reload(self):
         config = self.localConfig.config
+        before = stamp_files([self._config_path, *self._config_files])
         self.localConfig = LocalConfig(
-            config.path, yaml_include_hook=config.loadHook, readonly=config.readonly
+            self._config_path,
+            yaml_include_hook=self.load_yaml_include,
+            readonly=config.readonly,
+            safe_mode=self.safe_mode,
         )
+        self._stamp_config(before)
+        self._refresh_contexts()
+
+    def _refresh_contexts(self) -> None:
         self._set_contexts()
         # depends on _set_contexts():
         self.project_repoview.yaml = make_yaml(self.make_vault_lib())
+
+    def _stamp_config(self, before: FileStamps) -> None:
+        files = stamp_files([self._config_path, *self.localConfig.config.get_files()])
+        # an edit made during the load has to count as a change
+        self._config_files = {path: before.get(path, files[path]) for path in files}
+
+    def config_changed(self) -> bool:
+        """Whether unfurl.yaml or a file it includes changed since it was loaded."""
+        return files_changed(self._config_files)
+
+    def get_ancestors(self) -> List["Project"]:
+        """The projects this one inherits environments from, nearest first."""
+        ancestors: List[Project] = []
+        parent = self.parentProject
+        while parent and parent not in ancestors:
+            ancestors.append(parent)
+            parent = parent.parentProject
+        return ancestors
 
     def _set_project_repoview(self) -> None:
         path = self.projectRoot
@@ -1636,6 +1669,22 @@ class LocalEnv:
                 msg += f" for environment {self.manifest_environment_name}"
             self.logger.debug(msg)
         return vault
+
+    def refresh(self) -> None:
+        """Forget the parsed files that changed on disk and reload the projects that did."""
+        for key, (_, _, files) in list(self.loader_cache.items()):
+            if files_changed(files):
+                del self.loader_cache[key]
+        projects = list(self._projects.values())
+        changed = [project for project in projects if project.config_changed()]
+        for project in changed:
+            project.reload()
+        if changed:
+            # a project merges its parent's environments, so parents go first
+            for project in sorted(projects, key=lambda p: len(p.get_ancestors())):
+                project._refresh_contexts()
+            if self.project:
+                self.config = self.project.localConfig
 
     @property
     def safe_mode(self) -> bool:
