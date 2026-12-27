@@ -62,7 +62,7 @@ The status tools read what Unfurl recorded; they don't check live resources. A j
 
 JOB_INSTRUCTIONS = """
 
-To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. If it returns before the job ends, call wait_job until it does. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
+To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. If it returns before the job ends, call wait_job until it does. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan. Your client may run tools without asking the user, so never call run_job until the user has approved that plan in the chat."""
 
 EnsembleName = Annotated[
     str,
@@ -618,11 +618,12 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
     ) -> JobStatus:
         """Run a plan that the user approved. This changes or destroys real resources.
 
-        Call plan first and show the user what will run and any step results you will report. Every
-        plan needs its own approval, also one that continues a job that handed out steps.
+        Call plan first, show the user what will run and any step results you will report, and
+        wait for their yes in the chat: your client may not ask them. Every plan needs its own
+        approval, also one that continues a job that handed out steps.
 
-        Users: don't choose "always allow" for this tool. Unfurl can't tell whether you approved
-        a plan, so your client's question is the only check.
+        Users: don't choose "always allow" for this tool, and turn off any mode that runs tools
+        without asking, such as auto mode. Unfurl can't tell whether you approved a plan.
 
         Pass the same arguments as to plan. If they're different, or the plan has changed since,
         nothing runs. The job runs in the background. The result is the same as wait_job's: while
@@ -696,7 +697,10 @@ def create_server(project_path: str, read_only: bool = False) -> MCPServer:
 
     @server.tool(annotations=local)
     def ensemble_status(ensemble: EnsembleName = "") -> EnsembleStatus:
-        """Show the recorded status of an ensemble and each of its instances."""
+        """Show the recorded status of an ensemble and each of its instances.
+
+        It doesn't look at live resources: if the user asks whether something is really there,
+        plan the check workflow."""
         file, found = commands.find_ensemble(ensemble)
         root = commands.read(_STATUS, "status", "--output=json", file)
         return {
