@@ -38,6 +38,14 @@ topology_template:
       type: tosca:Root
 {OPERATIONS}
 """
+BLUEPRINT_WITH_TWO_BASES = (
+    BLUEPRINT.replace("[{host: base}]", "[{host: base}, {dependency: base2}]")
+    + f"""\
+    base2:
+      type: tosca:Root
+{OPERATIONS}
+"""
+)
 SPARE = f"""\
     spare:
       type: tosca:Root
@@ -95,6 +103,21 @@ def test_teardown_reports_what_it_cant_delete(leftover: Path) -> None:
     command = f"unfurl teardown --instance spare {Path('ensemble.yaml').resolve()}"
     assert command in stderr
     assert status() == ("ok", {"spare": "ok"})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_everything_a_kept_host_needs_is_kept(leftover: Path, reverse: bool) -> None:
+    blueprint = BLUEPRINT_WITH_TWO_BASES
+    if reverse:
+        requirements = "[{dependency: base2}, {host: base}]"
+        blueprint = blueprint.replace("[{host: base}, {dependency: base2}]", requirements)
+        assert requirements in blueprint
+    leftover.write_text(blueprint + SPARE)
+    assert job("deploy")[0] == 0
+    leftover.write_text(blueprint)
+    code, tasks, summary, _ = job("teardown")
+    assert (code, tasks) == (64, ["other delete"])
+    assert sorted(summary["not_deleted"]) == ["base", "base2", "host", "spare"]
 
 
 def test_teardown_of_only_the_host_reports_it(leftover: Path) -> None:
