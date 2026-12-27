@@ -1158,6 +1158,92 @@ def test_concurrent_pulls_pull_once(clone_root, monkeypatch):
     assert len(got) == 2 and got[0] == got[1]
 
 
+@pytest.mark.parametrize(
+    "tag,pulled_again",
+    [
+        ("v1.0.0", False),
+        ("2.0.0-rc.1", False),
+        ("v1", True),
+        ("1.2", True),
+        ("stable", True),
+    ],
+)
+@pytest.mark.parametrize("cloned", [False, True])
+def test_a_version_tag_is_pulled_once(clone_root, monkeypatch, tag, pulled_again, cloned):
+    """A clone of a version tag isn't pulled again when its pull is due, but one of a
+    tag that isn't a full version is."""
+    from cachelib import SimpleCache
+
+    remote = _remote(clone_root)
+    _git(remote, "tag", tag)
+    monkeypatch.setattr(server, "get_project_url", lambda *a, **kw: str(remote))
+    pulls = []
+    pull = server.pull
+    monkeypatch.setattr(server, "pull", lambda *a: pulls.append(a) or pull(*a))
+    with server.app.app_context():
+        if not cloned:
+            path = server._get_project_repo_dir("org/proj", tag, {})
+            _git(clone_root, "clone", "-q", "-b", tag, str(remote), path)
+        cache = SimpleCache()
+
+        def pull_when_due():
+            entry = server.CacheEntry("org/proj", tag, "cloudmap.yaml", "load_yaml")
+            entry.pull(cache, stale_ok_age=0)
+            return entry.pull_state
+
+        first = pull_when_due()
+        assert len(pulls) == (0 if cloned else 1)
+        pulls.clear()
+        again = pull_when_due()
+        assert bool(pulls) == pulled_again
+        assert (first == again == "detached") != pulled_again
+
+
+def test_a_missing_clone_of_a_version_tag_is_cloned_again(clone_root, monkeypatch):
+    """The pull record can outlive the clone, for instance when the server's disk is new."""
+    import shutil
+    from cachelib import SimpleCache
+
+    remote = _remote(clone_root)
+    _git(remote, "tag", "v1.0.0")
+    monkeypatch.setattr(server, "get_project_url", lambda *a, **kw: str(remote))
+    cache = SimpleCache()
+    with server.app.app_context():
+        for _ in range(2):
+            entry = server.CacheEntry("org/proj", "v1.0.0", "cloudmap.yaml", "load_yaml")
+            path = entry.pull(cache, stale_ok_age=120).working_dir
+            assert os.path.exists(os.path.join(path, "cloudmap.yaml"))
+            assert entry.pull_state == "detached"
+            shutil.rmtree(path)
+
+
+def test_a_moved_version_tag_is_pulled_for_its_commit(clone_root, monkeypatch):
+    """A clone of a version tag gets the tag's new commit when a request names it."""
+    from cachelib import SimpleCache
+
+    remote = _remote(clone_root)
+    _git(remote, "tag", "v1.0.0")
+    monkeypatch.setattr(server, "get_project_url", lambda *a, **kw: str(remote))
+    cache = SimpleCache()
+    monkeypatch.setattr(server, "get_cache", lambda: cache)
+    with server.app.app_context():
+
+        def entry():
+            return server.CacheEntry("org/proj", "v1.0.0", "cloudmap.yaml", "load_yaml")
+
+        before = entry().pull(cache).revision
+        (remote / "later").write_text("later")
+        _git(remote, "add", ".")
+        _git(remote, "commit", "-q", "-m", "later")
+        _git(remote, "tag", "-f", "v1.0.0")
+        moved_to = str(Repo(remote).head.commit)
+        assert entry().pull(cache, stale_ok_age=0).revision == before
+
+        pulled, repo = entry()._pull_if_missing_commit(moved_to, 0)
+        assert pulled and repo.revision == moved_to
+        assert entry()._pull_if_missing_commit(moved_to, 0)[0] is False
+
+
 def test_clone_repo_without_project_id(monkeypatch, tmp_path):
     """A server serving a local path that isn't a repo must fail cleanly.
 

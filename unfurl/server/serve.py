@@ -105,6 +105,7 @@ from ..packages import (
     PackageSpec,
     ProxiedRepo,
     get_package_from_url,
+    is_semver,
     package_specs_from_rules,
 )
 
@@ -1125,7 +1126,11 @@ class CacheEntry:
             if action == "detached" or action == "proxied":
                 # using a local development repo that's on a different branch or
                 # we checked out a tag not a branch, no pull is needed
-                return self.checked_repo
+                repo = self.repo or self._set_project_repo()
+                # unless the clone is gone, or a request named a commit it doesn't
+                # have, because the tag moved
+                if repo and (shallow_since is None or not self._has_version_tag(repo)):
+                    return repo
 
             if stale_ok_age and (
                 stale_ok_age == -1
@@ -1200,6 +1205,8 @@ class CacheEntry:
                     action = "cloned"
                 else:
                     raise UnfurlError(f"missing repo at {repo_key}")
+            if action in ("pulled", "cloned") and self._has_version_tag(repo):
+                action = "detached"  # pulling a tag by name succeeds
             self.pull_state = action
             cache.set(repo_key, (time.time(), action))
             return repo
@@ -1210,6 +1217,16 @@ class CacheEntry:
         finally:
             if not nested:
                 _release_git_lock(cache, lock_key)
+
+    def _has_version_tag(self, repo: Repo) -> bool:
+        """Whether ``repo``, this entry's clone, has a full version's tag checked out."""
+        return (
+            is_semver(self.branch, True)
+            # tags like v1 and v1.2 can follow the latest release
+            and bool(re.match(r"v?\d+\.\d+\.\d+", self.branch or ""))
+            and isinstance(repo, GitRepo)
+            and not repo.active_branch
+        )
 
     def _wait_for_pull(
         self,
