@@ -355,6 +355,10 @@ class PlanRequest:
         """The messages of the errors that rendering this request found, without repeats."""
         return list(dict.fromkeys(str(error) for error in self.render_errors or []))
 
+    def render_error_types(self) -> List[str]:
+        """The types of the errors that rendering this request found, without repeats."""
+        return list(dict.fromkeys(error.cause_type() for error in self.render_errors or []))
+
     def update_unfulfilled_errors(self) -> bool:
         # remove unfulfilled dependencies and errors caused by an unfulfilled dependency
         self.render_errors = list(self._revalidate_unfulfilled_errors())
@@ -722,6 +726,7 @@ class TaskRequest(PlanRequest):
             summary["changed_keys"] = self.changed_keys
         if self.render_errors:
             summary["errors"] = self.render_error_messages()
+            summary["error_types"] = self.render_error_types()
         if self.render_failed:
             summary["render_failed"] = True
         rendered = {}

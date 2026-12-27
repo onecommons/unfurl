@@ -9,6 +9,7 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Sequence,
     Set,
@@ -31,7 +32,7 @@ from .planrequests import (
     get_render_requests,
     is_required,
 )
-from .support import Status
+from .support import Reason, Status
 from .logs import SensitiveFilter, getLogger, getConsole
 from rich.console import Console
 from rich.table import Table
@@ -136,6 +137,44 @@ class JobTable(Table):
         )
 
 
+MAX_WILL_RUN = 30
+DELETE_REASONS = (Reason.undeploy, Reason.prune, Reason.temporary)
+
+
+def will_run_summary(plan: Sequence[dict]) -> List[str]:
+    """What the tasks in a JSON plan do, such as "configure web", without the skipped ones.
+
+    A long list starts with every task that undeploys an instance, and leaves out some others."""
+    lines = list(_will_run_lines(plan, "", ""))
+    if len(lines) <= MAX_WILL_RUN:
+        return [line for line, _ in lines]
+    undeploys = [line for line, undeploying in lines if undeploying]
+    others = [line for line, undeploying in lines if not undeploying]
+    shown = max(MAX_WILL_RUN - len(undeploys), 0)
+    left_out = len(others) - shown
+    more = [f"and {left_out} more tasks"] if left_out > 0 else []
+    return undeploys + others[:shown] + more
+
+
+def _will_run_lines(
+    items: Sequence[dict], instance: str, workflow: str
+) -> Iterator[Tuple[str, bool]]:
+    """Each task that isn't skipped, and whether it undeploys its instance."""
+    for item in items:
+        name = item.get("instance", instance)
+        children = item.get("plan", item.get("sequence"))
+        if children is not None:
+            yield from _will_run_lines(children, name, item.get("workflow", workflow))
+        elif not item.get("skipped"):
+            operation = item.get("operation") or item.get("job_request") or "update"
+            undeploying = (
+                operation == "delete"
+                or workflow == "undeploy"
+                or item.get("reason") in DELETE_REASONS
+            )
+            yield f"{operation} {name}", undeploying
+
+
 class JobReporter:
     @staticmethod
     def _job_request_summary(
@@ -232,6 +271,19 @@ class JobReporter:
             ]
           }
         """
+        summary = JobReporter._plan_summary_list(job, include_rendered)
+        if not pretty:
+            return summary
+        else:
+            return json.dumps(summary, indent=2)
+
+    @staticmethod
+    def will_run(job: "Job") -> List[str]:
+        """What the tasks in the job's plan do. See `will_run_summary`."""
+        return will_run_summary(JobReporter._plan_summary_list(job, False))
+
+    @staticmethod
+    def _plan_summary_list(job: "Job", include_rendered: bool) -> List[dict]:
         summary: List[dict] = []
         if job.external_requests:
             for m, requests in job.external_requests:
@@ -245,10 +297,7 @@ class JobReporter:
                 job,
                 job.step_results,
             )
-        if not pretty:
-            return summary
-        else:
-            return json.dumps(summary, indent=2)
+        return summary
 
     @staticmethod
     def plan_digest(job: "Job") -> str:

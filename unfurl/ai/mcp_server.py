@@ -12,27 +12,46 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Annotated, Dict, Iterator, List, Literal, Optional, Tuple, TypeVar
+from typing import (
+    Annotated,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 import click
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
 from .. import DefaultNames, __version__
 from ..localenv import LocalEnv, Project
 from ..logs import SensitiveFilter
-from ..support import Reason
+from ..reporting import will_run_summary
 from ..util import UnfurlError
 
 T = TypeVar("T")
 
 COMMAND_TIMEOUT = 120  # seconds
 PLAN_TIMEOUT = 600  # planning can install tools
-MAX_WILL_RUN = 30
-DELETE_REASONS = (Reason.undeploy, Reason.prune, Reason.temporary)
+# errors that only have a tool's arguments, a digest, paths and names. Others can hold sensitive values,
+# or be lines that another program printed.
+SHOWN_ERRORS = re.compile(
+    r"aborting run: the plan isn't the expected one"
+    r"|Could not create job: (invalid --step-result|specified instance not found):"
+    r"|[^\n]*it needs 3 letters or digits in a row[^\n]*$"
+    r"|Lockfile '[^'\n]+' already created by another process \d+\.[^\n]*$"
+    r"|No job (\S+ )?ran in this copy of the ensemble$"
+    r"|Job \S+ isn't running, it's \w+$"
+)
 
 INSTRUCTIONS = """Unfurl deploys services that TOSCA blueprints describe. An ensemble is one deployment of a blueprint, with its recorded state. A job is one run of a workflow, such as deploy, on an ensemble.
 
@@ -40,7 +59,7 @@ The status tools read what Unfurl recorded; they don't check live resources. A j
 
 JOB_INSTRUCTIONS = """
 
-To change an ensemble, call plan, show the user what will run, and call run_job with the plan's digest and will_run once they approve it. Then call wait_job until the job ends. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
+To change an ensemble, call plan, show the user what will run, and call run_job with the plan's ensemble, digest and will_run once they approve it. Then call wait_job until the job ends. If it handed out steps, you do the ones carried_out_by you: don't ask the user for their results. Ask the user for the results of the others. Then call plan again with all the results, and ask the user to approve the new plan."""
 
 EnsembleName = Annotated[
     str,
@@ -196,16 +215,18 @@ class PlannedTask(TypedDict):
 
 
 class Plan(TypedDict):
+    ensemble: str
     will_run: List[str]
     not_deleted: NotRequired[List[str]]
     tasks: List[PlannedTask]
     digest: Optional[str]
+    log: NotRequired[str]
 
 
 class _PlannedEvent(TypedDict):
     """The "planned" event in a job's events file."""
 
-    plan: List[JsonValue]
+    plan: List[Dict[str, JsonValue]]
     plan_digest: str
     not_deleted: NotRequired[List[str]]
 
@@ -232,6 +253,7 @@ _TASK = TypeAdapter(PlannedTask)
 _STARTED = TypeAdapter(StartedJob)
 
 _ERROR = re.compile(r"^(?:Exiting with error: |Error: | *ERROR +UNFURL\S* )", re.M)
+_LOG = re.compile(r"^Done, full log written to (.+)$", re.M)
 _AFTER_ERROR = re.compile(
     r"^(?: *[A-Z]+ +UNFURL|Done, full log written to |Events written to )", re.M
 )
@@ -242,15 +264,34 @@ def _redact(message: str) -> str:
     return re.sub(r"://[^/\s@]+@", "://XXXXX@", message)
 
 
-def _error_message(stderr: str, code: int) -> str:
-    """The last error that an unfurl command printed or logged, without secrets."""
-    errors = _ERROR.split(click.unstyle(stderr))
-    if len(errors) == 1:
+def _log_path(done: "subprocess.CompletedProcess[str]") -> str:
+    """Where an unfurl command says it wrote its log, if it does."""
+    found = _LOG.findall(click.unstyle(f"{done.stderr}\n{done.stdout}"))
+    return found[-1] if found else ""
+
+
+def _command_error(done: "subprocess.CompletedProcess[str]") -> ToolError:
+    return ToolError(_error_message(done.stderr, done.returncode, _log_path(done)))
+
+
+def _error_message(stderr: str, code: int, log: str = "") -> str:
+    """The last error that an unfurl command printed or logged, or where to find it if it could hold
+    sensitive values."""
+    stderr = click.unstyle(stderr)
+    errors = list(_ERROR.finditer(stderr))
+    if not errors:
         return f"unfurl exited with {code}"
-    return _redact(_AFTER_ERROR.split(errors[-1])[0].strip())
+    message = _AFTER_ERROR.split(stderr[errors[-1].end() :])[0].strip()
+    if SHOWN_ERRORS.match(message):
+        return _redact(message)
+    where = f"in {log}" if log else "by running unfurl in a terminal"
+    return (
+        f"unfurl exited with {code}. Its error isn't shown here because it can hold sensitive"
+        f" values: the user can read it {where}"
+    )
 
 
-def _planned_tasks(items: List[JsonValue], instance: JsonValue = "") -> Iterator[PlannedTask]:
+def _planned_tasks(items: Sequence[JsonValue], instance: JsonValue = "") -> Iterator[PlannedTask]:
     """The tasks in a plan, which nests them by instance and workflow."""
     for item in items:
         if not isinstance(item, dict):
@@ -259,10 +300,10 @@ def _planned_tasks(items: List[JsonValue], instance: JsonValue = "") -> Iterator
         if isinstance(children, list):
             yield from _planned_tasks(children, item.get("instance", instance))
         else:
-            task = _TASK.validate_python({"instance": instance, **item})
-            if "errors" in task:
-                task["errors"] = [_redact(error) for error in task["errors"]]
-            yield task
+            found = {"instance": instance, **item}
+            if "errors" in found:  # their messages can hold sensitive values
+                found["errors"] = item.get("error_types", [])
+            yield _TASK.validate_python(found)
 
 
 def _job_options(
@@ -301,28 +342,6 @@ def _concrete_instances(node: _StatusNode) -> Iterator[Instance]:
                 instance["target"] = child["target"]
             yield instance
         yield from _concrete_instances(child)
-
-
-def _will_run(tasks: List[PlannedTask]) -> List[str]:
-    """What the tasks do, such as "configure web", without the ones that are skipped.
-
-    A long list starts with every task that deletes an instance, and leaves out some others."""
-    deletes: List[str] = []
-    others: List[str] = []
-    lines: List[str] = []
-    for task in tasks:
-        if not task.get("skipped"):
-            operation = task.get("operation") or task.get("job_request") or "update"
-            line = f"{operation} {task['instance']}"
-            lines.append(line)
-            deleting = operation == "delete" or task.get("reason") in DELETE_REASONS
-            (deletes if deleting else others).append(line)
-    if len(lines) <= MAX_WILL_RUN:
-        return lines
-    shown = max(MAX_WILL_RUN - len(deletes), 0)
-    left_out = len(others) - shown
-    more = [f"and {left_out} more tasks, which don't delete instances"] if left_out > 0 else []
-    return deletes + others[:shown] + more
 
 
 def _reviewed_digest(will_run: List[str], step_results: Optional[Dict[str, StepResult]]) -> str:
@@ -423,7 +442,7 @@ class ProjectCommands:
         """Run an unfurl command and return its JSON output."""
         done = self.run(*args)
         if done.returncode:
-            raise ToolError(_error_message(done.stderr, done.returncode))
+            raise _command_error(done)
         return output.validate_json(done.stdout)
 
     def plan(
@@ -452,19 +471,23 @@ class ProjectCommands:
                 with open(events, encoding="utf-8") as f:
                     lines = [line for line in f if json.loads(line)["event"] == "planned"]
         if not lines:
-            raise ToolError(_error_message(done.stderr, done.returncode))
+            raise _command_error(done)
         planned = _PLANNED.validate_json(lines[-1])
         tasks = list(_planned_tasks(planned["plan"]))
-        will_run = _will_run(tasks)
+        will_run = will_run_summary(planned["plan"])
         reviewed = _reviewed_digest(will_run, step_results)
         not_deleted = planned.get("not_deleted")
         found: Plan = {
+            "ensemble": self.ensembles()[file]["path"],
             "will_run": will_run,
             "tasks": tasks,
             "digest": None if done.returncode else f"{planned['plan_digest']}-{reviewed}",
         }
         if not_deleted:
             found["not_deleted"] = not_deleted
+        log = _log_path(done)
+        if log and any("errors" in task for task in tasks):
+            found["log"] = log
         return found
 
     def start_job(
@@ -477,7 +500,7 @@ class ProjectCommands:
         dryrun: bool,
         step_results: Optional[Dict[str, StepResult]],
     ) -> StartedJob:
-        """Start a job in the background if its plan has this digest."""
+        """Start a job in the background if its own plan has this digest and will_run."""
         plan_digest, _, reviewed = digest.partition("-")
         if reviewed != _reviewed_digest(will_run, step_results):
             raise ToolError(
@@ -493,12 +516,14 @@ class ProjectCommands:
                 "--output=json",
                 "--jobexitcode=error",
                 f"--expect-plan={plan_digest}",
+                # the digest isn't a secret: a chat can make one up that matches another will_run
+                f"--expect-tasks={json.dumps(will_run)}",
                 *_job_options(folder, instances, dryrun, step_results),
                 file,
                 timeout=PLAN_TIMEOUT,
             )
         if done.returncode:
-            raise ToolError(_error_message(done.stderr, done.returncode))
+            raise _command_error(done)
         if "run_file" not in json.loads(done.stdout):
             raise ToolError("The plan has nothing to do, so no job started")
         return _STARTED.validate_json(done.stdout)
@@ -510,7 +535,7 @@ class ProjectCommands:
         job_args = ["--", job_id] if job_id else []
         done = self.run("job", command, "--output=json", f"--ensemble={file}", *args, *job_args)
         if not done.stdout.strip():
-            raise ToolError(_error_message(done.stderr, done.returncode))
+            raise _command_error(done)
         found = _JOB.validate_json(done.stdout)
         if not found.get("summary"):
             found.pop("summary", None)
@@ -522,7 +547,7 @@ class ProjectCommands:
         args = ["--now"] if now else []
         done = self.run("job", "cancel", f"--ensemble={file}", *args, "--", job_id)
         if done.returncode:
-            raise ToolError(_error_message(done.stderr, done.returncode))
+            raise _command_error(done)
         return done.stdout.strip()
 
 
@@ -547,10 +572,11 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
     ) -> Plan:
         """Show what a job would do, without running it.
 
-        The user can't see this result, so tell them what will_run says. run_job needs will_run and
-        digest, which identifies the plan. If there are no tasks, or all of them are skipped,
-        there's nothing to run. If digest is null, the job can't run: the tasks' errors say why. If
-        there is a digest, a task with errors may not run, but the others do. Tell the user about
+        The user can't see this result, so tell them what ensemble and will_run say. run_job needs
+        ensemble, will_run and digest, which identifies the plan. If there are no tasks, or all of them are skipped,
+        there's nothing to run. If digest is null, the job can't run. A
+        task's errors has only their types: the user can read the messages in the file that log
+        names. If there is a digest, a task with errors may not run, but the others do. Tell the user about
         not_deleted: instances that a teardown leaves because templates are missing."""
         file, _ = commands.find_ensemble(ensemble)
         return commands.plan(file, workflow, instances, dryrun, step_results)
@@ -573,7 +599,9 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
             List[str],
             Field(description="The plan's will_run, unchanged, for the user to approve"),
         ],
-        ensemble: EnsembleName = "",
+        ensemble: Annotated[
+            str, Field(min_length=1, description="The plan's ensemble, for the user to approve")
+        ],
         instances: Instances = None,
         dryrun: DryRun = False,
         step_results: StepResults = None,
@@ -615,13 +643,32 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         return commands.cancel_job(file, job_id, now)
 
 
+class _StrictServer(MCPServer):
+    """A server whose tools refuse arguments they don't have, such as a misspelled dryrun."""
+
+    async def list_tools(self) -> List[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.input_schema = {**tool.input_schema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(
+        self, name: str, arguments: Dict[str, JsonValue], context: Optional[Context] = None
+    ) -> Union[CallToolResult, InputRequiredResult]:
+        for tool in await self.list_tools():
+            unknown = sorted(set(arguments) - set(tool.input_schema.get("properties", {})))
+            if tool.name == name and unknown:
+                raise ToolError(f"{name} has no argument named {', '.join(unknown)}")
+        return await super().call_tool(name, arguments, context)
+
+
 def create_server(project_path: str, read_only: bool = False) -> MCPServer:
     """An MCP server for the project at ``project_path``.
 
     ``read_only`` leaves out the tools that plan, run and cancel jobs."""
     commands = ProjectCommands(project_path)
     instructions = INSTRUCTIONS if read_only else INSTRUCTIONS + JOB_INSTRUCTIONS
-    server = MCPServer("unfurl", instructions=instructions, version=__version__())
+    server = _StrictServer("unfurl", instructions=instructions, version=__version__())
     if not read_only:
         _add_job_tools(server, commands)
     local = ToolAnnotations(read_only_hint=True, open_world_hint=False)
