@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import contextlib
 import sys
@@ -2690,9 +2691,27 @@ click.rich_click.COMMAND_GROUPS["unfurl"] = [
 ]
 
 
+def _discard_terminal_output() -> None:
+    """Stop writing to a terminal that closed: the errors would keep a job from saving its state."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    for fd in (1, 2):
+        try:  # isatty() is false once it has closed
+            is_file = not stat.S_ISCHR(os.fstat(fd).st_mode)
+        except OSError:  # macOS revokes it when its shell has ended
+            is_file = False
+        if not is_file:
+            os.dup2(devnull, fd)
+    os.close(devnull)
+
+
 def _exit_on_signal(signum: int, frame: Optional[FrameType]) -> None:
-    # restore the default so a second signal terminates immediately
-    signal.signal(signum, signal.SIG_DFL)
+    if signum == getattr(signal, "SIGHUP", None):
+        # both a terminal and its shell can send one
+        signal.signal(signum, signal.SIG_IGN)
+        _discard_terminal_output()
+    else:
+        # restore the default so a second signal terminates immediately
+        signal.signal(signum, signal.SIG_DFL)
     raise SystemExit(128 + signum)
 
 
