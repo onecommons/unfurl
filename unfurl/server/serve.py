@@ -2325,6 +2325,7 @@ def _export(
         args=args,
         stale_pull_age=stale_pull_age,
     )
+    reused = False
     try:
         if requested_format == "blueprint":
             # blueprint exports can depend on more than just the file in the key
@@ -2379,6 +2380,7 @@ def _export(
                         deployments.append(djson)
                     hit = hit and dcache_entry.hit
                 json_summary["deployments"] = deployments
+            reused = by_files and bool(hit)
             if not derrors and (hit or (cache_entry.value and not post_work)):
                 etag = request.headers.get("If-None-Match")
                 if etag and cache_entry.value and cache_entry.value.make_etag() == etag:
@@ -2440,7 +2442,9 @@ def _export(
     finally:
         if isinstance(repo, GitRepo):
             repo.repo.__del__()
-            gc.collect()
+            if not reused:
+                # slow in a large project, and only needed after loading one
+                gc.collect()
 
 
 @app.get("/types")

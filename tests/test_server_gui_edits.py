@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
 from typing import Any, Dict, Iterator, List, Optional
@@ -156,7 +157,8 @@ class Project:
 
     @property
     def revision(self) -> str:
-        return GitRepo(Repo(self.root)).revision
+        with Repo(self.root) as repo:  # closes its git processes
+            return GitRepo(repo).revision
 
     def commit(self) -> None:
         repo = GitRepo(Repo(self.root))
@@ -751,3 +753,24 @@ def test_an_environment_pickled_without_files_read(exports: Exports):
     path = exports.path("deployments/yml/ensemble.yaml")
     child = LocalEnv(path, parent=restored, readonly=True)
     assert child.files_read is restored.files_read
+
+
+def test_a_reused_export_skips_the_garbage_collection(exports: Exports, monkeypatch):
+    def git_processes() -> int:
+        found = subprocess.run(
+            ["pgrep", "-P", str(os.getpid()), "-x", "git"], capture_output=True
+        )
+        return len(found.stdout.split())
+
+    collected: List[str] = []
+    monkeypatch.setattr(server.gc, "collect", lambda: collected.append("collected"))
+    exports.get("yml")
+    exports.get()
+    assert len(collected) == 2
+    running = git_processes()
+    for _ in range(5):
+        exports.get("yml")
+        exports.get()
+        assert git_processes() <= running
+    assert exports.made == ["yml", "environments"]
+    assert len(collected) == 2
