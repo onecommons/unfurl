@@ -35,6 +35,7 @@ import traceback
 import secrets
 import signal
 import threading
+import uuid
 from contextlib import contextmanager
 from typing import (
     Dict,
@@ -111,6 +112,7 @@ from ..packages import (
 
 from ..projectpaths import rmtree, Folders
 from ..localenv import LocalEnv, Project
+from ..yamlloader import FileStamps, files_changed, stamp_files
 from ..repo import (
     GitRepo,
     Repo,
@@ -1035,6 +1037,43 @@ def _cant_reach_remote(err: Exception) -> bool:
     )
 
 
+# identifies this process
+_process_id = uuid.uuid4().hex
+
+
+class ValueFromFiles(NamedTuple):
+    # the value can depend on its process's environment variables and version
+    process: str
+    files: FileStamps
+    # an export has the time of the last commit that changed its file
+    last_commit: str
+    head_files: FileStamps
+    value: Any
+
+
+def _find_last_commit(path: str) -> Tuple[str, FileStamps]:
+    """The last commit that changed ``path`` in its repository, and the files that
+    change when the repository's current commit does."""
+    repo = Repo.find_containing_repo(os.path.dirname(path))
+    if not isinstance(repo, GitRepo):
+        return "", {}
+    try:
+        head_files = stamp_files(repo.get_head_files())
+        if not repo.revision:
+            return "", head_files
+        commits = list(repo.repo.iter_commits(repo.revision, path, max_count=1))
+        return commits[0].hexsha if commits else "", head_files
+    finally:
+        repo.repo.close()
+
+
+def _modified_since(files: FileStamps, started: int) -> bool:
+    """Whether a file was modified at about ``started`` or later, in nanoseconds."""
+    # a file's time can come from a coarser clock
+    margin = 20_000_000
+    return any(stamp and stamp[0] >= started - margin for stamp in files.values())
+
+
 @dataclass
 class CacheEntry:
     """
@@ -1067,6 +1106,8 @@ class CacheEntry:
     owns_repo: bool = False
     cache: Optional[Cache] = None
     dirty: bool = False
+    # what the value was made from, set by _do_export()
+    files_read: Optional[FileStamps] = None
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
@@ -1697,6 +1738,67 @@ class CacheEntry:
             if self.owns_repo and self.repo:
                 self._cleanup()
 
+    def get_or_set_by_files(
+        self,
+        cache: Cache,
+        work: CacheWorkCallable,
+        latest_commit: Optional[str],
+    ) -> Tuple[CacheError, Any]:
+        """Like ``get_or_set()``, but a saved value is current as long as the files it
+        was made from are unchanged, whatever ``latest_commit`` is."""
+        args = self.args or {}
+        # what else _do_export() uses
+        used = [args.get("environment"), args.get("implementation_requirements")]
+        # another key than get_or_set()'s, which the Rust server reads too
+        key = f"{self.cache_key()}+files+{json.dumps(used)}"
+        # git refuses a path with too many ".."
+        path = os.path.abspath(
+            os.path.join(self.checked_repo.working_dir, self.file_path)
+        )
+        saved = cast(Optional[ValueFromFiles], cache.get(key))
+        if saved and saved.process == _process_id and not files_changed(saved.files):
+            current = True
+            if files_changed(saved.head_files):
+                last_commit, head_files = _find_last_commit(path)
+                current = last_commit == saved.last_commit
+                if current:
+                    cache.set(key, saved._replace(head_files=head_files))
+            if current:
+                logger.info("cache hit for %s, its files are unchanged", key)
+                self.hit = True
+                return None, saved.value
+        self.hit = False
+        try:
+            if latest_commit and not latest_commit.endswith("-dirty"):
+                try:
+                    self._pull_if_missing_commit(latest_commit, 0)
+                except Exception as pull_err:
+                    logger.warning(
+                        "exception while pulling %s", self.project_id, exc_info=True
+                    )
+                    return pull_err, None
+            started = time.time_ns()
+            last_commit, head_files = _find_last_commit(path)
+            err, value, directives = self._do_work(work, None)
+            files = self.files_read or {}
+            if (
+                err
+                or not directives.store
+                or self._deps  # not files in this project
+                or not files
+                or _modified_since(files, started)
+            ):
+                cache.delete(key)
+            else:
+                saved = ValueFromFiles(
+                    _process_id, files, last_commit, head_files, value
+                )
+                cache.set(key, saved)
+            return err, value
+        finally:
+            if self.owns_repo and self.repo:
+                self._cleanup()
+
     def _cleanup(self) -> None:
         if isinstance(self.repo, GitRepo):
             self.repo.repo.__del__()
@@ -2201,6 +2303,19 @@ def _export(
         stale_pull_age = 0
     else:
         stale_pull_age = app.config["CACHE_DEFAULT_PULL_TIMEOUT"]
+    # a project's own folder, whose files change without a commit
+    by_files = bool(
+        repo
+        and app.config.get("UNFURL_GUI_MODE")
+        and _get_local_project_dir(project_id)
+    )
+
+    def get_export(entry: CacheEntry) -> Tuple[CacheError, Any]:
+        cache = assert_not_none(get_cache())
+        if by_files:
+            return entry.get_or_set_by_files(cache, _export_cache_work, latest_commit)
+        return entry.get_or_set(cache, _export_cache_work, latest_commit)
+
     cache_entry = CacheEntry(
         project_id,
         branch,
@@ -2214,11 +2329,7 @@ def _export(
         if requested_format == "blueprint":
             # blueprint exports can depend on more than just the file in the key
             cache_entry.directives = CacheDirective(check_file=False)
-        err, json_summary = cache_entry.get_or_set(
-            assert_not_none(get_cache()),
-            _export_cache_work,
-            latest_commit,
-        )
+        err, json_summary = get_export(cache_entry)
         if not err:
             hit = cache_entry.hit and not post_work
             derrors = False
@@ -2242,16 +2353,16 @@ def _export(
                     dcache_entry = CacheEntry(
                         project_id,
                         branch,
-                        manifest_path,
+                        _get_filepath("deployment", manifest_path)
+                        if by_files
+                        else manifest_path,
                         "deployment",
                         repo,
                         args=args,
                         stale_pull_age=stale_pull_age,
                         # don't need to set root_entry since deployments depend on the same commit
                     )
-                    derr, djson = dcache_entry.get_or_set(
-                        assert_not_none(get_cache()), _export_cache_work, latest_commit
-                    )
+                    derr, djson = get_export(dcache_entry)
                     if derr:
                         derrors = True
                         error_dict = dict(
@@ -2275,7 +2386,10 @@ def _export(
             elif post_work:
                 post_work(cache_entry, json_summary)
 
-            if cache_entry.value and cache_entry.value.latest_commit:
+            if by_files and repo:
+                # the request's commit can be from before the changes were committed
+                latest_commit = repo.revision + ("-dirty" if repo.is_dirty() else "")
+            elif cache_entry.value and cache_entry.value.latest_commit:
                 latest_commit = cache_entry.value.latest_commit
             if latest_commit:
                 if cache_entry.dirty and not latest_commit.endswith("-dirty"):
@@ -2293,7 +2407,10 @@ def _export(
             response = json_response(
                 json_summary, request.args.get("pretty"), sort_keys=False
             )
-            if not derrors:
+            if by_files:
+                # the url doesn't change when the project's files do
+                response.headers["Cache-Control"] = "no-store"
+            elif not derrors:
                 # don't set caching if there were errors
                 if cache_entry.value:
                     response.headers["Etag"] = cache_entry.value.make_etag()
@@ -2677,6 +2794,7 @@ def _make_readonly_localenv(
             overrides["transient_url_credentials"] = True
         if requested_format:
             overrides["format"] = requested_format
+        requested = [deployment_path, DefaultNames.ServiceTemplate]
         if deployment_path == DefaultNames.EnsembleTemplate and not os.path.exists(
             os.path.join(clone_root, deployment_path)
         ):
@@ -2712,6 +2830,13 @@ def _make_readonly_localenv(
             # don't share the parent's manifests: a deploy from the CLI can have
             # changed this ensemble, or one it imports
             local_env._manifests = {}
+            # what this export reads, for CacheEntry.get_or_set_by_files()
+            local_env.files_read = {}
+            local_env.add_config_files_read()
+            searched = [os.path.join(clone_root, name) for name in requested]
+            if local_env.project:
+                searched.extend(local_env.project.get_default_manifest_paths())
+            local_env.add_files_read(stamp_files(searched))
     except UnfurlError as e:
         logger.error("error loading project at %s", clone_location, exc_info=True)
         return e, None
@@ -2878,6 +3003,7 @@ def _do_export(
             None,
         )
     assert local_env
+    cache_entry.files_read = local_env.files_read
     if args.get("environment"):
         local_env.manifest_environment_name = args["environment"]
     elif primary_provider := args.get("implementation_requirements"):

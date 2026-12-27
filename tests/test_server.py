@@ -176,9 +176,8 @@ def _branches_commit(port: int, project_root: str) -> dict:
 
 def test_the_gui_rebuilds_an_export_older_than_the_page():
     """The local gui never pulls, but it rebuilds a cached export when the
-    page's latest_commit is newer and changed the export's file: here the
-    environments export for one environment, after a deployment created in
-    it is registered in unfurl.yaml."""
+    export's file changed: here the environments export for one environment,
+    after a deployment created in it is registered in unfurl.yaml."""
     runner = CliRunner()
     with runner.isolated_filesystem():
         p = None
@@ -236,7 +235,8 @@ def test_the_gui_rebuilds_an_export_older_than_the_page():
             assert "deployments/new-app" in deployment_paths(readme_commit)
             with open(p._py_log_file) as f:
                 log = f.read()
-            assert f"environments+test-env, updated {readme_commit}" in log
+            assert "environments+test-env+files+" in log
+            assert "its files are unchanged" in log
         finally:
             if p:
                 _terminate_process(p)

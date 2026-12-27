@@ -47,7 +47,13 @@ from .util import (
     sensitive,
 )
 from .merge import patch_dict
-from .yamlloader import YamlConfig, load_yaml, make_yaml, cleartext_yaml
+from .yamlloader import (
+    YamlConfig,
+    load_yaml,
+    make_yaml,
+    cleartext_yaml,
+    stamp_files,
+)
 from .result import serialize_value
 from .support import _Import, ResourceChanges, Defaults, Status
 from .localenv import LocalEnv
@@ -559,6 +565,15 @@ class YamlManifest(ReadOnlyManifest):
             # save changes to a separate file if we're in a local environment
             self.changeLogPath = DefaultNames.JobsLog
         self.load_changes(manifest.get("changes"), self.changeLogPath)
+        if localEnv:
+            files = self.manifest.get_files()
+            if self.changeLogPath:
+                files.append(self.get_change_log_path())
+            if isinstance(self.repo, GitRepo):
+                # has the urls of its remotes
+                files.append(os.path.join(self.repo.repo.common_dir, "config"))
+            localEnv.add_files_read(stamp_files(files))
+            localEnv.add_config_files_read()
 
         self.lastJob: Optional[dict] = manifest.get("lastJob")
 

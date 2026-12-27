@@ -1773,9 +1773,13 @@ class ImportResolver(toscaparser.imports.ImportResolver):
 
 def _files_loaded_from(path: str) -> List[str]:
     """The files that decide what loading ``path`` returns."""
-    from .dsl import conversion_sources
+    from .dsl import conversion_sources, read_dependencies
 
     sources = conversion_sources(path)
+    if sources:
+        converted = str(yaml_path_for(Path(sources[0])))
+        if read_dependencies(converted).get("reads_outside"):
+            return [path, converted, *sources]
     if python_path_for(Path(path)) and _is_generated(path):
         return sources  # it's rewritten even when nothing changed
     return [path, *sources]
@@ -1786,14 +1790,19 @@ class SimpleCacheResolver(ImportResolver):
         # what a file loads as depends on the mode
         self.manifest.cache[(self.get_safe_mode(), path)] = (val, 0, files or {})
 
-    def get_cache(self, doc_key):
+    def get_cached(self, doc_key) -> Tuple[Any, FileStamps]:
+        """The parsed document, or None, and the files it was loaded from."""
         cache = self.manifest.cache
         doc_key = (self.get_safe_mode(), doc_key)
-        if doc_key in cache:
-            val, count, files = cache[doc_key]
-            cache[doc_key] = (val, count + 1, files)
-            return val
-        return None
+        cached = cache.get(doc_key)
+        if not cached:
+            return None, {}
+        val, count, files = cached
+        cache[doc_key] = (val, count + 1, files)
+        return val, files
+
+    def get_cache(self, doc_key):
+        return self.get_cached(doc_key)[0]
 
     def load_yaml(
         self,
@@ -1808,7 +1817,7 @@ class SimpleCacheResolver(ImportResolver):
             path = self._resolve_repo_to_path(repo_view, base, file_name)
         from .dsl import conversion_sources
 
-        doc = self.get_cache((path, fragment))
+        doc, files = self.get_cached((path, fragment))
         if doc is None:
             files = stamp_files(_files_loaded_from(path))
             doc, cacheable = self._really_load_yaml(
@@ -1831,6 +1840,8 @@ class SimpleCacheResolver(ImportResolver):
                         )
         else:
             cacheable = True
+        if self.manifest.localEnv:
+            self.manifest.localEnv.add_files_read(files)
         return doc, cacheable
 
 

@@ -1333,6 +1333,15 @@ class GitRepo(Repo):
             return ""
         return self.repo.head.commit.hexsha
 
+    def get_head_files(self) -> List[str]:
+        """The files that decide the current commit."""
+        head = self.repo.head
+        files = [os.path.join(self.repo.git_dir, "HEAD")]
+        if not head.is_detached:
+            for name in ("packed-refs", head.reference.path):
+                files.append(os.path.join(self.repo.common_dir, name))
+        return files
+
     @property
     def revision_time(self) -> float:
         if not self.repo.head.is_valid():

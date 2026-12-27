@@ -381,16 +381,16 @@ class Project:
                 return True
         return False
 
+    def get_default_manifest_paths(self) -> List[str]:
+        """Where ``search_for_default_manifest()`` looks."""
+        in_folder = os.path.join(DefaultNames.EnsembleDirectory, DefaultNames.Ensemble)
+        return [
+            os.path.join(self.projectRoot, name)
+            for name in (in_folder, DefaultNames.Ensemble)
+        ]
+
     def search_for_default_manifest(self) -> Optional[str]:
-        fullPath = os.path.join(
-            self.projectRoot, DefaultNames.EnsembleDirectory, DefaultNames.Ensemble
-        )
-        if os.path.exists(fullPath):
-            return fullPath
-        fullPath2 = os.path.join(self.projectRoot, DefaultNames.Ensemble)
-        if os.path.exists(fullPath2):
-            return fullPath2
-        return None
+        return next(filter(os.path.exists, self.get_default_manifest_paths()), None)
 
     def get_relative_path(self, path: str) -> str:
         # TODO: consider asserting that `path` is an absolute path so this method is not ambiguous
@@ -1462,6 +1462,7 @@ class LocalEnv:
             self.make_resolver: Optional[Callable] = parent.make_resolver
             self.loader_cache: dict = parent.loader_cache
             self.loader_cache_mtimes: Dict[str, float] = parent.loader_cache_mtimes
+            self.files_read: FileStamps = parent.files_read
         else:
             self._projects = {}
             self._manifests = {}
@@ -1470,6 +1471,7 @@ class LocalEnv:
             self.make_resolver = None
             self.loader_cache = {}
             self.loader_cache_mtimes = {}
+            self.files_read = {}
 
         self._resolve_path_and_project(
             manifestPath or "",
@@ -1669,6 +1671,27 @@ class LocalEnv:
                 msg += f" for environment {self.manifest_environment_name}"
             self.logger.debug(msg)
         return vault
+
+    def add_files_read(self, files: FileStamps) -> None:
+        for path, stamp in files.items():
+            # what was loaded first can be in use already
+            self.files_read.setdefault(path, stamp)
+
+    def add_config_files_read(self) -> None:
+        """Record the files that decide this environment's project and its settings."""
+        project = self.project
+        if project:
+            for used in [project, *project.get_ancestors()]:
+                self.add_files_read(used._config_files)
+            root = Path(project.projectRoot)
+            for folder in Path(self.manifestPath or root).parents:
+                if root not in folder.parents:
+                    break
+                # one created here later would be the ensemble's project
+                config = str(folder / DefaultNames.LocalConfig)
+                self.add_files_read(stamp_files([config]))
+        if self.homeProject:
+            self.add_files_read(self.homeProject._config_files)
 
     def refresh(self) -> None:
         """Forget the parsed files that changed on disk and reload the projects that did."""
@@ -2038,9 +2061,14 @@ class LocalEnv:
     def __getstate__(self):
         state = self.__dict__.copy()
         state["loader_cache"] = {}  # don't pickle cache
+        state.pop("files_read", None)
         # a request's, holding its credentials: the restoring request sets its own
         state["make_resolver"] = None
         return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self.files_read = {}
 
     def _find_repo(
         self, repoURL: str, revision: Optional[str] = None
