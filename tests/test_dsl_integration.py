@@ -2357,6 +2357,54 @@ def test_an_ensemble_importing_a_type_from_its_spec_repository_loads_again(
                 sys.modules.pop(name, None)
 
 
+def test_a_module_is_converted_again_if_its_repository_cant_be_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The conversion names the repository it came from, which can't be found without a LocalEnv."""
+    from git import Repo
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UNFURL_USE_CACHE", "noload,nosave")
+    Repo.init(tmp_path).create_remote("origin", "https://example.com/types.git")
+    (tmp_path / "sizes.py").write_text("SIZE = 1\n")
+    (tmp_path / "app_types.py").write_text(
+        "import tosca\nfrom .sizes import SIZE\n\n\n"
+        "class App(tosca.nodes.Root):\n    size: int = SIZE\n"
+    )
+    ensemble = {
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "Ensemble",
+        "spec": {
+            "service_template": {
+                "imports": [{"file": "app_types.py"}],
+                "topology_template": {"node_templates": {"app": {"type": "App"}}},
+            }
+        },
+    }
+    (tmp_path / "ensemble.yaml").write_text(json.dumps(ensemble))
+    (tmp_path / "__pycache__").mkdir()
+
+    def forget_modules() -> None:
+        for name in list(sys.modules):
+            if name.startswith(("service_template", "tosca_repositories.spec")):
+                sys.modules.pop(name, None)
+
+    try:
+        LocalEnv(
+            str(tmp_path / "ensemble.yaml"),
+            homePath="",
+            overrides=dict(UNFURL_SKIP_UPSTREAM_CHECK=True),
+        ).get_manifest()
+        deps = json.loads((tmp_path / "__pycache__" / "app_types.deps.json").read_text())
+        assert deps["repositories"] == {"spec": str(tmp_path.resolve())}
+
+        forget_modules()
+        manifest = YamlManifest(ensemble)
+        assert manifest.tosca and manifest.tosca.get_template("app")
+    finally:
+        forget_modules()
+
+
 def test_semver_match_in_a_template_is_an_expression() -> None:
     tosca.global_state.mode = "parse"
     try:

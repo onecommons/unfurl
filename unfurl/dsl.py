@@ -291,7 +291,10 @@ def dependencies_changed(
         for name, folder in repositories.items():
             # resolving it now checks out the revision this load wants, so a change
             # shows in the sources' times below; a different copy is a change too
-            resolved = import_resolver.find_repository_path(name)
+            try:
+                resolved = import_resolver.find_repository_path(name)
+            except UnfurlError:
+                return True  # converting it again reports the error if it needs the repository
             if not resolved or os.path.realpath(resolved) != folder:
                 return True
     for source in recorded.get("sources") or []:
