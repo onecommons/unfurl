@@ -255,6 +255,7 @@ def test_writes_are_refused_after_an_edit(
 
     res = project.batch(env_request("staging"))
     assert res.status_code == 409, res.text
+    assert res.json()["message"] == "The project has changed since it was loaded"
     assert res.json()["rolled_back"] is True
     assert project.remote_head() == head
     project.assert_clean_at_remote_head()
@@ -272,6 +273,9 @@ def test_deleting_a_deployment_after_a_job(project: Project, fetched: bool) -> N
         assert res.status_code == 200, res.text
     res = project.batch(delete_request("deployments/other"))
     assert res.status_code == 409, res.text
+    assert res.json()["message"] == (
+        "A job has run on deployments/other since it was loaded"
+    )
     assert project.remote_head() == head
 
     # a job on another deployment doesn't matter

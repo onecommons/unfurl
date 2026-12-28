@@ -73,6 +73,7 @@ from .schemas import (
 # resolve them.
 from .serve import (
     CacheEntry,
+    PROJECT_CHANGED,
     UNFURL_SERVER_DEBUG_PATCH,
     _get_filepath,
     _get_project_repo,
@@ -742,6 +743,8 @@ def batch_patch(
             err, readonly_localEnv = localenv_from_cache_checked(
                 assert_not_none(get_cache()), project_id, branch, "", head, body
             )
+        else:
+            err = _moved_error(moved_repo, project, latest_commit, head, deleting)
     if err:
         return _mark_rolled_back(err)
     assert readonly_localEnv and readonly_localEnv.project
@@ -789,7 +792,13 @@ def batch_patch(
         # clone doesn't pull, so it has to be checked out
         _rollback_batch(repo, moved.head, started_dirty)
         return _mark_rolled_back(
-            create_error_response("CONFLICT", "Repository at wrong revision"),
+            _moved_error(
+                repo,
+                readonly_localEnv.project,
+                start_revision,
+                moved.head,
+                _deleted_deployments(batch_requests),
+            ),
             started_dirty,
         )
     except Exception as exc:
@@ -803,6 +812,22 @@ def batch_patch(
         _rollback_batch(repo, start_revision, started_dirty)
         return _mark_rolled_back(result, started_dirty)
     return result
+
+
+def _moved_error(
+    repo: GitRepo, project: Project, base: str, head: str, deleting: List[str]
+) -> Response:
+    """The response to a batch refused because its branch moved from ``base`` to ``head``."""
+    message = PROJECT_CHANGED
+    if deleting and only_jobs_changed(repo, project, base, head, []):
+        names = [
+            name
+            for name in deleting
+            if not only_jobs_changed(repo, project, base, head, [name])
+        ]
+        if names:
+            message = f"A job has run on {', '.join(names)} since it was loaded"
+    return create_error_response("CONFLICT", message)
 
 
 def _deleted_deployments(batch_requests: List[dict]) -> List[str]:

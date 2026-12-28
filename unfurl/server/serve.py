@@ -2922,6 +2922,9 @@ def _localenv_from_cache(
     return err, value, cache_entry
 
 
+PROJECT_CHANGED = "The project has changed since it was loaded"
+
+
 def localenv_from_cache_checked(
     cache,
     project_id: str,
@@ -2965,7 +2968,7 @@ def localenv_from_cache_checked(
         logger.warning(
             f"Conflict in {project_id}: {latest_commit} != {fresh_revision} ({cached_repo.url})"
         )
-        err = create_error_response("CONFLICT", "Repository at wrong revision")
+        err = create_error_response("CONFLICT", PROJECT_CHANGED)
         return err, readonly_localEnv
     return None, readonly_localEnv
 
