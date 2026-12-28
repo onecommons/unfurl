@@ -64,6 +64,7 @@ from .serve import (
     CacheEntry,
     app,
     create_error_response,
+    create_exception_response,
     get_project_id,
     get_project_id_or_abort,
     get_cache,
@@ -540,7 +541,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
     if doc is None:
         if isinstance(err, Response):
             return err
-        return create_error_response("INTERNAL_ERROR", str(err))
+        return create_exception_response(err, str(err))
 
     # `exclude` is a CSV of record primary-key ids the caller already
     # holds (matches the rust handler's contract). Non-numeric tokens
@@ -890,7 +891,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
     if doc is None:
         if isinstance(err, Response):
             return err
-        return create_error_response("INTERNAL_ERROR", str(err))
+        return create_exception_response(err, str(err))
 
     try:
         # `type` and `filter` repeat like `facet` does; getlist for the same reason.
@@ -1274,7 +1275,7 @@ def _write_cloudmap_sections(
         if doc is None:
             if isinstance(err, Response):
                 return err
-            return create_error_response("INTERNAL_ERROR", str(err))
+            return create_exception_response(err, str(err))
         if not isinstance(doc, dict):
             return create_error_response(
                 "INTERNAL_ERROR", f"{cloudmap_path} is not a YAML mapping"
@@ -1666,7 +1667,7 @@ def update_cloudmap(
     if store is None:
         if isinstance(err, Response):
             return err
-        return create_error_response("INTERNAL_ERROR", str(err))
+        return create_exception_response(err, str(err))
     before: Dict[str, Dict[str, Any]] = {}
     if isinstance(store, CloudMapDB):
         before = _cloudmap_sections(store)
@@ -1781,7 +1782,7 @@ def get_cloudmap_graph(query: CloudMapQuery) -> ResponseReturnValue:
     if db is None:
         if isinstance(err, Response):
             return err
-        return create_error_response("INTERNAL_ERROR", str(err))
+        return create_exception_response(err, str(err))
     url = request.args.get("url") or ""
     result = cloudmap_graph_json(db, url)
     if "error" in result:

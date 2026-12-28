@@ -289,6 +289,25 @@ def get_remote_tags(url: str, pattern: str = "*") -> List[str]:
     return get_remote_refs(url, pattern).tags
 
 
+class GitCredentialsError(UnfurlError):
+    """A remote needs git credentials or refused the ones it was given."""
+
+
+_REFUSED_CREDENTIALS = re.compile(
+    "could not read (username|password)|authentication failed"
+    "|returned error: (401|403)",
+    re.IGNORECASE,
+)
+
+
+def credentials_refused(err: Exception) -> bool:
+    """Whether ``err`` is a git command failing to authenticate with its remote."""
+    return isinstance(err, GitCredentialsError) or (
+        isinstance(err, git.GitCommandError)
+        and bool(_REFUSED_CREDENTIALS.search(str(err.stderr)))
+    )
+
+
 class _ProgressPrinter(git.RemoteProgress):
     gitUrl = ""
 
@@ -636,6 +655,7 @@ class Repo(abc.ABC):
         non_interactive = (
             os.getenv("CI") or not PY_COLORS
         )  # if CI or color output disabled
+        progress: Optional[_ProgressPrinter] = None
         if not non_interactive:
             # we're running in an interactive session
             progress = _ProgressPrinter()
@@ -672,7 +692,11 @@ class Repo(abc.ABC):
                 # every later command would use the credentials
                 repo.git.update_environment(**{k: None for k in transient})
         except git.exc.GitCommandError as err:  # type: ignore
-            raise UnfurlError(
+            # git's errors go to the progress printer, if there is one, instead of err
+            if progress and progress.error_lines:
+                err.stderr = "\n".join(progress.error_lines)
+            error_class = GitCredentialsError if credentials_refused(err) else UnfurlError
+            raise error_class(
                 f'couldn\'t create working directory, clone failed: "{err._cmdline}"\nTry re-running that command to diagnose the problem.'
             )
         if not symlinks:

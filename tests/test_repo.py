@@ -1485,6 +1485,56 @@ def _export_with(client, password, **query):
     return client.get("/export", query_string=query, headers=headers)
 
 
+MISSING = "This project doesn't exist or needs git credentials."
+REFUSED = "The git credentials for this project were refused."
+
+
+@pytest.mark.parametrize("password, message", [("", MISSING), ("wrong", REFUSED)])
+def test_an_export_without_working_credentials_is_unauthorized(
+    hosted_client, password, message
+):
+    # not only on the first try, which clones
+    for _ in range(2):
+        res = _export_with(hosted_client, password)
+        assert res.status_code == 401, res.get_data(as_text=True)
+        assert res.get_json() == {"code": "UNAUTHORIZED", "message": message}
+    res = _export_with(hosted_client, TOKEN)
+    assert res.status_code == 200, res.get_data(as_text=True)
+
+
+def test_a_pull_without_working_credentials_is_unauthorized(hosted_client, auth_git_server):
+    assert _export_with(hosted_client, TOKEN).status_code == 200
+    auth_git_server.commit("project", {"README": "changed"})
+    res = _export_with(hosted_client, "wrong")
+    assert res.status_code == 401, res.get_data(as_text=True)
+    assert res.get_json() == {"code": "UNAUTHORIZED", "message": REFUSED}
+
+
+def test_a_cloudmap_without_credentials_is_unauthorized(hosted_client):
+    res = hosted_client.get(
+        "/cloudmap", query_string={"auth_project": "project", "branch": "main"}
+    )
+    assert res.status_code == 401, res.get_data(as_text=True)
+    assert res.get_json() == {"code": "UNAUTHORIZED", "message": MISSING}
+
+
+def test_only_the_projects_own_credentials_are_unauthorized():
+    """Another repository's refusal isn't reported as the project's."""
+    from unfurl.repo import GitCredentialsError
+    from unfurl.server.serve import app, create_exception_response
+
+    with app.test_request_context():
+        res = create_exception_response(GitCredentialsError("git clone of /a/path"))
+    assert res.status_code == 500
+    assert res.get_json()["message"] == "An internal error occurred"
+
+
+def test_other_clone_failures_are_internal_errors(hosted_client):
+    res = _export_with(hosted_client, TOKEN, branch="missing")
+    assert res.status_code == 500, res.get_data(as_text=True)
+    assert res.get_json()["code"] == "INTERNAL_ERROR"
+
+
 @pytest.mark.parametrize("hosted", [True, False])
 def test_the_hosted_server_logs_tracebacks(hosted_client, monkeypatch, caplog, hosted):
     if not hosted:

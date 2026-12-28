@@ -117,6 +117,7 @@ from ..repo import (
     GitRepo,
     Repo,
     RepoView,
+    credentials_refused,
     git_protocol,
     isolate_git,
     normalize_git_url,
@@ -1037,6 +1038,10 @@ def _cant_reach_remote(err: Exception) -> bool:
     )
 
 
+class ProjectCredentialsError(UnfurlError):
+    """The requested project's repository needs git credentials or refused the request's."""
+
+
 # identifies this process
 _process_id = uuid.uuid4().hex
 
@@ -1265,6 +1270,19 @@ class CacheEntry:
         finally:
             if not nested:
                 _release_git_lock(cache, lock_key)
+
+    def _pull_error(self, err: Exception) -> Exception:
+        """What to report for ``err``, raised by a clone or a pull."""
+        if not credentials_refused(err):
+            return err
+        args = self.args or {}
+        if args.get("username") or args.get("private_token") or args.get("password"):
+            return ProjectCredentialsError(
+                "The git credentials for this project were refused."
+            )
+        return ProjectCredentialsError(
+            "This project doesn't exist or needs git credentials."
+        )
 
     def _has_version_tag(self, repo: Repo) -> bool:
         """Whether ``repo``, this entry's clone, has a full version's tag checked out."""
@@ -1718,7 +1736,7 @@ class CacheEntry:
                     logger.warning(
                         f"exception while pulling {self.project_id}", exc_info=True
                     )
-                    return pull_err, None
+                    return self._pull_error(pull_err), None
             assert self.repo or not self.do_clone, self
 
             value, found_inflight = self._set_inflight(cache, latest_commit)
@@ -1776,7 +1794,7 @@ class CacheEntry:
                     logger.warning(
                         "exception while pulling %s", self.project_id, exc_info=True
                     )
-                    return pull_err, None
+                    return self._pull_error(pull_err), None
             started = time.time_ns()
             last_commit, head_files = _find_last_commit(path)
             err, value, directives = self._do_work(work, None)
@@ -2434,9 +2452,7 @@ def _export(
                     err,
                 )
             elif isinstance(err, Exception):
-                return create_error_response(
-                    "INTERNAL_ERROR", "An internal error occurred", err
-                )
+                return create_exception_response(err)
             else:
                 return err
     finally:
@@ -2574,9 +2590,7 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
         # the loop finishes and the first failure is what gets reported.
         if err and first_error is None:
             if isinstance(err, Exception):
-                first_error = create_error_response(
-                    "INTERNAL_ERROR", "An internal error occurred", err
-                )
+                first_error = create_exception_response(err)
             else:
                 first_error = err
 
@@ -2918,16 +2932,14 @@ def localenv_from_cache_checked(
     check_lastcommit: bool = True,
 ) -> Tuple[Optional[Response], Optional[LocalEnv]]:
     """Like `_localenv_from_cache` but coerces any cache-layer exception
-    into an `INTERNAL_ERROR` `Response` so the caller can `return err`
+    into an error `Response` so the caller can `return err`
     directly into Flask without further type wrangling."""
     err, readonly_localEnv, _ = _localenv_from_cache(
         cache, project_id, branch, deployment_path, latest_commit, args
     )
     if err:
         if isinstance(err, Exception):
-            err = create_error_response(
-                "INTERNAL_ERROR", "An internal error occurred", err
-            )
+            err = create_exception_response(err)
         return err, readonly_localEnv
     assert readonly_localEnv
     assert readonly_localEnv.project
@@ -3136,6 +3148,16 @@ def create_error_response(
         if details:
             response["details"] = details
     return make_response(jsonify(response), http_code)
+
+
+def create_exception_response(
+    err: Optional[Exception], message: str = "An internal error occurred"
+) -> Response:
+    """The response for a request that failed with ``err``: ``message``, unless
+    ``err`` has a response of its own."""
+    if isinstance(err, ProjectCredentialsError):
+        return create_error_response("UNAUTHORIZED", str(err))
+    return create_error_response("INTERNAL_ERROR", message, err)
 
 
 def _validation_fields(detail: object) -> Optional[Dict[str, Dict[str, List[str]]]]:
