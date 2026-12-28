@@ -250,7 +250,7 @@ class relationships(Namespace):
 
     class ConnectsToComputeMachines(tosca.relationships.ConnectsTo):
         _type_name = "unfurl.relationships.ConnectsTo.ComputeMachines"
-        _type_metadata = {"exclude-from-configuration": True}
+        _type_metadata = {"internal": True, "exclude-from-configuration": True}
 
     class ConnectsToObjectStorage(tosca.relationships.ConnectsTo):
         _type_name = "unfurl.relationships.ConnectsTo.ObjectStorage"

@@ -159,6 +159,30 @@ def test_to_environments_without_an_ensemble(tmp_path):
     assert "connections" in env and "instances" in env
 
 
+def test_the_stand_in_providers_type_is_hidden(tmp_path):
+    """The types derived from it, such as a cloud account's, stay visible."""
+    from unfurl.to_json import to_environments
+
+    (tmp_path / "unfurl.yaml").write_text(
+        "apiVersion: unfurl/v1.0.0\n"
+        "kind: Project\n"
+        "environments:\n"
+        "  no-provider: {}\n"
+        "  aws:\n"
+        "    connections:\n"
+        "      primary_provider:\n"
+        "        type: unfurl.relationships.ConnectsTo.AWSAccount\n"
+    )
+    db = to_environments(LocalEnv(str(tmp_path / "unfurl.yaml"), can_be_empty=True))
+
+    def visibility(environment: str, connection: str) -> str:
+        template = db["DeploymentEnvironment"][environment]["connections"][connection]
+        return db["ResourceType"][template["type"]]["visibility"]
+
+    assert visibility("no-provider", "_default_provider") == "hidden"
+    assert visibility("aws", "primary_provider") == "inherit"
+
+
 def _add_local_repository(project_root: str, path: str, url: str) -> None:
     """Set a `localRepositories` entry in a project's unfurl.yaml.
 

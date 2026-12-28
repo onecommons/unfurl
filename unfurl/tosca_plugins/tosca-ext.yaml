@@ -429,6 +429,7 @@ relationship_types:
   unfurl.relationships.ConnectsTo.ComputeMachines:
     derived_from: tosca.relationships.ConnectsTo
     metadata:
+      internal: true
       exclude-from-configuration: true
 
   unfurl.relationships.ConnectsTo.ObjectStorage:
