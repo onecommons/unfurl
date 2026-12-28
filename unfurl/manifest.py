@@ -222,6 +222,10 @@ class Manifest(AttributeManager):
         # set while instances are created from the ensemble's status
         self._loading_status = False
 
+    def digest_secrets(self, name: str, values: Mapping[str, str]) -> Optional[str]:
+        """Digest secret ``values`` with a key, or return None if there's no vault password."""
+        return None
+
     def __getstate__(self):
         state = super().__getstate__()
         state["modules"] = None

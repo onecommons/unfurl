@@ -32,6 +32,8 @@
               env: {} # merged with container.environment
               overlays: {} # merged with resources
               init_containers: [] # run to completion before the container, as the pod's initContainers
+Environment variables are moved to a Kubernetes Secret named after the workload ("<name>-env"), except those that already use "valueFrom".
+
 Note overlays and extras won't be in the rendered kompose files but applied when createing the kubernetes resources to deploy
 
 """
@@ -52,6 +54,7 @@ from ..projectpaths import Folders
 from ..support import ContainerImage
 from ..runtime import EntityInstance
 from ..logs import getLogger
+from base64 import b64encode
 import os
 import os.path
 import re
@@ -445,12 +448,26 @@ class KomposeConfigurator(ShellConfigurator):
         task.logger.verbose(
             "Creating Kubernetes resources from these files: %s", ", ".join(files)
         )
-        return {
-            Path(filename).stem: _load_resource_file(
+        definitions = {}
+        env_digests = {}
+        for filename in files:
+            name = Path(filename).stem
+            definition = _load_resource_file(
                 task, out_path, filename, extras, init_containers, volumes
             )
-            for filename in files
-        }
+            secret, digest = _move_env_to_secret(task, definition)
+            if secret:
+                annotations = task.inputs.get_copy("annotations")
+                if annotations:
+                    secret["metadata"]["annotations"] = annotations
+                mark_sensitive(task, secret)
+                definitions[f"{name}-env"] = secret
+                if digest:
+                    env_digests[f"{name}-env"] = digest
+            mark_sensitive(task, definition)
+            definitions[name] = definition
+        task.target.attributes["env_digests"] = env_digests
+        return definitions
 
     # XXX if updating delete previously created resources that are no longer referenced
     # XXX when updating compare resources, if nothing has yield the restart operation
@@ -460,10 +477,10 @@ class KomposeConfigurator(ShellConfigurator):
         # add each file as a Unfurl k8s resource so unfurl can manage them (in particular, delete them)
         definitions = task.target.attributes["definitions"] or {}
         namespace = task.target.query(".hosted_on::[.type=unfurl.nodes.K8sNamespace]")
-        claims_used = _claims_used(definitions)
-        claims = {claim for used in claims_used.values() for claim in used}
-        # a claim's template must exist before a workload's requirement names it
-        ordered = sorted(definitions.items(), key=lambda item: (item[0] not in claims, item[0]))
+        resources_used = _resources_used(definitions)
+        first = {name for used in resources_used.values() for name in used}
+        # a resource's template must exist before a workload's requirement names it
+        ordered = sorted(definitions.items(), key=lambda item: (item[0] not in first, item[0]))
         jobRequest, errors = task.update_instances(
             [
                 _render_template(
@@ -472,7 +489,7 @@ class KomposeConfigurator(ShellConfigurator):
                     name,
                     definition["kind"],
                     namespace,
-                    claims_used.get(name, ()),
+                    resources_used.get(name, ()),
                 )
                 for name, definition in ordered
             ]
@@ -516,6 +533,8 @@ def standard_interface(kind: str, timeout: Optional[float]) -> dict:
 
 
 WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
+ENV_DIGEST_ANNOTATION = "unfurl.cloud/env-digest"
+SECRET_KEY_INVALID = re.compile(r"[^-._a-zA-Z0-9]")
 
 
 def _split_volume(task: TaskView, volume: Any) -> Tuple[str, str, bool]:
@@ -626,12 +645,48 @@ def _load_resource_file(
         definition.setdefault("metadata", {}).setdefault("annotations", {}).update(
             annotations
         )
-    mark_sensitive(task, definition)
     return definition
 
 
-def _claims_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
-    """Map each workload's resource name to the resource names of the claims its pods mount."""
+def _move_env_to_secret(
+    task: TaskView, definition: dict
+) -> Tuple[Optional[dict], Optional[str]]:
+    """Replace the values of a workload's environment variables with references to a Secret.
+
+    Return the Secret, if there are any values, and their digest, if there's a vault password."""
+    pod_spec = _pod_spec(definition)
+    if not pod_spec:
+        return None, None
+    secret_name = f"{definition['metadata']['name']}-env"
+    data: Dict[str, str] = {}
+    for field in ("containers", "initContainers"):
+        for container in pod_spec.get(field) or []:
+            for env in container.get("env") or []:
+                if env.get("value") is None:
+                    continue
+                # "/" isn't allowed in a key and "." is, but isn't in a container's name
+                key = SECRET_KEY_INVALID.sub("_", f"{container['name']}.{env['name']}")
+                data[key] = b64encode(str(env["value"]).encode()).decode()
+                env["valueFrom"] = dict(secretKeyRef=dict(name=secret_name, key=key))
+                # not deleted: applying is a patch, and Kubernetes rejects
+                # valueFrom beside a value left by an earlier version of Unfurl
+                env["value"] = ""
+    if not data:
+        return None, None
+    digest = task._manifest.digest_secrets(secret_name, data)
+    if digest and definition["kind"] in WORKLOAD_KINDS:
+        # pods don't restart when a Secret changes, so change their template too
+        metadata = definition["spec"]["template"].setdefault("metadata", {})
+        if not metadata.get("annotations"):
+            metadata["annotations"] = {}
+        metadata["annotations"][ENV_DIGEST_ANNOTATION] = digest
+    metadata = dict(name=secret_name)
+    secret = dict(apiVersion="v1", kind="Secret", metadata=metadata, type="Opaque", data=data)
+    return secret, digest
+
+
+def _resources_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
+    """Map each workload's resource name to those of the claims its pods mount and of its Secret."""
     claims = {
         definition.get("metadata", {}).get("name"): name
         for name, definition in definitions.items()
@@ -639,6 +694,8 @@ def _claims_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
     }
     used: Dict[str, List[str]] = {}
     for name, definition in definitions.items():
+        if definition.get("kind") != "Secret" and f"{name}-env" in definitions:
+            used.setdefault(name, []).append(f"{name}-env")
         if definition.get("kind") not in WORKLOAD_KINDS:
             continue
         pod_spec = ((definition.get("spec") or {}).get("template") or {}).get("spec") or {}
@@ -655,7 +712,7 @@ def _render_template(
     name: str,
     kind: str,
     namespace: Optional[EntityInstance],
-    claims: Sequence[str] = (),
+    dependencies: Sequence[str] = (),
 ) -> dict:
     expr = dict(eval=f"::{rname}::definitions::{name}")
     if kind in ClusterScoped_Kinds:
@@ -666,14 +723,15 @@ def _render_template(
     else:
         type ="unfurl.nodes.K8sResource"
 
+    interface = standard_interface(kind, task.configSpec.timeout)
+    if name in (task.target.attributes.get("env_digests") or {}):
+        interface["inputs"]["env_digest"] = dict(eval=f"::{rname}::env_digests::{name}")
     spec = dict(
         name=name,
         template=dict(
             type=type,
             properties=dict(definition=expr),
-            interfaces=dict(
-                Standard=standard_interface(kind, task.configSpec.timeout)
-            ),
+            interfaces=dict(Standard=interface),
         ),
     )
     requirements: List[dict] = []
@@ -683,7 +741,7 @@ def _render_template(
         spec["parent"] ="SELF"
     # created before the workload and, on teardown, deleted after it: Kubernetes
     # keeps a claim a running pod mounts until the pod is gone
-    requirements.extend({"dependency": claim} for claim in claims)
+    requirements.extend({"dependency": name} for name in dependencies)
     if requirements:
         cast(dict, spec["template"])["requirements"] = requirements
     return spec

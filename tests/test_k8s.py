@@ -1,3 +1,4 @@
+from base64 import b64decode
 import logging
 import os
 import os.path
@@ -16,7 +17,7 @@ from typing import Dict, List, Optional
 from unittest.mock import Mock
 
 from unfurl.configurator import Configurator, TaskView
-from unfurl.yamlloader import load_yaml, yaml as unfurl_yaml
+from unfurl.yamlloader import load_yaml, make_vault_lib_ex, yaml as unfurl_yaml
 from unfurl.job import Job, JobOptions, Runner, create_job
 from unfurl.localenv import LocalEnv
 from unfurl.logs import add_log_file, is_sensitive
@@ -204,6 +205,37 @@ spec:
     not hasattr(ansible.template, "_check_known_types"),
     reason="only ansible-core 2.16.20 checks a template's result types",
 )
+@pytest.mark.parametrize(
+    "properties, name, data",
+    [
+        ({"definition": {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "given"}, "data": {"a": "Yg=="}}}, "given", {"a": "Yg=="}),
+        ({"data": {"a": "b"}}, "app", {"a": "Yg=="}),
+    ],
+)
+def test_a_secret_from_a_definition_or_data(
+    monkeypatch: pytest.MonkeyPatch, properties: dict, name: str, data: dict
+) -> None:
+    applied = []
+    make_playbook = ResourceConfigurator.find_playbook
+
+    def find_playbook(self: ResourceConfigurator, task: TaskView) -> list:
+        playbook = make_playbook(self, task)
+        applied.append(playbook[-1]["kubernetes.core.k8s"]["resource_definition"])
+        return playbook
+
+    monkeypatch.setattr(ResourceConfigurator, "find_playbook", find_playbook)
+    manifest = START + f"""
+      node_templates:
+        app:
+          type: unfurl.nodes.K8sSecretResource
+          properties: {json.dumps(properties)}
+"""
+    job = Runner(YamlManifest(manifest)).run(JobOptions(dryrun=True, skip_save=True))
+    assert job.status == Status.ok, job.summary()
+    assert applied[-1]["metadata"]["name"] == name
+    assert dict(applied[-1]["data"]) == data
+
+
 def test_a_definition_from_a_template_doesnt_warn(monkeypatch: pytest.MonkeyPatch) -> None:
     # Display.warning shows a message once per process, so collect every call
     warnings: List[str] = []
@@ -1510,8 +1542,25 @@ spec:
 """
 
 
-def _render_kompose(manifest_src: str):
-    runner = Runner(YamlManifest(manifest_src))
+def _env_values(definitions: dict, container: dict) -> dict:
+    """The values of a container's environment variables, from the Secrets they refer to."""
+    secrets = {d["metadata"]["name"]: d["data"] for d in definitions.values() if d["kind"] == "Secret"}
+    values = {}
+    for env in container["env"]:
+        if "valueFrom" not in env:
+            assert not env.get("value")
+            values[env["name"]] = ""  # kompose leaves out an empty value
+            continue
+        # clears the value on resources applied by earlier versions, which had one
+        assert env["value"] == ""
+        ref = env["valueFrom"]["secretKeyRef"]
+        values[env["name"]] = b64decode(secrets[ref["name"]][ref["key"]]).decode()
+    return values
+
+
+def _render_kompose(manifest_src: str, password: Optional[str] = None):
+    vault = make_vault_lib_ex([("default", password)]) if password else None
+    runner = Runner(YamlManifest(manifest_src, vault=vault))
     job = runner.static_plan()
     ready, not_ready, errors = job.render()
     return [request.task for request in ready], errors
@@ -1527,6 +1576,7 @@ def test_kompose_init_containers():
     definitions = tasks[0].target.attributes["definitions"]
     pod_spec = definitions["app-deployment"]["spec"]["template"]["spec"]
     init_containers = json.loads(json.dumps(serialize_value(pod_spec["initContainers"])))
+    assert _env_values(definitions, init_containers[0]) == {"GREETING": "hello"}
     fixture_path = Path(__file__).parent / "fixtures" / "kompose_init_containers.yaml"
     try:
         assert init_containers == yaml.safe_load(fixture_path.read_text())
@@ -1611,14 +1661,14 @@ def test_kompose_dollars_are_literal(monkeypatch):
     container = pod_spec["containers"][0]
     assert container["command"] == ["sh", *LITERAL_DOLLARS]
     assert container["args"] == ["echo", *LITERAL_DOLLARS]
-    env = {e["name"]: e["value"] for e in container["env"]}
+    env = _env_values(definitions, container)
     for i, value in enumerate(LITERAL_DOLLARS):
         assert env[f"C{i}"] == value
         assert env[f"E{i}"] == value
     annotations = definitions["app-deployment"]["metadata"]["annotations"]
     for i, value in enumerate(LITERAL_DOLLARS):
         assert annotations[f"L{i}"] == value
-    init_env = {e["name"]: e["value"] for e in pod_spec["initContainers"][0]["env"]}
+    init_env = _env_values(definitions, pod_spec["initContainers"][0])
     assert init_env == {f"I{i}": v for i, v in enumerate(LITERAL_DOLLARS)}
     assert pod_spec["initContainers"][0]["volumeMounts"] == [
         dict(mountPath="/data", name=container["volumeMounts"][0]["name"])
@@ -1636,6 +1686,96 @@ def test_kompose_pod_args_are_literal():
     assert tasks and not errors
     pod = tasks[0].target.attributes["definitions"]["app-pod"]
     assert pod["spec"]["containers"][0]["args"] == ["echo", *LITERAL_DOLLARS]
+
+
+KOMPOSE_ENV = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        app:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Kompose
+                  inputs:
+                    service_name: app
+                    annotations: {team: a}
+                    container:
+                      image: busybox
+                      environment: {PASSWORD: a-password, EMPTY: "", PORT: 80}
+                    overlays:
+                      Deployment:
+                        spec: {template: {metadata: {annotations: {mine: kept}}}}
+                    init_containers:
+                      - image: busybox
+                        environment: {PASSWORD: another-password}
+"""
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_env_is_in_a_secret():
+    tasks, errors = _render_kompose(KOMPOSE_ENV)
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    deployment = definitions["app-deployment"]
+    assert "a-password" not in str(serialize_value(deployment))
+    assert "another-password" not in str(serialize_value(deployment))
+    secret = definitions["app-deployment-env"]
+    assert secret["metadata"]["name"] == "app-env"
+    assert secret["metadata"]["annotations"]["team"] == "a"
+    assert all(is_sensitive(value) for value in secret["data"].values())
+
+    pod_spec = deployment["spec"]["template"]["spec"]
+    # the containers can have different values for the same name
+    env = _env_values(definitions, pod_spec["containers"][0])
+    assert env == {"PASSWORD": "a-password", "EMPTY": "", "PORT": "80"}
+    assert _env_values(definitions, pod_spec["initContainers"][0]) == {"PASSWORD": "another-password"}
+
+    # the workload is created after its Secret and deleted before it
+    assert kompose._resources_used(definitions) == {"app-deployment": ["app-deployment-env"]}
+    assert deployment["spec"]["template"]["metadata"]["annotations"]["mine"] == "kept"
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_env_change_restarts_pods():
+    """Pods don't restart when only a Secret changes."""
+    changed = KOMPOSE_ENV.replace("another-", "changed-")
+
+    def get_digest(manifest: str, password: Optional[str]) -> Optional[str]:
+        tasks, errors = _render_kompose(manifest, password)
+        assert tasks and not errors
+        attributes = tasks[0].target.attributes
+        annotations = attributes["definitions"]["app-deployment"]["spec"]["template"]["metadata"]["annotations"]
+        digest = annotations.get(kompose.ENV_DIGEST_ANNOTATION)
+        assert attributes["env_digests"] == ({"app-deployment-env": digest} if digest else {})
+        return digest
+
+    digest = get_digest(KOMPOSE_ENV, "password")
+    assert digest and digest == get_digest(KOMPOSE_ENV, "password")
+    assert digest != get_digest(changed, "password")
+    # keyed, or whoever can read the annotation could guess at the values
+    assert digest != get_digest(KOMPOSE_ENV, "another password")
+    assert get_digest(KOMPOSE_ENV, None) is None
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_without_env_has_no_secret():
+    without = KOMPOSE_ENV.replace('environment: {PASSWORD: a-password, EMPTY: "", PORT: 80}', "")
+    tasks, errors = _render_kompose(without.split("                    init_containers:")[0])
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    assert not [d for d in definitions.values() if d["kind"] == "Secret"]
 
 
 def test_render_compose_declares_named_volumes():

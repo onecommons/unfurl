@@ -4,6 +4,8 @@
 
 import copy
 import glob
+import hashlib
+import hmac
 import io
 import json
 import pickle
@@ -198,6 +200,13 @@ def save_result(value):
         return to_yaml_text(value)
     else:
         return value
+
+
+@cache
+def _get_digest_key(password: bytes, uri: str) -> bytes:
+    """Derive a key from an ensemble's vault password. Slow, in case the password can be guessed."""
+    salt = b"unfurl-secret-digest:" + uri.encode()
+    return hashlib.scrypt(password, salt=salt, n=2**14, r=8, p=1, dklen=32)
 
 
 def _last_applied_digest(task: "ConfigTask") -> Dict[str, Any]:
@@ -410,6 +419,19 @@ class ReadOnlyManifest(Manifest):
             return uris[0]
         else:
             return ""
+
+    def digest_secrets(self, name: str, values: Mapping[str, str]) -> Optional[str]:
+        vault = self.manifest.vault
+        secrets = {
+            vault_id: secret.bytes
+            for vault_id, secret in (vault and vault.secrets or [])
+            if vault_id != "+%" and secret.bytes
+        }
+        if not secrets:
+            return None
+        password = secrets.get("default") or next(iter(secrets.values()))
+        text = json.dumps([name, values], sort_keys=True).encode()
+        return hmac.new(_get_digest_key(password, self.uri), text, "sha256").hexdigest()
 
     def has_uri(self, uri) -> bool:
         return uri in self.uris

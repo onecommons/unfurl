@@ -511,7 +511,7 @@ def mark_sensitive(task, resource):
                 if containers:
                     for container in containers:
                         for env in container.get("env") or []:
-                            if "value" in env:
+                            if env.get("value"):
                                 env["value"] = task.sensitive(env["value"])
 
 
@@ -671,7 +671,12 @@ class ResourceConfigurator(AnsibleConfigurator):
         secret = task.target.template.is_compatible_type(
             "unfurl.nodes.K8sSecretResource"
         )
-        if secret and isinstance(task.target.attributes.get("data"), Mapping):
+        # "data" has a default, so it can't replace a definition
+        if (
+            secret
+            and not task.target.attributes.get("definition")
+            and isinstance(task.target.attributes.get("data"), Mapping)
+        ):
             return [
                 self.make_secret(
                     task.target.attributes["data"], task.target.attributes["type"]
@@ -766,6 +771,8 @@ class ResourceConfigurator(AnsibleConfigurator):
             raise UnfurlTaskError(
                 task, 'invalid Kubernetes resource definition, "kind" is missing'
             )
+        # read so that it's recorded: a change to a definition's sensitive values isn't detected
+        task.inputs.get("env_digest")
         if kind == "Secret" and "data" in definition:
             definition["data"] = wrap_sensitive_value(definition["data"])
 
