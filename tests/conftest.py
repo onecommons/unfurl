@@ -147,6 +147,16 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ.setdefault(SESSION_ENV_VAR, uuid.uuid4().hex)
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_setupnodes() -> None:
+    """Give workers longer to exit when they record Rust coverage."""
+    if "LLVM_PROFILE_FILE" in os.environ:
+        from xdist.workermanage import NodeManager
+
+        # a worker writes its coverage as it exits, and xdist kills it after 10 seconds
+        NodeManager.EXIT_TIMEOUT = 300
+
+
 def sweep_leaked_processes(session_id: str, grace_period: float = 3) -> List[str]:
     """Kill the leakable processes started with ``session_id`` and return their descriptions."""
     assert psutil
