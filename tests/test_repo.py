@@ -1487,7 +1487,7 @@ def _export_with(client, password, **query):
 
 
 MISSING = "This project doesn't exist or needs git credentials."
-REFUSED = "The git credentials for this project were refused."
+REFUSED = "This project doesn't exist or its git credentials were refused."
 
 
 @pytest.mark.parametrize("password, message", [("", MISSING), ("wrong", REFUSED)])
@@ -1509,6 +1509,34 @@ def test_a_pull_without_working_credentials_is_unauthorized(hosted_client, auth_
     res = _export_with(hosted_client, "wrong")
     assert res.status_code == 401, res.get_data(as_text=True)
     assert res.get_json() == {"code": "UNAUTHORIZED", "message": REFUSED}
+
+
+def test_a_project_hidden_from_the_credentials_is_unauthorized(hosted_client):
+    """Git servers answer for it as for one that doesn't exist."""
+    res = _export_with(hosted_client, TOKEN, auth_project="hidden")
+    assert res.status_code == 401, res.get_data(as_text=True)
+    assert res.get_json() == {"code": "UNAUTHORIZED", "message": REFUSED}
+
+
+@pytest.mark.parametrize(
+    "error, refused",
+    [
+        ("fatal: could not read Username for 'http://h': terminal prompts disabled", True),
+        ("fatal: Authentication failed for 'https://h/x.git/'", True),
+        ("remote: HTTP Basic: Access denied", True),
+        ("The requested URL returned error: 403", True),
+        ("fatal: repository 'https://h/org/proj.git/' not found", True),
+        ("remote: The project you were looking for could not be found or you don't have permission to view it.", True),
+        ("fatal: unable to access 'https://h/': Could not resolve host: h", False),
+        ("fatal: Remote branch exported not found in upstream origin", False),
+        ("fatal: repository '/a/path' does not exist", False),
+    ],
+)
+def test_a_refusal_of_credentials_is_told_apart(error, refused):
+    from git import GitCommandError
+    from unfurl.repo import credentials_refused
+
+    assert credentials_refused(GitCommandError("git", 128, stderr=error)) == refused
 
 
 def test_a_cloudmap_without_credentials_is_unauthorized(hosted_client):

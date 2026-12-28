@@ -293,9 +293,12 @@ class GitCredentialsError(UnfurlError):
     """A remote needs git credentials or refused the ones it was given."""
 
 
+# GitLab and GitHub answer credentials that can't see a repository as if it
+# weren't there. The rust server's gitcli::refused() has the same rule.
 _REFUSED_CREDENTIALS = re.compile(
-    "could not read (username|password)|authentication failed"
-    "|returned error: (401|403)",
+    "could not read (username|password)|authentication failed|access denied"
+    "|returned error: (401|403)|repository '.*' not found"
+    "|could not be found or you don't have permission",
     re.IGNORECASE,
 )
 

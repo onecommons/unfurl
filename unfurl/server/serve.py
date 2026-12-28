@@ -1278,7 +1278,7 @@ class CacheEntry:
         args = self.args or {}
         if args.get("username") or args.get("private_token") or args.get("password"):
             return ProjectCredentialsError(
-                "The git credentials for this project were refused."
+                "This project doesn't exist or its git credentials were refused."
             )
         return ProjectCredentialsError(
             "This project doesn't exist or needs git credentials."
