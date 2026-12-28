@@ -3,7 +3,9 @@ from typing import Any, Dict, Iterator, List, Literal, Optional, Union, cast
 
 from ...logs import is_sensitive, getLogger
 
-from ...localenv import LocalEnv
+from ...localenv import LocalEnv, Project
+from ...util import API_VERSION
+from flask import abort, make_response
 from ruamel.yaml.comments import CommentedMap
 
 from . import EnvVar
@@ -38,11 +40,39 @@ def _set_env_var(
     return variables
 
 
+def _is_secret(envvar: EnvVar) -> bool:
+    return envvar.get("sensitive", envvar["masked"])
+
+
+def _create_secret_include(project: Project) -> None:
+    """Create the file in "local" that the project's config includes, or refuse the request."""
+    config = project.localConfig.config
+    local = os.path.join(config.get_base_dir(), "local", "")
+    for path in config.get_files():
+        if path.startswith(local) and not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+                f.write(f"apiVersion: {API_VERSION}\nkind: Project\n")
+            logger.info('created "%s" to save secrets in', path)
+            project.reload()
+            return
+    message = (
+        "Can't save a secret: this project has no private file for it. "
+        'Add "+?include-local: local/unfurl.yaml" to its unfurl.yaml'
+        ' and make sure git ignores the "local" folder.'
+    )
+    abort(make_response({"code": "BAD_REQUEST", "message": message}, 400))
+
+
 def set_variables(localenv: LocalEnv, env_vars: List[EnvVar]) -> None:
     # reload immediately in case of user edits
     project = localenv.project or localenv.homeProject
     assert project
     project.reload()
+    if project.localConfig.find_secret_include()[1] is None and any(
+        _is_secret(envvar) and not envvar.get("_destroy") for envvar in env_vars
+    ):
+        _create_secret_include(project)
 
     config = cast(Dict[str, Dict], project.localConfig.config.config)
     assert config
@@ -79,17 +109,14 @@ def set_variables(localenv: LocalEnv, env_vars: List[EnvVar]) -> None:
                 modified_secrets = True
                 del secret_env_vars[key]
         else:
-            if envvar["masked"]:
+            if _is_secret(envvar):
+                assert secret_environments is not None
                 secret_val = {"eval": dict(sensitive=value)}  # mark sensitive
-                if secret_environments:
-                    _set_env_var(secret_environments, env_name, key, secret_val)
-                    modified_secrets = True
-                    if key in config_env_vars:
-                        modified_config = True
-                        del config_env_vars[key]
-                else:
-                    _set_env_var(envs, env_name, key, secret_val)
+                _set_env_var(secret_environments, env_name, key, secret_val)
+                modified_secrets = True
+                if key in config_env_vars:
                     modified_config = True
+                    del config_env_vars[key]
             else:
                 if key in secret_env_vars:  # in case masked flag changed
                     modified_secrets = True
@@ -123,6 +150,8 @@ def yield_variables(localenv) -> Iterator[EnvVar]:
                 if "sensitive" in eval_ref:
                     masked = True
                     value = eval_ref["sensitive"]
+            if isinstance(value, dict) and "eval" in value:
+                eval_ref = value["eval"]
                 if "tempfile" in eval_ref:
                     variable_type = "file"
                     value = eval_ref["tempfile"]

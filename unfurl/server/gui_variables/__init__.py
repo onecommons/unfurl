@@ -11,6 +11,7 @@ class EnvVar(TypedDict, total=False):
     id: Union[int, str]  # ID or URL-encoded path of the project
     key: Required[str]
     masked: Required[bool]
+    sensitive: bool  # a secret, even if gitlab can't mask its value
     environment_scope: Required[str]
     value: Any
     secret_value: Any  # newer version of gitlab use this
