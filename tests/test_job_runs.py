@@ -390,15 +390,18 @@ def interruptible(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_cancel_now(interruptible: Path, caplog: pytest.LogCaptureFixture) -> None:
     project = interruptible
+    path = project / "ensemble.yaml"
+    # its command stops when the test says so
+    text = path.read_text().replace("sleep 0.5", f"until test -e {project}/go; do sleep 0.1; done")
+    path.write_text(text.replace("shell: true", "shell: true\n                  stop_grace_period: 60"))
     job_id = json.loads(detach(project, "--output", "json").stdout)["job"]
     running_task(project)
     assert job("cancel", job_id, "--now").exit_code == 0
-    # its command takes a moment to stop
     assert "already being interrupted" in job("cancel", job_id, "--now").output
     assert "already being interrupted" in job("cancel", job_id).output
+    (project / "go").touch()
     _records_the_interruption(project, "cancelled", 143)
 
-    path = project / "ensemble.yaml"
     path.write_text(path.read_text().replace("while :; do sleep 0.1; done", "true"))
     assert run("deploy").exit_code == 0
     assert f'job {job_id} was interrupted during "configure" on "first"' in caplog.text
