@@ -1247,6 +1247,15 @@ def _checked_helm_context(arg, ctx: RefContext):
 
 set_eval_func("_checked_helm_context", _checked_helm_context)
 
+
+def _is_kube_insecure(arg, ctx: RefContext) -> bool:
+    from .configurators.k8s import is_insecure
+
+    return is_insecure(map_value(arg, ctx))
+
+
+set_eval_func("_is_kube_insecure", _is_kube_insecure)
+
 set_eval_func(
     "to_label",
     lambda arg, ctx: to_label(

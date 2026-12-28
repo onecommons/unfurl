@@ -290,7 +290,7 @@ helm uninstall {{ "release_name" | eval }}
                         "template": r"""\
 helm {{inputs.helmcmd}} {{inputs.release_name}} {{inputs.chart }} -o json
   {% if SELF.namespace %}--namespace {{ SELF.namespace }}{% endif %}
-  {%if lookup('env', 'KUBE_INSECURE') %}
+  {%if {'_is_kube_insecure': lookup('env', 'KUBE_INSECURE')} | eval %}
   --kube-insecure-skip-tls-verify
   {% endif %}
   {% if inputs.chart_values | default('', true) %}

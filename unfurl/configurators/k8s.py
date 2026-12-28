@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: MIT
 from __future__ import absolute_import
 import copy
+import logging
 import re
 import os
 import time
 from base64 import b64encode, b64decode
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union, cast
 
+from ansible.module_utils.parsing.convert_bool import boolean
 from ..projectpaths import get_path
 from ..configurator import (
     Configurator,
@@ -36,6 +38,21 @@ from toscaparser.relationship_template import RelationshipTemplate
 from kubernetes.dynamic.exceptions import NotFoundError
 import subprocess
 import json
+
+logger = logging.getLogger("unfurl")
+
+
+def is_insecure(value: Union[None, bool, str]) -> bool:
+    """Whether the ``insecure`` setting turns off certificate checks. Text that isn't a boolean leaves them on."""
+    if not value:
+        return False
+    try:
+        return boolean(value)
+    except TypeError:
+        logger.warning(
+            "Kubernetes certificate checks stay on: the insecure setting (KUBE_INSECURE) isn't a boolean."
+        )
+        return False
 
 
 def _get_connection_config(
@@ -92,8 +109,9 @@ def _get_connection_config(
             if key in attributes:
                 connection[value] = attributes[key]
 
+        insecure = is_insecure(attributes.get("insecure"))
         if "insecure" in attributes:
-            connection["validate_certs"] = not attributes["insecure"]
+            connection["validate_certs"] = not insecure
 
         credential = attributes.get("credential")
         if credential:
@@ -103,7 +121,7 @@ def _get_connection_config(
                 )
             if "user" in credential:
                 connection["username"] = credential["user"]
-            if not attributes.get("insecure") and "keys" in credential:
+            if not insecure and "keys" in credential:
                 # ["ca_cert", "cert_file", "key_file"]
                 connection.update(credential["keys"])
 
@@ -112,7 +130,7 @@ def _get_connection_config(
 
         # K8sAnsibleMixin needs you to explicitly omit certs if you set insecure to true
         if (
-            not attributes.get("insecure")
+            not insecure
             and "ca_cert" not in connection
             and attributes.get("cluster_ca_certificate")
         ):

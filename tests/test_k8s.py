@@ -12,7 +12,7 @@ import pytest
 import time
 import yaml
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 from unittest.mock import Mock
 
 from unfurl.configurator import Configurator, TaskView
@@ -939,6 +939,100 @@ def test_which_cluster_helm_uses(
         assert task.get_environment(False).get("HELM_KUBECONTEXT", "") == context
     warned = "using kubectl's current context" in caplog.text
     assert warned is (not refused and not context)
+
+
+INSECURE_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - repository: unfurl
+        file: configurators/templates/helm.yaml
+    topology_template:
+      node_templates:
+        cluster:
+          type: unfurl.nodes.K8sCluster
+          directives: [discover]
+          requirements:
+            - default_connection:
+                relationship:
+                  type: unfurl.relationships.ConnectsTo.K8sCluster
+                  default_for: SELF
+                  properties: {context: a-context%s}
+        a_namespace:
+          type: unfurl.nodes.K8sNamespace
+          directives: [discover]
+          requirements: [{host: cluster}]
+          properties: {name: a-namespace}
+        a_config_map:
+          type: unfurl.nodes.K8sRawResource
+          requirements: [{host: cluster}]
+          properties:
+            definition: {apiVersion: v1, kind: ConfigMap}
+        a_release:
+          type: unfurl.nodes.HelmRelease
+          requirements: [{host: a_namespace}]
+          properties: {chart: a-chart, release_name: a-release, record_resources: false}
+"""
+
+
+@pytest.mark.parametrize(
+    "variable, setting, insecure, warned",
+    [
+        (None, "", False, False),
+        ("", "", False, False),
+        ("false", "", False, False),
+        ("False", "", False, False),
+        ("0", "", False, False),
+        ("no", "", False, False),
+        ("enabled", "", False, True),
+        ("true", "", True, False),
+        ("True", "", True, False),
+        ("1", "", True, False),
+        ("y", "", True, False),
+        ("true", ", insecure: false", False, False),
+        (None, ", insecure: true", True, False),
+    ],
+)
+def test_what_turns_off_certificate_checks(
+    variable: Optional[str],
+    setting: str,
+    insecure: bool,
+    warned: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("KUBE_INSECURE", raising=False)
+    if variable is not None:
+        monkeypatch.setenv("KUBE_INSECURE", variable)
+    manifest = YamlManifest(INSECURE_ENSEMBLE % setting)
+    job = create_job(manifest, JobOptions(skip_save=True, skip_local_install=True))
+    tasks = {}
+    for name in ("cluster", "a_namespace", "a_config_map", "a_release"):
+        target = create_instance_from_spec(manifest, manifest.rootResource, name, dict(template=name))
+        request = create_task_request(job.jobOptions, "Standard.configure", target, "test")
+        if request:
+            tasks[name] = job.create_task(request.configSpec, target)
+
+    task = tasks["a_config_map"]
+    task.target.root.set_attribute_manager(task._attributeManager)
+    assert ("--insecure-skip-tls-verify" in get_kubectl_args(task.inputs.context)) is insecure
+    assert ("certificate checks stay on" in caplog.text) is warned
+
+    caplog.clear()
+    task = tasks["a_release"]
+    task.target.root.set_attribute_manager(task._attributeManager)
+    task.set_envvars()
+    try:
+        command = str(task.inputs["command"])
+    finally:
+        task.restore_envvars()
+    assert "a-release" in command
+    assert ("--kube-insecure-skip-tls-verify" in command) is insecure
+    assert ("certificate checks stay on" in caplog.text) is warned
 
 
 # a release at the top level and one in a nested topology whose namespace is the outer one
