@@ -41,7 +41,7 @@ from tosca import (
     Size,
 )
 import tosca
-from toscaparser.common.exception import InvalidTOSCAVersionPropertyException
+from toscaparser.common.exception import ExceptionCollector, InvalidTOSCAVersionPropertyException
 from toscaparser.utils.validateutils import validate_version
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -662,10 +662,14 @@ def semver_match(requirement: str, version: Optional[str]) -> bool:
     """
     if version is None:
         return False
+    collecting = ExceptionCollector.collecting
+    ExceptionCollector.collecting = False  # raise the error instead of recording it
     try:
         return validate_version(requirement, version)
     except InvalidTOSCAVersionPropertyException as e:
         raise ValueError(str(e))
+    finally:
+        ExceptionCollector.collecting = collecting
 
 
 __all__ = [

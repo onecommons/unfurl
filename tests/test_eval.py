@@ -5,6 +5,7 @@ import json
 import pickle
 import io
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -24,6 +25,7 @@ from unfurl.support import apply_template, TopologyMap, _sandboxed_template
 from unfurl.tosca_plugins.functions import to_dns_label
 from unfurl.util import escape_chars, sensitive_str, substitute_env, sensitive_list
 from unfurl.runtime import NodeInstance
+from toscaparser.common.exception import ExceptionCollector
 import ansible.template
 from ruamel.yaml.comments import CommentedMap
 
@@ -981,8 +983,11 @@ SUB: '1'
         assert not match("<2.0", None)
         assert not match("<2.0", "latest")
         assert match("latest", "latest")  # not a version: must be equal
-        with self.assertRaises(UnfurlEvalError):
-            match("<two", "1.0.0")
+        for collecting in (False, True):
+            with patch.object(ExceptionCollector, "collecting", collecting):
+                with self.assertRaisesRegex(UnfurlEvalError, "two"):
+                    match("<two", "1.0.0")
+                assert ExceptionCollector.collecting is collecting
         with self.assertRaises(UnfurlEvalError):
             map_value({"eval": {"semver_match": "<2.0"}}, ctx)
 
