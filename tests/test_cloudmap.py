@@ -268,13 +268,10 @@ PINNED_COMMITS = {
 }
 
 
-@skip_integration
-def test_create(runner: CliRunner, caplog, monkeypatch):
-    from unfurl.cloudmap import Directory, provenance
+@pytest.fixture
+def pinned_commits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unfurl.cloudmap import Directory
 
-    monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
-    # the release built-in analyses record, whatever is installed
-    monkeypatch.setattr(provenance, "_release", lambda: "1.3.0b5")
     maybe_analyze = Directory.maybe_analyze
 
     def analyze_pinned(self, repo_info, repo, previous_contains, paths=None):
@@ -284,6 +281,15 @@ def test_create(runner: CliRunner, caplog, monkeypatch):
         return maybe_analyze(self, repo_info, repo, previous_contains, paths)
 
     monkeypatch.setattr(Directory, "maybe_analyze", analyze_pinned)
+
+
+@skip_integration
+def test_create(runner: CliRunner, caplog, monkeypatch, pinned_commits):
+    from unfurl.cloudmap import provenance
+
+    monkeypatch.setattr(provenance, "_now", lambda: "2026-01-01T00:00:00Z")
+    # the release built-in analyses record, whatever is installed
+    monkeypatch.setattr(provenance, "_release", lambda: "1.3.0b5")
     run_cmd(
         runner,
         ["--home", ""]
@@ -320,7 +326,7 @@ def _without_userinfo(url: str) -> str:
 
 
 @skip_integration
-def test_sync(runner, caplog):
+def test_sync(runner, caplog, pinned_commits):
     # run again, should be a no op
     run_cmd(
         runner,
