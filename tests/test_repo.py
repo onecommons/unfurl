@@ -1447,6 +1447,55 @@ def test_the_server_clones_and_pulls_with_the_requests_credentials(
     assert open(os.path.join(repo.working_dir, "README")).read() == "updated\n"
 
 
+@pytest.fixture
+def hosted_client(auth_git_server, tmp_path, monkeypatch):
+    """A client of a hosted server whose projects are on ``auth_git_server``."""
+    from cachelib import SimpleCache
+    from unfurl.server import serve
+
+    cache = SimpleCache()
+    monkeypatch.setattr(serve, "_cache", cache)
+    monkeypatch.setattr(serve, "get_cache", lambda: cache)
+    monkeypatch.delenv("UNFURL_SERVE_PATH", raising=False)
+    for name, value in {
+        "UNFURL_CLONE_ROOT": str(tmp_path / "clones"),
+        "UNFURL_CLOUD_SERVER": f"http://127.0.0.1:{auth_git_server.port}/",
+        "UNFURL_LOCAL_PROJECTS": {},
+        "UNFURL_GUI_MODE": None,
+        "UNFURL_OPTIONS": {"home": ""},
+        "CACHE_CONTROL_SERVE_STALE": 0,
+        "CACHE_DEFAULT_PULL_TIMEOUT": 0,
+        "CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT": 300,
+    }.items():
+        monkeypatch.setitem(serve.app.config, name, value)
+    auth_git_server.commit(
+        "project", {"unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\n"}
+    )
+    return serve.app.test_client()
+
+
+def _export_with(client, password, **query):
+    from base64 import b64encode
+
+    headers = {}
+    if password:
+        credentials = b64encode(f"{USER}:{password}".encode()).decode()
+        headers["X-Git-Credentials"] = credentials
+    query = {"format": "environments", "auth_project": "project", "branch": "main", **query}
+    return client.get("/export", query_string=query, headers=headers)
+
+
+@pytest.mark.parametrize("hosted", [True, False])
+def test_the_hosted_server_logs_tracebacks(hosted_client, monkeypatch, caplog, hosted):
+    if not hosted:
+        monkeypatch.setenv("UNFURL_SERVE_PATH", ".")
+    res = _export_with(hosted_client, TOKEN, branch="missing")
+    assert res.status_code == 500, res.get_data(as_text=True)
+    assert ("details" not in res.get_json()) == hosted
+    logged = "An internal error occurred\nTraceback (most recent call last)"
+    assert (logged in caplog.text) == hosted
+
+
 def test_the_server_borrows_no_clones_stored_credentials(auth_git_server, tmp_path):
     """Without the request's credentials, the server doesn't use those stored
     in another clone's url, which could be another user's."""
@@ -2161,13 +2210,19 @@ def test_a_refused_repository_credential_stays_out_of_responses_and_logs(
         assert secret not in caplog.text
 
 
-def test_an_error_response_holds_no_url_credentials():
+@pytest.mark.parametrize("hosted", [True, False])
+def test_an_error_response_holds_no_url_credentials(monkeypatch, caplog, hosted):
     """create_error_response masks a url's password in its message and in
-    the error's traceback."""
+    the error's traceback, which the hosted server logs."""
     import json
 
     from unfurl.server.serve import app, create_error_response
 
+    monkeypatch.setitem(app.config, "UNFURL_GUI_MODE", None)
+    if hosted:
+        monkeypatch.delenv("UNFURL_SERVE_PATH", raising=False)
+    else:
+        monkeypatch.setenv("UNFURL_SERVE_PATH", ".")
     url = "https://deploy:s3cr3t-t0k@example.com/r.git"
     try:
         raise ValueError(f"couldn't clone {url}")
@@ -2175,8 +2230,9 @@ def test_an_error_response_holds_no_url_credentials():
         with app.test_request_context():
             res = create_error_response("INTERNAL_ERROR", f"failed: {url}", err)
     body = json.loads(res.get_data(as_text=True))
-    assert "example.com/r.git" in body["message"] and "ValueError" in body["details"]
-    assert "s3cr3t-t0k" not in json.dumps(body)
+    assert "example.com/r.git" in body["message"]
+    assert "ValueError" in (caplog.text if hosted else body["details"])
+    assert "s3cr3t-t0k" not in json.dumps(body) + caplog.text
 
 
 ENV_USER, ENV_TOKEN = "envuser", "env-t0k=9q"

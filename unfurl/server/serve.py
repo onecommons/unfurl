@@ -2370,11 +2370,11 @@ def _export(
                             deployment=manifest_path, error="Internal Error"
                         )
                         if isinstance(derr, Exception):
-                            error_dict["details"] = "".join(
-                                traceback.TracebackException.from_exception(
-                                    derr
-                                ).format()
+                            details = _internal_error_details(
+                                f"export of {manifest_path} failed", derr
                             )
+                            if details:
+                                error_dict["details"] = details
                         deployments.append(error_dict)
                     else:
                         deployments.append(djson)
@@ -3106,15 +3106,35 @@ for _code, _status in ERROR_CODES.items():
     ERROR_STATUS_CODES.setdefault(_status, _code)
 
 
+def _internal_error_details(message: str, err: Exception) -> Optional[str]:
+    """``err``'s traceback, for a response. The hosted server logs it with
+    ``message`` instead."""
+    details = _format_exception(err)
+    if _hosted():
+        logger.error("%s\n%s", SensitiveFilter.sanitize_str(message), details)
+        return None
+    return details
+
+
+def _format_exception(err: Exception) -> str:
+    """``err``'s traceback without sensitive values."""
+    return SensitiveFilter.sanitize_str(
+        "".join(traceback.TracebackException.from_exception(err).format())
+    )
+
+
 def create_error_response(
     code: str, message: str, err: Optional[Exception] = None
 ) -> Response:
     http_code = ERROR_CODES.get(code, 400)  # default to BAD_REQUEST
     response = {"code": code, "message": SensitiveFilter.sanitize_str(message)}
     if err:
-        response["details"] = SensitiveFilter.sanitize_str(
-            "".join(traceback.TracebackException.from_exception(err).format())
-        )
+        if code == "INTERNAL_ERROR":
+            details = _internal_error_details(message, err)
+        else:
+            details = _format_exception(err)
+        if details:
+            response["details"] = details
     return make_response(jsonify(response), http_code)
 
 
