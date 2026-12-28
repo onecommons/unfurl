@@ -616,12 +616,9 @@ def test_delete_ensemble(server_env):
             else:
                 last_commit = res.json()["commit"]
 
-            # The proxy has no /delete_ensemble route yet, so this is sent
-            # unqueued: the proxy forwards it to Python.
-            res = requests.post(
+            res = _post_write(
                 f"http://{HOST}:{port}/delete_ensemble?auth_project=remote",
-                json={
-                    "branch": "main",
+                {
                     "latest_commit": last_commit,
                     "patch": [
                         {
@@ -631,12 +628,16 @@ def test_delete_ensemble(server_env):
                         }
                     ],
                 },
+                server_env,
             )
-            assert res.status_code == 200, res.text
-            deleted = res.json()["deleted_ensembles"]
-            assert len(deleted) == 1 and deleted[0]["kept_reason"] == "", deleted
-            assert deleted[0]["files_deleted"] >= 1, deleted
-            assert res.json()["commit"] == _get_latest_commit("remote.git")
+            _assert_commit(res, last_commit, server_env)
+            if server_env == "queue-rust":
+                _wait_for_new_commit("remote.git", last_commit)
+            else:
+                deleted = res.json()["deleted_ensembles"]
+                assert len(deleted) == 1 and deleted[0]["kept_reason"] == "", deleted
+                assert deleted[0]["files_deleted"] >= 1, deleted
+                assert res.json()["commit"] == _get_latest_commit("remote.git")
 
             remote = Repo("remote")
             remote.git.pull("-q", "../remote.git", "main")

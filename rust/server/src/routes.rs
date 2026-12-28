@@ -1049,7 +1049,7 @@ pub async fn handle_patch_ensemble(
     Err(handle_write(state, endpoint, headers, body_bytes).await)
 }
 
-/// `POST /delete_deployment`, `/update_environment`,
+/// `POST /delete_deployment`, `/delete_ensemble`, `/update_environment`,
 /// `/delete_environment` — typed wrapper around `handle_write`.
 /// Validates body as [`unfurl_types::PatchEnvironmentBody`]. Response:
 /// [`unfurl_types::PatchResponse`].

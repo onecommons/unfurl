@@ -93,11 +93,12 @@ pub fn build_router(state: AppState, cors: Option<CorsLayer>) -> Router {
         // `handle_write` validate the request body against its
         // OpenAPI request schema and declare `Json<PatchResponse>`
         // Three endpoints share `PatchEnsembleBody`,
-        // the other three share `PatchEnvironmentBody`.
+        // the other four share `PatchEnvironmentBody`.
         .route("/create_ensemble", post(routes::handle_patch_ensemble))
         .route("/update_ensemble", post(routes::handle_patch_ensemble))
         .route("/create_provider", post(routes::handle_patch_ensemble))
         .route("/delete_deployment", post(routes::handle_patch_environment))
+        .route("/delete_ensemble", post(routes::handle_patch_environment))
         .route(
             "/update_environment",
             post(routes::handle_patch_environment),
