@@ -334,7 +334,7 @@ def test_quickstart_dev(namespace):
     assert (errors, blocked) in [(0, None), (1, None), (1, 1)]
     assert {
         "status": "error" if errors else "ok",
-        "total": 16,
+        "total": 20,
         "unknown": 0,
         "skipped": 0,
     } == summary["job"]
