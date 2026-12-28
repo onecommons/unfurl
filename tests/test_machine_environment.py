@@ -5,11 +5,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import count
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 from urllib.parse import parse_qs
 
 import pytest
 import yaml
+from unfurl.configurators import machine_environment
 from unfurl.configurators.machine_environment import MachineEnvironment
 from unfurl.job import JobOptions, Runner
 from unfurl.support import Status
@@ -51,6 +52,10 @@ class Server(HTTPServer):
         self.content: Optional[str] = None
         self.answer: Optional[str] = None
         self.tokens = 0
+        self.enrolled_at: Optional[str] = None
+        # what to answer the next GETs with: a status, or a time that a machine enrolled
+        self.polls: List[Union[int, str, None]] = []
+        self.enrolls_after: Optional[Path] = None  # a machine enrolls when this exists
         self.status = 200
 
 
@@ -69,6 +74,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST":
             self.server.tokens += 1
             answer = {"token": f"token-{self.server.tokens}"}
+        elif self.command == "GET":
+            poll = self.server.polls.pop(0) if self.server.polls else self.server.enrolled_at
+            if isinstance(poll, int):
+                status = poll
+            else:
+                self.server.enrolled_at = poll
+            path = self.server.enrolls_after
+            if path and path.exists():
+                self.server.enrolled_at = "t1"
+            answer = {"enrolled_at": self.server.enrolled_at}
         if not status:
             return  # drop the connection
         self.send_response(status)
@@ -390,3 +405,156 @@ def test_sends_secrets_only_with_https(api_url: str, allowed: bool) -> None:
 def test_missing_settings() -> None:
     with pytest.raises(UnfurlError, match="missing project, name"):
         MachineEnvironment({"api_url": "http://127.0.0.1", "access_token": "a"})
+
+
+WAITED = [("GET", PATH)]
+
+
+@pytest.fixture
+def deploy(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Any]:
+    """Run a job with a host that waits for a machine, and an instance that doesn't need it."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TEST_TOKEN", "access-token")
+    monkeypatch.setattr(machine_environment, "POLL_INTERVAL", 0.05)
+    environment = {
+        "api_url": f"http://127.0.0.1:{server.server_port}/api/v4",
+        "project": "group/dashboard",
+        "access_token": {"eval": {"sensitive": {"get_env": "TEST_TOKEN"}}},
+        "name": "production.app",
+        # the wait doesn't need it
+        "content": {"eval": {"abspath": {"eval": {"no_such_function": 1}}}},
+    }
+    inputs = {
+        "machine_environment": environment,
+        "machine_id": {"get_env": "TEST_ID"},
+        "enroll_timeout": {"get_env": "TEST_TIMEOUT"},
+    }
+    waiting = {
+        "implementation": {
+            "className": "unfurl.configurators.machine_environment.WaitForMachine"
+        },
+        "inputs": inputs,
+    }
+    touch = {
+        "implementation": {"className": "unfurl.configurators.shell.ShellConfigurator"},
+        "inputs": {"command": f"touch {tmp_path / 'other-ran'}"},
+    }
+    operations = {"configure": waiting, "delete": waiting}
+    templates = {
+        "host": {"type": "tosca:Root", "interfaces": {
+            "Install": {"operations": {"check": waiting}},
+            "Standard": {"operations": operations},
+        }},
+        "other": {
+            "type": "tosca:Root",
+            "interfaces": {"Standard": {"operations": {"configure": touch}}},
+        },
+    }
+    (tmp_path / "ensemble.yaml").write_text(yaml.safe_dump({
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "Ensemble",
+        "spec": {"service_template": {"topology_template": {"node_templates": templates}}},
+    }))
+    start_times = count(1)
+
+    def _deploy(machine_id: str = "a", wait: str = "5", **options: Any) -> Any:
+        monkeypatch.setenv("TEST_ID", machine_id)
+        monkeypatch.setenv("TEST_TIMEOUT", wait)
+        server.requests.clear()
+        vault = make_vault_lib_ex([("default", "password")])
+        manifest = YamlManifest(path=str(tmp_path / "ensemble.yaml"), vault=vault)
+        options = {"startTime": next(start_times), "out": None, **options}
+        return Runner(manifest).run(JobOptions(**options))
+
+    return _deploy
+
+
+def _host(job: Any) -> Any:
+    return job.rootResource.find_resource("host")
+
+
+def test_waits_until_a_machine_enrolls(server: Server, deploy: Callable[..., Any]) -> None:
+    server.polls = [None, 503, 429, 0, "t1"]
+    job = deploy()
+    assert job.status == Status.ok, job.json_summary()
+    assert server.requests == WAITED * 5
+    # nothing changed
+    deploy()
+    assert not server.requests
+
+    # a new machine: "t1" is when the old one enrolled
+    server.polls = ["t1", "t1", "t2"]
+    assert deploy("b").status == Status.ok
+    assert server.requests == WAITED * 3
+
+    # the same machine doesn't enroll again
+    assert deploy("b", force=True).status == Status.ok
+    assert server.requests == WAITED
+
+
+def test_other_tasks_run_during_the_wait(
+    server: Server, deploy: Callable[..., Any], tmp_path: Path
+) -> None:
+    server.enrolls_after = tmp_path / "other-ran"
+    job = deploy()
+    assert job.status == Status.ok, job.json_summary()
+    assert server.requests == WAITED * 2
+
+
+def test_fails_if_no_machine_enrolls(server: Server, deploy: Callable[..., Any]) -> None:
+    job = deploy(wait="0.2")
+    assert _host(job).status == Status.error
+    assert job.rootResource.find_resource("other").status == Status.ok
+    assert len(server.requests) > 1
+    assert "no machine enrolled within 0.2 seconds" in str(_errors(job)[0])
+
+    # the next job waits again
+    server.polls = [None, "t1"]
+    job = deploy()
+    assert _host(job).status == Status.ok, job.json_summary()
+    assert server.requests == WAITED * 2
+
+
+def test_a_timeout_says_why_the_last_request_failed(
+    server: Server, deploy: Callable[..., Any]
+) -> None:
+    server.polls = [500] * 1000
+    assert "failed: 500" in str(_errors(deploy(wait="0.2"))[0])
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 404])
+def test_stops_waiting_if_it_cant_succeed(
+    server: Server, deploy: Callable[..., Any], status: int
+) -> None:
+    server.polls = [status]
+    assert _host(deploy()).status == Status.error
+    assert server.requests == WAITED
+
+
+def test_the_jobs_time_limit_stops_the_wait(
+    server: Server, deploy: Callable[..., Any]
+) -> None:
+    job = deploy(wait="60", timeout=0.5)
+    assert _host(job).status == Status.error
+    assert "job timeout" in str(_errors(job)[0])
+
+
+def test_when_not_to_wait(server: Server, deploy: Callable[..., Any]) -> None:
+    assert deploy(dryrun=True).status == Status.ok
+    for off in ("", "0"):
+        job = deploy(wait=off, force=True)
+        assert job.status == Status.ok, job.json_summary()
+        assert {task.target.name for task in job.workDone.values()} == {"other"}
+    assert not server.requests
+
+    # turned on later
+    server.polls = ["t1"]
+    assert deploy().status == Status.ok
+    assert server.requests == WAITED
+
+    deploy(workflow="check")
+    assert not server.requests
+    assert deploy(workflow="undeploy").status != Status.error
+    assert not server.requests
