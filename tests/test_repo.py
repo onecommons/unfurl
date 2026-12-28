@@ -1453,9 +1453,7 @@ def hosted_client(auth_git_server, tmp_path, monkeypatch):
     from cachelib import SimpleCache
     from unfurl.server import serve
 
-    cache = SimpleCache()
-    monkeypatch.setattr(serve, "_cache", cache)
-    monkeypatch.setattr(serve, "get_cache", lambda: cache)
+    monkeypatch.setattr(serve, "_cache", SimpleCache())
     monkeypatch.delenv("UNFURL_SERVE_PATH", raising=False)
     for name, value in {
         "UNFURL_CLONE_ROOT": str(tmp_path / "clones"),
@@ -1474,13 +1472,16 @@ def hosted_client(auth_git_server, tmp_path, monkeypatch):
     return serve.app.test_client()
 
 
-def _export_with(client, password, **query):
+def _credentials(password):
     from base64 import b64encode
 
-    headers = {}
-    if password:
-        credentials = b64encode(f"{USER}:{password}".encode()).decode()
-        headers["X-Git-Credentials"] = credentials
+    if not password:
+        return {}
+    return {"X-Git-Credentials": b64encode(f"{USER}:{password}".encode()).decode()}
+
+
+def _export_with(client, password, **query):
+    headers = _credentials(password)
     query = {"format": "environments", "auth_project": "project", "branch": "main", **query}
     return client.get("/export", query_string=query, headers=headers)
 
@@ -1516,6 +1517,81 @@ def test_a_cloudmap_without_credentials_is_unauthorized(hosted_client):
     )
     assert res.status_code == 401, res.get_data(as_text=True)
     assert res.get_json() == {"code": "UNAUTHORIZED", "message": MISSING}
+
+
+CLOUDMAP = "apiVersion: unfurl/v1.0.0\nkind: CloudMap\nrepositories: {}\n"
+
+
+@pytest.mark.parametrize("path", ["/cloudmap", "/cloudmap/graph"])
+def test_a_cloudmap_is_cloned_with_the_requests_credentials(
+    hosted_client, auth_git_server, tmp_path, path
+):
+    auth_git_server.commit("project", {"cloudmap.yaml": CLOUDMAP})
+    query = {"auth_project": "project", "branch": "main"}
+    res = hosted_client.get(path, query_string=query, headers=_credentials("wrong"))
+    assert res.status_code == 401, res.get_data(as_text=True)
+    assert res.get_json() == {"code": "UNAUTHORIZED", "message": REFUSED}
+    res = hosted_client.get(path, query_string=query, headers=_credentials(TOKEN))
+    assert res.status_code == 200, res.get_data(as_text=True)
+    # not where requests without credentials are served from, which stay refused
+    assert hosted_client.get(path, query_string=query).status_code == 401
+    assert os.path.isdir(tmp_path / "clones/private/project/main/.git")
+    assert not os.path.exists(tmp_path / "clones/public/project/main/.git")
+
+
+def test_everyone_shares_the_clone_of_a_public_cloudmap(
+    hosted_client, auth_git_server, tmp_path, monkeypatch
+):
+    """A write is committed there without a push, so others see it."""
+    from unfurl.server import serve
+
+    auth_git_server.commit("project", {"cloudmap.yaml": CLOUDMAP})
+    served = f"{auth_git_server.root / 'served'}/"  # needs no credentials
+    monkeypatch.setitem(serve.app.config, "UNFURL_CLOUD_SERVER", served)
+    url = "example.com/a/repo.git"
+    query = {"auth_project": "project", "branch": "main"}
+    res = hosted_client.post(
+        "/cloudmap",
+        query_string={"auth_project": "project"},
+        json={
+            "branch": "main",
+            "username": USER,
+            "private_token": TOKEN,
+            "repositories": {url: {"git": url, "protocols": ["https"]}},
+        },
+    )
+    assert res.status_code == 200, res.get_data(as_text=True)
+    for headers in (_credentials(TOKEN), {}):
+        res = hosted_client.get("/cloudmap", query_string=query, headers=headers)
+        assert url in res.get_data(as_text=True)
+    assert not os.path.exists(tmp_path / "clones/private")
+
+
+def test_a_cloudmap_write_clones_with_the_requests_credentials(
+    hosted_client, auth_git_server, tmp_path
+):
+    auth_git_server.commit("project", {"cloudmap.yaml": CLOUDMAP})
+    url = "example.com/a/repo.git"
+    body = {
+        "branch": "main",
+        "username": USER,
+        "private_token": "wrong",
+        "repositories": {url: {"git": url, "protocols": ["https"]}},
+    }
+    query = {"auth_project": "project"}
+    res = hosted_client.post("/cloudmap", query_string=query, json=body)
+    assert res.status_code == 401, res.get_data(as_text=True)
+    body["private_token"] = TOKEN
+    res = hosted_client.post("/cloudmap", query_string=query, json=body)
+    assert res.status_code == 200, res.get_data(as_text=True)
+    clone = Repo(tmp_path / "clones/private/project/main")
+    assert url in clone.git.show("main:cloudmap.yaml")
+    res = hosted_client.get(
+        "/cloudmap",
+        query_string=dict(query, branch="main"),
+        headers=_credentials(TOKEN),
+    )
+    assert url in res.get_data(as_text=True)
 
 
 def test_only_the_projects_own_credentials_are_unauthorized():

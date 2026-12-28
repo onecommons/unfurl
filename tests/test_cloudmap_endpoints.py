@@ -125,6 +125,7 @@ def test_get_cloudmap_types(mocker, self_first: bool):
                 "cloudmap.yaml",
                 mock_cache_entry,
                 None,
+                None,
             )
 
             # Verify no error

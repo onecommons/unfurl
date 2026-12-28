@@ -28,6 +28,7 @@ from toscaparser.elements.entity_type import Namespace
 import toscaparser.imports
 
 from flask import current_app, has_app_context, request
+import git
 import requests
 from .serve import (
     CacheEntry,
@@ -37,6 +38,7 @@ from .serve import (
     _get_project_repo,
     _outside_error,
     get_cache,
+    get_project_url,
     DEFAULT_BRANCH,
     project_id_from_urlresult,
 )
@@ -45,6 +47,7 @@ from ..repo import (
     RemoteRefs,
     RepoView,
     credentials_env,
+    credentials_refused,
     normalize_git_url_hard,
     sanitize_url,
     split_git_url,
@@ -68,12 +71,46 @@ CLOUDMAP_BRANCH = "main"
 CLOUDMAP_PATH = "cloudmap.yaml"
 
 
+def clone_args(
+    project_id: str, branch: str, credentials: Optional[Tuple[str, str]]
+) -> Optional[Dict[str, str]]:
+    """The :class:`CacheEntry` args to read ``project_id`` with: ``credentials``
+    if it can't be read without them, otherwise None."""
+    # cloudmap writes are committed in the clone but not pushed, so everyone
+    # who can read a project has to share its clone
+    if (
+        not credentials
+        or _get_project_repo(project_id, branch, None)
+        or not _refuses_anonymous_reads(project_id)
+    ):
+        return None
+    return dict(username=credentials[0], password=credentials[1])
+
+
+def _refuses_anonymous_reads(project_id: str) -> bool:
+    """Whether the unfurl cloud server wants credentials for ``project_id``."""
+    cache = get_cache()
+    key = f"refuses-anonymous-reads:{project_id}"
+    refused = cast(Optional[bool], cache.get(key)) if cache else None
+    if refused is None:
+        try:
+            git.cmd.Git().ls_remote(get_project_url(project_id), "HEAD")
+            refused = False
+        except git.GitCommandError as err:
+            refused = credentials_refused(err)
+        if cache:
+            timeout = current_app.config["CACHE_DEFAULT_REMOTE_TAGS_TIMEOUT"]
+            cache.set(key, refused, timeout)
+    return refused
+
+
 def load_yaml_from_cache(
     project_id: str,
     branch: str,
     file_name: str,
     root_entry: Optional["CacheEntry"] = None,
     latest_commit: Optional[str] = None,
+    credentials: Optional[Tuple[str, str]] = None,
 ) -> Tuple[CacheError, Any]:
     from toscaparser.utils.yamlparser import load_yaml
 
@@ -96,6 +133,7 @@ def load_yaml_from_cache(
         stale_pull_age=current_app.config["CACHE_DEFAULT_PULL_TIMEOUT"],
         do_clone=True,
         root_entry=root_entry,
+        args=clone_args(project_id, branch, credentials),
     )
     # this will add this cache_dep to the root_cache_request's value
     # XXX create package from url, branch and latest_commit to decide if a cache_dep is need
@@ -118,6 +156,7 @@ def load_cloudmap_local(
     latest_commit: Optional[str] = None,
     validate: bool = False,
     create_db: bool = True,
+    credentials: Optional[Tuple[str, str]] = None,
 ) -> Tuple[CacheError, Optional[Dict[str, Any]], Optional[CloudMapDB]]:
     """Load ``file_name`` from cache and (optionally) wrap it in a
     :class:`CloudMapDB`.
@@ -129,7 +168,7 @@ def load_cloudmap_local(
     ``CloudMapDB`` construction.
     """
     err, doc = load_yaml_from_cache(
-        project_id, branch, file_name, root_entry, latest_commit
+        project_id, branch, file_name, root_entry, latest_commit, credentials
     )
     if doc is None or not create_db:
         return err, doc, None
@@ -215,6 +254,7 @@ def load_cloudmap_db(
     latest_commit: Optional[str] = None,
     validate: bool = False,
     copy_doc: bool = False,
+    credentials: Optional[Tuple[str, str]] = None,
 ) -> Tuple[CacheError, Optional[CloudMapDB]]:
     """Load ``file_name`` from cache and wrap it in a :class:`CloudMapDB`.
 
@@ -225,7 +265,7 @@ def load_cloudmap_db(
     """
     cloudmap_path = file_name or CLOUDMAP_PATH
     err, doc = load_yaml_from_cache(
-        project_id, branch, cloudmap_path, root_entry, latest_commit
+        project_id, branch, cloudmap_path, root_entry, latest_commit, credentials
     )
     if doc is None:
         return err, None
@@ -250,6 +290,7 @@ def get_cloudmap_view(
     validate: bool = False,
     submit: bool = False,
     copy_doc: bool = False,
+    credentials: Optional[Tuple[str, str]] = None,
 ) -> Tuple[CacheError, Optional[Union["CloudMapProxy", CloudMapDB]]]:
     """The cloudmap at ``file_name``, on ``branch``: through
     :func:`get_cloudmap_proxy` if there is one, which names the branch only
@@ -269,6 +310,7 @@ def get_cloudmap_view(
         latest_commit,
         validate,
         copy_doc,
+        credentials,
     )
 
 

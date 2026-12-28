@@ -537,6 +537,7 @@ def get_cloudmap(query: CloudMapDocQuery) -> ResponseReturnValue:
         or CLOUDMAP_PATH,
         latest_commit=query.latest_commit,
         create_db=need_db,
+        credentials=_git_credentials(request),
     )
     if doc is None:
         if isinstance(err, Response):
@@ -887,6 +888,7 @@ def get_cloudmap_facets(query: FacetsQuery) -> ResponseReturnValue:
         or CLOUDMAP_PATH,
         latest_commit=query.latest_commit,
         create_db=False,
+        credentials=_git_credentials(request),
     )
     if doc is None:
         if isinstance(err, Response):
@@ -1150,6 +1152,7 @@ def post_cloudmap(
         cast(str, username or ""),
         cast(str, password or ""),
         _get_commit_msg(raw, f"Update {cloudmap_path}"),
+        credentials=_git_credentials(request),
     )
 
 
@@ -1212,19 +1215,33 @@ def _apply_cloudmap_sections(
     password: str,
     commit_msg: str,
     keep_applied: bool = False,
+    credentials: Optional[Tuple[str, str]] = None,
 ) -> ResponseReturnValue:
     """Write ``body_sections`` into the cloudmap at ``cloudmap_path`` and commit it,
     as ``POST /cloudmap`` does. See :func:`post_cloudmap` for the request semantics.
 
     ``keep_applied`` is for records whose ``metadata.discovery.sources``
-    entries' ``applied`` the caller has already maintained, as for ``unfurl.server.keep_applied``."""
+    entries' ``applied`` the caller has already maintained, as for ``unfurl.server.keep_applied``.
+    ``credentials`` are the request's git username and password."""
+    from .cache import clone_args
+
     # Resolve the on-disk path and the GitRepo for `_commit_and_push` first, so a
     # `cloudmap_path` that doesn't exist yet can be told apart from a load failure.
     cache_entry = CacheEntry(
-        project_id, branch, cloudmap_path, "load_yaml", do_clone=True
+        project_id,
+        branch,
+        cloudmap_path,
+        "load_yaml",
+        do_clone=True,
+        args=clone_args(project_id, branch, credentials),
     )
-    cache_entry._set_project_repo()
-    repo = cache_entry.checked_repo
+    repo = cache_entry._set_project_repo()
+    if not repo:
+        try:
+            repo = cache_entry.pull(assert_not_none(get_cache()))
+        except Exception as err:
+            logger.warning("could not clone %s", project_id, exc_info=True)
+            return create_exception_response(cache_entry._pull_error(err))
     if not isinstance(repo, GitRepo):
         return create_error_response(
             "INTERNAL_ERROR", "cloudmap repository not available"
@@ -1243,6 +1260,7 @@ def _apply_cloudmap_sections(
             password,
             commit_msg,
             keep_applied,
+            credentials,
         )
 
 
@@ -1258,6 +1276,7 @@ def _write_cloudmap_sections(
     password: str,
     commit_msg: str,
     keep_applied: bool,
+    credentials: Optional[Tuple[str, str]],
 ) -> ResponseReturnValue:
     """:func:`_apply_cloudmap_sections`, holding the git lock on ``repo``."""
     from .cache import load_yaml_from_cache
@@ -1270,7 +1289,11 @@ def _write_cloudmap_sections(
 
     if os.path.exists(full_path):
         err, doc = load_yaml_from_cache(
-            project_id, branch, cloudmap_path, latest_commit=latest_commit
+            project_id,
+            branch,
+            cloudmap_path,
+            latest_commit=latest_commit,
+            credentials=credentials,
         )
         if doc is None:
             if isinstance(err, Response):
@@ -1663,6 +1686,7 @@ def update_cloudmap(
         latest_commit=body.latest_commit,
         submit=submit,
         copy_doc=True,
+        credentials=_git_credentials(request),
     )
     if store is None:
         if isinstance(err, Response):
@@ -1713,6 +1737,7 @@ def update_cloudmap(
         body.private_token or "",
         commit_msg,
         keep_applied=True,  # the records were made through the cloudmap api
+        credentials=_git_credentials(request),
     )
     if not isinstance(result, dict):
         return result  # an error response
@@ -1778,6 +1803,7 @@ def get_cloudmap_graph(query: CloudMapQuery) -> ResponseReturnValue:
         project_id,
         _requested_branch(query.branch),
         file_name=query.cloudmap_path or _current_cloudmap_local_path(project_id),
+        credentials=_git_credentials(request),
     )
     if db is None:
         if isinstance(err, Response):
