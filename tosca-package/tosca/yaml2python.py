@@ -39,6 +39,7 @@ from typing import (
 
 from toscaparser.artifacts import Artifact
 from toscaparser.imports import is_url, normalize_path
+from toscaparser.elements.capabilitytype import CapabilityType
 from toscaparser.elements.nodetype import NodeType
 from toscaparser.elements.relationshiptype import RelationshipType
 from toscaparser.elements.statefulentitytype import StatefulEntityType
@@ -1033,8 +1034,11 @@ class Convert:
 
         caps = toscatype.get_value("capabilities")
         if caps:
+            cap_types: Dict[str, CapabilityType] = {}
+            if isinstance(toscatype, NodeType):
+                cap_types = toscatype.get_capabilities_def()
             for name, tpl in caps.items():
-                src += self.add_capability(name, tpl, indent)
+                src += self.add_capability(name, tpl, indent, cap_types.get(name))
 
         if isinstance(toscatype, NodeType):
             reqs = toscatype.requirement_definitions
@@ -1250,7 +1254,13 @@ class Convert:
             default = "None"
         return typedecl, default
 
-    def add_capability(self, name, tpl, indent) -> str:
+    def add_capability(
+        self,
+        name: str,
+        tpl: Dict[str, Any],
+        indent: str,
+        capability_type: Optional[CapabilityType],
+    ) -> str:
         # Capability(factory=typename) (if no required properties) or default=None or ()
         fieldparams = []
         name, toscaname, overrides = self._set_name(name, "capability")
@@ -1258,9 +1268,7 @@ class Convert:
             fieldparams.append(f'name="{toscaname}"')
         cap_type_name = self.python_name_from_type(tpl["type"])
         typedecl = self.maybe_forward_refs(cap_type_name)[0]
-        default = (
-            ""  # XXX if properties, default is factory: lambda: CapabilityType(props)
-        )
+        default = ""
         if "occurrences" in tpl:
             min, max = tpl["occurrences"]
             typedecl, default = self._set_arity(typedecl, min, max, default)
@@ -1270,6 +1278,9 @@ class Convert:
             # XXX only set this if capability doesn't have any required properties
             if typedecl.startswith("Sequence"):
                 factory = f"lambda: [{cap_type_name}()]"
+            elif capability_type and tpl.get("properties"):
+                value = self._get_capability(capability_type, tpl["properties"])
+                factory = f"lambda: {value}"
             else:
                 factory = cap_type_name
             fieldparams.append("factory=" + factory)

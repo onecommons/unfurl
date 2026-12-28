@@ -1625,10 +1625,39 @@ class _Tosca_Field(dataclasses.Field, Generic[_T]):
         else:
             default_occurrences = [1, 1]
         self._add_occurrences(cap_def, default_occurrences)
-        # XXX if self.default or self.default_factory: save properties
         if self.valid_source_types:  # is not None: XXX only set to [] if declared
             cap_def["valid_source_types"] = self.valid_source_types
         return cap_def
+
+    def get_capability_default(
+        self,
+    ) -> Union["CapabilityEntity", Type["CapabilityEntity"], None]:
+        """The capability that a template gets by default, or its type if it sets no properties."""
+        factory = self._default_factory
+        if isinstance(factory, type):
+            # don't create one, that fails if it has required properties
+            return factory if issubclass(factory, CapabilityEntity) else None
+        if (
+            self._default_factory is dataclasses.MISSING
+            and not self.has_explicit_default_value()
+        ):
+            return None
+        try:
+            default = self._get_default_from_factory()
+        except Exception as e:
+            owner = self.owner.__name__ if self.owner else ""
+            raise ValueError(
+                f'could not get the default of capability "{self.name}" on "{owner}": {e}'
+            ) from e
+        if isinstance(default, CapabilityEntity):
+            return default
+        if default and any(cap.get_instance_field_values() for cap in default):
+            logger.warning(
+                'The default values of capability "%s" on "%s" are not converted to YAML because it is a list.',
+                self.name,
+                self.owner.__name__ if self.owner else "",
+            )
+        return None
 
     def _get_default_value(self):
         if self.default == DEFAULT:

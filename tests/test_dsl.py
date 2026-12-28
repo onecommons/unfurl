@@ -1447,6 +1447,147 @@ node_types:
 """
 
 
+CAPABILITY_DEFAULTS = """
+import tosca
+from tosca import Capability, Eval
+
+class MyCap(tosca.capabilities.Root):
+    host: str = "type-default"
+    port: int = 22
+
+class SubCap(MyCap):
+    extra: str = ""
+
+class NeedsHost(tosca.capabilities.Root):
+    host: str
+
+class Base(tosca.nodes.Root):
+    endpoint: MyCap = Capability(factory=lambda: MyCap(host="from-node", port=2222))
+
+class Inherits(Base):
+    pass
+
+class Redeclares(Base):
+    endpoint: MyCap = MyCap(port=1)
+
+class Subtype(tosca.nodes.Root):
+    endpoint: MyCap = Capability(factory=lambda: SubCap(extra="more"))
+    by_type: MyCap = Capability(factory=SubCap)
+
+class Plain(tosca.nodes.Root):
+    endpoint: MyCap = Capability(factory=MyCap)
+    undeclared: MyCap
+    needs_host: NeedsHost = Capability(factory=NeedsHost)
+
+class Expression(tosca.nodes.Root):
+    name: str = "a-name"
+    endpoint: MyCap = Capability(factory=lambda: MyCap(host=Eval({"eval": ".::.::name"})))
+
+base = Base()
+inherits = Inherits()
+redeclares = Redeclares()
+subtype = Subtype()
+expression = Expression()
+replaced = Base(endpoint=MyCap(port=22))
+changed = Base()
+changed.endpoint.port = 1
+reset = Base()
+reset.endpoint.port = 22
+"""
+
+def test_capability_defaults_on_node_types() -> None:
+    service_template = _to_yaml(CAPABILITY_DEFAULTS, True)
+    declared = {
+        name: {
+            cap_name: cap.get("properties")
+            for cap_name, cap in node_type.get("capabilities", {}).items()
+        }
+        for name, node_type in service_template["node_types"].items()
+    }
+    assert declared == {
+        "Base": {"endpoint": {"host": "from-node", "port": 2222}},
+        "Inherits": {},
+        "Redeclares": {"endpoint": {"port": 1}},
+        "Subtype": {"endpoint": {"extra": "more"}, "by_type": None},
+        "Plain": {"endpoint": None, "undeclared": None, "needs_host": None},
+        "Expression": {"endpoint": {"host": {"eval": ".::.::name"}}},
+    }
+    subtype = service_template["node_types"]["Subtype"]["capabilities"]
+    assert [cap["type"] for cap in subtype.values()] == ["SubCap", "SubCap"]
+    template = ToscaTemplate(path=__file__, yaml_dict_tpl=service_template)
+    endpoints = {
+        node.name: node.get_capabilities()["endpoint"].get_properties_objects()
+        for node in template.topology_template.nodetemplates
+    }
+    assert {
+        name: {prop.name: prop.value for prop in props} for name, props in endpoints.items()
+    } == {
+        "base": {"host": "from-node", "port": 2222},
+        "inherits": {"host": "from-node", "port": 2222},
+        "redeclares": {"host": "type-default", "port": 1},
+        "subtype": {"host": "type-default", "port": 22, "extra": "more"},
+        "expression": {"host": {"eval": ".::.::name"}, "port": 22},
+        "replaced": {"host": "type-default", "port": 22},
+        "changed": {"host": "from-node", "port": 1},
+        "reset": {"host": "from-node", "port": 22},
+    }
+
+
+def test_capability_defaults_convert_back_to_python() -> None:
+    yaml_str = """
+capability_types:
+  MyCap:
+    derived_from: tosca.capabilities.Root
+    properties:
+      host: {type: string, default: type-default}
+      port: {type: integer, default: 22}
+node_types:
+  Base:
+    derived_from: tosca.nodes.Root
+    capabilities:
+      endpoint:
+        type: MyCap
+        properties: {host: from-node, port: 2222}
+"""
+    src, _ = _to_python(yaml_str)
+    node_types = _to_yaml(src, True)["node_types"]
+    assert node_types["Base"]["capabilities"]["endpoint"] == {
+        "type": "MyCap",
+        "properties": {"host": "from-node", "port": 2222},
+    }
+
+
+def test_capability_defaults_that_cannot_be_converted(caplog) -> None:
+    start = """
+import tosca
+from typing import Sequence
+from tosca import Capability
+
+class MyCap(tosca.capabilities.Root):
+    port: int = 22
+"""
+    with pytest.raises(ValueError, match='default of capability "endpoint" on "Base"'):
+        _to_yaml(
+            start
+            + """
+class Base(tosca.nodes.Root):
+    endpoint: MyCap = Capability(factory=lambda: MyCap(port={}["missing"]))
+""",
+            True,
+        )
+    service_template = _to_yaml(
+        start
+        + """
+class Base(tosca.nodes.Root):
+    endpoint: Sequence[MyCap] = Capability(factory=lambda: [MyCap(port=1)])
+""",
+        True,
+    )
+    endpoint = service_template["node_types"]["Base"]["capabilities"]["endpoint"]
+    assert "properties" not in endpoint
+    assert 'capability "endpoint" on "Base" are not converted' in caplog.text
+
+
 def test_has_default() -> None:
     shared = tosca.nodes.Compute()
 

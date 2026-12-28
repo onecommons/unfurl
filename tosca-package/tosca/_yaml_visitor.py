@@ -120,7 +120,15 @@ class YamlVisitor:
             return field.definition_yaml(self._requirement_yaml(field, template))
         if field.tosca_field_type == ToscaFieldType.artifact:
             return field.definition_yaml(self._artifact_yaml(field))
-        return field.definition_yaml()
+        definition = field.definition_yaml()
+        if field.tosca_field_type == ToscaFieldType.capability:
+            cap_def = definition[field.tosca_name]
+            default = field.get_capability_default()
+            if isinstance(default, CapabilityEntity):
+                cap_def.update(self.template_yaml(default))
+            if default:
+                cap_def["type"] = default.tosca_type_name()
+        return definition
 
     def set_bases(self, t_cls: Type[ToscaObject], body: dict) -> dict:
         """Sets ``derived_from`` in ``body`` for ``t_cls``'s TOSCA bases, and returns their fields."""
