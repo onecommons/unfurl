@@ -96,6 +96,60 @@ def test_with_playbook_file(caplog):
         assert len(run2.workDone) == 1, run2.workDone
         assert "'one_fact': True" not in caplog.text
 
+INLINE_INVENTORY_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        test:
+          type: tosca.nodes.Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: unfurl.configurators.ansible.AnsibleConfigurator
+                  outputs: {found:}
+                  inputs:
+                    inventory:%s
+                    playbook:
+                      q:
+                        - %s
+                          gather_facts: false
+                          tasks:
+                            - set_fact: {found: "{{ inventory_hostname }} {{ a_var }}"}
+"""
+
+INVENTORY = """
+                      all:
+                        hosts:
+                          a-host: {ansible_connection: local, a_var: a-value}"""
+
+
+@pytest.mark.parametrize("inventory", [INVENTORY, " |" + INVENTORY], ids=["map", "text"])
+def test_inline_inventory(
+    inventory: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the job writes folders here
+    ensemble = INLINE_INVENTORY_ENSEMBLE % (inventory, "hosts: a-host")
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(skip_save=True))
+    assert not job.unexpectedAbort, job.unexpectedAbort.get_stack_trace()
+    assert job.status == Status.ok, job.summary()
+    (task,) = job.workDone.values()
+    assert task.result.outputs == {"found": "a-host a-value"}
+
+
+def test_inline_inventory_needs_hosts_in_the_playbook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    ensemble = INLINE_INVENTORY_ENSEMBLE % (INVENTORY, "name: no hosts")
+    job = Runner(YamlManifest(ensemble)).run(JobOptions(skip_save=True))
+    assert job.status == Status.error, job.summary()
+    assert "'hosts' missing from playbook but inventory was user specified" in caplog.text
+
+
 class TestAnsibleLifecycle:
     def test_lifecycle(self):
         path = Path(__file__).parent / "examples" / "ansible-lifecycle-ensemble.yaml"

@@ -312,6 +312,7 @@ class AnsibleConfigurator(TemplateConfigurator):
 
     def get_inventory(self, task: TaskView, cwd: WorkFolder) -> Tuple[str, str]:
         inventory = get_yaml_property(task, "inventory", False)
+        hostname = ""
         if inventory and isinstance(inventory, str):
             # XXX if user set inventory file we can create a folder to merge them
             # https://allandenot.com/devops/2015/01/16/ansible-with-multiple-inventory-files.html
