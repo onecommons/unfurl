@@ -499,6 +499,20 @@ def _match_deployment_blueprints(deployment_blueprints, context):
     return None
 
 
+def job_output_paths(ensemble: str) -> List[str]:
+    """The files and folders jobs write to besides the ensemble's own file, ``ensemble``."""
+    folder = os.path.dirname(ensemble)
+    names = (
+        "changes",
+        DefaultNames.JobsLog,
+        Folders.active,
+        Folders.planned,
+        Folders.failed,
+        Folders.jobs,
+    )
+    return [ensemble + ".lock", *(os.path.join(folder, name) for name in names)]
+
+
 class YamlManifest(ReadOnlyManifest):
     _operationIndex: Optional[Dict[Tuple[str, str], str]] = None
     lockfilepath = None
@@ -1758,18 +1772,9 @@ class YamlManifest(ReadOnlyManifest):
         if project:
             files = [tpl.get("file") for tpl in project.localConfig.ensembles]
             ensembles.extend(os.path.join(project.projectRoot, f) for f in files if f)
-        names = (
-            "changes",
-            DefaultNames.JobsLog,
-            Folders.active,
-            Folders.planned,
-            Folders.failed,
-            Folders.jobs,
-        )
         for ensemble in ensembles:
-            paths.extend((ensemble, ensemble + ".lock"))
-            folder = os.path.dirname(ensemble)
-            paths.extend(os.path.join(folder, name) for name in names)
+            paths.append(ensemble)
+            paths.extend(job_output_paths(ensemble))
         return paths
 
     def get_change_log_path(self, folder="") -> str:

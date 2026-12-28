@@ -26,6 +26,7 @@ from typing import (
     cast,
 )
 
+import git
 from flask import Response, current_app, g, jsonify, make_response, request
 from flask.typing import ResponseReturnValue
 
@@ -53,6 +54,7 @@ from ..repo import (
 from ..util import assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
 
+from .job_commits import BranchMoved, only_jobs_changed, rebase_on_jobs
 from .schemas import (
     BatchPatchBody,
     EventsQuery,
@@ -723,6 +725,23 @@ def batch_patch(
         latest_commit,
         body,
     )
+    if (
+        isinstance(err, Response)
+        and err.status_code == 409
+        and readonly_localEnv
+        and readonly_localEnv.project
+        and not app.config.get("UNFURL_GUI_MODE")
+    ):
+        project = readonly_localEnv.project
+        moved_repo = project.project_repoview.gitrepo
+        assert moved_repo
+        head = moved_repo.revision
+        deleting = _deleted_deployments(batch_requests)
+        if only_jobs_changed(moved_repo, project, latest_commit, head, deleting):
+            logger.info("applying batch for %s on %s", latest_commit, head)
+            err, readonly_localEnv = localenv_from_cache_checked(
+                assert_not_none(get_cache()), project_id, branch, "", head, body
+            )
     if err:
         return _mark_rolled_back(err)
     assert readonly_localEnv and readonly_localEnv.project
@@ -758,7 +777,20 @@ def batch_patch(
 
     try:
         result = _apply_batch_requests(
-            body, batch_requests, project_id, readonly_localEnv, repo, latest_commit
+            body,
+            batch_requests,
+            project_id,
+            readonly_localEnv,
+            repo,
+            start_revision,
+        )
+    except BranchMoved as moved:
+        # not start_revision: a read that finds the fetched commit in the
+        # clone doesn't pull, so it has to be checked out
+        _rollback_batch(repo, moved.head, started_dirty)
+        return _mark_rolled_back(
+            create_error_response("CONFLICT", "Repository at wrong revision"),
+            started_dirty,
         )
     except Exception as exc:
         _rollback_batch(repo, start_revision, started_dirty)
@@ -771,6 +803,19 @@ def batch_patch(
         _rollback_batch(repo, start_revision, started_dirty)
         return _mark_rolled_back(result, started_dirty)
     return result
+
+
+def _deleted_deployments(batch_requests: List[dict]) -> List[str]:
+    """The folders of the deployments a batch deletes."""
+    return [
+        patch["name"]
+        for req in batch_requests
+        for patch in req.get("patch") or []
+        if isinstance(patch, dict)
+        and patch.get("__typename") == "DeploymentPath"
+        and patch.get("__deleted")
+        and isinstance(patch.get("name"), str)
+    ]
 
 
 def _rollback_batch(
@@ -959,7 +1004,7 @@ def _apply_batch_requests(
     project_id: str,
     readonly_localEnv: LocalEnv,
     repo: GitRepo,
-    latest_commit: str,
+    start_revision: str,
 ) -> ResponseReturnValue:
     """Apply every request in the batch, then push once.
 
@@ -1038,10 +1083,18 @@ def _apply_batch_requests(
             repo,
             username,
             password,
-            latest_commit,
+            start_revision,
             project_id,
             body["branch"],
             rollback=False,
+            rebase=functools.partial(
+                rebase_on_jobs,
+                repo,
+                assert_not_none(readonly_localEnv.project),
+                body["branch"],
+                start_revision,
+                _deleted_deployments(batch_requests),
+            ),
         )
         if err:
             return err
@@ -1948,11 +2001,14 @@ def _push_changes(
     project_id: str,
     branch: str,
     rollback: bool = True,
+    rebase: Optional[Callable[[], None]] = None,
 ):
     """Push, discarding the unpushed commit on failure.
 
     `rollback=False` is for callers that roll back themselves, so a batch
     doesn't get reset twice against two different revisions.
+
+    If the branch moved, `rebase` is called and the push is tried once more.
     """
     credentials: ContextManager[None] = contextlib.nullcontext()
     if password:
@@ -1963,8 +2019,16 @@ def _push_changes(
         with credentials:
             # a push rejected because the branch moved isn't merged with
             # what moved it, which the client hasn't seen
-            repo.push(pull_on_rejected=False)
+            try:
+                repo.push(pull_on_rejected=False)
+            except git.exc.GitCommandError as rejected:
+                if not rebase or "[rejected]" not in rejected.stderr:
+                    raise
+                rebase()
+                repo.push(pull_on_rejected=False)
         logger.info("pushed")
+    except BranchMoved:
+        raise
     except Exception as err:
         if rollback:
             # Discard the commit we could not push -- mainly for security,
