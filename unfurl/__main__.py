@@ -1615,6 +1615,12 @@ def plan(ctx: Context, ensemble=None, **options):
     help="Set the ensemble repository as a git submodule.",
 )
 @click.option(
+    "--ensemble-branch",
+    default=False,
+    is_flag=True,
+    help="Create the ensemble on its own branch of the project's repository.",
+)
+@click.option(
     "--empty", default=False, is_flag=True, help="Don't create a default ensemble."
 )
 @click.option(
@@ -1685,6 +1691,7 @@ def init(ctx, projectdir, ensemble_name=None, **options):
     """
     options.update(ctx.obj)
     _validate_var_option(options.get("var"))
+    _check_ensemble_branch_option(options)
     options["want_init"] = True
     # Honor UNFURL_SEARCH_ROOT so the parent walk doesn't adopt an
     # unrelated `_unfurl/` (e.g. one in an ancestor workspace) as the
@@ -1905,6 +1912,12 @@ def runtime(ctx, project_folder, init=False, update=False, **options):
     help="Add project to nearest existing repository.",
 )
 @click.option(
+    "--ensemble-branch",
+    default=False,
+    is_flag=True,
+    help="Create the ensemble on its own branch of the project's repository.",
+)
+@click.option(
     "--empty", default=False, is_flag=True, help="Don't create a new ensemble."
 )
 @click.option(
@@ -1955,8 +1968,18 @@ def clone(ctx, source, dest, **options):
     options.update(ctx.obj)
     _validate_var_option(options.get("var"))
 
+    _check_ensemble_branch_option(options)
     message = initmod.clone(source, dest, **options)
     click.echo(message)
+
+
+def _check_ensemble_branch_option(options: Dict[str, Any]) -> None:
+    if options["ensemble_branch"]:
+        for name in ("mono", "existing", "submodule", "empty", "shared_repository"):
+            if options.get(name):
+                raise click.UsageError(
+                    f"--ensemble-branch can't be used with --{name.replace('_', '-')}"
+                )
 
 
 def _validate_var_option(vars):

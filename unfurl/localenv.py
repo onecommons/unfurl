@@ -409,11 +409,15 @@ class Project:
         return self.get_unique_path(name, parent_dir)
 
     def get_unique_path(self, name: str, parent_dir: Optional[str] = None) -> str:
-        """A path for ``name`` in ``parent_dir`` (the project root by default) that doesn't exist yet."""
+        """A path for ``name`` in ``parent_dir`` (the project root by default) that doesn't exist yet
+        and isn't the folder of an ensemble whose branch isn't checked out."""
         parent = parent_dir or self.projectRoot
         basename = name
         counter = 1
-        while os.path.exists(os.path.join(parent, name)):
+        while os.path.exists(os.path.join(parent, name)) or any(
+            tpl.get("branch")
+            for tpl in self._ensembles_at_top(os.path.join(parent, name))
+        ):
             name = basename + str(counter)
             counter += 1
         return os.path.join(parent, name)
@@ -624,12 +628,39 @@ class Project:
                 )
         else:
             full_path = self.localConfig.adjust_path(location["file"])
+            if not (
+                os.path.exists(full_path)
+                or local_env.safe_mode
+                or local_env.overrides.get("skip_ensemble_checkout")
+            ):
+                self.check_out_ensemble(location)
             if not os.path.exists(full_path):
                 raise UnfurlError(
                     "The default ensemble found in %s does not exist: %s"
                     % (self.localConfig.config.path, os.path.abspath(full_path))
                 )
             return full_path
+
+    def check_out_ensemble(self, location: dict) -> None:
+        """Add the worktree of an ensemble recorded with a ``branch``, if it's missing."""
+        branch = location.get("branch")
+        gitrepo = self.project_repoview.gitrepo
+        if not branch or not gitrepo or "project" in location:
+            return
+        root = os.path.realpath(self.projectRoot)
+        folder = os.path.dirname(
+            os.path.realpath(self.localConfig.adjust_path(location["file"]))
+        )
+        if os.path.exists(os.path.join(folder, ".git")) or folder == root:
+            return
+        # a cloned project's record mustn't add files, such as hooks, to .git
+        in_git_dir = ".git" in Path(folder.lower()).parts
+        if in_git_dir or not is_relative_to(folder, root):
+            raise UnfurlError(
+                f'Can not check out ensemble "{location["file"]}": it is outside of its project'
+            )
+        logger.info('Checking out ensemble branch "%s" in %s', branch, folder)
+        gitrepo.add_worktree(folder, branch)
 
     def _set_contexts(self) -> None:
         # merge project contexts with parent contexts
@@ -816,6 +847,23 @@ class Project:
     def find_ensemble_by_name(self, name: str) -> Optional[dict]:
         return self._find_ensemble_by_name(self.localConfig.ensembles, name)
 
+    @staticmethod
+    def _find_missing_ensemble(
+        ensembles: List[dict], projectRoot: str, name: str
+    ) -> Optional[dict]:
+        found = Project._find_ensemble_by_name(ensembles, name)
+        for path in (name, os.path.join(name, DefaultNames.Ensemble)):
+            found = found or Project._find_ensemble_by_path(
+                ensembles, projectRoot, path
+            )
+        return found
+
+    def find_missing_ensemble(self, name: str) -> Optional[dict]:
+        """The ensemble with this alias or, though nothing is there, this path."""
+        return self._find_missing_ensemble(
+            self.localConfig.ensembles, self.projectRoot, name
+        )
+
     @property
     def name(self) -> str:
         return self.get_name_from_dir(self.projectRoot)
@@ -884,6 +932,7 @@ class Project:
         context: Optional[str] = None,
         local: bool = False,
         default: bool = False,
+        branch: str = "",
     ) -> bool:
         relPath = (project if project else self).get_relative_path(manifestPath)
         props = dict(file=relPath)
@@ -896,6 +945,8 @@ class Project:
             props["environment"] = context
         if default:
             props["default"] = True  # type: ignore
+        if branch:
+            props["branch"] = branch
 
         # update in-memory list
         location = self.find_ensemble_by_path(manifestPath)
@@ -987,8 +1038,8 @@ class Project:
                 ensembles, self.projectRoot, url_vars["manifest_path"]
             )
         elif "manifest_alias" in url_vars:
-            ensemble_tpl = self._find_ensemble_by_name(
-                ensembles, url_vars["manifest_alias"]
+            ensemble_tpl = self._find_missing_ensemble(
+                ensembles, self.projectRoot, url_vars["manifest_alias"]
             )
         else:
             ensemble_tpl = LocalConfig._get_default_manifest_tpl(ensembles)
@@ -1572,7 +1623,10 @@ class LocalEnv:
             self.overrides["manifest_alias"] = manifest_path
             # if manifestPath doesn't point to a project or ensemble,
             # look for a project in the current directory and then see if the project has a manifest with that name
-            project = self.find_project(".", stop_at)
+            # or if the path is an ensemble whose branch isn't checked out
+            project = self.find_project(
+                os.path.dirname(os.path.abspath(manifest_path)), stop_at
+            )
             if not project:
                 raise UnfurlError(
                     "Ensemble manifest does not exist: '%s'" % manifest_path
@@ -1600,7 +1654,7 @@ class LocalEnv:
         else:
             if manifest_path:
                 # manifest_path wasn't found, see if it's a named manifest
-                location = project.find_ensemble_by_name(manifest_path)
+                location = project.find_missing_ensemble(manifest_path)
                 if not location:
                     raise UnfurlError(f'Could not find ensemble "{manifest_path}"')
             elif self.overrides.get("skip_default_ensemble"):

@@ -1,6 +1,7 @@
 """An ensemble on a branch of its project's repository that is unrelated to the main one."""
 
 import os
+import shutil
 from pathlib import Path
 from typing import Iterator, List
 
@@ -10,13 +11,17 @@ from git import Repo
 from ruamel.yaml import YAML
 
 from unfurl.__main__ import cli
+from unfurl.init import clone
 from unfurl.localenv import LocalEnv
 from unfurl.repo import GitRepo
+from unfurl.util import UnfurlError
 
 BRANCH = "environments/defaults/one"
 
 # git reads it from project.git: Unfurl ignores the revision in a file: url
 URL = "https://unfurl.test/project.git"
+
+PASSWORD = "a test password"
 
 BLUEPRINT = """
 import tosca
@@ -34,15 +39,6 @@ def _run(*args: str) -> Result:
     result = CliRunner().invoke(cli, ["--home", "", *args])
     assert result.exit_code == 0, result.output
     return result
-
-
-def _register(config: str, file: str) -> None:
-    """Record in the project file ``config`` that the ensemble ``file`` is on BRANCH."""
-    yaml = YAML()
-    path = Path(config)
-    doc = yaml.load(path)
-    doc["ensembles"] = [dict(file=file, alias="one", branch=BRANCH)]
-    yaml.dump(doc, path)
 
 
 def _name_blueprint_branch(ensemble: Path) -> None:
@@ -67,9 +63,22 @@ def name(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
+def _new_ensemble(path: str, *args: str) -> None:
+    """Create an ensemble on its own branch of the project in the current directory."""
+    _run("clone", "--ensemble-branch", *args, ".", path)
+
+
+def _push(repo: Repo) -> None:
+    Repo("project.git").git.fetch(repo.working_dir, "+refs/heads/*:refs/heads/*")
+
+
+def _records(folder: str) -> List[dict]:
+    return YAML(typ="safe").load(Path(folder, "unfurl.yaml")).get("ensembles") or []
+
+
 @pytest.fixture
-def project(name: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Repo]:
-    """A project with an ensemble on BRANCH, checked out as the worktree ``project/one``."""
+def blueprint(monkeypatch: pytest.MonkeyPatch) -> Iterator[Repo]:
+    """A project without an ensemble, whose repository is ``URL``."""
     with CliRunner().isolated_filesystem():
         monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
         monkeypatch.setenv(
@@ -77,28 +86,24 @@ def project(name: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Repo]:
             f"url.{Path('project.git').resolve().as_uri()}.insteadOf",
         )
         monkeypatch.setenv("GIT_CONFIG_VALUE_0", URL)
-        _run("init", "--empty", "--var", "VAULT_PASSWORD", "", "project")
+        _run("init", "--empty", "--var", "VAULT_PASSWORD", PASSWORD, "project")
         repo = Repo("project")
         Path("project/service_template.py").write_text(BLUEPRINT)
         repo.git.add(".")
         repo.git.commit("-m", "Add blueprint")
         repo.clone(os.path.abspath("project.git"), bare=True)
         repo.create_remote("origin", URL)
-
-        os.chdir("project")
-        _run("clone", "--var", "VAULT_PASSWORD", "", ".", f"one/{name}")
-        os.chdir("..")
-        separate = Repo("project/one")
-        _register("project/one/unfurl.yaml", name)
-        separate.git.commit("-am", "Record the branch")
-        repo.git.fetch(separate.working_dir, f"HEAD:refs/heads/{BRANCH}")
-        os.rename("project/one", "separate")
-        repo.git.worktree("add", "one", BRANCH)
-        _register("project/unfurl.yaml", f"one/{name}")
-        repo.git.commit("-am", "Add the ensemble")
-        # as if both branches had been pushed
-        Repo("project.git").git.fetch(repo.working_dir, "+refs/heads/*:refs/heads/*")
         yield repo
+
+
+@pytest.fixture
+def project(blueprint: Repo, name: str) -> Repo:
+    """``blueprint`` with an ensemble on BRANCH, checked out in the folder of that name."""
+    os.chdir("project")
+    _new_ensemble(f"{BRANCH}/{name}")
+    os.chdir("..")
+    _push(blueprint)
+    return blueprint
 
 
 def test_a_worktree_uses_the_blueprint_checked_out_in_the_project(
@@ -107,12 +112,12 @@ def test_a_worktree_uses_the_blueprint_checked_out_in_the_project(
     project.git.checkout("-b", "feature")
     Path("project/service_template.py").write_text(BLUEPRINT + "extra = Thing()\n")
     project.git.commit("-am", "Change the blueprint")
-    assert _has_node(f"project/one/{name}", "extra")
+    assert _has_node(f"project/{BRANCH}/{name}", "extra")
     os.chdir("project")
     _run("plan", "one")
-    assert _checkouts("one") == []
+    assert _checkouts(BRANCH) == []
     assert project.active_branch.name == "feature"
-    assert Repo("one").active_branch.name == BRANCH
+    assert Repo(BRANCH).active_branch.name == BRANCH
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -133,8 +138,8 @@ def test_a_clone_of_only_the_ensemble_s_branch_gets_the_blueprint(
 def test_each_branch_has_its_own_initial_revision(project: Repo) -> None:
     main = GitRepo(project).get_initial_revision()
     assert main == project.git.rev_list("--max-parents=0", "main")
-    one = GitRepo(Repo("project/one")).get_initial_revision()
-    assert one == project.git.rev_list("--max-parents=0", BRANCH)
+    one = GitRepo(Repo(f"project/{BRANCH}")).get_initial_revision()
+    assert one == project.git.rev_list("--max-parents=0", f"refs/heads/{BRANCH}")
     assert one != main
 
 
@@ -145,3 +150,244 @@ def test_a_shallow_clone_s_initial_revision_is_the_tagged_commit(project: Repo) 
         GitRepo(shallow).get_initial_revision()
         == GitRepo(project).get_initial_revision()
     )
+
+
+def test_a_new_ensemble_is_recorded_with_its_branch(project: Repo, name: str) -> None:
+    file = f"{BRANCH}/{name}"
+    record = dict(alias="one", default=True, branch=BRANCH)
+    assert _records("project") == [dict(record, file=file)]
+    assert _records(f"project/{BRANCH}") == [dict(record, file=name)]
+    ensemble = Repo(f"project/{BRANCH}")
+    for repo in (project, ensemble):
+        assert repo.git.status("--porcelain") == ""
+    assert not project.git.ls_files("environments")
+    metadata = YAML(typ="safe").load(Path("project", file))["metadata"]
+    assert metadata["uri"] == f"{URL}#{BRANCH}:{name}"
+
+
+def test_repositories_in_an_ensemble_s_folder_are_ignored(project: Repo) -> None:
+    ensemble = Repo(f"project/{BRANCH}")
+    folder = os.path.join(ensemble.working_dir, "nested")
+    Repo.init(folder)
+    Path(folder, "file").touch()
+    assert ensemble.git.status("--porcelain")
+    GitRepo.ignore_dir(folder)
+    assert ensemble.git.status("--porcelain") == ""
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_two_ensembles_have_different_identities(
+    blueprint: Repo, remote: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not remote:
+        blueprint.delete_remote(blueprint.remote())
+    os.chdir("project")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00 +0000")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00 +0000")
+    uris, revisions = set(), set()
+    for name in ("one", "two"):
+        _new_ensemble(name)
+        manifest = LocalEnv(name, "").get_manifest()
+        uris.add(manifest.uri)
+        revisions.add(GitRepo(Repo(name)).get_initial_revision())
+        assert _has_node(name, "thing")
+    assert len(uris) == len(revisions) == 2
+
+
+def test_init_creates_a_project_with_its_ensemble_on_a_branch() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "--ensemble-branch", "p")
+        assert Repo("p/ensemble").active_branch.name == "ensemble"
+        assert [r["branch"] for r in _records("p")] == ["ensemble"]
+        for folder in ("p", "p/ensemble"):
+            assert Repo(folder).git.status("--porcelain") == ""
+        assert LocalEnv("p/ensemble", "").get_vault()
+        _run("plan", "p")
+
+
+def test_the_project_s_password_reads_an_ensemble_s_secret_in_a_clone(
+    project: Repo, name: str
+) -> None:
+    secret = "a secret value"
+    folder = Path("project", BRANCH)
+    path = folder / name
+    vault = LocalEnv(str(path), "").get_vault()
+    assert vault
+    encrypted = vault.encrypt(secret).decode()
+    folder.joinpath("saved").write_text(encrypted)
+    ensemble = Repo(folder)
+    ensemble.git.add("saved")
+    ensemble.git.commit("-m", "Save a secret")
+    _push(project)
+
+    _run("clone", "--var", "VAULT_PASSWORD", PASSWORD, URL, "copy")
+    cloned = LocalEnv(f"copy/{BRANCH}/{name}", "").get_vault()
+    assert cloned
+    saved = Path("copy", BRANCH, "saved").read_bytes()
+    assert cloned.decrypt(saved).decode() == secret
+
+
+def test_a_cloned_project_checks_out_ensembles_when_named(
+    project: Repo, name: str
+) -> None:
+    os.chdir("project")
+    _new_ensemble("two")
+    _new_ensemble("sub/three")
+    os.chdir("..")
+    _push(project)
+    _run("clone", URL, "copy")
+    # the first one is the default
+    assert Path("copy", BRANCH, name).exists()
+    assert not Path("copy/two").exists()
+    for export in ("environments", "deployments"):
+        _run("export", "--format", export, "copy")
+    assert not Path("copy/two").exists()
+
+    assert _has_node("copy/two", "thing")
+    os.chdir("copy")
+    _run("plan", "three")
+    for folder in (BRANCH, "two", "sub/three"):
+        assert Repo(folder).active_branch.name == folder
+        assert Repo(folder).git.status("--porcelain") == ""
+    assert Repo(".").git.status("--porcelain") == ""
+
+
+def test_a_clone_of_a_local_project_checks_out_its_ensemble() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "--ensemble-branch", "p")
+        _run("clone", "p", "copy")
+        assert Repo("copy/ensemble").active_branch.name == "ensemble"
+        assert (
+            LocalEnv("copy/ensemble", "").get_manifest().uri
+            == LocalEnv("p/ensemble", "").get_manifest().uri
+        )
+        assert [p.name for p in _checkouts("copy")] == ["ensemble"]
+
+
+def test_a_clone_warns_if_the_ensemble_s_branch_was_not_pushed(
+    project: Repo, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    Repo("project.git").git.branch("-D", BRANCH)
+    _run("clone", URL, "copy")
+    assert "The default ensemble is missing" in caplog.text
+    with pytest.raises(UnfurlError, match="no such branch"):
+        LocalEnv(f"copy/{BRANCH}/{name}", "")
+
+
+@pytest.mark.parametrize("option", [[], ["--ensemble-branch"]])
+def test_a_new_ensemble_does_not_replace_one_that_is_not_checked_out(
+    project: Repo, option: List[str]
+) -> None:
+    os.chdir("project")
+    _new_ensemble("two")
+    os.chdir("..")
+    _push(project)
+    _run("clone", URL, "copy")
+    os.chdir("copy")
+    _run("clone", *option, ".", "two")
+    assert Path("two1/ensemble.yaml").exists()
+    assert not Path("two").exists()
+    assert _has_node("two", "thing")
+    assert Repo("two").active_branch.name == "two"
+
+
+@pytest.mark.parametrize("source", ["", f"#:{BRANCH}"])
+def test_a_safe_mode_clone_checks_out_nothing(project: Repo, source: str) -> None:
+    parent = LocalEnv("project", "", overrides=dict(safe_mode=True), can_be_empty=True)
+    try:
+        clone(URL + source, "copy", home="", parent_localenv=parent)
+    except UnfurlError as e:
+        assert source and "does not exist" in str(e)
+    assert Path("copy/unfurl.yaml").exists()
+    assert not Path("copy", BRANCH).exists()
+
+
+def test_safe_mode_does_not_check_out_an_ensemble_to_fork(project: Repo) -> None:
+    # without a template, a new ensemble is a fork of the default one
+    for template in ("ensemble-template.yaml", "service_template.py"):
+        Path("project", template).unlink()
+    parent = LocalEnv("project", "", overrides=dict(safe_mode=True), can_be_empty=True)
+    shutil.rmtree(f"project/{BRANCH}")
+    clone("project", "project/new", home="", parent_localenv=parent)
+    assert not Path("project", BRANCH).exists()
+
+
+def test_a_forked_ensemble_gets_its_own_branch(project: Repo, name: str) -> None:
+    os.chdir("project")
+    _run("clone", "--ensemble-branch", f"{BRANCH}/{name}", "fork")
+    assert _has_node("fork", "thing")
+    assert Repo("fork").active_branch.name == "fork"
+    assert LocalEnv("fork", "").get_manifest().uri == f"{URL}#fork:ensemble.yaml"
+
+
+def test_an_ensemble_has_its_own_password_if_the_project_has_none() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "--empty", "p")
+        os.chdir("p")
+        assert not LocalEnv(".", "", can_be_empty=True).get_vault()
+        _new_ensemble("one")
+        assert LocalEnv("one", "").get_vault()
+
+
+def test_a_deleted_folder_is_checked_out_again(project: Repo, name: str) -> None:
+    shutil.rmtree(f"project/{BRANCH}")
+    assert _has_node(f"project/{BRANCH}/{name}", "thing")
+
+
+def test_an_existing_branch_is_not_reused(blueprint: Repo) -> None:
+    blueprint.git.branch("one")
+    os.chdir("project")
+    result = CliRunner().invoke(
+        cli, ["--home", "", "clone", "--ensemble-branch", ".", "one"]
+    )
+    assert result.exit_code != 0
+    assert "already exists" in str(result.exception)
+    assert not Path("one").exists()
+    assert blueprint.git.status("--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    "file, branch, message",
+    [
+        ("../outside/ensemble.yaml", "two", "outside of its project"),
+        ("link/two/ensemble.yaml", "two", "outside of its project"),
+        (".git/new/ensemble.yaml", "two", "outside of its project"),
+        (".GIT/new/ensemble.yaml", "two", "outside of its project"),
+        ("two/ensemble.yaml", "--detach", "no such branch"),
+        ("two/ensemble.yaml", "missing", "no such branch"),
+    ],
+)
+def test_a_bad_record_checks_out_nothing(
+    blueprint: Repo,
+    file: str,
+    branch: str,
+    message: str,
+) -> None:
+    os.chdir("project")
+    blueprint.git.branch("two")
+    os.mkdir("../elsewhere")
+    os.symlink("../elsewhere", "link")
+    yaml = YAML()
+    doc = yaml.load(Path("unfurl.yaml"))
+    doc["ensembles"] = [dict(file=file, branch=branch, alias="bad")]
+    yaml.dump(doc, Path("unfurl.yaml"))
+    with pytest.raises(UnfurlError, match=message):
+        LocalEnv("bad", "")
+    assert not Path("../outside").exists()
+    assert not Path(".git/new").exists()
+    assert not os.listdir("../elsewhere")
+    assert len(blueprint.git.worktree("list").splitlines()) == 1
+
+
+def test_safe_mode_checks_out_nothing(project: Repo, name: str) -> None:
+    shutil.rmtree(f"project/{BRANCH}")
+    with pytest.raises(UnfurlError, match="does not exist"):
+        LocalEnv(f"project/{BRANCH}/{name}", "", overrides=dict(safe_mode=True))
+    assert not Path("project", BRANCH).exists()
+
+
+@pytest.mark.parametrize("option", ["--mono", "--existing", "--submodule", "--empty"])
+def test_conflicting_options(option: str) -> None:
+    result = CliRunner().invoke(cli, ["init", "--ensemble-branch", option, "p"])
+    assert result.exit_code == 2
+    assert f"can't be used with {option}" in result.output

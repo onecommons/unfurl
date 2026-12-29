@@ -248,6 +248,7 @@ def render_project(
     skeleton_vars: Optional[Dict[str, Any]] = None,
     ensemble_template=True,
     defaultProject: Optional[str] = None,
+    ensemble_branch: str = "",
 ):
     """
     Creates a folder named `projectdir` with a git repository with the following files:
@@ -379,7 +380,9 @@ def render_project(
 
     if ensembleRepo:
         extraVars = dict(
-            ensembleUri=ensembleRepo.get_url_with_path(ensemblePath, True),
+            ensembleUri=ensembleRepo.get_url_with_path(
+                ensemblePath, True, ensemble_branch
+            ),
             # include the ensembleTemplate in the root of the specDir
             ensembleTemplate=names.EnsembleTemplate,
             api_version=API_VERSION,
@@ -432,8 +435,35 @@ def _create_ensemble_project(ensembleDir: str, kw: dict) -> GitRepo:
     ensembleRepo = _create_repo(
         ensembleDir, not kw.get("submodule"), kw.get("author")
     )
-    _add_ensemble_specific_unfurl_config(ensembleRepo, kw)
+    # if submodule, use parent repo's vault
+    _add_ensemble_specific_unfurl_config(ensembleRepo, kw, not kw.get("submodule"))
     return ensembleRepo
+
+
+def _create_ensemble_branch(
+    project_repo: GitRepo, project_dir: str, ensemble_dir: str, kw: dict, use_vault: bool
+) -> Tuple[GitRepo, str]:
+    """Create an unrelated branch named after the ensemble's folder and check it out there."""
+    branch = Path(os.path.relpath(ensemble_dir, project_dir)).as_posix()
+    if branch == "." or branch.startswith("../"):
+        raise UnfurlError(
+            f"An ensemble on its own branch needs its own folder in the project: {ensemble_dir}"
+        )
+    author = kw.get("author")
+    project_repo.create_unrelated_branch(
+        branch, f"Initial Commit for {uuid.uuid1()}", author
+    )
+    repo = project_repo.add_worktree(ensemble_dir, branch)
+    repo.repo.index.add(add_hidden_git_files(ensemble_dir))
+    _add_ensemble_specific_unfurl_config(repo, kw, use_vault)
+    return repo, branch
+
+
+def _register_in_own_project(manifest_path: str, branch: str = "") -> str:
+    """Register the ensemble in the project in its folder and return that project's file."""
+    own_project = assert_not_none(find_project(os.path.dirname(manifest_path), ""))
+    own_project.register_ensemble(manifest_path, default=True, branch=branch)
+    return assert_not_none(own_project.localConfig.config.path)
 
 
 def _commit_repos(
@@ -471,6 +501,13 @@ def _commit_repos(
     repo.add_all(projectdir)
     repo.commit(kw.get("msg") or "Create a new Unfurl project", author)
     repo.repo.__del__()
+
+
+def _check_not_shared(kw: dict) -> None:
+    if kw.get("ensemble_branch"):
+        raise UnfurlError(
+            "An ensemble in a shared environment's repository can't be on its own branch of the project."
+        )
 
 
 def _get_shared(kw, homePath) -> Optional[str]:
@@ -537,7 +574,9 @@ def create_project(
 
     ensembleDir = os.path.join(projectdir, ensemble_name)
     shared = _get_shared(kw, homePath)
+    ensemble_branch = ""
     if shared:
+        _check_not_shared(kw)
         ensembleRepo = Repo.find_containing_git_repo(shared)
         if not ensembleRepo:
             raise UnfurlError("can not find shared repository " + shared)
@@ -545,6 +584,10 @@ def create_project(
         ensembleRepo = repo
     elif empty:
         ensembleRepo = None
+    elif kw.get("ensemble_branch"):
+        ensembleRepo, ensemble_branch = _create_ensemble_branch(
+            repo, projectdir, ensembleDir, kw, False
+        )
     else:
         ensembleRepo = _create_ensemble_project(ensembleDir, kw)
 
@@ -557,7 +600,7 @@ def create_project(
     elif empty:
         use_vault = False
     else:
-        use_vault = kw.get("submodule") or mono
+        use_vault = kw.get("submodule") or mono or bool(ensemble_branch)
     if shared:
         assert ensembleRepo
         externalProject, ensembleDir = _find_external_project(
@@ -577,6 +620,7 @@ def create_project(
         skeleton_vars,
         ensemble_template,
         create_context,
+        ensemble_branch,
     )
     # only "unfurl init" writes it: a clone's project is someone else's, and the home project isn't for agents
     if kw.get("want_init") and not kw.get("no_agents_md") and not creating_home:
@@ -600,7 +644,12 @@ def create_project(
             os.path.join(ensembleDir, names.Ensemble),
             use_context,
             mono,
+            ensemble_branch,
         )
+        if ensemble_branch:
+            _register_in_own_project(
+                os.path.join(ensembleDir, names.Ensemble), ensemble_branch
+            )
 
     if not kw.get("render"):
         if password_vault:
@@ -629,6 +678,7 @@ def register_ensemble(
     manifest_path: str,
     environment: Optional[str],
     mono: bool,
+    branch: str = "",
 ):
     # if the ensemble is part of this repository or in a non-local external project register in unfurl.yaml
     # otherwise register it in the local config
@@ -643,9 +693,13 @@ def register_ensemble(
             manifest_path, project=ensemble_project, context=environment, default=True
         )
     else:
-        # save the ensemble in the local unfurl.yaml if not mono since the ensemble isn't part of the repository
+        # save the ensemble in the local unfurl.yaml if the ensemble isn't part of the repository
         ensemble_project.register_ensemble(
-            manifest_path, context=environment, local=not mono, default=True
+            manifest_path,
+            context=environment,
+            local=not mono and not branch,
+            default=True,
+            branch=branch,
         )
 
 
@@ -670,7 +724,7 @@ def clone_local_repos(manifest, sourceProject: Project, targetProject: Project):
             targetProject.find_or_clone(repo)
 
 
-def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict):
+def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict, use_vault: bool):
     # when creating a separate repo, add a stub unfurl.yaml too
     skeleton_vars = dict(kw.get("var", []))
     use_context = kw.get("use_environment")
@@ -688,7 +742,7 @@ def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict):
         kw.get("skeleton"),
         DefaultNames,
         use_context,
-        not kw.get("submodule"),  # if submodule, use parent repo's vault
+        use_vault,
         skeleton_vars,
         False,
     )
@@ -699,7 +753,10 @@ def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict):
 
 
 def _create_ensemble_repo(
-    manifest: "yamlmanifest.ReadOnlyManifest", repo: Optional[GitRepo], kw: dict
+    manifest: "yamlmanifest.ReadOnlyManifest",
+    repo: Optional[GitRepo],
+    kw: dict,
+    branch: str = "",
 ) -> None:
     manifest_path = manifest.manifest.path
     assert manifest_path
@@ -709,13 +766,14 @@ def _create_ensemble_repo(
         repo = _create_ensemble_project(destDir, kw)
         if manifest_name != DefaultNames.Ensemble:
             # Unfurl only finds an ensemble with another name if it's registered
-            own_project = assert_not_none(find_project(destDir, ""))
-            own_project.register_ensemble(manifest_path, default=True)
-            paths.append(assert_not_none(own_project.localConfig.config.path))
+            paths.append(_register_in_own_project(manifest_path))
+    elif branch:
+        # tells a clone of only this branch that it isn't the blueprint's
+        paths.append(_register_in_own_project(manifest_path, branch))
     elif not os.path.isdir(destDir):
         os.makedirs(destDir)
 
-    manifest.metadata["uri"] = repo.get_url_with_path(manifest_path, True)
+    manifest.metadata["uri"] = repo.get_url_with_path(manifest_path, True, branch)
     with open(manifest_path, "w") as f:
         manifest.dump(f)
 
@@ -738,9 +796,12 @@ def _from_localenv(
     sourcePath: str,
     use_environment: Optional[str],
     home_path: Optional[str],
+    safe_mode: bool,
 ) -> Optional[dict]:
     try:
-        overrides = dict(ENVIRONMENT=use_environment)
+        overrides = dict(
+            ENVIRONMENT=use_environment, skip_ensemble_checkout=safe_mode
+        )
         localEnv = LocalEnv(sourcePath, home_path, overrides=overrides)
         assert localEnv.manifestPath
         sourceDir = sourceProject.get_relative_path(
@@ -822,6 +883,7 @@ class EnsembleBuilder:
         self.source_project: Optional[Project] = None  # step 1
         self.source_path: Optional[str] = None  # step 1 relative path in source_project
         self.source_revision: Optional[str] = None  # step 1
+        self.cloned_local_project = False  # step 1
         # set when the source is a cloudmap instantiation that can't be cloned
         self.ensemble_doc: Optional["EnsembleDoc"] = None  # step 1
 
@@ -864,10 +926,15 @@ class EnsembleBuilder:
             "unfurl.yaml"
         )
         source_has_ensembles = source_project.has_ensembles()
+        has_branches = any(
+            tpl.get("branch") for tpl in source_project.localConfig.ensembles
+        )
         if (
             not specific_file
             and not self.options.get("want_init")
-            and remote_source  # always create a new ensemble if cloning from self or another local project
+            # create a new ensemble if cloning from self or another local project,
+            # unless the clone has the project's ensembles on their branches
+            and (remote_source or (self.cloned_local_project and has_branches))
             and source_has_ensembles  # we want a new ensemble if source is a blueprint project with no ensembles
         ):
             self.template_vars = {}  # don't create an ensemble
@@ -880,6 +947,7 @@ class EnsembleBuilder:
                     source_path,
                     self.options.get("use_environment"),
                     self.home_path,
+                    self._in_safe_mode(),
                 )
                 if not template_vars:
                     if specific_file and os.path.isfile(source_path):
@@ -1017,6 +1085,24 @@ class EnsembleBuilder:
             self.shared_repo.working_dir,
         )
 
+        dest_project = assert_not_none(self.dest_project)
+        branch = ""
+        if self.shared_repo:
+            repo: Optional[GitRepo] = self.shared_repo
+        elif self.mono:
+            repo = dest_project.project_repoview.gitrepo
+        elif self.options.get("ensemble_branch"):
+            repo, branch = _create_ensemble_branch(
+                assert_not_none(dest_project.project_repoview.gitrepo),
+                dest_project.projectRoot,
+                destDir,
+                self.options,
+                # without one in the project, give the ensemble its own
+                not dest_project.get_vault_password(self.environment),
+            )
+        else:
+            repo = None
+
         template_vars = self.template_vars
         localEnv = None
         manifest = None
@@ -1052,21 +1138,21 @@ class EnsembleBuilder:
                 manifestName,
             )
 
-        dest_project = assert_not_none(self.dest_project)
-        repo = (
-            self.shared_repo
-            or (self.mono and dest_project.project_repoview.gitrepo)
-            or None
-        )
         assert manifest
         _create_ensemble_repo(
             manifest,
             repo,
             self.options,
+            branch,
         )
         manifest_path: str = assert_not_none(manifest.path)
         register_ensemble(
-            dest_project, ensemble_project, manifest_path, self.environment, self.mono
+            dest_project,
+            ensemble_project,
+            manifest_path,
+            self.environment,
+            self.mono,
+            branch,
         )
 
         if not self.options.get("render") and ensemble_project.localConfig.config.saved:
@@ -1091,6 +1177,12 @@ class EnsembleBuilder:
             raise UnfurlError(
                 f"Only local projects with a git repository can be cloned."
             )
+        source_repo = sourceProject.project_repoview.gitrepo
+        current_repo = currentProject and currentProject.project_repoview.gitrepo
+        if source_repo and current_repo and source_repo.shares_branches(current_repo):
+            # the source is an ensemble on another branch of the current project
+            self.source_project = sourceProject
+            return sourceProject
         if currentProject:
             repoURL = sourceProject.project_repoview.repo.url
             if currentProject.find_repo(repoURL):
@@ -1105,6 +1197,7 @@ class EnsembleBuilder:
         else:
             # clone the source project's git repo
             newrepo = sourceProject.project_repoview.repo.clone(dest_dir)
+            self.cloned_local_project = True
             search = os.path.join(
                 dest_dir, sourceProject.project_repoview.path, self.source_path
             )
@@ -1282,6 +1375,8 @@ class EnsembleBuilder:
         (self.environment, self.shared_repo) = _get_environment_and_shared_repo(
             self.dest_project, self.options
         )
+        if self.shared_repo:
+            _check_not_shared(self.options)
         if existingDestProject and not self.shared_repo:
             shared_env = self.options.get("as_shared_environment")
             if shared_env and not relDestDir:
@@ -1344,6 +1439,19 @@ class EnsembleBuilder:
             return True
         return False
 
+    def _in_safe_mode(self) -> bool:
+        parent = self.options.get("parent_localenv")
+        return bool(parent and parent.safe_mode)
+
+    def _check_out_default_ensemble(self, project: Project) -> None:
+        default = project.localConfig.get_default_manifest_tpl()
+        if default and not self._in_safe_mode():
+            try:
+                project.check_out_ensemble(default)
+            except UnfurlError as e:
+                # its branch might not have been pushed yet
+                self.logger.warning("The default ensemble is missing: %s", e)
+
     def set_ensemble(
         self,
         remote_source: bool,
@@ -1360,6 +1468,7 @@ class EnsembleBuilder:
                     _create_local_config(
                         self.source_project, self.logger, self.skeleton_vars
                     )
+                self._check_out_default_ensemble(self.source_project)
                 return (
                     "Cloned project with a pre-existing ensemble(s) to "
                     + self.dest_project.projectRoot

@@ -1546,7 +1546,8 @@ class GitRepo(Repo):
             yield
 
     def add_to_local_git_ignore(self, rule):
-        path = os.path.join(self.repo.git_dir, "info")
+        # git reads only the main working directory's file, even in a worktree
+        path = os.path.join(self.repo.common_dir, "info")
         if not os.path.exists(path):
             os.makedirs(path)
         exclude_path = os.path.join(path, "exclude")
@@ -1787,6 +1788,59 @@ class GitRepo(Repo):
             cloned.git.config("core.symlinks", "false")
         Repo.ignore_dir(newPath)
         return GitRepo(cloned)
+
+    def create_unrelated_branch(
+        self, branch: str, msg: str, author: Optional[str] = None
+    ) -> None:
+        """Create ``branch`` with an empty first commit that has no parents."""
+        if self._find_branch(branch):
+            raise UnfurlError(f'Can not create branch "{branch}": it already exists')
+        try:
+            self.repo.git.check_ref_format("--branch", branch)
+            tree = self.repo.git.hash_object("-t", "tree", "-w", os.devnull)
+            commit = Commit.create_from_tree(
+                self.repo,
+                self.repo.tree(tree),
+                msg,
+                parent_commits=[],
+                author=make_actor(author, self.repo, "author"),
+            )
+            self.repo.git.branch("--no-track", branch, commit.hexsha)
+        except git.GitCommandError as e:
+            raise UnfurlError(f'Can not create branch "{branch}": {e.stderr}') from e
+
+    def _find_branch(self, branch: str) -> str:
+        """The full name of the local branch or, if missing, of a remote's."""
+        refs = [f"refs/heads/{branch}"]
+        refs.extend(f"refs/remotes/{r.name}/{branch}" for r in self.repo.remotes)
+        found = self.repo.git.for_each_ref("--format=%(refname)", *refs).splitlines()
+        return next((ref for ref in refs if ref in found), "")
+
+    def shares_branches(self, other: "GitRepo") -> bool:
+        """Whether both are working directories of the same local repository."""
+        return os.path.realpath(self.repo.common_dir) == os.path.realpath(
+            other.repo.common_dir
+        )
+
+    def add_worktree(self, folder: str, branch: str) -> "GitRepo":
+        """Check out ``branch``, or a remote's branch with that name, in ``folder``."""
+        ref = self._find_branch(branch)
+        if not ref:
+            raise UnfurlError(
+                f'Can not check out "{branch}" in {folder}: there is no such branch in {self.working_dir}'
+            )
+        args = [folder, branch]
+        if not ref.startswith("refs/heads/"):
+            args = ["--track", "-b", branch, folder, ref[len("refs/remotes/") :]]
+        try:
+            self.repo.git.worktree("prune")  # forget folders that were deleted
+            self.repo.git.worktree("add", *args)
+        except git.GitCommandError as e:
+            raise UnfurlError(
+                f'Can not check out "{branch}" in {folder}: {e.stderr}'
+            ) from e
+        Repo.ignore_dir(folder)
+        return GitRepo(git.Repo(folder))
 
     def get_git_local_url(self, path, name="", revision=""):
         if os.path.isabs(path):

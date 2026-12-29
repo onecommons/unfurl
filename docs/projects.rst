@@ -87,7 +87,30 @@ Ensemble Repository
 
 A repository containing an ensemble and its deployment state but not its blueprint -- the blueprint is imported from a separate blueprint repository.
 
-By default, :cli:`unfurl init<unfurl-init>` creates a blueprint repository and an ensemble repository nested inside it (but the ``--empty``, ``--mono``, ``--existing``, ``--submodule``, and ``--shared-repository`` options all modify this behavior).  This allows a project's blueprints and deployments to have separate histories and access control.
+By default, :cli:`unfurl init<unfurl-init>` creates a blueprint repository and an ensemble repository nested inside it (but the ``--empty``, ``--mono``, ``--existing``, ``--submodule``, ``--ensemble-branch``, and ``--shared-repository`` options all modify this behavior).  This allows a project's blueprints and deployments to have separate histories and access control.
+
+Ensemble branches
+-----------------
+
+Use ``unfurl init --ensemble-branch`` or ``unfurl clone --ensemble-branch`` to create the ensemble on its own branch of the project's repository instead of in a separate repository. The branch shares no history with the project's other branches, so deploying doesn't add commits to them.
+
+The branch is named after the ensemble's folder and recorded in ``unfurl.yaml``:
+
+.. code-block:: yaml
+
+  ensembles:
+    - file: environments/aws/one/ensemble.yaml
+      branch: environments/aws/one
+
+The ensemble's folder is a git worktree. Push the ensemble's branch as well as the project's main branch. Cloning the project then checks out its default ensemble. Unfurl checks out the others the first time you name one in a command, for example ``unfurl plan environments/aws/one``.
+
+These ensembles use the project's vault password. If the project doesn't have one, Unfurl generates one for the ensemble and saves it in ``local/unfurl.yaml`` in the ensemble's folder. Git ignores that file, so copy it to any other clone that needs to read the ensemble's secrets.
+
+.. important::
+
+  Git hosts control read access by repository, not by branch. Once you push an ensemble's branch, anyone who can read the project's repository can read the ensemble's settings, status and job history, and anyone with the project's vault password can read its secrets. If the blueprint is public or shared more widely than its deployments, keep the ensemble in a separate repository.
+
+If you move the project's folder, run ``git worktree repair`` in it with the path of each ensemble's folder.
 
 Mono Repository
 ---------------
