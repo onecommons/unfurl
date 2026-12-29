@@ -426,7 +426,14 @@ impl Db {
     /// are gone after.
     pub async fn close(&self) {
         self.stop_text_index().await;
-        on_pool!(self, pool => pool.close().await);
+        on_pool!(self, pool => {
+            pool.close().await;
+            // sqlx's close can return while a connection is in use or being returned
+            while pool.size() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                pool.close().await;
+            }
+        });
         match self.pool() {
             Pool::Sqlite(pool) => remove_wal(pool).await,
             #[cfg(feature = "postgres")]
@@ -582,5 +589,38 @@ mod tests {
     fn compile_time_matches_runtime() {
         const SQL: &str = "UPDATE record SET json = jsonb(?2) WHERE id = ?1 AND json(json) = ?3";
         assert_eq!(super::const_pg!(SQL), pg(SQL));
+    }
+
+    /// A connection still being returned to the pool when the close starts is
+    /// closed too, so the write-ahead log is removed.
+    #[tokio::test]
+    async fn close_waits_for_a_connection_being_returned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("sync.db");
+        let db = super::Db::connect(&super::DbConfig::Sqlite {
+            url: format!("sqlite://{}?mode=rwc", file.display()),
+        })
+        .await
+        .expect("open");
+        let super::Pool::Sqlite(pool) = db.pool() else {
+            unreachable!("opened as SQLite")
+        };
+        let mut busy = pool.acquire().await.expect("acquire");
+        // returning the connection waits for the query given up on here
+        let slow = sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) \
+             SELECT count(*) FROM n",
+        )
+        .fetch_one(&mut *busy);
+        let gave_up = tokio::time::timeout(std::time::Duration::from_millis(20), slow).await;
+        assert!(gave_up.is_err(), "the query ended before the close");
+        drop(busy);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        db.close().await;
+        assert_eq!(pool.size(), 0, "a connection is still open");
+        for suffix in ["-wal", "-shm"] {
+            let left = dir.path().join(format!("sync.db{suffix}"));
+            assert!(!left.exists(), "still there: {left:?}");
+        }
     }
 }
