@@ -223,6 +223,8 @@ def test_the_gui_rebuilds_an_export_older_than_the_page():
             assert res.status_code == 200, res.text
             new_commit = GitRepo(Repo(project_root)).revision
             assert new_commit != last_commit
+            # an export isn't kept if its files changed just before it
+            time.sleep(0.1)
             assert "deployments/new-app" in deployment_paths(new_commit)
 
             # a commit that leaves unfurl.yaml alone keeps the export cached

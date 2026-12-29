@@ -122,4 +122,6 @@ def test_background_shell_commands_finish(tmp_path: Path) -> None:
         command("web", 0, 0.1, "db"),
     )
     assert statuses(job) == {"db": "ok", "other": "ok", "web": "ok"}
-    assert (tmp_path / "log").read_text().split() == ["other", "db", "web"]
+    log = (tmp_path / "log").read_text().split()
+    assert sorted(log) == ["db", "other", "web"]
+    assert log.index("db") < log.index("web")

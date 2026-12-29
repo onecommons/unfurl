@@ -269,7 +269,11 @@ def test_a_detached_job_continues(project: Path, logging_as_usual: None) -> None
     assert not (project / "ensemble.yaml.lock").exists()
 
 
-def test_closing_at_a_detached_jobs_question(project: Path, logging_as_usual: None) -> None:
+def test_closing_at_a_detached_jobs_question(
+    project: Path, logging_as_usual: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # coverage's SIGTERM handler can deadlock, and the job's process gets a SIGTERM
+    monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
     terminal = Terminal(*DEPLOY, "--detach", UNFURL_APPROVE="")
     terminal.read_until(QUESTION)
     time.sleep(0.5)  # until it reads a key
