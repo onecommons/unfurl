@@ -33,6 +33,7 @@
               overlays: {} # merged with resources
               init_containers: [] # run to completion before the container, as the pod's initContainers
               extra_containers: [] # run alongside the container, in the same pod
+              protect_volumes: false # if true, teardown keeps the volume claims
 Environment variables are moved to a Kubernetes Secret named after the workload ("<name>-env"), except those that already use "valueFrom".
 
 Note overlays and extras won't be in the rendered kompose files but applied when createing the kubernetes resources to deploy
@@ -53,8 +54,8 @@ from ..util import UnfurlTaskError, escape_chars, which
 from ..yamlloader import yaml
 from ..merge import merge_dicts
 from ..projectpaths import Folders
-from ..support import ContainerImage
-from ..runtime import EntityInstance
+from ..support import ContainerImage, Status
+from ..runtime import EntityInstance, NodeInstance
 from ..logs import getLogger
 from base64 import b64encode
 from copy import deepcopy
@@ -161,6 +162,8 @@ class KomposeInputs(ShellInputs):
       container's ``depends_on`` names, which start before it. The containers can reach
       each other by ``container_name``, and ``container`` as "app". Set ``path`` to send the
       requests whose path starts with it to the container's first ``expose`` port.
+    :param protect_volumes: If true, teardown keeps the volume claims, and the namespace and cluster
+      they are in. A claim that the containers stop using is always kept.
     """
     files: Union[None, Dict[str, Dict[str, Any]]] = None
     container: Union[None, "unfurl_datatypes_DockerContainer"] = None
@@ -177,6 +180,7 @@ class KomposeInputs(ShellInputs):
     env: Union[None, Dict[str, str]] = None
     init_containers: Union[None, List["unfurl_datatypes_DockerContainer"]] = None
     extra_containers: Union[None, Sequence["unfurl_datatypes_DockerContainer"]] = None
+    protect_volumes: bool = False
 
 def _get_service(compose: dict, service_name: Optional[str] = None) -> dict:
     if service_name:
@@ -321,6 +325,8 @@ class KomposeConfigurator(ShellConfigurator):
         if super().check_digest(task, changeset):
             return True
         recorded = (changeset.digestKeys or "").split(",")
+        if "protect_volumes" not in recorded and task.inputs.get("protect_volumes"):
+            return True  # it was added after the last deploy
         missing = [
             name
             for name in self._compared_inputs
@@ -491,7 +497,13 @@ class KomposeConfigurator(ShellConfigurator):
             [volumes, *(extra.volumes for extra in extra_containers)],
             start_order,
         )
-        task.target.attributes["definitions"] = definitions
+        # deleting a resource that isn't generated anymore needs its definition
+        previous = task.target.attributes.get_copy("definitions") or {}
+        for name in definitions:
+            if name in previous and definitions[name]["kind"] in WORKLOAD_KINDS:
+                _clear_removed(definitions[name], previous[name])
+        dropped = {name: previous[name] for name in previous if name not in definitions}
+        task.target.attributes["definitions"] = {**dropped, **definitions}
         return definitions
 
     def save_definitions(
@@ -529,13 +541,49 @@ class KomposeConfigurator(ShellConfigurator):
         task.target.attributes["env_digests"] = env_digests
         return definitions
 
-    # XXX if updating delete previously created resources that are no longer referenced
+    def _delete_dropped(self, task: TaskView):
+        """Delete the resources that a previous run generated and this one didn't, except volume claims.
+
+        Returns whether the deletions succeeded."""
+        success = True
+        definitions = task.target.attributes.get_copy("definitions") or {}
+        for name in [name for name in definitions if name not in task.rendered]:
+            if definitions[name]["kind"] == "PersistentVolumeClaim":
+                task.logger.warning(
+                    'Keeping volume claim "%s": no container uses it, but it may hold data.', name
+                )
+                continue
+            instance = task.target.root.find_instance(name)
+            if instance and instance.present:
+                if not instance.created or instance.is_managed() or instance.protected:
+                    task.logger.verbose('Not deleting "%s": this ensemble didn\'t create it.', name)
+                    continue
+                request = task.create_sub_task("Standard.delete", instance, inputs={})
+                subtask = request and (yield request)
+                if not subtask or not subtask.result or not subtask.result.success:
+                    task.logger.error('Could not delete "%s", which is no longer used.', name)
+                    success = False
+                    continue
+                instance.local_status = Status.absent
+            if isinstance(instance, NodeInstance):
+                instance.forget()  # if it's generated again it's a new instance
+            del definitions[name]
+        task.target.attributes["definitions"] = definitions
+        return success
+
     # XXX when updating compare resources, if nothing has yield the restart operation
     # XXX add a delete operation that deletes child resources
     def run(self, task: TaskView):
         assert task.configSpec.operation in ["configure", "create"]
         # add each file as a Unfurl k8s resource so unfurl can manage them (in particular, delete them)
+        deleted = yield from self._delete_dropped(task)
         definitions = task.target.attributes["definitions"] or {}
+        protected = {
+            name
+            for name, definition in definitions.items()
+            if definition["kind"] == "PersistentVolumeClaim"
+            and (name not in task.rendered or task.inputs.get("protect_volumes"))
+        }
         namespace = task.target.query(".hosted_on::[.type=unfurl.nodes.K8sNamespace]")
         resources_used = _resources_used(definitions)
         first = {name for used in resources_used.values() for name in used}
@@ -550,6 +598,7 @@ class KomposeConfigurator(ShellConfigurator):
                     definition["kind"],
                     namespace,
                     resources_used.get(name, ()),
+                    name in protected,
                 )
                 for name, definition in ordered
             ]
@@ -562,7 +611,7 @@ class KomposeConfigurator(ShellConfigurator):
         # XXX:
         # errors = self.process_result_template(task, result.__dict__)
         # success = not errors
-        yield self.done(task)
+        yield self.done(task, success=deleted)
 
     def can_dry_run(self, task):
         return True
@@ -1226,6 +1275,16 @@ def _resources_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
     return used
 
 
+def _clear_removed(workload: dict, previous: dict) -> None:
+    """Set what ``previous`` has and ``workload`` doesn't to empty, because an update ignores missing keys."""
+    pod_spec, old_pod_spec = (d["spec"]["template"]["spec"] for d in (workload, previous))
+    for key in ("initContainers", "volumes", "hostAliases"):
+        if key in old_pod_spec:
+            pod_spec.setdefault(key, [])
+    if "strategy" in previous["spec"]:
+        workload["spec"].setdefault("strategy", None)
+
+
 def _render_template(
     task: TaskView,
     rname: str,
@@ -1233,6 +1292,7 @@ def _render_template(
     kind: str,
     namespace: Optional[EntityInstance],
     dependencies: Sequence[str] = (),
+    protected: bool = False,
 ) -> dict:
     expr = dict(eval=f"::{rname}::definitions::{name}")
     if kind in ClusterScoped_Kinds:
@@ -1244,9 +1304,9 @@ def _render_template(
         type ="unfurl.nodes.K8sResource"
 
     interface = standard_interface(kind, task.configSpec.timeout)
-    if kind in WORKLOAD_KINDS and task.inputs.get("extra_containers"):
-        # replace its lists of containers when updating it: merging them adds new init
-        # containers last, after the ones that wait for them
+    if kind in WORKLOAD_KINDS or kind == "Service":
+        # replace its lists when updating it: merging them keeps the containers, ports and
+        # volumes that were removed, and adds new init containers after the ones that wait for them
         interface["inputs"]["configuration"]["merge_type"] = ["merge"]
     if name in (task.target.attributes.get("env_digests") or {}):
         interface["inputs"]["env_digest"] = dict(eval=f"::{rname}::env_digests::{name}")
@@ -1257,6 +1317,7 @@ def _render_template(
             properties=dict(definition=expr),
             interfaces=dict(Standard=interface),
         ),
+        protected=protected,
     )
     requirements: List[dict] = []
     if namespace:

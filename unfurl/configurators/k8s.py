@@ -664,6 +664,16 @@ class ResourceConfigurator(AnsibleConfigurator):
             }),
         )
 
+    def should_run(self, task: TaskView) -> Union[bool, Priority]:
+        target = task.target
+        if (
+            target.local_status == Status.absent
+            and "definition" in target.attributes
+            and not target.attributes["definition"]
+        ):
+            return False  # it was deleted and what generated its definition doesn't anymore
+        return super().should_run(task)
+
     def get_definition(self, task: TaskView) -> List[Dict[str, Any]]:
         if task.target.template.is_compatible_type("unfurl.nodes.K8sNamespace"):
             return [dict(apiVersion="v1", kind="Namespace")]

@@ -1,4 +1,5 @@
 from base64 import b64decode
+import io
 import logging
 import os
 import os.path
@@ -2317,3 +2318,142 @@ def test_kompose_deletes_a_workload_before_its_claim(monkeypatch):
     assert job.status == Status.ok, job.summary()
     deleted = [t.target.name for t in job.workDone.values() if t.configSpec.operation == "delete"]
     assert deleted.index(workload) < deleted.index(claim), deleted
+
+
+def _edit_app(manifest: str, **inputs) -> str:
+    """Set the app's Kompose inputs, or remove those set to None."""
+    doc = unfurl_yaml.load(manifest)
+    template = doc["spec"]["service_template"]["topology_template"]["node_templates"]["app"]
+    current = template["interfaces"]["Standard"]["operations"]["configure"]["inputs"]
+    for name, value in inputs.items():
+        if value is None:
+            current.pop(name, None)
+        else:
+            current[name] = value
+    out = io.StringIO()
+    unfurl_yaml.dump(doc, out)
+    return out.getvalue()
+
+
+def _run_app(manifest: str, workflow: str = "deploy", status: Status = Status.ok):
+    """Dry run a job; return its saved ensemble, the operations that ran and the child instances."""
+    job = Runner(YamlManifest(manifest)).run(JobOptions(workflow=workflow, dryrun=True))
+    assert job.status == status, job.summary()
+    ran = {
+        (t.configSpec.operation, t.target.name)
+        for t in job.workDone.values()
+        if t.result and t.configSpec.operation != "check"
+    }
+    assert job.rootResource
+    instances = {i.name: i for i in job.rootResource.get_self_and_descendants()}
+    return job.out.getvalue(), ran, instances
+
+
+APP_CLAIM = "app-claim0-persistentvolumeclaim"
+APP_CONTAINER = dict(image="busybox", ports=["80:80"])
+APP_WITH_VOLUME = dict(APP_CONTAINER, volumes=["/data:/data"])
+needs_kompose = pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+
+
+def _deploy_with_volume(**inputs) -> str:
+    manifest = BASE % "unfurl-kompose-dropped" + KOMPOSE_VOLUME
+    return _run_app(_edit_app(manifest, container=APP_WITH_VOLUME, **inputs))[0]
+
+
+@needs_kompose
+def test_kompose_keeps_a_dropped_claim_and_deletes_other_resources():
+    deployed = _deploy_with_volume(expose="a.example.com")
+    saved, ran, instances = _run_app(_edit_app(deployed, container=APP_CONTAINER, expose=None))
+    assert ("delete", "app-ingress") in ran and ("configure", "app-ingress") not in ran
+    assert ("delete", APP_CLAIM) not in ran
+    assert ("configure", "app-deployment") in ran
+    assert "app-ingress" not in instances
+    assert instances[APP_CLAIM].protected and instances[APP_CLAIM].status == Status.ok
+    workload = instances["app-deployment"]
+    # an update ignores missing keys
+    assert workload.attributes["definition"]["spec"]["template"]["spec"]["volumes"] == []
+    inputs = {op.name: op.inputs for op in workload.template.get_interfaces()}["configure"]
+    assert inputs["configuration"]["merge_type"] == ["merge"]
+
+    saved, ran, instances = _run_app(saved)
+    assert not ran
+    assert instances["app"].status == Status.ok
+
+    _, ran, instances = _run_app(saved, "undeploy")
+    assert ran == {("delete", "app-deployment"), ("delete", "app-service")}
+    assert instances["k8sNamespace"].status == Status.ok
+
+    # using them again
+    saved, ran, instances = _run_app(
+        _edit_app(saved, container=APP_WITH_VOLUME, expose="a.example.com")
+    )
+    assert ("configure", "app-ingress") in ran
+    assert instances["app-ingress"].status == Status.ok
+    assert not instances[APP_CLAIM].protected
+    _, ran, _ = _run_app(saved, "undeploy")
+    assert {("delete", APP_CLAIM), ("delete", "app-ingress"), ("delete", "k8sNamespace")} <= ran
+
+
+@needs_kompose
+def test_kompose_updates_a_workload_whose_dependency_was_dropped():
+    worker = dict(container_name="worker", image="busybox", expose=["9000"])
+    deployed = _deploy_with_volume(extra_containers=[worker])
+    _, ran, instances = _run_app(_edit_app(deployed, extra_containers=None))
+    assert {("delete", "app-networkpolicy"), ("configure", "app-deployment")} <= ran
+    pod_spec = instances["app-deployment"].attributes["definition"]["spec"]["template"]["spec"]
+    assert [c["name"] for c in pod_spec["containers"]] == ["app"]
+    assert pod_spec["hostAliases"] == []
+
+
+@needs_kompose
+def test_kompose_protect_volumes():
+    deployed = _deploy_with_volume()
+    saved, ran, instances = _run_app(_edit_app(deployed, protect_volumes=True))
+    assert ran  # adding the input is noticed
+    assert instances[APP_CLAIM].protected
+    saved, ran, instances = _run_app(saved, "undeploy")
+    assert ran == {("delete", "app-deployment"), ("delete", "app-service")}
+    assert instances[APP_CLAIM].status == Status.ok
+
+    saved, _, instances = _run_app(saved)
+    assert instances["app-deployment"].status == Status.ok
+    saved, _, instances = _run_app(_edit_app(saved, protect_volumes=False))
+    assert not instances[APP_CLAIM].protected
+    _, ran, _ = _run_app(saved, "undeploy")
+    assert ("delete", APP_CLAIM) in ran
+
+
+@needs_kompose
+def test_kompose_keeps_a_dropped_resource_it_did_not_create():
+    doc = unfurl_yaml.load(_deploy_with_volume(expose="a.example.com"))
+
+    def disown(node) -> int:
+        found = 0
+        for key, value in node.items():
+            if key == "app-ingress" and "readyState" in value:
+                value["created"] = False
+                found += 1
+            elif isinstance(value, dict):
+                found += disown(value)
+        return found
+
+    assert disown(doc["status"]) == 1
+    out = io.StringIO()
+    unfurl_yaml.dump(doc, out)
+    _, ran, instances = _run_app(_edit_app(out.getvalue(), expose=None))
+    assert ("delete", "app-ingress") not in ran
+    assert instances["app-ingress"].status == Status.ok
+
+
+@needs_kompose
+def test_kompose_retries_deleting_a_dropped_resource(monkeypatch):
+    deployed = _deploy_with_volume(expose="a.example.com")
+    with monkeypatch.context() as patch:
+        patch.setattr(TaskView, "create_sub_task", lambda *args, **kw: None)
+        saved, ran, _ = _run_app(_edit_app(deployed, expose=None), status=Status.error)
+        assert ("delete", "app-ingress") not in ran
+    _, ran, instances = _run_app(saved)
+    assert ("delete", "app-ingress") in ran
+    assert "app-ingress" not in instances

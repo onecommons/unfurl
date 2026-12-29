@@ -1282,6 +1282,15 @@ class NodeInstance(HasInstancesInstance):
                         return relInstance
         return None
 
+    def forget(self) -> None:
+        """Remove this instance, and the requirements of other instances that target it."""
+        for capability in self.capabilities:
+            for rel in capability.relationships:
+                source = rel.source
+                if isinstance(source, NodeInstance):
+                    source._requirements = [r for r in source._requirements if r is not rel]
+        cast(HasInstancesInstance, self.parent).instances.remove(self)
+
     @property
     def requirements(self) -> List[RelationshipInstance]:
         assert isinstance(self.template, NodeSpec)

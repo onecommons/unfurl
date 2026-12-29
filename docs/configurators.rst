@@ -251,6 +251,7 @@ Inputs
   :env: A dictionary of environment variables to merge with the container's environment.
   :init_containers: A list of containers, in the same format as ``container``, to run to completion, in order, before the container starts. They can only mount volumes that ``container`` or one of the ``extra_containers`` also mounts.
   :extra_containers: A list of containers to run alongside the container. See `Extra containers`.
+  :protect_volumes: If true, ``unfurl teardown`` keeps the app's volume claims. Default: false. See `Keeping an app's volumes`.
   :overlays: A dictionary keyed by Kubernetes resource kind with values to merge into the generated resources of that kind. Applied after Kompose conversion.
 
 Extra containers
@@ -290,15 +291,26 @@ They use the same format as ``container``, and run in the same pod:
 
 Changing any of the containers restarts all of them. Run a database as a separate component instead.
 
-.. warning::
-
-  Back up an extra container's data before you remove it from ``extra_containers``.
-  If it was the last one, or has a volume that no other container mounts, the next deploy fails until you tear down the app.
-  Tearing down the app deletes its volume claims, and on many clusters that deletes the files in them.
-
 Unfurl also creates a ``NetworkPolicy``, so other pods can only connect to the ports the main container and ``path`` publish.
 Some clusters don't enforce network policies, so protect any other port with a password.
 The account that deploys needs permission to create network policies.
+
+Keeping an app's volumes
+------------------------
+
+When you change an app so that no container uses one of its volumes, the next deploy keeps the volume's claim, marks it `protected <Undeploy (teardown)>`, and logs a warning.
+If a container uses the volume again, it finds the same files.
+The deploy deletes the other resources that the app no longer needs, such as its Ingress, unless the ensemble didn't create them.
+
+``unfurl teardown`` deletes the claims that the app's containers use, and on many clusters that deletes the files in them.
+Set ``protect_volumes`` to true and deploy to keep those claims too.
+
+While a claim is protected, ``unfurl teardown`` also keeps what the claim needs: its namespace and, if Unfurl created it, the cluster.
+To delete them, delete the claim with ``kubectl``, then run ``unfurl check`` and ``unfurl teardown``.
+
+.. warning::
+
+  ``unfurl teardown --force`` deletes the namespace, and with it every claim in the namespace.
 
 
 .. _prompt_artifact:
