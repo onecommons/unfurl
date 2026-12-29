@@ -3,6 +3,7 @@ import unittest
 import json
 import os.path
 
+from git import Repo
 import pytest
 from unfurl.yamlmanifest import YamlManifest
 from unfurl.util import UnfurlError, UnfurlValidationError
@@ -617,3 +618,48 @@ spec:
     manifest = LocalEnv(str(tmp_path)).get_manifest()
     assert manifest.manifest.config["apiVersion"] == "unfurl/v1alpha1"
     assert manifest.tosca.get_template("node")
+
+
+def test_jsonexport_capability_visibility(tmp_path):
+    """A capability's metadata is exported, including on types derived from its type."""
+    (tmp_path / "machine_types.py").write_text("""\
+import tosca
+import unfurl
+
+class Machine(tosca.nodes.Root):
+    endpoint: "unfurl.capabilities.EndpointSSH" = tosca.Capability(
+        factory=unfurl.capabilities.EndpointSSH, metadata={"visibility": "hidden"}
+    )
+    shown: "unfurl.capabilities.EndpointSSH" = tosca.Capability(
+        factory=unfurl.capabilities.EndpointSSH
+    )
+
+class DerivedMachine(Machine):
+    pass
+""")
+    ensemble = tmp_path / "ensemble.yaml"
+    ensemble.write_text("""\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    imports:
+      - file: machine_types.py
+    topology_template:
+      node_templates:
+        machine: {type: Machine}
+        derived: {type: DerivedMachine}
+""")
+    repo = Repo.init(tmp_path)
+    repo.git.add("--all")
+    repo.git.commit("--no-gpg-sign", "-m", "test")
+    types = to_deployment(LocalEnv(str(ensemble)))["ResourceType"]
+    checked = 0
+    for name, resource_type in types.items():
+        if name.split("@")[0] in ("Machine", "DerivedMachine"):
+            properties = resource_type["inputsSchema"]["properties"]
+            assert properties["endpoint"]["visibility"] == "hidden"
+            assert properties["endpoint"]["type"] == "object"
+            assert "visibility" not in properties["shown"]
+            checked += 1
+    assert checked == 2, list(types)

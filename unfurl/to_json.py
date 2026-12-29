@@ -796,13 +796,17 @@ def to_graphql_nodetypes(
 
 def add_capabilities_as_properties(schema, nodetype, custom_defs: Namespace):
     """treat each capability as a property and add them to props"""
+    definitions = nodetype.get_definition("capabilities") or {}
     for cap in nodetype.get_capability_typedefs():
         if not cap.get_definition("properties"):
             continue
         propdefs = [
             p for p in cap.get_properties_def_objects() if is_property_user_visible(p)
         ]
-        schema[cap.name] = tosca_type_to_jsonschema(custom_defs, propdefs, cap.type)
+        schema[cap.name] = {
+            **(definitions[cap.name].get("metadata") or {}),
+            **tosca_type_to_jsonschema(custom_defs, propdefs, cap.type),
+        }
 
 
 def add_capabilities_as_attributes(schema, nodetype, custom_defs: Namespace):
