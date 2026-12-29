@@ -1436,6 +1436,7 @@ class Job(ConfigChange):
         self.unchecked_instances: Dict[str, str] = {}
         # the leftovers that kept the job from deleting an instance, by the instance's name
         self.kept_for_leftovers: Dict[str, List[str]] = {}
+        self._kept: Dict[str, str] = {}
         # the keys of the instances a check operation in this job found
         self._checked_targets: Set[str] = set()
         # results reported for pending steps, by step ID, and the IDs a task used
@@ -1499,6 +1500,11 @@ class Job(ConfigChange):
             found.update((left.name, []) for left in root.get_all_leftovers())
         found.update(self.kept_for_leftovers)
         return found
+
+    def get_kept(self) -> Dict[str, str]:
+        """The other instances that this teardown or prune keeps, by name, and why."""
+        not_deleted = self.get_not_deleted()
+        return {name: why for name, why in self._kept.items() if name not in not_deleted}
 
     def run_query(self, query: Union[str, Mapping], trace: int = 0) -> list:
         from .eval import eval_for_func, RefContext
@@ -2081,13 +2087,25 @@ class Job(ConfigChange):
         plan = WorkflowPlan(self.rootResource, self.manifest.tosca, joboptions)
         plan.reported_steps = set(self.step_results)
         plan_requests = list(plan.execute_plan())
+
+        def is_reported(instance: EntityInstance) -> bool:
+            return (
+                not isinstance(instance, TopologyInstance)
+                and not instance.shadow
+                and not filter_config(joboptions, joboptions.workflow, instance)
+            )
+
         self.kept_for_leftovers = {
             instance.nested_name: names
             for instance, names in plan.kept_for_leftovers.values()
-            if not isinstance(instance, TopologyInstance)
-            and not instance.shadow
-            and not filter_config(joboptions, joboptions.workflow, instance)
+            if is_reported(instance)
         }
+        if joboptions.workflow != "stop":
+            self._kept = {
+                instance.nested_name: why
+                for instance, why in plan.kept.values()
+                if is_reported(instance)
+            }
 
         request_artifacts: List[JobRequest] = []
         if not self.jobOptions.skip_local_install:
@@ -3307,6 +3325,9 @@ class Job(ConfigChange):
         not_deleted = self.get_not_deleted()
         if not_deleted:
             job["not_deleted"] = list(not_deleted)
+        kept = self.get_kept()
+        if kept:
+            job["kept"] = kept
         if not self.startTime:  # skip if startTime was explicitly set
             job["timeElapsed"] = self.time_elapsed
         summary = dict(
@@ -3548,10 +3569,13 @@ def _render(job: Job):
         requests = sorted(ready + notReady, key=lambda r: order.get(id(r), len(order)))
         msg, count = job._plan_summary(requests, [])
         logger.info(msg, extra=dict(truncate=0))
-        extra: Dict[str, Union[str, List[str]]] = {}
+        extra: Dict[str, Union[str, List[str], Dict[str, str]]] = {}
         not_deleted = list(job.get_not_deleted())
         if not_deleted:
             extra["not_deleted"] = not_deleted
+        kept = job.get_kept()
+        if kept:
+            extra["kept"] = kept
         options = job.jobOptions
         if options.planOnly or options.expect_plan or options.approval_request is not None:
             job.plan_digest = JobReporter.plan_digest(job)

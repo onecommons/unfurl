@@ -95,6 +95,8 @@ class Plan:
         self.reported_steps: Set[str] = set()  # step IDs with a --step-result
         # each instance that isn't deleted because of leftovers, and their names, by its id()
         self.kept_for_leftovers: Dict[int, Tuple[EntityInstance, List[str]]] = {}
+        # each other instance that isn't deleted, and why, by its id()
+        self.kept: Dict[int, Tuple[EntityInstance, str]] = {}
         assert self.tosca
         if jobOptions.template:
             filterTemplate = self.tosca.get_template(jobOptions.template)
@@ -581,13 +583,22 @@ class Plan:
         # called by prune and the undeploy plan
         seen: Dict[int, str] = {}
         kept: Set[int] = set()
+        kept_for: Dict[int, Tuple[EntityInstance, List[str]]] = {}
+        deleting: Set[int] = set()
         test = partial(self.should_delete, include_test)
         for child, reason in select_dependents(
-            self.root, test, seen, kept, self.kept_for_leftovers
+            self.root, test, seen, kept, self.kept_for_leftovers, kept_for
         ):
             if reason != "cancelled":
+                deleting.add(id(child))
                 # eventually calls execute_default_undeploy() unless custom workflow
                 yield from self._generate_delete_configurations(child, reason)
+        for key, (instance, names) in kept_for.items():
+            self.kept.setdefault(key, (instance, f"needed by {', '.join(names)}"))
+        for key, (instance, _) in list(self.kept.items()):
+            # with --force, deleting its host deletes it too
+            if any(id(ancestor) in deleting for ancestor in instance.ancestors):
+                del self.kept[key]
 
     def has_leftovers(self, resource: EntityInstance) -> bool:
         """Whether deleting ``resource`` could break an instance whose template is missing."""
@@ -620,6 +631,7 @@ class Plan:
             return "cancelled"
         # NB: the order of these tests is important!
         no_cancel = False
+        protected = "protected" in resource.template.directives or resource.protected
         # a temporary instance this deploy creates is deleted after it, so it doesn't exist yet
         created_by_this_job = reason == Reason.temporary and resource.local_status in [
             Status.absent,
@@ -673,6 +685,13 @@ class Plan:
                 )
 
         if skip:
+            if (
+                protected
+                and not _is_missing(resource)
+                # Unfurl protects the artifacts it installs itself
+                and not resource.template.is_compatible_type("unfurl.nodes.ArtifactInstaller")
+            ):
+                self.kept[id(resource)] = (resource, "protected")
             cancelling = (
                 not no_cancel
                 and not self.jobOptions.is_forced(resource)
@@ -1535,9 +1554,11 @@ def select_dependents(
     seen: Dict[int, str],
     kept: Set[int],
     kept_for_leftovers: Dict[int, Tuple[EntityInstance, List[str]]],
+    kept_for: Dict[int, Tuple[EntityInstance, List[str]]],
 ) -> Iterator[Tuple[EntityInstance, str]]:
     # yields resource, include_reason
     # kept: the id() of each resource yielded as "cancelled"
+    # kept_for: each resource kept for its dependents, and their names
     cancelled = []
     leftovers: List[str] = []
     root_include_reason = include_test(resource, seen)
@@ -1562,7 +1583,7 @@ def select_dependents(
                     leftovers += kept_for_leftovers[id(dep)][1]
             continue
         for child, include_reason in select_dependents(
-            dep, include_test, seen, kept, kept_for_leftovers
+            dep, include_test, seen, kept, kept_for_leftovers, kept_for
         ):
             if include_reason != "cancelled":
                 yield child, include_reason
@@ -1578,6 +1599,7 @@ def select_dependents(
         # this resource has a dependent we don't want to delete, so cancel deleting the resource
         kept.add(id(resource))
         if root_include_reason and root_include_reason != "cancelled":
+            kept_for[id(resource)] = (resource, [c.nested_name for c in cancelled])
             logger.info(
                 'skip instance "%s" for removal: required instances depend on it: %s (use --force to override)',
                 resource.name,

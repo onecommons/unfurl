@@ -188,9 +188,11 @@ class _JobTasks(Job):
 
 
 class _Summary(TypedDict):
-    """``not_deleted`` names instances that a teardown left because templates are missing."""
+    """``not_deleted`` names instances that a teardown left because templates are missing.
+    ``kept`` has the other instances it kept, and why."""
 
     not_deleted: NotRequired[List[str]]
+    kept: NotRequired[Dict[str, str]]
 
 
 class _FoundJob(_JobTasks):
@@ -231,6 +233,7 @@ class Plan(TypedDict):
     ensemble: str
     will_run: List[str]
     not_deleted: NotRequired[List[str]]
+    kept: NotRequired[Dict[str, str]]
     tasks: List[PlannedTask]
     digest: Optional[str]
     log: NotRequired[str]
@@ -245,6 +248,7 @@ class _PlannedEvent(TypedDict):
     plan: List[Dict[str, JsonValue]]
     plan_digest: str
     not_deleted: NotRequired[List[str]]
+    kept: NotRequired[Dict[str, str]]
 
 
 class StartedJob(TypedDict):
@@ -491,6 +495,8 @@ class ProjectCommands:
         }
         if not_deleted:
             found["not_deleted"] = not_deleted
+        if kept := planned.get("kept"):
+            found["kept"] = kept
         log = _log_path(done)
         if log and any("errors" in task for task in tasks):
             found["log"] = log
@@ -627,7 +633,8 @@ def _add_job_tools(server: MCPServer, commands: ProjectCommands) -> None:
         there's nothing to run. If digest is null, the job can't run. A
         task's errors has only their types: the user can read the messages in the file that log
         names. If there is a digest, a task with errors may not run, but the others do. Tell the user about
-        not_deleted: instances that a teardown leaves because templates are missing.
+        not_deleted: instances that a teardown leaves because templates are missing, and about
+        kept: the other instances it leaves running, and why.
 
         If there is an approve_command, as there is by default, don't call run_job: show the user
         that command, ask them to run it in a terminal, and to tell you when it's done. Then call

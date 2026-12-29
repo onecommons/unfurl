@@ -1121,6 +1121,16 @@ def _print_not_deleted(job: "Job", options) -> str:
     return text
 
 
+def _print_kept(job: "Job", options) -> str:
+    """Print the instances that the job keeps, and why."""
+    kept = job.get_kept()
+    if not kept:
+        return ""
+    text = "Kept:\n  " + "\n  ".join(f"{name}: {why}" for name, why in kept.items())
+    click.echo(text, err=_json_output(options))
+    return text
+
+
 def yesno(prompt, err: bool = False):
     if not sys.stdin.isatty():
         # `click.getchar()` blindly opens /dev/tty and raises
@@ -1362,6 +1372,7 @@ def _run_local(ensemble: Optional[str], options: dict):
         elif not declined:
             summary = _print_summary(job, options)
             summary += _print_not_deleted(job, options)
+            summary += _print_kept(job, options)
             if not job.jobOptions.planOnly:
                 summary += _print_ignore_dependency_hint(job, options)
                 summary += _print_unchecked_instances(job, options)

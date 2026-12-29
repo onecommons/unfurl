@@ -178,3 +178,51 @@ def test_a_filtered_teardown_doesnt_report_the_others(leftover: Path) -> None:
     code, tasks, summary, _ = job("teardown", "--instance", "other")
     assert (code, tasks) == (0, ["other delete"])
     assert "not_deleted" not in summary
+
+
+@pytest.fixture
+def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A deployed ensemble with a protected instance."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UNFURL_HOME", "")
+    done = "done: {status: ok}"
+    protect = f"{done}, resultTemplate: {{protected: true}}"
+    blueprint = tmp_path / "blueprint.yaml"
+    (tmp_path / "ensemble.yaml").write_text(ENSEMBLE)
+    blueprint.write_text(BLUEPRINT + SPARE.replace(done, protect))
+    assert job("deploy")[0] == 0
+    return blueprint
+
+
+KEPT = {"spare": "protected", "host": "needed by spare", "base": "needed by host"}
+
+
+def test_teardown_reports_what_it_keeps(protected: Path) -> None:
+    assert "kept" not in job("deploy")[2]
+    code, tasks, summary, stderr = job("teardown", "--events", "events.jsonl")
+    assert (code, tasks, summary["kept"]) == (0, ["other delete"], KEPT)
+    assert "not_deleted" not in summary
+    assert "Kept:" in stderr
+    for name, why in KEPT.items():
+        assert f"  {name}: {why}" in stderr
+    events = {e["event"]: e for e in map(json.loads, Path("events.jsonl").read_text().splitlines())}
+    assert events["planned"]["kept"] == events["job_finished"]["job"]["kept"] == KEPT
+
+
+def test_a_stop_or_filtered_teardown_doesnt_report_kept_instances(protected: Path) -> None:
+    assert "kept" not in job("teardown", "--instance", "other")[2]
+    assert job("teardown", "--instance", "host")[2]["kept"] == {"host": "needed by spare"}
+    assert "kept" not in job("stop")[2]
+
+
+def test_a_protected_instance_isnt_kept_if_its_host_is_deleted(protected: Path) -> None:
+    _, tasks, summary, _ = job("teardown", "--force")
+    assert sorted(tasks) == ["base delete", "host delete", "other delete"]
+    assert "kept" not in summary
+
+
+def test_a_protected_directive_is_reported(protected: Path) -> None:
+    protected.write_text(
+        BLUEPRINT.replace("    other:\n", "    other:\n      directives: [protected]\n") + SPARE
+    )
+    assert job("teardown", "--instance", "other")[2]["kept"] == {"other": "protected"}

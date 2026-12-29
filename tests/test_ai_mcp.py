@@ -242,6 +242,21 @@ def test_teardown_reports_an_instance_whose_template_is_missing(project):
     assert job["exit_code"] == 64 and job["summary"] == {"not_deleted": ["web"]}
 
 
+def test_teardown_reports_a_protected_instance(project):
+    delete = "              delete: {implementation: Cmd, inputs: {cmd: 'true'}}\n"
+    _deploy(project, FAILING.replace("exit 3", "exit 0") + delete)
+    ensemble = Path("ensemble/ensemble.yaml")
+    text = ensemble.read_text()
+    template = "        web:\n"
+    assert text.count(template) == 1
+    _write(
+        "ensemble/ensemble.yaml",
+        text.replace(template, template + "          directives: [protected]\n"),
+    )
+    (plan,) = _call(("plan", {"workflow": "teardown"}))
+    assert plan["kept"] == {"web": "protected"}
+
+
 def test_bad_step_results(project):
     _deploy(project, STEPS)
     (step,) = _call(("pending_steps", {}))[0]
