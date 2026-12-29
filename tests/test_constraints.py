@@ -12,6 +12,7 @@ from unfurl.localenv import LocalEnv
 import os
 import sys
 from unfurl.yamlloader import yaml, load_yaml
+from unfurl.yamlmanifest import YamlManifest
 from tosca.python2yaml import PythonToYaml
 from click.testing import CliRunner
 from unfurl.util import UnfurlError, change_cwd
@@ -506,3 +507,96 @@ def test_patching():
             "skipped": 0,
             "changed": 1,
         }
+
+
+UNSET_PROPERTY_ENSEMBLE = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    node_types:
+      Machine:
+        derived_from: tosca.nodes.Root
+        properties:
+          size:
+            type: integer
+            required: false
+            constraints:
+            - greater_or_equal: 0
+        capabilities:
+          feature:
+            type: Sized
+      Limited:
+        derived_from: tosca.nodes.Root
+        requirements:
+        - host:
+            node: Machine
+            node_filter:
+              properties:
+              - size: {in_range: [4, 20]}
+              capabilities:
+              - feature:
+                  properties:
+                  - cap_size: {in_range: [4, 20]}
+      Sizer:
+        derived_from: tosca.nodes.Root
+        requirements:
+        - host:
+            node: Machine
+            node_filter:
+              properties:
+              - size: %(filter_size)s
+    capability_types:
+      Sized:
+        derived_from: tosca.capabilities.Node
+        properties:
+          cap_size:
+            type: integer
+            required: false
+    topology_template:
+      node_templates:
+        limited:
+          type: Limited
+          requirements:
+          - host: machine
+        sizer:
+          type: Sizer
+          requirements:
+          - host: %(sized)s
+        machine:
+          type: Machine
+        unlimited:
+          type: Machine
+"""
+
+
+def _load_unset_property(filter_size: int = 5, sized: str = "unlimited") -> YamlManifest:
+    source = UNSET_PROPERTY_ENSEMBLE % dict(filter_size=filter_size, sized=sized)
+    return YamlManifest(source)
+
+
+def test_node_filter_constraint_on_an_unset_property() -> None:
+    manifest = _load_unset_property()
+    Runner(manifest).static_plan()  # generate instances
+    root = manifest.get_root_resource()
+    machine = root.find_instance("machine")
+    feature = machine.get_capabilities("feature")[0]
+    for instance, prop in ((machine, "size"), (feature, "cap_size")):
+        assert instance.attributes.get(prop) is None
+        instance.attributes[prop] = 5
+        assert instance.attributes[prop] == 5
+        with pytest.raises(UnfurlError, match="out of range"):
+            instance.attributes[prop] = 1
+            instance.attributes[prop]
+    # the constraint is only on the filtered template
+    unlimited = root.find_instance("unlimited")
+    unlimited.attributes["size"] = 1
+    assert unlimited.attributes["size"] == 1
+
+
+def test_node_filter_constraint_applies_if_another_filter_sets_the_property() -> None:
+    manifest = _load_unset_property(5, "machine")
+    machine = manifest.tosca.get_template("machine")
+    assert machine.properties["size"] == 5
+    with pytest.raises(UnfurlError, match="out of range"):
+        _load_unset_property(1, "machine")

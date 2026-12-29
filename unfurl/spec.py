@@ -650,7 +650,11 @@ class ToscaSpec:
                 nodespec.toscaEntityTemplate.revalidate_properties()
 
     def _apply_node_filter_properties(
-        self, source: NodeTemplate, target: EntityTemplate, property_filters
+        self,
+        source: NodeTemplate,
+        target: EntityTemplate,
+        target_spec: Optional["EntitySpec"],
+        property_filters,
     ):
         for name, value in property_filters:
             if isinstance(value, dict):
@@ -668,11 +672,17 @@ class ToscaSpec:
                     # even if the property was computed or is modified
                     # XXX validate now if possible instead of relying on access time validation
                     prop = target.get_properties().get(name)
-                    if not prop:
-                        prop = target.get_built_in_properties().get(name)
+                    if not prop and target_spec:
+                        # not set, so check the value it might get later
+                        prop = target_spec.propertyDefs.get(name)
                     if prop:
-                        prop.schema.schema = prop.schema.schema.copy()
-                        prop.schema.schema.setdefault("constraints", []).append(value)
+                        # copy, the type's other templates share the schema
+                        schema = prop.schema.schema.copy()
+                        schema["constraints"] = [
+                            *(schema.get("constraints") or []),
+                            value,
+                        ]
+                        prop.schema.schema = schema
                         prop.schema._constraints_list = None
                     continue
             yield name, value
@@ -685,22 +695,26 @@ class ToscaSpec:
         node_filter,
     ):
         # target can be a NodeTemplate, Capability or Artifact
+        target_spec: Optional[EntitySpec] = target_node
+        if target_node and target_node.toscaEntityTemplate is not target:
+            if isinstance(target, Capability):
+                target_spec = target_node.capabilities[target.name]
+            elif isinstance(target, toscaparser.artifacts.Artifact):
+                target_spec = target_node.artifacts[target.name]
+            else:
+                assert False, (
+                    f"Unexpected node filter target {target.name} of type {type(target)}"
+                )
         for name, value in self._apply_node_filter_properties(
-            source, target, get_nodefilters(dict(node_filter=node_filter), "properties")
+            source,
+            target,
+            target_spec,
+            get_nodefilters(dict(node_filter=node_filter), "properties"),
         ):
             logger.trace(
                 f"applying node_filter to {target.name} on property {name}: {value}"
             )
-            if target_node:
-                if target_node.toscaEntityTemplate is not target:
-                    if isinstance(target, Capability):
-                        target_spec: EntitySpec = target_node.capabilities[target.name]
-                    elif isinstance(target, toscaparser.artifacts.Artifact):
-                        target_spec = target_node.artifacts[target.name]
-                    else:
-                        assert False, f"Unexpected node filter target {target.name} of type {type(target)}"
-                else:
-                    target_spec = target_node
+            if target_spec:
                 target_spec._update_property(name, value)
             else:
                 target.update_property(name, value)
@@ -991,7 +1005,12 @@ class EntitySpec(ResourceRef):
             self.propertyDefs[prop].value = value
         if prop in self.attributeDefs:
             self.attributeDefs[prop].value = value
+        was_set = prop in self.toscaEntityTemplate.get_properties()
         self.toscaEntityTemplate.update_property(prop, value)
+        added = self.toscaEntityTemplate.get_properties().get(prop)
+        if added and not was_set and prop in self.propertyDefs:
+            # keep the constraints node_filters added while it was unset
+            added.schema = self.propertyDefs[prop].schema
 
     def _resolve_prop(self, key: str) -> "EntitySpec":
         # Returns the EntitySpec associated with this property.
