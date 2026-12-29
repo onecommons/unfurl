@@ -1144,7 +1144,9 @@ def _apply_batch_requests(
 
 def update_deployment(project, key, patch_inner, save, deleted=False):
     localConfig = project.localConfig
-    deployment_path = os.path.join(project.projectRoot, key, "ensemble.yaml")
+    deployment_path = os.path.join(
+        project.projectRoot, _get_filepath("deployment", key)
+    )
     tpl = project.find_ensemble_by_path(deployment_path)
     if deleted:
         if tpl:
@@ -1813,6 +1815,15 @@ def _patch_ensemble(
             existing_repo.repo.__del__()
             gc.collect()
         return outside
+    if not create and not os.path.exists(clone_location):
+        if isinstance(existing_repo, GitRepo):
+            existing_repo.repo.__del__()
+            gc.collect()
+        return create_error_response(
+            "BAD_REQUEST",
+            f'This project has no ensemble at "{deployment_path}". '
+            "If the ensemble is in its own repository, save it in that repository's project.",
+        )
 
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "deployment", project_id)

@@ -703,9 +703,15 @@ def _create_ensemble_repo(
 ) -> None:
     manifest_path = manifest.manifest.path
     assert manifest_path
-    destDir = os.path.dirname(manifest_path)
+    destDir, manifest_name = os.path.split(manifest_path)
+    paths = [manifest_path]
     if not repo:
         repo = _create_ensemble_project(destDir, kw)
+        if manifest_name != DefaultNames.Ensemble:
+            # Unfurl only finds an ensemble with another name if it's registered
+            own_project = assert_not_none(find_project(destDir, ""))
+            own_project.register_ensemble(manifest_path, default=True)
+            paths.append(assert_not_none(own_project.localConfig.config.path))
     elif not os.path.isdir(destDir):
         os.makedirs(destDir)
 
@@ -714,7 +720,7 @@ def _create_ensemble_repo(
         manifest.dump(f)
 
     if not kw.get("render"):  # don't commit if --render set
-        repo.repo.index.add([manifest_path])
+        repo.repo.index.add(paths)
         repo.commit("Default ensemble repository boilerplate", kw.get("author"))
 
 

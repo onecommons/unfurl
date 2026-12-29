@@ -179,6 +179,7 @@ from toscaparser.elements.scalarunit import get_scalarunit_class
 from toscaparser.elements.property_definition import PropertyDef
 from toscaparser.elements.portspectype import PortSpec
 from toscaparser.topology_template import find_type
+from . import DefaultNames
 from .repo import normalize_git_url_hard
 from .packages import get_package_id_from_url
 from .result import ChangeRecord
@@ -546,16 +547,21 @@ class GraphqlDB(Dict[str, GraphqlObjectsByName]):
         include_default: bool = False,
     ) -> "DeploymentPaths":
         """
-        Deployments identified by their file path.
+        Deployments identified by their path, including one at the top of the project
+        even if it isn't registered or has no environment.
         """
         db = cast(DeploymentPaths, GraphqlDB.load_db(existing))
         deployment_paths = db.setdefault("DeploymentPath", {})
-        for ensemble_info in project.localConfig.ensembles:
-            if (
-                include_default or "environment" in ensemble_info
-            ) and "project" not in ensemble_info:
-                # exclude external ensembles
-                path, obj = GraphqlDB.get_deployment_path(project, ensemble_info)
+        ensembles = list(project.localConfig.ensembles)
+        top_level = os.path.join(project.projectRoot, DefaultNames.Ensemble)
+        if os.path.exists(top_level) and not project.find_ensemble_by_path(top_level):
+            ensembles.append(dict(file=DefaultNames.Ensemble))
+        for ensemble_info in ensembles:
+            if "project" in ensemble_info:
+                continue  # exclude external ensembles
+            path, obj = GraphqlDB.get_deployment_path(project, ensemble_info)
+            is_top_level = path == os.path.basename(ensemble_info["file"])
+            if include_default or is_top_level or "environment" in ensemble_info:
                 if path in deployment_paths:
                     # merge duplicate entries
                     deployment_paths[path].update(obj)  # type: ignore # python 3.7 needs this
@@ -565,9 +571,12 @@ class GraphqlDB(Dict[str, GraphqlObjectsByName]):
 
     @staticmethod
     def get_deployment_path(project, ensemble_info):
-        path = os.path.dirname(ensemble_info["file"])
+        path = ensemble_info["file"]
         if os.path.isabs(path):
             path = project.get_relative_path(path)
+        folder, filename = os.path.split(path)
+        if folder and filename == DefaultNames.Ensemble:
+            path = folder
         obj = DeploymentPath(
             __typename="DeploymentPath",
             name=path,

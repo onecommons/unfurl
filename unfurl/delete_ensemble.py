@@ -64,7 +64,9 @@ def entries_for_manifest(
 
 
 def _manifest_path(project: Project, key: str) -> str:
-    return os.path.join(project.projectRoot, key, "ensemble.yaml")
+    if not key.endswith(".yaml"):
+        key = os.path.join(key, "ensemble.yaml")
+    return os.path.join(project.projectRoot, key)
 
 
 def _tracked_state(repo: GitRepo, rel_path: str, key: str) -> Optional[EnsembleFolder]:
@@ -196,11 +198,12 @@ class EnsembleDeletion:
         self.folders: List[EnsembleFolder] = []
         for key in keys:
             _check_path(key, "DeploymentPath name")
+            manifest_path = _manifest_path(project, key)
             entries = entries_for_manifest(
-                project.localConfig.ensembles,
-                project.projectRoot,
-                _manifest_path(project, key),
+                project.localConfig.ensembles, project.projectRoot, manifest_path
             )
+            if not entries and key == "ensemble.yaml" and os.path.isfile(manifest_path):
+                entries = [dict(file=key)]  # exports list it without an entry
             if not entries:
                 self.folders.append(
                     EnsembleFolder("", key, "no deployment is registered there")

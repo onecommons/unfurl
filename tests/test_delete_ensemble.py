@@ -88,3 +88,19 @@ def test_a_failed_commit_in_a_dirty_repository_restores_unfurl_yaml(tmp_path):
         assert f.read() == before
     assert len(project.localConfig.ensembles) == 2
     assert Repo(path).git.status("--porcelain") == " M dep2/ensemble.yaml"
+
+
+@pytest.mark.parametrize(
+    "name,registered",
+    [("ensemble.yaml", False), ("ensemble.yaml", True), ("other.yaml", True)],
+)
+def test_an_ensemble_at_the_top_of_the_project_is_refused(tmp_path, name, registered):
+    path = str(tmp_path / "project")
+    repo = init_ensembles_project(
+        path, [{"file": name}] if registered else [], {name: ENSEMBLE_STUB}
+    )
+    project = LocalEnv(path, "", can_be_empty=True).project
+    assert project
+    with pytest.raises(DeleteRefused, match="must be in a folder inside the project"):
+        EnsembleDeletion(project, repo, [name])
+    assert tracked_files(path) == sorted([name, "unfurl.yaml"])

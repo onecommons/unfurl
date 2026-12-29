@@ -47,6 +47,7 @@ from toscaparser.elements.datatype import DataType
 from toscaparser.activities import ConditionClause
 from toscaparser.nodetemplate import NodeTemplate
 from toscaparser.relationship_template import RelationshipTemplate
+from . import DefaultNames
 from .repo import sanitize_url, Repo, GitRepo
 from .manifest import Manifest
 from .yamlmanifest import YamlManifest
@@ -1369,6 +1370,13 @@ def get_blueprint_from_topology(
     # so if it doesn't (or one wasn't set) create a new one and set the current one as its "source"
     if "source" not in template:
         dt = generate_deployment_template(manifest, db, deployment_blueprint_name)
+        if manifest.path and manifest.localEnv and manifest.localEnv.project:
+            path, _ = GraphqlDB.get_deployment_path(
+                manifest.localEnv.project, dict(file=manifest.path)
+            )
+            if path.endswith(".yaml"):
+                # the GUI finds a deployment's DeploymentPath by the last part of its path
+                dt["title"] = dt["name"] = dt["slug"] = os.path.basename(path)
         template.update(dt)
         templates[dt["name"]] = template
         if not blueprint.get("primaryDeploymentBlueprint"):
@@ -1996,8 +2004,12 @@ def to_deployments(
         try:
             # optimization: reuse localenv
             localEnv.manifestPath = os.path.join(
-                localEnv.project.projectRoot, manifest_path, "ensemble.yaml"
+                localEnv.project.projectRoot, manifest_path
             )
+            if not manifest_path.endswith(".yaml"):
+                localEnv.manifestPath = os.path.join(
+                    localEnv.manifestPath, DefaultNames.Ensemble
+                )
             # so it finds the copies of repositories in an ensemble's own project
             localEnv.use_ensemble_project(default_parent)
             localEnv.instance_repoview = localEnv._get_instance_repoview()
