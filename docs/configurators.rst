@@ -122,7 +122,7 @@ The inventory facts for the selected host is built from the following sources:
 
 * If host has an ``endpoint`` of  type ``unfurl.capabilities.Endpoint.SSH`` or ``unfurl.capabilities.Endpoint.Ansible`` use that capability's ``host``, ``port``, ``connection``, ``user``, and ``hostvars`` properties.
 * If there is a relationship template or connection of
-  type ``unfurl.relationships.ConnectsTo.Ansible`` that targets the endpoint, uses its ``credential`` and ``hostvars`` properties. (These can be set in the environment's :std:ref:`connections` section.)
+  type ``unfurl.relationships.ConnectsTo.Ansible`` that targets the endpoint, uses its ``ssh_user``, ``ssh_private_key`` (the text of the key), ``credential``, and ``hostvars`` properties. If they set the same variable, the later one in that list wins. (These can be set in the environment's :std:ref:`connections` section.)
 * If the host is declared as a member of group of type ``unfurl.groups.AnsibleInventoryGroup`` in the service template,
   the group's name will be added as an ansible group along with the contents of the group's ``hostvars`` property.
 * If ``ansible_host`` wasn't previously set, ``ansible_host`` will be set to the host's :ref:`public_ip<tosca_types>` or ``private_ip`` in that order if present, otherwise set it to ``localhost``.

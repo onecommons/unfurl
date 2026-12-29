@@ -216,8 +216,16 @@ class AnsibleConfigurator(TemplateConfigurator):
         return hostVars
 
     def _get_host_vars_from_connection(self, connection: RelationshipInstance):
-        hostVars = {}
-        creds = connection.attributes.get("credential")
+        attributes = connection.attributes
+        hostVars = {
+            name: attributes[prop]
+            for name, prop in (
+                ("ansible_user", "ssh_user"),
+                ("ansible_ssh_private_key_file", "ssh_private_key_file"),
+            )
+            if attributes.get(prop)
+        }
+        creds = attributes.get("credential")
         if creds:
             if "user" in creds:
                 hostVars["ansible_user"] = creds["user"]
@@ -226,7 +234,7 @@ class AnsibleConfigurator(TemplateConfigurator):
                 hostVars["ansible_" + creds["token_type"]] = creds["token"]
             if "keys" in creds:
                 hostVars.update(creds["keys"])
-        hostVars.update(connection.attributes.get("hostvars", {}))
+        hostVars.update(attributes.get("hostvars") or {})
         return hostVars
 
     def _is_host(self, host: NodeInstance):

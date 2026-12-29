@@ -236,12 +236,49 @@ class relationships(Namespace):
 
     class ConnectsToAnsible(tosca.relationships.ConnectsTo):
         _type_name = "unfurl.relationships.ConnectsTo.Ansible"
+        _type_metadata = {"title": "SSH"}
+        ssh_user: Union[str, None] = Property(
+            title="SSH user", metadata={"user_settable": True}, default=None
+        )
+        ssh_private_key: Union[str, None] = Property(
+            title="SSH private key",
+            metadata={
+                "user_settable": True,
+                "sensitive": True,
+                "input_type": "textarea",
+            },
+            default=None,
+        )
+        ssh_private_key_file: Union[str, None] = Property(
+            metadata={"visibility": "hidden"},
+            default=Eval(
+                {
+                    "eval": {
+                        "if": ".::ssh_private_key",
+                        "then": {
+                            "eval": {
+                                # ssh rejects a key without a final newline, which pasting often drops
+                                "tempfile": {
+                                    "eval": {
+                                        "template": "{{ SELF.ssh_private_key | trim ~ '\\n' }}"
+                                    }
+                                },
+                                "suffix": ".pem",
+                            }
+                        },
+                        "else": None,
+                    }
+                }
+            ),
+        )
         credential: Union["tosca.datatypes.Credential", None] = Property(
-            metadata={"sensitive": True}, default=None
+            metadata={"sensitive": True, "visibility": "hidden"}, default=None
         )
         '''Its "user" property sets "ansible_user", add properties like "ssh_private_key_file" to "keys"'''
 
-        hostvars: Union[Dict[str, Any], None] = None
+        hostvars: Union[Dict[str, Any], None] = Property(
+            metadata={"visibility": "hidden"}, default=None
+        )
         """
        Passed to ansible as host vars See https://docs.ansible.com/ansible/latest/user_guide/intro_inventory.html#connecting-to-hosts-behavioral-inventory-parameters
        """

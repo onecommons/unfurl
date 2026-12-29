@@ -411,17 +411,52 @@ relationship_types:
 
   unfurl.relationships.ConnectsTo.Ansible:
     derived_from: tosca.relationships.ConnectsTo
+    metadata:
+      title: SSH
     valid_target_types: [unfurl.capabilities.Endpoint.Ansible]
     properties:
+      ssh_user:
+        title: SSH user
+        type: string
+        required: false
+        metadata:
+          user_settable: true
+      ssh_private_key:
+        title: SSH private key
+        type: string
+        required: false
+        metadata:
+          user_settable: true
+          sensitive: true
+          input_type: textarea
+      ssh_private_key_file:
+        type: string
+        required: false
+        metadata:
+          visibility: hidden
+        default:
+          eval:
+            if: .::ssh_private_key
+            then:
+              eval:
+                # ssh rejects a key without a final newline, which pasting often drops
+                tempfile:
+                  eval:
+                    template: "{{ SELF.ssh_private_key | trim ~ '\\n' }}"
+                suffix: .pem
+            else: null
       credential:
         description: Its "user" property sets "ansible_user", add properties like "ssh_private_key_file" to "keys"
         type: tosca.datatypes.Credential
         required: false
         metadata:
           sensitive: true
+          visibility: hidden
       hostvars:
         type: map
         required: false
+        metadata:
+          visibility: hidden
         description: >
           Passed to ansible as host vars
           See https://docs.ansible.com/ansible/latest/user_guide/intro_inventory.html#connecting-to-hosts-behavioral-inventory-parameters
