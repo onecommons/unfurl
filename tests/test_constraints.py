@@ -1,4 +1,6 @@
+import json
 import pprint
+from pathlib import Path
 from typing import List, Optional
 import unittest
 
@@ -17,6 +19,7 @@ from tosca.python2yaml import PythonToYaml
 from click.testing import CliRunner
 from unfurl.util import UnfurlError, change_cwd
 from unfurl.testing import assert_no_mypy_errors
+from unfurl.to_json import to_blueprint
 
 SAVE_TMP = os.getenv("UNFURL_TEST_TMPDIR")
 EXAMPLES = examples_package_id()
@@ -600,3 +603,56 @@ def test_node_filter_constraint_applies_if_another_filter_sets_the_property() ->
     assert machine.properties["size"] == 5
     with pytest.raises(UnfurlError, match="out of range"):
         _load_unset_property(1, "machine")
+
+
+@pytest.mark.parametrize(
+    "value, settable",
+    [
+        ({"q": "app"}, False),
+        ({"eval": "::app::name"}, False),
+        ({"max_length": 3}, True),
+    ],
+)
+def test_export_a_node_filter_that_sets_a_property(value: dict, settable: bool) -> None:
+    service_template = {
+        "node_types": {
+            "Host": {
+                "derived_from": "tosca.nodes.Root",
+                "properties": {"name": {"type": "string"}},
+            },
+            "App": {
+                "derived_from": "tosca.nodes.Root",
+                "requirements": [
+                    {
+                        "host": {
+                            "node": "Host",
+                            "node_filter": {"properties": [{"name": value}]},
+                        }
+                    }
+                ],
+            },
+        },
+        "topology_template": {
+            "node_templates": {
+                "app": {"type": "App", "requirements": [{"host": "host"}]},
+                "host": {"type": "Host", "properties": {"name": "abc"}},
+            }
+        },
+    }
+    ensemble = {
+        "apiVersion": "unfurl/v1.0.0",
+        "kind": "Ensemble",
+        "spec": {"service_template": service_template},
+    }
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        init_project(runner, env=dict(UNFURL_HOME=""))
+        Path("ensemble/ensemble.yaml").write_text(json.dumps(ensemble))
+        exported = to_blueprint(LocalEnv("ensemble", homePath=""))
+    (app,) = [
+        t for name, t in exported["ResourceType"].items() if name.startswith("App")
+    ]
+    (host,) = [r for r in app["requirements"] if r["name"] == "host"]
+    # null removes the property from the host's form
+    form = host["inputsSchema"]["properties"]["name"]
+    assert (form is not None) == settable

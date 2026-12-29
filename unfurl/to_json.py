@@ -1871,8 +1871,8 @@ def _map_nodefilter_properties(filters, inputsSchemaProperties, jsonprops) -> di
     ONE_TO_ONE_MAP = dict(object="map", array="list")
     # {i["name"]: inputsSchemaProperties
     for name, value in get_nodefilters(filters, "properties"):
-        if not isinstance(value, dict) or "eval" in value:
-            # the filter declared an expression to set the property's value
+        if not isinstance(value, dict) or "eval" in value or "q" in value:
+            # the filter declared an expression or a quoted value to set the property's value
             # mark the property to be deleted from the target inputsSchema so the user can't set it
             # (since they can't shouldn't set this property now)
             jsonprops[name] = None
