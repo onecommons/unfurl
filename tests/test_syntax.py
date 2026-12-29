@@ -62,11 +62,12 @@ def test_jsonexport():
         )
         # pprint.pprint(jsonExport["ResourceTemplate"])
         assert jsonExport["ResourceTemplate"] == expected["ResourceTemplate"]
-        assert "examples" in jsonExport["DeploymentTemplate"], jsonExport[
+        name = "include-json-ensemble.yaml"
+        assert name in jsonExport["DeploymentTemplate"], jsonExport[
             "DeploymentTemplate"
         ]
         # test environmentVariableNames export
-        deploymentTemplate = jsonExport["DeploymentTemplate"]["examples"]
+        deploymentTemplate = jsonExport["DeploymentTemplate"][name]
         assert deploymentTemplate["environmentVariableNames"] == [
             "APP_IMAGE",
             "APP_DOMAIN",
