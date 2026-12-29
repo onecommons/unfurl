@@ -67,6 +67,20 @@ artifact_keys = [
 ]
 
 
+@pytest.fixture
+def skip_if_rate_limited(monkeypatch):
+    """Skip the test if a registry still answers 429 after the retries."""
+    registry_get = oci._registry_get
+
+    def get_or_skip(url: str, *args, **kwargs):
+        response = registry_get(url, *args, **kwargs)
+        if response is not None and response.status_code == 429:
+            pytest.skip(f"rate limited (429) by {url}")
+        return response
+
+    monkeypatch.setattr(oci, "_registry_get", get_or_skip)
+
+
 @pytest.mark.parametrize(
     "image_url,expected_ref,expected_artifact,expected_instantiation",
     [
@@ -348,7 +362,11 @@ artifact_keys = [
 )
 @pytest.mark.flaky(reruns=2, reruns_delay=5)
 def test_resolve_image_ref(
-    image_url, expected_ref, expected_artifact, expected_instantiation
+    image_url,
+    expected_ref,
+    expected_artifact,
+    expected_instantiation,
+    skip_if_rate_limited,
 ):
     # Test parsing the image reference
     ref = ContainerImage.make(image_url)
