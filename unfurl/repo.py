@@ -1613,8 +1613,15 @@ class GitRepo(Repo):
         return success
 
     def get_initial_revision(self):
+        """The first commit of the checked out branch: the ``INITIAL`` tag's, unless
+        the branch is unrelated to it."""
         initial = self.resolve_rev_spec("INITIAL")
-        if initial:
+        if initial and (
+            not self.repo.head.is_valid()
+            or self.repo.is_ancestor(self.repo.commit(initial), self.repo.head.commit)
+            # a shallow clone can't tell, and doesn't have the first commit
+            or self.repo.git.rev_parse("--is-shallow-repository") == "true"
+        ):
             return initial
         if not self.repo.head.is_valid():
             return ""  # an uninitialized repo

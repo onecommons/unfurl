@@ -425,6 +425,19 @@ class Project:
             return False
         return os.path.isfile(os.path.join(parent, DefaultNames.Ensemble))
 
+    def _ensembles_at_top(self, working_dir: str) -> List[dict]:
+        """The registered ensembles at the top of ``working_dir``."""
+        top = os.path.normpath(working_dir)
+        return [
+            tpl
+            for tpl in self.localConfig.ensembles
+            if tpl.get("file")
+            and os.path.dirname(
+                os.path.normpath(os.path.join(self.projectRoot, tpl["file"]))
+            )
+            == top
+        ]
+
     def _find_repo(
         self,
         repoURL: str,
@@ -451,9 +464,15 @@ class Project:
                 if revision:
                     if repo.revision == repo.resolve_rev_spec(revision):
                         return repository, repoURL, True
+                    if self._ensembles_at_top(dir) or os.path.isfile(
+                        os.path.join(dir, DefaultNames.Ensemble)
+                    ):
+                        # callers may check out the revision, replacing the ensemble
+                        continue
                     # revisions don't match but we'll return it if we don't find a better candidate
                     candidate = repository
-                else:
+                elif not any(tpl.get("branch") for tpl in self._ensembles_at_top(dir)):
+                    # an ensemble's own branch only matches if it's asked for
                     return repository, repoURL, True
         credentials = candidate is None and self._credentials_for(repoURL)
         if credentials:

@@ -43,6 +43,10 @@
           "environment": {
             "type": "string",
             "description": "The name of the environment to use for this ensemble."
+          },
+          "branch": {
+            "type": "string",
+            "description": "The branch of the project's repository the ensemble is on, if it's on one of its own."
           }
         },
         "required": [
