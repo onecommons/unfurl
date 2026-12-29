@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterator, List
 
 import pytest
+from click.termui import unstyle
 from click.testing import CliRunner, Result
 from git import Repo
 from ruamel.yaml import YAML
@@ -390,4 +391,4 @@ def test_safe_mode_checks_out_nothing(project: Repo, name: str) -> None:
 def test_conflicting_options(option: str) -> None:
     result = CliRunner().invoke(cli, ["init", "--ensemble-branch", option, "p"])
     assert result.exit_code == 2
-    assert f"can't be used with {option}" in result.output
+    assert f"can't be used with {option}" in " ".join(unstyle(result.output).split())
