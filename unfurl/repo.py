@@ -1729,10 +1729,32 @@ class GitRepo(Repo):
         else:
             return False
 
+    def _has_upstream(self, branch: str) -> bool:
+        return self.repo.heads[branch].tracking_branch() is not None
+
+    def count_unpushed(self) -> int:
+        """The number of commits in ``HEAD`` that aren't on any of the remote's branches, as last fetched."""
+        if not self.remote:
+            return 0
+        remote = f"--remotes={self.remote.name}"
+        return int(self.repo.git.rev_list("--count", "HEAD", "--not", remote))
+
+    def get_main_worktree(self) -> "GitRepo":
+        """The checkout that this one is a worktree of, or this one if it isn't a worktree."""
+        first = self.repo.git.worktree("list", "--porcelain").splitlines()[0]
+        path = first[len("worktree ") :]
+        if os.path.realpath(path) == os.path.realpath(self.working_dir):
+            return self
+        return GitRepo(git.Repo(path))
+
     def _push(self, url: Optional[str] = None, **kw) -> None:
         if url:
             self.run_cmd(["push", url], with_exceptions=True, **kw)
         elif self.remote:
+            branch = self.active_branch
+            if branch and not kw and not self._has_upstream(branch):
+                # a plain push refuses a new branch
+                kw = dict(refspec=branch, set_upstream=True)
             pushed = self.remote.push(**kw)
             # porcelain mode reports a rejected ref on stdout, not in the error's stderr
             rejected = [

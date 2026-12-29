@@ -2019,7 +2019,8 @@ def _validate_var_option(vars):
 @click.argument("git_command", nargs=-1)
 def git(ctx, git_command, dir="."):
     """
-    Run the given git command line on each project repository.
+    Run the given git command line on each project repository. If DIR is the project's folder,
+    this includes every ensemble on its own branch that is checked out.
     """
     localEnv = LocalEnv(dir, ctx.obj.get("home"), can_be_empty=True)
     if localEnv.manifestPath:
@@ -2035,6 +2036,10 @@ def git(ctx, git_command, dir="."):
         repos = {os.path.relpath(repo.working_dir, os.path.abspath(dir)): repo}
     else:
         repos = {}
+    project = localEnv.project
+    if project and os.path.realpath(dir) == os.path.realpath(project.projectRoot):
+        for repo in project.get_ensemble_worktrees():
+            repos[os.path.relpath(repo.working_dir, os.path.abspath(dir))] = repo
 
     status = 0
     if not repos:

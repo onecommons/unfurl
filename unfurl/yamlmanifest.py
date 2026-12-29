@@ -1693,6 +1693,26 @@ class YamlManifest(ReadOnlyManifest):
                 ensembleRepo.commit(message, True)
                 if job.jobOptions.push and ensembleRepo.gitrepo:
                     ensembleRepo.gitrepo.push()
+                    self._warn_if_project_is_unpushed(ensembleRepo.gitrepo)
+
+    def _warn_if_project_is_unpushed(self, ensemble_repo: GitRepo) -> None:
+        """If the ensemble is on its own branch, warn if the project it's in has commits to push."""
+        project = self.localEnv and self.localEnv.project
+        if not project or not project.has_ensemble_branch(self.get_base_dir()):
+            return
+        project_repo = ensemble_repo.get_main_worktree()
+        if project_repo is ensemble_repo:
+            return
+        count = project_repo.count_unpushed()
+        if count:
+            logger.warning(
+                'Pushed the ensemble\'s branch "%s", but "%s" in %s has %s that Unfurl didn\'t push. '
+                "Without them, a clone of the project may not list the ensemble, or has an older blueprint.",
+                ensemble_repo.active_branch,
+                project_repo.active_branch,
+                os.path.normpath(project_repo.working_dir),
+                "1 commit" if count == 1 else f"{count} commits",
+            )
 
     def get_default_commit_message(self):
         jobRecord = self.manifest.config.get("lastJob")

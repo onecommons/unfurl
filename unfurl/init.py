@@ -15,7 +15,7 @@ from pathlib import Path
 import json
 
 from . import DefaultNames, get_home_config_path
-from .localenv import LocalEnv, Project
+from .localenv import LocalEnv, Project, is_ensemble_branch
 from .repo import (
     GitRepo,
     Repo,
@@ -1268,8 +1268,12 @@ class EnsembleBuilder:
         return dest
 
     def clone_remote_project(
-        self, currentProject: Optional[Project], destDir: str
+        self, currentProject: Optional[Project], destDir: str, named: bool = True
     ) -> Project:
+        """Clone the source, to ``destDir`` if there's no ``currentProject``.
+
+        In a project, that's also where an ensemble's own branch goes if ``named``, or else in the
+        folder that the branch's name ends with."""
         # check if source is a git url
         repoURL, filePath, revision = split_git_url(self.input_source)
         self.source_revision = revision
@@ -1287,6 +1291,7 @@ class EnsembleBuilder:
         symlinks = not (parent and parent.overrides.get("safe_mode"))
         if currentProject:
             # XXX use currentProject.get_relative_path(destDir) as clone destination
+            is_new = not currentProject.find_repo(repoURL, revision)
             repo = currentProject.find_or_create_working_dir(
                 repoURL,
                 revision,
@@ -1294,6 +1299,13 @@ class EnsembleBuilder:
                 password=password,
                 symlinks=symlinks,
             )
+            if is_new and revision and is_ensemble_branch(repo.working_dir, revision):
+                parent, name = currentProject.projectRoot, revision.rpartition("/")[2]
+                if named and currentProject.get_relative_path(destDir) != ".":
+                    parent, name = os.path.split(os.path.abspath(destDir))
+                repo = currentProject.move_working_dir(
+                    repo, currentProject.get_unique_path(name, parent)
+                )
             destDir = repo.working_dir
         else:
             if os.path.exists(destDir) and os.listdir(destDir):
@@ -1627,6 +1639,7 @@ def clone(
     configured identity.
     """
     builder = EnsembleBuilder(source, ensemble_name, options)
+    named = bool(dest)
     if not dest:
         dest = Repo.get_path_for_git_repo(source)  # choose dest based on source url
         if os.path.exists(dest):
@@ -1645,7 +1658,7 @@ def clone(
     if builder.ensemble_doc is not None:
         dest = builder.set_source_for_ensemble_doc(currentProject, dest)
     elif isRemote:
-        builder.clone_remote_project(currentProject, dest)
+        builder.clone_remote_project(currentProject, dest, named)
     elif (
         csar_dest := builder.clone_from_csar(source, currentProject, dest)
     ) is not None:

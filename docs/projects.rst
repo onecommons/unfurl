@@ -102,7 +102,15 @@ The branch is named after the ensemble's folder and recorded in ``unfurl.yaml``:
     - file: environments/aws/one/ensemble.yaml
       branch: environments/aws/one
 
-The ensemble's folder is a git worktree. Push the ensemble's branch as well as the project's main branch. Cloning the project then checks out its default ensemble. Unfurl checks out the others the first time you name one in a command, for example ``unfurl plan environments/aws/one``.
+The ensemble's folder is a git worktree. Push the ensemble's branch as well as the project's main branch: ``unfurl git push origin HEAD``, run in the project's folder, pushes both, and the branch of every other ensemble that's checked out. A job's ``--push`` option pushes only the ensemble's branch, and warns if the project has commits to push. Cloning the project then checks out its default ensemble. Unfurl checks out the others the first time you name one in a command, for example ``unfurl plan environments/aws/one``.
+
+To clone one ensemble into another project, name its branch and a folder:
+
+.. code-block:: shell
+
+  unfurl clone https://example.com/project.git#environments/aws/one: one
+
+If you leave out the folder, Unfurl uses the last part of the branch's name. Unfurl clones the blueprint too when it loads the ensemble. To read the ensemble's secrets, the new project needs the original project's vault password.
 
 These ensembles use the project's vault password. If the project doesn't have one, Unfurl generates one for the ensemble and saves it in ``local/unfurl.yaml`` in the ensemble's folder. Git ignores that file, so copy it to any other clone that needs to read the ensemble's secrets.
 
@@ -142,7 +150,7 @@ Unfurl can automatically commit any changes to the project to one or more git re
 
 :cli:`unfurl git-status<unfurl-git-status>` will show the location and git status of each repository the project manages.
 
-:cli:`unfurl git<unfurl-git>` ``<git command line>`` will run the given git command on each repository the project manages, so you can run ``unfurl git push`` after you set up the remotes. Or you can use the ``--push`` option with Unfurl's :cli:`deploy<unfurl-deploy-commands>` commands to have Unfurl automatically push any committed after the job finishes.
+:cli:`unfurl git<unfurl-git>` ``<git command line>`` will run the given git command on each repository the project manages, including each ensemble on its own branch that's checked out, so you can run ``unfurl git push`` after you set up the remotes. Or you can use the ``--push`` option with Unfurl's :cli:`deploy<unfurl-deploy-commands>` commands to have Unfurl automatically push any committed after the job finishes.
 
 When a git repository is cloned inside of a project, that repository's directory will be added to ``.git/info/exclude`` of the project's repository (instead of ``.gitignore`` because we don't want this exclusion committed).
 

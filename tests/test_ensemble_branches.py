@@ -24,6 +24,13 @@ URL = "https://unfurl.test/project.git"
 
 PASSWORD = "a test password"
 
+OPERATION = """
+    def configure(self, **kw):
+        import unfurl.configurators.shell
+
+        return unfurl.configurators.shell.ShellConfigurator(command="true")
+"""
+
 BLUEPRINT = """
 import tosca
 
@@ -392,3 +399,105 @@ def test_conflicting_options(option: str) -> None:
     result = CliRunner().invoke(cli, ["init", "--ensemble-branch", option, "p"])
     assert result.exit_code == 2
     assert f"can't be used with {option}" in " ".join(unstyle(result.output).split())
+
+
+def _commit(folder: str, message: str) -> None:
+    Path(folder, "note").write_text(message)
+    repo = Repo(folder)
+    repo.git.add("note")
+    repo.git.commit("-m", message)
+
+
+def test_git_runs_in_every_ensemble_checked_out(project: Repo) -> None:
+    os.chdir("project")
+    _new_ensemble("two")
+    _new_ensemble("three")
+    shutil.rmtree("three")
+    output = _run("git", "rev-parse", "--abbrev-ref", "HEAD").output
+    ran = [line.rpartition(" in ")[2] for line in output.splitlines() if line.startswith("***")]
+    assert ran == ["'.'", f"'./{BRANCH}'", "'./two'"]
+    assert {"main", BRANCH, "two"} <= set(output.splitlines())
+    assert not Path("three").exists()
+    os.chdir("..")
+    assert "'./two'" in _run("git", "--dir", "project", "status").output
+
+    output = _run("git", "--dir", "project/two", "status").output
+    assert BRANCH not in output and "two" in output
+
+
+@pytest.mark.parametrize("unpushed", [0, 1, 2])
+def test_push_warns_if_the_project_has_unpushed_commits(
+    project: Repo,
+    name: str,
+    unpushed: int,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the user's push.autoSetupRemote would hide a push that doesn't name the new branch
+    config = Path("gitconfig").resolve()
+    config.write_text("[user]\nname = Test\nemail = test@example.com\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    os.chdir("project")
+    Path("service_template.py").write_text(
+        BLUEPRINT.replace("    pass", OPERATION)
+    )
+    project.git.commit("-am", "Add an operation")
+    _new_ensemble("two")
+    project.git.push("origin", "main")
+    for i in range(unpushed):
+        _commit(".", f"Change {i}")
+    main = Repo("../project.git").commit("main")
+    assert not Repo("two").active_branch.tracking_branch()
+    _run("deploy", "--approve", "--commit", "--push", "two")
+    tracking = Repo("two").active_branch.tracking_branch()
+    assert tracking and tracking.name == "origin/two"
+    remote = Repo("../project.git")
+    assert remote.commit("two") == Repo("two").head.commit
+    assert remote.commit("main") == main
+    warnings = [r.getMessage() for r in caplog.records if "didn't push" in r.getMessage()]
+    if unpushed:
+        (warning,) = warnings
+        count = "1 commit" if unpushed == 1 else "2 commits"
+        assert f'"two", but "main" in {project.working_dir} has {count}' in warning
+    else:
+        assert not warnings
+
+
+@pytest.mark.parametrize(
+    "dest, folder",
+    [("copy", "copy"), ("sub/copy", "sub/copy"), ("", "one"), (".", "one")],
+)
+def test_an_ensemble_cloned_into_another_project(
+    project: Repo, name: str, dest: str, folder: str
+) -> None:
+    _run("init", "--empty", "--var", "VAULT_PASSWORD", PASSWORD, "outer")
+    os.chdir("outer")
+    _run("clone", f"{URL}#{BRANCH}:", *([dest] if dest else []))
+    assert Repo(folder).active_branch.name == BRANCH
+    assert not Path("project").exists()
+    assert Repo(".").git.status("--porcelain") == ""
+    assert _has_node(f"{folder}/{name}", "thing")
+    _run("plan", f"{folder}/{name}")
+
+    # cloning it again uses the same checkout
+    _run("clone", f"{URL}#{BRANCH}:", "again")
+    assert not Path("again").exists()
+
+
+def test_an_ensemble_is_not_cloned_over_an_existing_folder(project: Repo) -> None:
+    _run("init", "--empty", "--var", "VAULT_PASSWORD", PASSWORD, "outer")
+    os.chdir("outer")
+    Path("copy").mkdir()
+    Path("copy/file").touch()
+    _run("clone", f"{URL}#{BRANCH}:", "copy")
+    assert os.listdir("copy") == ["file"]
+    assert Repo("copy1").active_branch.name == BRANCH
+
+
+def test_a_blueprint_s_branch_cloned_into_a_project_keeps_the_repository_s_name(
+    project: Repo,
+) -> None:
+    _run("init", "--empty", "--var", "VAULT_PASSWORD", PASSWORD, "outer")
+    os.chdir("outer")
+    _run("clone", f"{URL}#main:", "copy")
+    assert [p.name for p in _checkouts(".")] == ["project"]

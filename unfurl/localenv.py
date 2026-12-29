@@ -103,6 +103,24 @@ class RepoViewPath(NamedTuple):
     bare: Optional[bool]
 
 
+def is_ensemble_branch(folder: str, branch: str = "") -> bool:
+    """Whether ``folder``'s own ``unfurl.yaml`` says it's the branch of an ensemble, named ``branch`` if given."""
+    path = os.path.join(folder, DefaultNames.LocalConfig)
+    if not os.path.isfile(path):
+        return False
+    try:
+        config = LocalConfig(path, validate=False, readonly=True, safe_mode=True)
+    except UnfurlError:
+        logger.debug("Could not read %s", path, exc_info=True)
+        return False
+    return any(
+        tpl.get("branch")
+        and (not branch or tpl["branch"] == branch)
+        and not os.path.dirname(os.path.normpath(tpl.get("file") or ""))
+        for tpl in config.ensembles
+    )
+
+
 class Project:
     """
     A Unfurl project is a folder that contains at least a local configuration file (unfurl.yaml),
@@ -414,9 +432,8 @@ class Project:
         parent = parent_dir or self.projectRoot
         basename = name
         counter = 1
-        while os.path.exists(os.path.join(parent, name)) or any(
-            tpl.get("branch")
-            for tpl in self._ensembles_at_top(os.path.join(parent, name))
+        while os.path.exists(os.path.join(parent, name)) or self.has_ensemble_branch(
+            os.path.join(parent, name)
         ):
             name = basename + str(counter)
             counter += 1
@@ -441,6 +458,37 @@ class Project:
             )
             == top
         ]
+
+    def has_ensemble_branch(self, folder: str) -> bool:
+        """Whether ``folder`` is where an ensemble with its own branch is checked out."""
+        return any(
+            tpl.get("branch") for tpl in self._ensembles_at_top(folder)
+        ) or is_ensemble_branch(folder)
+
+    def get_ensemble_worktrees(self) -> List[GitRepo]:
+        """The ensembles on their own branches that are checked out in this project."""
+        folders = {
+            os.path.dirname(self.localConfig.adjust_path(tpl["file"])): None
+            for tpl in self.localConfig.ensembles
+            if tpl.get("branch") and tpl.get("file") and "project" not in tpl
+        }
+        repos = [
+            Repo.find_containing_git_repo(folder)
+            for folder in folders
+            if os.path.exists(os.path.join(folder, ".git"))
+        ]
+        return [repo for repo in repos if repo]
+
+    def move_working_dir(self, repo: Repo, folder: str) -> Repo:
+        """Move a repository that was just cloned into this project to ``folder``."""
+        del self.workingDirs[os.path.abspath(repo.working_dir)]
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        os.rename(repo.working_dir, folder)
+        Repo.ignore_dir(folder)
+        moved = Repo.find_containing_git_repo(folder)
+        assert moved
+        self.workingDirs[folder] = moved.as_repo_view()
+        return moved
 
     def _find_repo(
         self,
@@ -475,7 +523,7 @@ class Project:
                         continue
                     # revisions don't match but we'll return it if we don't find a better candidate
                     candidate = repository
-                elif not any(tpl.get("branch") for tpl in self._ensembles_at_top(dir)):
+                elif not self.has_ensemble_branch(dir):
                     # an ensemble's own branch only matches if it's asked for
                     return repository, repoURL, True
         credentials = candidate is None and self._credentials_for(repoURL)
