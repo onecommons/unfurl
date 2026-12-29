@@ -29,7 +29,7 @@ RUN . "$HOME/.cargo/env" && \
 FROM python:3.14-slim
 
 RUN apt-get -qq update && \
-    apt-get -qq install -y --no-install-recommends git curl unzip wget expect && \
+    apt-get -qq install -y --no-install-recommends git curl unzip wget expect openssh-client && \
     apt-get -qq clean -y && rm -rf /var/lib/apt/lists/*
 
 ARG TOFU_VERSION=1.13.1
