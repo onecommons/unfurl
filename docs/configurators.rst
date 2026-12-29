@@ -249,7 +249,56 @@ Inputs
   :annotations: A dictionary of annotations to add to the Kubernetes resource metadata.
   :expose: If ``true``, create a Kubernetes ingress record. If a string, use that string as the host name in the ingress record.
   :env: A dictionary of environment variables to merge with the container's environment.
+  :init_containers: A list of containers, in the same format as ``container``, to run to completion, in order, before the container starts. They can only mount volumes that ``container`` or one of the ``extra_containers`` also mounts.
+  :extra_containers: A list of containers to run alongside the container. See `Extra containers`.
   :overlays: A dictionary keyed by Kubernetes resource kind with values to merge into the generated resources of that kind. Applied after Kompose conversion.
+
+Extra containers
+----------------
+
+Use ``extra_containers`` to run other containers next to the main one, such as a background worker.
+They use the same format as ``container``, and run in the same pod:
+
+.. code-block:: yaml
+
+  inputs:
+    container:
+      image: example/app:1
+      ports: ["3000:3000"]
+      volumes: ["/var/app/data/uploads:/uploads"]
+    expose: foo.example.org
+    init_containers:
+      - container_name: migrate
+        image: example/app:1
+        command: [migrate]
+    extra_containers:
+      - container_name: worker
+        image: example/app:1
+        command: [worker]
+        volumes: ["/var/app/data/uploads:/uploads"]
+      - container_name: streaming
+        image: example/streaming:1
+        path: /api/streaming
+        expose: ["4000"]
+
+* The extra containers start after every init container finishes. If an init container's ``depends_on`` names an extra container, that one starts first instead and keeps running. This requires Kubernetes 1.29 or later: on earlier versions the app never starts.
+* If a container has a ``healthcheck`` and starts first, the containers after it wait until the check succeeds.
+* The containers reach each other by ``container_name``, and the main container as ``app``. They share one network address, so each needs its own ports.
+* Containers that mount the same source share one volume. Set the ``kompose.volume.size`` label on the first container that mounts a volume to set its size. The default is 100Mi.
+* If ``path`` is set, the Ingress sends requests for that path, and the paths below it, to the first port in the container's ``expose``.
+* Unfurl reports an error for a setting it can't convert.
+
+Changing any of the containers restarts all of them. Run a database as a separate component instead.
+
+.. warning::
+
+  Back up an extra container's data before you remove it from ``extra_containers``.
+  If it was the last one, or has a volume that no other container mounts, the next deploy fails until you tear down the app.
+  Tearing down the app deletes its volume claims, and on many clusters that deletes the files in them.
+
+Unfurl also creates a ``NetworkPolicy``, so other pods can only connect to the ports the main container and ``path`` publish.
+Some clusters don't enforce network policies, so protect any other port with a password.
+The account that deploys needs permission to create network policies.
 
 
 .. _prompt_artifact:

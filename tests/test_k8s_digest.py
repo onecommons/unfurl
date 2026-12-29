@@ -405,6 +405,21 @@ def test_kompose_doesnt_change_its_inputs(kompose_stub: None, compose_input: str
     assert deploy(saved, None)[1] == []
 
 
+def test_an_ensemble_deployed_before_extra_containers_doesnt_warn(
+    kompose_stub: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    saved, ran = deploy(RENDERED_INPUTS % CONTAINER_INPUT, None)
+    assert ran == ["host"]
+    before = "expose: true\n"
+    assert saved.count(before) == 2  # the operation's and the change record's
+    added = before + " " * 18 + "extra_containers: %s\n"
+    caplog.clear()
+    assert deploy(saved.replace(before, added % "null", 1), None)[1] == []
+    assert "Can't tell if" not in caplog.text
+    assert deploy(saved.replace(before, added % "[{image: busybox}]", 1), None)[1] == []
+    assert "Can't tell if extra_containers changed" in caplog.text
+
+
 APPLIES = """
 apiVersion: unfurl/v1.0.0
 kind: Ensemble

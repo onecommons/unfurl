@@ -1615,6 +1615,346 @@ def test_kompose_without_init_containers():
     assert "initContainers" not in definitions["app-deployment"]["spec"]["template"]["spec"]
 
 
+KOMPOSE_EXTRA = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        app:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Kompose
+                  inputs:
+                    service_name: test-app
+                    expose: app.example.com
+                    ingress_extras:
+                      spec:
+                        tls: [{hosts: [app.example.com], secretName: tls}]
+                    container:
+                      image: mastodon
+                      ports: ["8000:3000"]
+                      volumes: ["/data/system:/public/system:ro"]
+                      environment: {DB_HOST: db}
+                    init_containers:
+                      - container_name: migrate
+                        image: mastodon
+                        volumes: ["/data/cache:/cache"]
+                    extra_containers:
+                      - container_name: sidekiq
+                        image: mastodon
+                        command: [sh, -c, "echo $HOME"]
+                        user: "991:991"
+                        environment: {PASSWORD: pa$word, UNSET: null}
+                        volumes: ["/data/system:/public/system", "/data/cache:/cache"]
+                        healthcheck: {test: "ps | grep $X", interval: 5s, retries: 6}
+                        labels: {kompose.volume.size: 5Gi, com.example: ignored}
+                        depends_on: {migrate: {condition: service_completed_successfully}}
+                      - container_name: streaming
+                        image: streaming
+                        pull_policy: missing
+                        path: /api/v1/streaming
+                        expose: ["4000", "4001"]
+                        depends_on: [app, sidekiq]
+"""
+
+
+def _plain(value):
+    return json.loads(json.dumps(serialize_value(value)))
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_extra_containers():
+    tasks, errors = _render_kompose(KOMPOSE_EXTRA)
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    # nothing is left of the workloads kompose made for the extra containers
+    assert sorted((d["kind"], d["metadata"]["name"]) for d in definitions.values()) == [
+        ("Deployment", "test-app"),
+        ("Ingress", "test-app"),
+        ("NetworkPolicy", "test-app"),
+        ("PersistentVolumeClaim", "test-app-claim0"),
+        ("PersistentVolumeClaim", "test-app-sidekiq-claim0"),
+        ("Secret", "test-app-env"),
+        ("Service", "test-app"),
+    ]
+    spec = _plain(definitions["test-app-deployment"]["spec"])
+    # the null removes the rollingUpdate Kubernetes adds by default when this patches a Deployment
+    assert spec["strategy"] == {"type": "Recreate", "rollingUpdate": None}
+    pod_spec = spec["template"]["spec"]
+    assert pod_spec["hostAliases"] == [
+        {"ip": "127.0.0.1", "hostnames": ["app", "sidekiq", "streaming"]}
+    ]
+    app, sidekiq, streaming = pod_spec["containers"]
+    assert [app["name"], sidekiq["name"], streaming["name"]] == ["test-app", "sidekiq", "streaming"]
+
+    uploads = {"mountPath": "/public/system", "name": "test-app-claim0"}
+    cache = {"mountPath": "/cache", "name": "test-app-sidekiq-claim0"}
+    assert app["volumeMounts"] == [dict(uploads, readOnly=True)]
+    assert sidekiq["volumeMounts"] == [cache, uploads]
+    assert pod_spec["initContainers"][0]["volumeMounts"] == [cache]
+    assert pod_spec["volumes"] == [
+        {"name": name, "persistentVolumeClaim": {"claimName": name}}
+        for name in ("test-app-claim0", "test-app-sidekiq-claim0")
+    ]
+    claim = _plain(definitions["test-app-claim0-persistentvolumeclaim"]["spec"])
+    assert claim["accessModes"] == ["ReadWriteOnce"]
+    claim = _plain(definitions["test-app-sidekiq-claim0-persistentvolumeclaim"]["spec"])
+    assert claim["resources"]["requests"]["storage"] == "5Gi"
+
+    assert sidekiq["args"] == ["sh", "-c", "echo $HOME"]
+    assert sidekiq["securityContext"] == {"runAsUser": 991, "runAsGroup": 991}
+    assert sidekiq["livenessProbe"] == {
+        "exec": {"command": ["sh", "-c", "ps | grep $X"]},
+        "periodSeconds": 5,
+        "failureThreshold": 6,
+    }
+    assert _env_values(definitions, sidekiq) == {"PASSWORD": "pa$word"}
+    assert sidekiq["imagePullPolicy"] == "Always"
+    assert streaming["imagePullPolicy"] == "IfNotPresent"
+
+    service = _plain(definitions["test-app-service"]["spec"])
+    assert [(p["name"], p["port"], p["targetPort"]) for p in service["ports"]] == [
+        ("8000", 8000, 3000),
+        ("4000", 4000, 4000),
+    ]
+    ingress = _plain(definitions["test-app-ingress"]["spec"])
+    assert ingress["tls"][0]["secretName"] == "tls"
+    assert len(ingress["rules"]) == 1 and ingress["rules"][0]["host"] == "app.example.com"
+    assert [
+        (p["path"], p["pathType"], p["backend"]["service"]["name"], p["backend"]["service"]["port"])
+        for p in ingress["rules"][0]["http"]["paths"]
+    ] == [
+        ("/api/v1/streaming", "Prefix", "test-app", {"number": 4000}),
+        ("/", "Prefix", "test-app", {"number": 8000}),
+    ]
+    # a policy matches the container's port, not the service's, and 4001 isn't published
+    assert _plain(definitions["test-app-networkpolicy"]["spec"]) == {
+        "podSelector": {"matchLabels": spec["selector"]["matchLabels"]},
+        "policyTypes": ["Ingress"],
+        "ingress": [
+            {"ports": [{"protocol": "TCP", "port": 3000}, {"protocol": "TCP", "port": 4000}]}
+        ],
+    }
+    # the policy is there before the pod is
+    used = kompose._resources_used(definitions)
+    assert "test-app-networkpolicy" in used["test-app-deployment"]
+
+
+KOMPOSE_SIDECARS = """
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    topology_template:
+      node_templates:
+        app:
+          type: tosca:Root
+          interfaces:
+            Standard:
+              operations:
+                configure:
+                  implementation: Kompose
+                  inputs:
+                    service_name: test-app
+                    container:
+                      image: web
+                      depends_on: {db: {condition: service_healthy}}
+                    init_containers:
+                      - {container_name: prepare, image: busybox, volumes: ["/data/db:/data"]}
+                      - container_name: migrate
+                        image: web
+                        depends_on: {db: {condition: service_healthy}}
+                      - {container_name: seed, image: web}
+                    extra_containers:
+                      - {container_name: worker, image: web, depends_on: [migrate, db]}
+                      - container_name: db
+                        image: postgres
+                        command: [postgres, -c, "a=$b"]
+                        shm_size: 256mb
+                        environment: {POSTGRES_USER: me}
+                        volumes: ["/data/db:/var/lib/postgresql/data"]
+                        healthcheck: {test: [CMD, pg_isready], interval: 5s, retries: 60}
+                        depends_on: [config]
+                      - {container_name: config, image: config}
+"""
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_init_container_waits_for_an_extra_container():
+    """An extra container that an init container needs starts before it and keeps running."""
+    tasks, errors = _render_kompose(KOMPOSE_SIDECARS)
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    pod_spec = _plain(definitions["test-app-deployment"]["spec"]["template"]["spec"])
+    assert [c["name"] for c in pod_spec["containers"]] == ["test-app", "worker"]
+    init_containers = pod_spec["initContainers"]
+    assert [(c["name"], c.get("restartPolicy")) for c in init_containers] == [
+        ("prepare", None),
+        ("config", "Always"),
+        ("db", "Always"),
+        ("migrate", None),
+        ("seed", None),
+    ]
+    prepare, _, db, *_ = init_containers
+    probe = {"exec": {"command": ["pg_isready"]}, "periodSeconds": 5, "failureThreshold": 60}
+    assert db["startupProbe"] == db["livenessProbe"] == probe
+    assert db["args"] == ["postgres", "-c", "a=$b"]
+    assert _env_values(definitions, db) == {"POSTGRES_USER": "me"}
+    assert prepare["volumeMounts"][0]["name"] == db["volumeMounts"][0]["name"]
+    assert db["volumeMounts"][1] == {"mountPath": "/dev/shm", "name": "test-app-db-shm"}
+    assert {
+        "name": "test-app-db-shm",
+        "emptyDir": {"medium": "Memory", "sizeLimit": str(256 * 1024 * 1024)},
+    } in pod_spec["volumes"]
+    assert pod_spec["hostAliases"][0]["hostnames"] == ["app", "worker", "db", "config"]
+
+
+@pytest.mark.parametrize(
+    "size, expected",
+    [(1024, 1024), ("64", 64), ("64b", 64), ("2k", 2048), ("256mb", 256 << 20), ("1G", 1 << 30)],
+)
+def test_kompose_parse_size(size, expected):
+    assert kompose._parse_size(None, size) == expected
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_empty_depends_on():
+    """An init container that waits for nothing doesn't make an extra container start first."""
+    waits = "depends_on: {db: {condition: service_healthy}}\n                      - {container_name: seed"
+    src = KOMPOSE_SIDECARS.replace(waits, waits.replace("{db: {condition: service_healthy}}", "{}"))
+    src = src.replace("                      depends_on: {db: {condition: service_healthy}}\n                    init", "                    init")
+    assert src.count("service_healthy") == 0
+    tasks, errors = _render_kompose(src)
+    assert tasks and not errors
+    pod_spec = tasks[0].target.attributes["definitions"]["test-app-deployment"]["spec"]["template"]["spec"]
+    assert [c["name"] for c in pod_spec["initContainers"]] == ["prepare", "migrate", "seed"]
+    assert [c["name"] for c in pod_spec["containers"]] == ["test-app", "worker", "db", "config"]
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ("healthcheck: {test: [CMD, pg_isready], interval: 5s, retries: 60}", "", "it has no healthcheck"),
+        ("depends_on: [config]", "depends_on: [seed]", 'init container "seed" must be before'),
+        ("depends_on: [config]", "depends_on: [worker]", "wait for each other"),
+        ("depends_on: [config]", "depends_on: {config: {condition: service_completed_successfully}}", "is only supported if"),
+        ('image: busybox, volumes: ["/data/db:/data"]', "image: busybox, depends_on: [seed]", "must be before"),
+    ],
+)
+def test_kompose_start_order_errors(old, new, message, caplog):
+    assert KOMPOSE_SIDECARS.count(old) == 1
+    tasks, errors = _render_kompose(KOMPOSE_SIDECARS.replace(old, new))
+    assert not tasks and errors
+    assert message in caplog.text
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_extra_container_environment_is_unchanged():
+    """Text that YAML could read as another type stays the same in both containers."""
+    values = ["yes", "on", "012", "1e3", "12:30", "null", "~", "0x1f", "1_000", "2020-01-01", " a\nb: c\n", "é"]
+    environment = {f"VAR{index}": value for index, value in enumerate(values)}
+    src = KOMPOSE_EXTRA.replace("{DB_HOST: db}", json.dumps(environment))
+    src = src.replace("{PASSWORD: pa$word, UNSET: null}", json.dumps(environment))
+    tasks, errors = _render_kompose(src)
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    app, sidekiq, _ = definitions["test-app-deployment"]["spec"]["template"]["spec"]["containers"]
+    assert _env_values(definitions, app) == environment
+    assert _env_values(definitions, sidekiq) == environment
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_extra_container_without_a_claim():
+    """A tmpfs isn't shared between pods, so the app can still have replicas."""
+    src = KOMPOSE_EXTRA.replace(
+        'volumes: ["/data/system:/public/system", "/data/cache:/cache"]', "tmpfs: [/tmp]"
+    )
+    src = src.replace('                        volumes: ["/data/cache:/cache"]\n', "")
+    src = src.replace('                      volumes: ["/data/system:/public/system:ro"]\n', "                      deploy: {replicas: 2}\n")
+    tasks, errors = _render_kompose(src)
+    assert tasks and not errors
+    spec = _plain(tasks[0].target.attributes["definitions"]["test-app-deployment"]["spec"])
+    assert spec["replicas"] == 2 and "strategy" not in spec
+    assert [v["name"] for v in spec["template"]["spec"]["volumes"]] == ["test-app-sidekiq-tmpfs0"]
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+def test_kompose_extra_container_of_a_private_app():
+    """Without a published port, no other pod can connect."""
+    src = KOMPOSE_EXTRA.replace("                    expose: app.example.com\n", "")
+    src = src.replace('                      ports: ["8000:3000"]\n', "")
+    src = src.replace("                        path: /api/v1/streaming\n", "")
+    src = src[: src.index("                    ingress_extras:")] + src[src.index("                    container:") :]
+    tasks, errors = _render_kompose(src)
+    assert tasks and not errors
+    definitions = tasks[0].target.attributes["definitions"]
+    assert not [d for d in definitions.values() if d["kind"] in ("Service", "Ingress")]
+    assert _plain(definitions["test-app-networkpolicy"]["spec"]["ingress"]) == []
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ('expose: ["4000", "4001"]', "ports: ['4000:4000']", "can not publish ports"),
+        ('expose: ["4000", "4001"]', "", "must expose a port"),
+        ('expose: ["4000", "4001"]', 'expose: ["3000"]', "port 3000 of extra container"),
+        ('expose: ["4000", "4001"]', 'expose: ["8000"]', "already published by the main container"),
+        ("path: /api/v1/streaming", "path: /api/*", "not a valid path"),
+        ("expose: app.example.com", "", '"expose" must be set'),
+        ("image: streaming", "cpus: 2", "aren't supported on Kubernetes: cpus"),
+        ("image: streaming", "image: streaming\n                        shm_size: 1.5x", 'not a valid size: "1.5x"'),
+        ("image: streaming", "", "must specify an image"),
+        ('user: "991:991"', "user: mastodon", "must be numeric"),
+        ('user: "991:991"', 'restart: "no"', "always restarts"),
+        ("com.example: ignored", "kompose.controller.type: daemonset", "can't set the label"),
+        ("container_name: streaming", "container_name: app", 'two containers are named "app"'),
+        ("container_name: streaming", "container_name: migrate", 'named "migrate"'),
+        ("[app, sidekiq]", "[db]", 'depends on "db", which doesn\'t exist'),
+        ("[app, sidekiq]", "{sidekiq: {condition: service_healthy}}", "an init container also waits for it"),
+        ('volumes: ["/data/cache:/cache"]', "depends_on: [sidekiq]", "wait for each other: migrate, sidekiq"),
+        ('volumes: ["/data/cache:/cache"]', "depends_on: [app]", 'can\'t wait for "app"'),
+        (
+            'volumes: ["/data/cache:/cache"]',
+            "depends_on: {streaming: {condition: service_healthy}}",
+            'can\'t wait for "app"',
+        ),
+        (
+            "service_name: test-app",
+            "service_name: test-app\n                    labels: {kompose.controller.type: daemonset}",
+            "can't be more than one replica",
+        ),
+    ],
+)
+def test_kompose_extra_containers_errors(old, new, message, caplog):
+    assert old in KOMPOSE_EXTRA
+    tasks, errors = _render_kompose(KOMPOSE_EXTRA.replace(old, new))
+    assert not tasks and errors
+    assert message in caplog.text
+
+
 LITERAL_DOLLARS = ["pa$word", "${X}", "$$", "$(X)", "$", "a $ b"]
 
 KOMPOSE_DOLLARS = f"""

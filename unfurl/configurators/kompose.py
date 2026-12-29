@@ -32,12 +32,14 @@
               env: {} # merged with container.environment
               overlays: {} # merged with resources
               init_containers: [] # run to completion before the container, as the pod's initContainers
+              extra_containers: [] # run alongside the container, in the same pod
 Environment variables are moved to a Kubernetes Secret named after the workload ("<name>-env"), except those that already use "valueFrom".
 
 Note overlays and extras won't be in the rendered kompose files but applied when createing the kubernetes resources to deploy
 
 """
 
+from dataclasses import dataclass
 from typing import cast, Union, Optional, TYPE_CHECKING, Dict, Any, List, Mapping, Sequence, Tuple
 from toscaparser.elements.portspectype import PortSpec
 from ..tosca_plugins.functions import to_dns_label
@@ -55,8 +57,10 @@ from ..support import ContainerImage
 from ..runtime import EntityInstance
 from ..logs import getLogger
 from base64 import b64encode
+from copy import deepcopy
 import os
 import os.path
+import posixpath
 import re
 import shlex
 import subprocess
@@ -86,6 +90,39 @@ KOMPOSE_ARG_VAR = re.compile(r"\$\(([a-zA-Z0-9]*)\)")
 MIN_KOMPOSE_VERSION = (1, 28, 0)
 # by resolved path, None if its version couldn't be parsed
 _kompose_versions: Dict[str, Optional[Tuple[int, int, int]]] = {}
+
+# the compose keys of an extra container that kompose converts, as is
+EXTRA_CONTAINER_KEYS = (
+    "cap_add",
+    "cap_drop",
+    "command",
+    "entrypoint",
+    "expose",
+    "image",
+    "mem_limit",
+    "privileged",
+    "read_only",
+    "stdin_open",
+    "tmpfs",
+    "tty",
+    "user",
+    "working_dir",
+)
+# and those that Unfurl converts
+EXTRA_CONTAINER_OPTIONS = (
+    "container_name",
+    "depends_on",
+    "environment",
+    "healthcheck",
+    "labels",
+    "path",
+    "pull_policy",
+    "restart",
+    "shm_size",
+    "volumes",
+)
+COMPOSE_SIZE = re.compile(r"(\d+)\s*([kmg]?)b?", re.IGNORECASE)
+EXTRA_CONTAINER_PATH = re.compile(r"/[^*\s]+")
 
 # not task.logger, which demotes warnings while rendering
 logger = getLogger("unfurl")
@@ -118,7 +155,12 @@ class KomposeInputs(ShellInputs):
     :param env: A dictionary of environment variables to add to the container.
     :param init_containers: Containers (in the same format as ``container``) to run to completion,
       in order, before the container starts. They are added to the workload as ``initContainers``
-      and can only mount volumes that ``container`` also mounts.
+      and can only mount volumes that ``container`` or one of ``extra_containers`` also mounts.
+    :param extra_containers: Containers (in the same format as ``container``) to run alongside the
+      container, in the same pod. They start after the init containers, except those that an init
+      container's ``depends_on`` names, which start before it. The containers can reach
+      each other by ``container_name``, and ``container`` as "app". Set ``path`` to send the
+      requests whose path starts with it to the container's first ``expose`` port.
     """
     files: Union[None, Dict[str, Dict[str, Any]]] = None
     container: Union[None, "unfurl_datatypes_DockerContainer"] = None
@@ -134,6 +176,7 @@ class KomposeInputs(ShellInputs):
     overlays: Union[None, Dict[str, Dict[str, Any]]] = None
     env: Union[None, Dict[str, str]] = None
     init_containers: Union[None, List["unfurl_datatypes_DockerContainer"]] = None
+    extra_containers: Union[None, Sequence["unfurl_datatypes_DockerContainer"]] = None
 
 def _get_service(compose: dict, service_name: Optional[str] = None) -> dict:
     if service_name:
@@ -146,7 +189,7 @@ def _add_labels(service: dict, labels: dict):
     service.setdefault("labels", {}).update(labels)
 
 
-def _named_volumes(volumes: List[Union[str, dict]]) -> List[str]:
+def _named_volumes(volumes: Sequence[Union[str, dict]]) -> List[str]:
     """Return the named volume sources in compose ``volumes`` (not host paths or anonymous volumes)."""
     names = []
     for volume in volumes:
@@ -245,6 +288,7 @@ class KomposeConfigurator(ShellConfigurator):
     _compared_inputs = (
         "container",
         "env",
+        "extra_containers",
         "files",
         "ingress_extras",
         "init_containers",
@@ -281,6 +325,8 @@ class KomposeConfigurator(ShellConfigurator):
             name
             for name in self._compared_inputs
             if name in task.inputs and name not in recorded
+            # an ensemble deployed before this input existed didn't record it
+            and not (name == "extra_containers" and not task.inputs.get(name))
         ]
         if missing:
             # not task.logger, which lowers the level while planning
@@ -364,13 +410,9 @@ class KomposeConfigurator(ShellConfigurator):
                     # port isn't specified, set the service's port
                     labels[key] = PortSpec.make(main_service["ports"][0])["source"]
         # kompose ignores compose's pull_policy key, so it's set with kompose's label
-        pull_policy = str(main_service.pop("pull_policy", None) or "always")
-        if pull_policy.lower() not in PULL_POLICIES:
-            raise UnfurlTaskError(
-                task,
-                f'pull_policy "{pull_policy}" isn\'t supported on Kubernetes: use one of always, never or missing',
-            )
-        labels["kompose.image-pull-policy"] = PULL_POLICIES[pull_policy.lower()]
+        labels["kompose.image-pull-policy"] = _pull_policy(
+            task, main_service.pop("pull_policy", None)
+        )
         # create the output directory:
         output_dir = cwd.get_current_path(self._output_dir)
         if not os.path.isdir(output_dir):
@@ -400,6 +442,19 @@ class KomposeConfigurator(ShellConfigurator):
                 "true" if isinstance(expose, bool) else expose
             )
         _add_labels(main_service, escape_chars(labels))
+        init_containers = task.inputs.get_copy("init_containers") or []
+        # init container volumes aren't compose syntax, so compare them with the unescaped paths
+        volumes = [
+            escape_chars(v, "$$", "$") for v in main_service.get("volumes") or []
+        ]
+        extra_containers, start_order = _add_extra_services(
+            task,
+            compose,
+            service_name,
+            task.inputs.get_copy("extra_containers") or [],
+            init_containers,
+            volumes,
+        )
 
         # map "files" to configmap
         # XXX
@@ -424,13 +479,17 @@ class KomposeConfigurator(ShellConfigurator):
             task.logger.debug("setting extras to:\n%s", extras)
         if not self._handle_result(task, result, cwd.cwd):
             raise UnfurlTaskError(task, "kompose convert failed")
-        init_containers = task.inputs.get_copy("init_containers") or []
-        # init container volumes aren't compose syntax, so compare them with the unescaped paths
-        volumes = [
-            escape_chars(v, "$$", "$") for v in main_service.get("volumes") or []
-        ]
+        if extra_containers:
+            _merge_extra_containers(
+                task, output_dir, service_name, volumes, extra_containers
+            )
         definitions = self.save_definitions(
-            task, output_dir, extras, init_containers, volumes
+            task,
+            output_dir,
+            extras,
+            init_containers,
+            [volumes, *(extra.volumes for extra in extra_containers)],
+            start_order,
         )
         task.target.attributes["definitions"] = definitions
         return definitions
@@ -441,7 +500,8 @@ class KomposeConfigurator(ShellConfigurator):
         out_path,
         extras,
         init_containers: Optional[List[dict]] = None,
-        volumes: Optional[List[str]] = None,
+        volumes: Optional[List[List[str]]] = None,
+        start_order: Optional[List[str]] = None,
     ):
         files = os.listdir(out_path)
         # add each file as a Unfurl k8s resource so unfurl can manage them (in particular, delete them)
@@ -453,7 +513,7 @@ class KomposeConfigurator(ShellConfigurator):
         for filename in files:
             name = Path(filename).stem
             definition = _load_resource_file(
-                task, out_path, filename, extras, init_containers, volumes
+                task, out_path, filename, extras, init_containers, volumes, start_order
             )
             secret, digest = _move_env_to_secret(task, definition)
             if secret:
@@ -511,7 +571,7 @@ class KomposeConfigurator(ShellConfigurator):
 def standard_interface(kind: str, timeout: Optional[float]) -> dict:
     timeout = timeout or TIMEOUT
     delay = 10
-    configuration: Dict[str, Union[bool, float, Dict[str, str]]] = {}
+    configuration: Dict[str, Union[bool, float, Dict[str, str], List[str]]] = {}
     if timeout:
         configuration.update(wait=True, wait_timeout=timeout)
     if kind == "Deployment":
@@ -539,23 +599,481 @@ SECRET_KEY_INVALID = re.compile(r"[^-._a-zA-Z0-9]")
 
 def _split_volume(task: TaskView, volume: Any) -> Tuple[str, str, bool]:
     if not isinstance(volume, str) or volume.count(":") not in (1, 2):
-        raise UnfurlTaskError(task, f'unsupported volume for an init container: "{volume}"')
+        raise UnfurlTaskError(task, f'unsupported volume for an init or extra container: "{volume}"')
     source, target, *mode = volume.split(":")
     return source, target, mode == ["ro"]
 
 
-def _render_init_containers(
-    task: TaskView, init_containers: List[dict], volumes: List[str], pod_spec: dict
-) -> List[dict]:
-    """Convert compose-style container specs to Kubernetes initContainers that share the pod's volumes."""
-    mount_names = {
-        mount["mountPath"]: mount["name"]
-        for mount in pod_spec["containers"][0].get("volumeMounts") or []
+def _pull_policy(task: TaskView, policy: Optional[str]) -> str:
+    """Convert compose's ``pull_policy`` to Kubernetes' ``imagePullPolicy``."""
+    pull_policy = str(policy or "always")
+    if pull_policy.lower() not in PULL_POLICIES:
+        raise UnfurlTaskError(
+            task,
+            f'pull_policy "{pull_policy}" isn\'t supported on Kubernetes: use one of always, never or missing',
+        )
+    return PULL_POLICIES[pull_policy.lower()]
+
+
+def _parse_user(task: TaskView, kind: str, user: Any) -> Tuple[int, Optional[int]]:
+    uid, _, gid = str(user).partition(":")
+    if not uid.isdigit() or (gid and not gid.isdigit()):
+        raise UnfurlTaskError(
+            task, f'{kind} container user must be numeric on Kubernetes: "{user}"'
+        )
+    return int(uid), int(gid) if gid else None
+
+
+@dataclass
+class _ExtraContainer:
+    name: str
+    service_name: str
+    "Its name in the compose file"
+    volumes: List[str]
+    path: Optional[str]
+    port: Optional[int]
+    "The port that serves ``path``"
+    shm_size: Optional[int] = None
+    "The size of /dev/shm in bytes"
+
+
+def _container_ports(task: TaskView, service: dict) -> List[int]:
+    """Return the container ports in a compose service's ``ports`` and ``expose``."""
+    ports = []
+    for port in (service.get("ports") or []) + (service.get("expose") or []):
+        # drop the host address of "127.0.0.1:80:8080"
+        spec = port if isinstance(port, dict) else str(port).split(":")[-1].split("/")[0]
+        target = str(spec["target"] if isinstance(spec, dict) else spec)
+        if not target.isdigit():
+            raise UnfurlTaskError(
+                task, f'unsupported port when there are extra containers: "{port}"'
+            )
+        ports.append(int(target))
+    return list(dict.fromkeys(ports))
+
+
+def _parse_size(task: TaskView, size: Union[str, int]) -> int:
+    """Convert a compose size such as "256mb" to bytes."""
+    match = COMPOSE_SIZE.fullmatch(str(size).strip())
+    if not match:
+        raise UnfurlTaskError(task, f'not a valid size: "{size}"')
+    return int(match[1]) * 1024 ** ["", "k", "m", "g"].index(match[2].lower())
+
+
+def _depends_on(container: dict) -> Dict[str, str]:
+    """Return the condition for each container in a compose ``depends_on``, by name."""
+    depends_on = container.get("depends_on") or []
+    if not isinstance(depends_on, Mapping):
+        depends_on = dict.fromkeys(depends_on)
+    return {
+        to_dns_label(name): (options or {}).get("condition") or "service_started"
+        for name, options in depends_on.items()
     }
+
+
+def _start_order(
+    task: TaskView,
+    main: dict,
+    init_containers: Dict[str, dict],
+    extra_containers: Dict[str, dict],
+) -> List[str]:
+    """Return the init containers and the extra containers they wait for, in the order they start.
+
+    Return an empty list if they don't wait for any."""
+    depends = {
+        name: _depends_on(container)
+        for name, container in [("app", main), *init_containers.items(), *extra_containers.items()]
+    }
+    for name, dependencies in depends.items():
+        for dependency in dependencies:
+            if dependency not in depends:
+                raise UnfurlTaskError(
+                    task, f'container "{name}" depends on "{dependency}", which doesn\'t exist'
+                )
+
+    order: List[str] = []
+    starting: List[str] = []
+
+    def start(name: str) -> None:
+        if name in order:
+            return
+        starting.append(name)
+        for dependency in depends[name]:
+            if dependency == "app":
+                raise UnfurlTaskError(
+                    task,
+                    f'container "{name}" can\'t wait for "app": it starts after the init containers',
+                )
+            if dependency in starting:
+                raise UnfurlTaskError(
+                    task, f"containers wait for each other: {', '.join(starting)}"
+                )
+            start(dependency)
+        starting.pop()
+        order.append(name)
+
+    previous: Optional[str] = None
+    for name in init_containers:
+        if previous:
+            start(previous)
+            if name in order:
+                raise UnfurlTaskError(
+                    task, f'init container "{name}" must be before the containers that wait for it'
+                )
+        previous = name
+    if previous:
+        start(previous)
+
+    for name, dependencies in depends.items():
+        for dependency, condition in dependencies.items():
+            if dependency in init_containers or condition == "service_started":
+                continue
+            healthcheck = extra_containers.get(dependency, {}).get("healthcheck")
+            if condition != "service_healthy" or dependency not in order:
+                raise UnfurlTaskError(
+                    task,
+                    f'container "{name}" can\'t wait for "{dependency}" on Kubernetes: '
+                    f'"{condition}" is only supported if it\'s "service_healthy" and an init container also waits for it',
+                )
+            if not _healthcheck(healthcheck or {}):
+                raise UnfurlTaskError(
+                    task,
+                    f'container "{name}" waits for "{dependency}" to be healthy, but it has no healthcheck',
+                )
+    return order if any(name in extra_containers for name in order) else []
+
+
+def _move_sidecars(pod_spec: dict, start_order: List[str]) -> None:
+    """Move the containers in ``start_order`` to the init containers, as sidecars that keep running."""
+    containers = {container["name"]: container for container in pod_spec["containers"]}
+    init_containers = {init["name"]: init for init in pod_spec["initContainers"]}
+    for name in start_order:
+        if name in init_containers:
+            continue
+        sidecar = containers.pop(name)
+        sidecar["restartPolicy"] = "Always"
+        if "livenessProbe" in sidecar:
+            # the next container starts when this succeeds
+            sidecar["startupProbe"] = deepcopy(sidecar["livenessProbe"])
+        init_containers[name] = sidecar
+    pod_spec["containers"] = list(containers.values())
+    pod_spec["initContainers"] = [init_containers[name] for name in start_order]
+
+
+def _healthcheck(healthcheck: dict) -> Optional[dict]:
+    """Return a ``healthcheck`` whose command kompose can convert, or None if it's disabled."""
+    test = healthcheck.get("test")
+    if healthcheck.get("disable") or not test or test == ["NONE"]:
+        return None
+    if isinstance(test, str):
+        test = ["CMD-SHELL", test]
+    if test[0] == "CMD-SHELL":  # kompose runs the whole string as the command's name
+        test = ["CMD", "sh", "-c", *test[1:]]
+    return dict(healthcheck, test=test)
+
+
+def _extra_service(task: TaskView, name: str, extra: dict) -> dict:
+    """Convert an extra container to a compose service, without its volumes."""
+    if extra.get("ports"):
+        raise UnfurlTaskError(
+            task, f'extra container "{name}" can not publish ports, use expose'
+        )
+    unsupported = [
+        key
+        for key, value in extra.items()
+        if value is not None
+        and key not in EXTRA_CONTAINER_KEYS
+        and key not in EXTRA_CONTAINER_OPTIONS
+        and key != "ports"
+    ]
+    if unsupported:
+        raise UnfurlTaskError(
+            task,
+            f'extra container "{name}" has settings that aren\'t supported on Kubernetes: {", ".join(unsupported)}',
+        )
+    if not extra.get("image"):
+        raise UnfurlTaskError(task, f'extra container "{name}" must specify an image')
+    if extra.get("user"):
+        _parse_user(task, "extra", extra["user"])
+    if extra.get("restart") not in (None, "always", "unless-stopped"):
+        raise UnfurlTaskError(
+            task,
+            f'extra container "{name}" always restarts on Kubernetes: restart can\'t be "{extra["restart"]}"',
+        )
+    labels = {
+        key: value
+        for key, value in (extra.get("labels") or {}).items()
+        if key.startswith("kompose.")
+    }
+    for key in labels:
+        if not key.startswith("kompose.volume."):
+            raise UnfurlTaskError(
+                task, f'extra container "{name}" can\'t set the label "{key}"'
+            )
+    labels["kompose.image-pull-policy"] = _pull_policy(task, extra.get("pull_policy"))
+    service = {key: extra[key] for key in EXTRA_CONTAINER_KEYS if extra.get(key) is not None}
+    service.update(container_name=name, restart="always", labels=labels)
+    env = {k: v for k, v in (extra.get("environment") or {}).items() if v is not None}
+    if env:
+        service["environment"] = env
+    healthcheck = _healthcheck(extra.get("healthcheck") or {})
+    if healthcheck:
+        service["healthcheck"] = healthcheck
+    return service
+
+
+def _add_extra_services(
+    task: TaskView,
+    compose: dict,
+    main_name: str,
+    extra_containers: List[dict],
+    init_containers: List[dict],
+    main_volumes: List[Any],
+) -> Tuple[List[_ExtraContainer], List[str]]:
+    """Add the extra containers to ``compose`` for kompose to convert, each as a service.
+
+    Return them and the names of the containers that start before the main one, if any are extra."""
+    if not extra_containers:
+        return [], []
+    main_service = compose["services"][main_name]
+    init_names = [
+        to_dns_label(init.get("container_name") or f"init-{index}")
+        for index, init in enumerate(init_containers)
+    ]
+    taken = ["app", main_name, to_dns_label(main_service.get("container_name") or main_name)]
+    taken += init_names
+    used_ports = _container_ports(task, main_service)
+    extras: List[_ExtraContainer] = []
+    services: List[dict] = []
+    for index, container in enumerate(extra_containers):
+        name = to_dns_label(container.get("container_name") or f"extra-{index}")
+        if name in taken:
+            raise UnfurlTaskError(task, f'two containers are named "{name}"')
+        taken.append(name)
+        services.append(_extra_service(task, name, container))
+        ports = _container_ports(task, container)
+        for port in ports:
+            if port in used_ports:
+                raise UnfurlTaskError(
+                    task,
+                    f'port {port} of extra container "{name}" is already used: containers share their ports on Kubernetes',
+                )
+        used_ports += ports
+        path = container.get("path")
+        if path and not EXTRA_CONTAINER_PATH.fullmatch(path):
+            raise UnfurlTaskError(task, f'not a valid path: "{path}"')
+        if path and not ports:
+            raise UnfurlTaskError(
+                task, f'extra container "{name}" has a path so it must expose a port'
+            )
+        service_name = cast(str, to_dns_label(f"{main_name}-{name}", max=NAMEMAX))
+        if service_name in compose["services"]:
+            raise UnfurlTaskError(task, f'two services are named "{service_name}"')
+        volumes = container.get("volumes") or []
+        shm_size = container.get("shm_size")
+        extras.append(
+            _ExtraContainer(
+                name,
+                service_name,
+                volumes,
+                path,
+                ports[0] if ports else None,
+                None if shm_size is None else _parse_size(task, shm_size),
+            )
+        )
+
+    start_order = _start_order(
+        task,
+        main_service,
+        dict(zip(init_names, init_containers)),
+        {extra.name: container for extra, container in zip(extras, extra_containers)},
+    )
+    # its containers aren't compose services with those names, so kompose can't find them
+    main_service.pop("depends_on", None)
+    _share_volumes(task, main_service, main_volumes, extras, services)
+    for extra, service in zip(extras, services):
+        compose["services"][extra.service_name] = escape_chars(service)
+        for volume in _named_volumes(extra.volumes):
+            compose.setdefault("volumes", {}).setdefault(volume, {})
+    return extras, start_order
+
+
+def _mounts(task: TaskView, volumes: List[Any]) -> List[Tuple[str, str, bool]]:
+    return [
+        _split_volume(task, volume)
+        for volume in volumes
+        if isinstance(volume, str) and volume.count(":") in (1, 2)
+    ]
+
+
+def _share_volumes(
+    task: TaskView,
+    main_service: dict,
+    main_volumes: List[Any],
+    extras: List[_ExtraContainer],
+    services: List[dict],
+) -> None:
+    """Set each volume on the first service that mounts it, so kompose creates one claim for it.
+
+    It's read-only if no container writes to it."""
+    main_mounts = _mounts(task, main_volumes)
+    extra_mounts = [[_split_volume(task, v) for v in extra.volumes] for extra in extras]
+    writable = {
+        source
+        for mounts in [main_mounts, *extra_mounts]
+        for source, _, read_only in mounts
+        if not read_only
+    }
+    if main_mounts:
+        main_service["volumes"] = [
+            volume[: -len(":ro")]
+            if isinstance(volume, str)
+            and volume.endswith(":ro")
+            and escape_chars(volume, "$$", "$").split(":")[0] in writable
+            else volume
+            for volume in main_service["volumes"]
+        ]
+    seen = {source for source, _, _ in main_mounts}
+    for mounts, service in zip(extra_mounts, services):
+        volumes = []
+        for source, target, _ in mounts:
+            if source not in seen:
+                seen.add(source)
+                volumes.append(f"{source}:{target}" + ("" if source in writable else ":ro"))
+        if volumes:
+            service["volumes"] = volumes
+
+
+def _merge_extra_containers(
+    task: TaskView,
+    out_path: str,
+    main_name: str,
+    main_volumes: List[Any],
+    extras: List[_ExtraContainer],
+) -> None:
+    """Move the extra containers from the workloads kompose generated for them to the main one."""
+    generated: Dict[Tuple[str, str], Tuple[Path, dict]] = {}
+    for path in Path(out_path).iterdir():
+        definition = yaml.load(path.read_text())
+        kind = "workload" if definition["kind"] in WORKLOAD_KINDS else definition["kind"]
+        generated[kind, definition["metadata"]["name"]] = path, definition
+
+    workload_path, workload = generated["workload", main_name]
+    pod_spec = workload["spec"]["template"]["spec"]
+    for extra in extras:
+        path, definition = generated["workload", extra.service_name]
+        extra_spec = definition["spec"]["template"]["spec"]
+        pod_spec["containers"].extend(extra_spec["containers"])
+        extra_volumes = extra_spec.get("volumes") or []
+        if extra_volumes:
+            pod_spec.setdefault("volumes", []).extend(extra_volumes)
+        if any("persistentVolumeClaim" in volume for volume in extra_volumes):
+            if workload["kind"] == "DaemonSet" or workload["spec"].get("replicas", 1) > 1:
+                raise UnfurlTaskError(
+                    task,
+                    f'extra container "{extra.name}" has a volume so there can\'t be more than one replica',
+                )
+            if workload["kind"] == "Deployment":
+                # or an update starts a second pod that uses the same files.
+                # Kubernetes rejects Recreate if it keeps the default rollingUpdate
+                workload["spec"]["strategy"] = dict(type="Recreate", rollingUpdate=None)
+        if extra.shm_size is not None:
+            shm = f"{extra.service_name}-shm"
+            memory = dict(medium="Memory", sizeLimit=str(extra.shm_size))
+            pod_spec.setdefault("volumes", []).append(dict(name=shm, emptyDir=memory))
+            extra_spec["containers"][0].setdefault("volumeMounts", []).append(
+                dict(mountPath="/dev/shm", name=shm)
+            )
+        path.unlink()
+        if ("Service", extra.service_name) in generated:
+            generated["Service", extra.service_name][0].unlink()
+
+    claims: Dict[str, str] = {}
+    all_volumes = [main_volumes, *(extra.volumes for extra in extras)]
+    for container, volumes in zip(pod_spec["containers"], all_volumes):
+        by_path = {m["mountPath"]: m for m in container.get("volumeMounts") or []}
+        for source, target, read_only in _mounts(task, volumes):
+            mount = by_path.get(target) or by_path.get(posixpath.normpath(target))
+            if mount:
+                claims.setdefault(source, mount["name"])
+            else:
+                mount = dict(mountPath=target, name=claims[source])
+                container.setdefault("volumeMounts", []).append(mount)
+            if read_only:
+                mount["readOnly"] = True
+
+    names = ["app", *(extra.name for extra in extras)]
+    pod_spec["hostAliases"] = [dict(ip="127.0.0.1", hostnames=names)]
+    _write_definition(workload_path, workload)
+
+    service_path, service = generated.get(("Service", main_name), (None, None))
+    for extra in extras:
+        if extra.path:
+            ingress_path, ingress = generated.get(("Ingress", main_name), (None, None))
+            if not service_path or not service or not ingress_path or not ingress:
+                raise UnfurlTaskError(
+                    task,
+                    f'extra container "{extra.name}" has a path so the main container needs a port and "expose" must be set',
+                )
+            _add_path(task, service, ingress, extra)
+            _write_definition(service_path, service)
+            _write_definition(ingress_path, ingress)
+    policy = _network_policy(main_name, workload, service)
+    _write_definition(Path(out_path) / f"{main_name}-networkpolicy.yaml", policy)
+
+
+def _write_definition(path: Path, definition: dict) -> None:
+    with open(path, "w") as f:
+        yaml.dump(definition, f)
+
+
+def _add_path(task: TaskView, service: dict, ingress: dict, extra: _ExtraContainer) -> None:
+    """Route requests for the container's path to it."""
+    ports = service["spec"]["ports"]
+    if any(port["port"] == extra.port for port in ports):
+        raise UnfurlTaskError(
+            task,
+            f'port {extra.port} of extra container "{extra.name}" is already published by the main container',
+        )
+    ports.append(dict(name=str(extra.port), port=extra.port, targetPort=extra.port))
+    backend = dict(service=dict(name=service["metadata"]["name"], port=dict(number=extra.port)))
+    for rule in ingress["spec"]["rules"]:
+        rule["http"]["paths"].insert(
+            0, dict(path=extra.path, pathType="Prefix", backend=backend)
+        )
+
+
+def _network_policy(name: str, workload: dict, service: Optional[dict]) -> dict:
+    """Return a NetworkPolicy that only lets other pods connect to the ports the service publishes."""
+    ports = [
+        dict(protocol=port.get("protocol", "TCP"), port=port["targetPort"])
+        for port in (service["spec"]["ports"] if service else [])
+    ]
+    return dict(
+        apiVersion="networking.k8s.io/v1",
+        kind="NetworkPolicy",
+        metadata=dict(name=name),
+        spec=dict(
+            podSelector=dict(matchLabels=dict(workload["spec"]["selector"]["matchLabels"])),
+            policyTypes=["Ingress"],
+            ingress=[dict(ports=ports)] if ports else [],
+        ),
+    )
+
+
+def _render_init_containers(
+    task: TaskView, init_containers: List[dict], volumes: List[List[str]], pod_spec: dict
+) -> List[dict]:
+    """Convert compose-style container specs to Kubernetes initContainers that share the pod's volumes.
+
+    ``volumes`` has the compose volumes of each of the pod's containers."""
     claims = {}
-    for volume in volumes:
-        if isinstance(volume, str) and volume.count(":") in (1, 2):
-            source, target, _ = _split_volume(task, volume)
+    for pod_container, container_volumes in zip(pod_spec["containers"], volumes):
+        mount_names = {
+            mount["mountPath"]: mount["name"]
+            for mount in pod_container.get("volumeMounts") or []
+        }
+        for source, target, _ in _mounts(task, container_volumes):
             if target in mount_names:
                 claims[source] = mount_names[target]
     rendered = []
@@ -581,14 +1099,10 @@ def _render_init_containers(
                 if value is not None
             ]
         if init.get("user"):
-            uid, _, gid = str(init["user"]).partition(":")
-            if not uid.isdigit() or (gid and not gid.isdigit()):
-                raise UnfurlTaskError(
-                    task, f'init container user must be numeric on Kubernetes: "{init["user"]}"'
-                )
-            context = dict(runAsUser=int(uid))
-            if gid:
-                context["runAsGroup"] = int(gid)
+            uid, gid = _parse_user(task, "init", init["user"])
+            context = dict(runAsUser=uid)
+            if gid is not None:
+                context["runAsGroup"] = gid
             container["securityContext"] = context
         mounts = []
         for volume in init.get("volumes") or []:
@@ -596,7 +1110,7 @@ def _render_init_containers(
             if source not in claims:
                 raise UnfurlTaskError(
                     task,
-                    f'init container volume "{volume}" must also be mounted by the container on Kubernetes',
+                    f'init container volume "{volume}" must also be mounted by the container or an extra container on Kubernetes',
                 )
             mount: Dict[str, Any] = dict(mountPath=target, name=claims[source])
             if read_only:
@@ -623,7 +1137,8 @@ def _load_resource_file(
     filename,
     extras: Dict[str, Any],
     init_containers: Optional[List[dict]] = None,
-    volumes: Optional[List[str]] = None,
+    volumes: Optional[List[List[str]]] = None,
+    start_order: Optional[List[str]] = None,
 ):
     with open(Path(out_path) / filename) as f:
         definition_str = f.read()
@@ -638,6 +1153,8 @@ def _load_resource_file(
         pod_spec["initContainers"] = _render_init_containers(
             task, init_containers, volumes or [], pod_spec
         )
+        if start_order and "hostAliases" in pod_spec:  # the workload with the extra containers
+            _move_sidecars(pod_spec, start_order)
     if extras and definition["kind"] in extras:
         definition = cast(dict, merge_dicts(definition, extras[definition["kind"]]))
     annotations = task.inputs.get("annotations")
@@ -686,7 +1203,7 @@ def _move_env_to_secret(
 
 
 def _resources_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
-    """Map each workload's resource name to those of the claims its pods mount and of its Secret."""
+    """Map each workload's resource name to those of its pods' claims, Secret and NetworkPolicy."""
     claims = {
         definition.get("metadata", {}).get("name"): name
         for name, definition in definitions.items()
@@ -698,6 +1215,9 @@ def _resources_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:
             used.setdefault(name, []).append(f"{name}-env")
         if definition.get("kind") not in WORKLOAD_KINDS:
             continue
+        policy = f"{definition.get('metadata', {}).get('name')}-networkpolicy"
+        if policy in definitions:
+            used.setdefault(name, []).append(policy)
         pod_spec = ((definition.get("spec") or {}).get("template") or {}).get("spec") or {}
         for volume in pod_spec.get("volumes") or []:
             claim = (volume.get("persistentVolumeClaim") or {}).get("claimName")
@@ -724,6 +1244,10 @@ def _render_template(
         type ="unfurl.nodes.K8sResource"
 
     interface = standard_interface(kind, task.configSpec.timeout)
+    if kind in WORKLOAD_KINDS and task.inputs.get("extra_containers"):
+        # replace its lists of containers when updating it: merging them adds new init
+        # containers last, after the ones that wait for them
+        interface["inputs"]["configuration"]["merge_type"] = ["merge"]
     if name in (task.target.attributes.get("env_digests") or {}):
         interface["inputs"]["env_digest"] = dict(eval=f"::{rname}::env_digests::{name}")
     spec = dict(
