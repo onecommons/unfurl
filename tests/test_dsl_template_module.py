@@ -239,6 +239,56 @@ def test_a_task_renders_from_its_templates_cached_conversion(
     assert ("Loaded manifest from cache" in later_runs) == (not use_cache)
 
 
+IMPORTS_GENERATED_YAML = """\
+apiVersion: unfurl/v1.0.0
+kind: Ensemble
+spec:
+  service_template:
+    repositories:
+      library:
+        url: file:%s
+    imports:
+      - file: %s
+        repository: library
+    topology_template:
+      node_templates:
+        uses_method:
+          type: UsesMethod
+          properties:
+            shell: {command: echo method ran}
+"""
+
+
+def test_a_task_renders_when_the_generated_yaml_is_imported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import can name the YAML generated beside a Python file, in a folder that isn't a git repository."""
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    init_project(CliRunner(), env=dict(UNFURL_HOME=""))
+    library = root / "library"
+    _write(library / "tasktypes.py", TYPES_PY)
+    ensemble = root / "ensemble" / "ensemble.yaml"
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.abspath(unfurl.__file__)))
+    env.update(UNFURL_HOME="", UNFURL_SKIP_UPSTREAM_CHECK="1", COLUMNS="500")
+    # converting the Python file saves the YAML it generated
+    _write(ensemble, IMPORTS_GENERATED_YAML % (library, "tasktypes.py"))
+    output = _deploy(root, env, ensemble, ["uses_method"])
+    assert "method ran" in output, output
+    generated = (library / "__pycache__" / "tasktypes.yaml").read_text()
+    assert " as service_template.tasktypes " in generated.splitlines()[0]
+    _write(library / "tasktypes.yaml", generated)
+
+    _write(ensemble, IMPORTS_GENERATED_YAML % (library, "tasktypes.yaml"))
+    for _ in range(2):
+        output = _deploy(root, env, ensemble, ["uses_method"])
+        assert "method ran" in output, output
+    assert (library / "tasktypes.yaml").read_text() == generated  # it wasn't converted again
+
+
 def test_template_module_root(tmp_path: Path) -> None:
     from unfurl.dsl import _template_module_root
 

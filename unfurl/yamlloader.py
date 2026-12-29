@@ -1600,6 +1600,7 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         yaml_dict=dict,
     ):
         from .dsl import (
+            _template_module_root,
             convert_to_yaml,
             dependencies_changed,
             maybe_reconvert,
@@ -1658,6 +1659,10 @@ class ImportResolver(toscaparser.imports.ImportResolver):
         if doc is not None:
             return doc
         else:
+            module_name = WritePolicy.generated_module_name(contents)
+            root = _template_module_root(module_name, os.path.dirname(path))
+            if self.manifest and root:
+                record_module_root(self.manifest, module_name, root)
             # self.expand is set for TOSCA imports, which are never saved; a
             # document include (`+include`) is loaded unexpanded and may be
             return load_yaml(
