@@ -688,7 +688,7 @@ Creating an ensemble in a new repository will add a ``vault_secrets`` secret wit
 
 .. important::
 
-  Store the vault password found in ``ensemble/local/unfurl.yaml`` in a safe place! This password is used to encrypt any sensitive data committed to repository. See :doc:`secrets` for more information.
+  Store the vault password found in ``ensemble/local/unfurl.yaml`` in a safe place! This password is used to encrypt any sensitive data committed to repository, even if the project that contains the ensemble has a vault password too. See :doc:`secrets` for more information.
 
 Project Skeletons
 =================

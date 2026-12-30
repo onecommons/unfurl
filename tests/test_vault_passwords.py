@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, Tuple
 
 import pytest
 from click.testing import CliRunner
@@ -95,3 +95,75 @@ def test_a_merge_directive_alone_is_not_a_password(monkeypatch: pytest.MonkeyPat
     private = Path("p", "local", "unfurl.yaml")
     private.write_text("\n".join(line for line in private.read_text().splitlines() if "empty:" not in line))
     assert not LocalEnv("p/ensemble", "").get_vault()
+
+
+def _clone_into_project_with_password(*args: str) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Clone an ensemble to "one", and return the project's passwords and the ensemble's own."""
+    _run("init", "--mono", "p")
+    os.chdir("p")
+    shared = _passwords("ensemble")
+    _run("clone", *args, ".", "one")
+    own = {i: password for i, password in _passwords("one").items() if i not in shared}
+    return shared, own
+
+
+def test_an_ensemble_encrypts_with_its_own_password() -> None:
+    shared, own = _clone_into_project_with_password()
+    assert (len(list(shared)), len(list(own))) == (1, 1)
+    vault = LocalEnv("one", "").get_vault()
+    assert vault
+    for text in (vault.encrypt(SECRET).decode(), _commit_secret_file("one")):
+        assert _opens(text, own)
+        assert not _opens(text, shared)
+    # it used to encrypt with the project's
+    old = make_vault_lib_ex(list(shared.items())).encrypt(SECRET)
+    assert vault.decrypt(old) == SECRET.encode()
+
+    assert _opens(_commit_secret_file("ensemble"), shared)
+
+
+def test_an_ensemble_can_be_read_in_another_project_with_its_own_password() -> None:
+    _, own = _clone_into_project_with_password()
+    committed = _commit_secret_file("one")
+    os.chdir("..")
+    _run("init", "--mono", "other")
+    os.chdir("other")
+    (password,) = own.values()
+    _run("clone", "--var", "VAULT_PASSWORD", password, "../p/one", "copy")
+    vault = LocalEnv("copy", "").get_vault()
+    assert vault and SECRET.encode() in vault.decrypt(committed)
+
+
+@pytest.mark.parametrize("option", ["--existing", "--ensemble-branch"])
+def test_an_ensemble_in_the_project_s_repository_uses_its_password(option: str) -> None:
+    shared, _ = _clone_into_project_with_password(option)
+    assert _opens(_commit_secret_file("one"), shared)
+
+
+def test_an_ensemble_whose_password_is_not_set_uses_the_project_s() -> None:
+    shared, own = _clone_into_project_with_password()
+    private = Path("one", "local", "unfurl.yaml")
+    (password,) = own.values()
+    text = private.read_text()
+    is_found = password in text
+    assert is_found
+    lines = [line.split(": ")[0] + ":" if password in line else line for line in text.splitlines()]
+    private.write_text("\n".join(lines))
+    vault = LocalEnv("one", "").get_vault()
+    assert vault
+    encrypted = vault.encrypt(SECRET).decode()
+    assert _opens(encrypted, shared)
+    assert not _opens(encrypted, DIRECTIVE)
+
+
+def test_a_project_encrypts_with_its_own_password_not_the_home_project_s() -> None:
+    home = os.path.abspath("home")
+    for args in (["home", "--init"], ["init", "--mono", "p"]):
+        result = CliRunner().invoke(cli, ["--home", home, *args])
+        assert result.exit_code == 0, result.output
+    own = _passwords("p/ensemble")
+    vault = LocalEnv("p/ensemble", home).get_vault()
+    assert vault
+    ids = [vault_id for vault_id, _ in vault.secrets if vault_id != "+%"]
+    assert len(ids) == 2, "the home project has a password too"
+    assert _opens(vault.encrypt(SECRET).decode(), own)

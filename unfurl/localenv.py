@@ -17,6 +17,7 @@ import traceback
 from typing import (
     Any,
     Callable,
+    Collection,
     ContextManager,
     Iterable,
     Iterator,
@@ -864,12 +865,17 @@ class Project:
             # last, so that it's only used to decrypt
             yield mergeStrategyKey, "merge"
 
-    def make_vault_lib(self, contextName: Optional[str] = None) -> Optional[VaultLib]:
+    def make_vault_lib(
+        self, contextName: Optional[str] = None, first: Collection[str] = ()
+    ) -> Optional[VaultLib]:
+        """The environment's vault. It encrypts with the first of its passwords:
+        those whose vault ids are in ``first`` come before the others."""
         if self.overrides.get("UNFURL_SKIP_VAULT_DECRYPT"):
             vault = UnfurlVaultLib(secrets=None)
             vault.skip_decode = True
             return vault
         secrets = list(self.get_vault_passwords(contextName))
+        secrets.sort(key=lambda secret: secret[0] not in first)
         if secrets:
             return make_vault_lib_ex(secrets)
         return None
@@ -1783,10 +1789,24 @@ class LocalEnv:
             return project.get_vault_password(self.manifest_environment_name, vaultId)
         return None
 
+    def _get_own_vault_ids(self) -> Collection[str]:
+        """The vault ids that the ensemble's own project declares."""
+        project = self.project and self.project.parentProject
+        if not project or not self._is_ensemble_project(project):
+            return ()
+        # a clone of the project doesn't get the passwords of its ensembles' branches
+        if any(tpl.get("branch") for tpl in project.localConfig.ensembles):
+            return ()
+        context = project.get_own_context(self.manifest_environment_name)
+        vault_ids = (context.get("secrets") or {}).get("vault_secrets") or ()
+        return [vault_id for vault_id in vault_ids if vault_id != mergeStrategyKey]
+
     def get_vault(self) -> Optional[VaultLib]:
         project = self.project or self.homeProject
         if project:
-            vault = project.make_vault_lib(self.manifest_environment_name)
+            vault = project.make_vault_lib(
+                self.manifest_environment_name, self._get_own_vault_ids()
+            )
             if vault:
                 self.logger.info(
                     "Vault password found, configuring vault ids: %s",
