@@ -521,21 +521,23 @@ class KomposeConfigurator(ShellConfigurator):
             "Creating Kubernetes resources from these files: %s", ", ".join(files)
         )
         definitions = {}
+        previous_digests = task.target.attributes.get_copy("env_digests") or {}
         env_digests = {}
         for filename in files:
             name = Path(filename).stem
             definition = _load_resource_file(
                 task, out_path, filename, extras, init_containers, volumes, start_order
             )
-            secret, digest = _move_env_to_secret(task, definition)
+            secret, digest = _move_env_to_secret(
+                task, definition, previous_digests.get(f"{name}-env")
+            )
             if secret:
                 annotations = task.inputs.get_copy("annotations")
                 if annotations:
                     secret["metadata"]["annotations"] = annotations
                 mark_sensitive(task, secret)
                 definitions[f"{name}-env"] = secret
-                if digest:
-                    env_digests[f"{name}-env"] = digest
+                env_digests[f"{name}-env"] = digest
             mark_sensitive(task, definition)
             definitions[name] = definition
         task.target.attributes["env_digests"] = env_digests
@@ -1215,11 +1217,11 @@ def _load_resource_file(
 
 
 def _move_env_to_secret(
-    task: TaskView, definition: dict
+    task: TaskView, definition: dict, previous_digest: Optional[str]
 ) -> Tuple[Optional[dict], Optional[str]]:
     """Replace the values of a workload's environment variables with references to a Secret.
 
-    Return the Secret, if there are any values, and their digest, if there's a vault password."""
+    Return the Secret and the digest of its values, if there are any."""
     pod_spec = _pod_spec(definition)
     if not pod_spec:
         return None, None
@@ -1239,8 +1241,8 @@ def _move_env_to_secret(
                 env["value"] = ""
     if not data:
         return None, None
-    digest = task._manifest.digest_secrets(secret_name, data)
-    if digest and definition["kind"] in WORKLOAD_KINDS:
+    digest = task._manifest.digest_secrets(secret_name, data) or _next_run(previous_digest)
+    if definition["kind"] in WORKLOAD_KINDS:
         # pods don't restart when a Secret changes, so change their template too
         metadata = definition["spec"]["template"].setdefault("metadata", {})
         if not metadata.get("annotations"):
@@ -1249,6 +1251,13 @@ def _move_env_to_secret(
     metadata = dict(name=secret_name)
     secret = dict(apiVersion="v1", kind="Secret", metadata=metadata, type="Opaque", data=data)
     return secret, digest
+
+
+def _next_run(previous: Optional[str]) -> str:
+    """Return a digest that always differs from ``previous``."""
+    # there's no vault password to digest the values with, so assume that they changed
+    match = re.fullmatch(r"run-(\d+)", previous or "")
+    return f"run-{int(match[1]) + 1 if match else 1}"
 
 
 def _resources_used(definitions: Mapping[str, Mapping]) -> Dict[str, List[str]]:

@@ -56,6 +56,7 @@ class ReadsDefinitionConfigurator(ResourceConfigurator):
 
     def get_generator(self, task: TaskView):
         assert self.get_definition(task)[0]["kind"] == "StatefulSet"
+        task.inputs.get("env_digest")
         yield task.done(True, True)
 
 
@@ -213,6 +214,20 @@ def test_without_a_vault_password_the_definition_is_left_out(
     saved, ran = deploy(saved, None)
     assert ran == ["host"]
     assert deploy(saved, None)[1] == []
+
+
+@pytest.mark.parametrize("password", ["pw", None])
+def test_a_secret_deployed_before_it_had_an_env_digest_is_updated(
+    password: Optional[str],
+) -> None:
+    saved, ran = deploy(ENSEMBLE, password)
+    implementation = "configure: {implementation: ReadsDefinition"
+    assert saved.count(implementation) == 1
+    saved = saved.replace(implementation, implementation + ", inputs: {env_digest: run-1}")
+    saved, ran = deploy(saved, password)
+    assert ran == ["app"]
+    assert deploy(saved, password)[1] == []
+    assert deploy(saved.replace("run-1", "run-2"), password)[1] == ["app"]
 
 
 def test_a_definition_digested_with_a_password_isnt_rerun_without_it(

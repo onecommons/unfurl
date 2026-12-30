@@ -7,7 +7,7 @@ import re
 import os
 import time
 from base64 import b64encode, b64decode
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union, cast
 
 from ansible.module_utils.parsing.convert_bool import boolean
 from ..projectpaths import get_path
@@ -38,6 +38,9 @@ from toscaparser.relationship_template import RelationshipTemplate
 from kubernetes.dynamic.exceptions import NotFoundError
 import subprocess
 import json
+
+if TYPE_CHECKING:
+    from ..manifest import ChangeRecordRecord
 
 logger = logging.getLogger("unfurl")
 
@@ -582,6 +585,12 @@ class ResourceConfigurator(AnsibleConfigurator):
 
     def _redacts(self, task: TaskView, key: str) -> bool:
         return key == f"{task.target.nested_key}::definition"
+
+    def check_digest(self, task: TaskView, changeset: "ChangeRecordRecord") -> bool:
+        recorded = changeset.digestKeys.split(",")
+        if "env_digest" not in recorded and task.inputs.get("env_digest"):
+            return True  # it was added after the last deploy
+        return super().check_digest(task, changeset)
 
     def _redact_partly_sensitive(
         self, task: TaskView, key: str, value: Result

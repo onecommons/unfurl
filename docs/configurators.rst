@@ -295,6 +295,12 @@ Unfurl also creates a ``NetworkPolicy``, so other pods can only connect to the p
 Some clusters don't enforce network policies, so protect any other port with a password.
 The account that deploys needs permission to create network policies.
 
+Changing environment variables
+------------------------------
+
+Unfurl saves the values of the containers' environment variables in a Kubernetes Secret, and restarts the app's pods when a value changes.
+Without a :ref:`vault password<vault_password_var>`, Unfurl can't compare the values, so it restarts the pods each time it updates the app.
+
 Keeping an app's volumes
 ------------------------
 

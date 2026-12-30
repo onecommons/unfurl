@@ -7,6 +7,7 @@ import re
 import sys
 import unittest
 import warnings
+import itertools
 import json
 import subprocess
 from shutil import which
@@ -14,7 +15,7 @@ import pytest
 import time
 import yaml
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from unittest.mock import Mock
 
 from unfurl.configurator import Configurator, TaskView
@@ -2091,13 +2092,13 @@ def test_kompose_env_change_restarts_pods():
     """Pods don't restart when only a Secret changes."""
     changed = KOMPOSE_ENV.replace("another-", "changed-")
 
-    def get_digest(manifest: str, password: Optional[str]) -> Optional[str]:
+    def get_digest(manifest: str, password: Optional[str]) -> str:
         tasks, errors = _render_kompose(manifest, password)
         assert tasks and not errors
         attributes = tasks[0].target.attributes
         annotations = attributes["definitions"]["app-deployment"]["spec"]["template"]["metadata"]["annotations"]
-        digest = annotations.get(kompose.ENV_DIGEST_ANNOTATION)
-        assert attributes["env_digests"] == ({"app-deployment-env": digest} if digest else {})
+        digest = annotations[kompose.ENV_DIGEST_ANNOTATION]
+        assert attributes["env_digests"] == {"app-deployment-env": digest}
         return digest
 
     digest = get_digest(KOMPOSE_ENV, "password")
@@ -2105,7 +2106,8 @@ def test_kompose_env_change_restarts_pods():
     assert digest != get_digest(changed, "password")
     # keyed, or whoever can read the annotation could guess at the values
     assert digest != get_digest(KOMPOSE_ENV, "another password")
-    assert get_digest(KOMPOSE_ENV, None) is None
+    # doesn't depend on the values
+    assert get_digest(KOMPOSE_ENV, None) == get_digest(changed, None) == "run-1"
 
 
 @pytest.mark.skipif(
@@ -2333,6 +2335,46 @@ def _edit_app(manifest: str, **inputs) -> str:
     out = io.StringIO()
     unfurl_yaml.dump(doc, out)
     return out.getvalue()
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI") and not which("kompose"), reason="kompose command not found"
+)
+@pytest.mark.parametrize(
+    "first, then", [(None, None), ("a password", "a password"), (None, "a password")]
+)
+def test_kompose_env_change_updates_its_secret(first: Optional[str], then: Optional[str]) -> None:
+    """With or without a vault password, and if one is added after the first deploy."""
+    start = itertools.count(1)
+
+    def deploy(manifest: str, password: Optional[str]) -> Tuple[str, List[str], str]:
+        vault = make_vault_lib_ex([("default", password)]) if password else None
+        job = Runner(YamlManifest(manifest, vault=vault)).run(
+            JobOptions(dryrun=True, startTime=next(start))
+        )
+        assert job.status == Status.ok, job.summary()
+        configured = [
+            t.target.name for t in job.workDone.values() if t.configSpec.operation == "configure"
+        ]
+        app = job.rootResource.find_instance("app")
+        assert app
+        return job.out.getvalue(), configured, app.attributes["env_digests"]["app-deployment-env"]
+
+    container = dict(image="busybox", environment=dict(EMAIL="email1"))
+    manifest = BASE % "unfurl-kompose-env" + KOMPOSE_VOLUME
+    saved, configured, digest = deploy(_edit_app(manifest, container=container), first)
+    assert {"app", "app-deployment", "app-deployment-env"} <= set(configured)
+    saved, configured, unchanged = deploy(saved, first)
+    assert not configured and unchanged == digest
+
+    for old, new in (("email1", "email2"), ("email2", "email3")):
+        previous = digest
+        assert f"EMAIL: {old}" in saved
+        saved, configured, digest = deploy(saved.replace(f"EMAIL: {old}", f"EMAIL: {new}"), then)
+        assert configured == ["app", "app-deployment-env", "app-deployment"]
+        assert digest != previous
+        saved, configured, _ = deploy(saved, then)
+        assert not configured
 
 
 def _run_app(manifest: str, workflow: str = "deploy", status: Status = Status.ok):
