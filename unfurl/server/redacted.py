@@ -52,8 +52,10 @@ def restore_redacted(value: object, saved: object = _MISSING) -> object:
 
     Raise `RedactedValueError` if ``saved`` doesn't have one of them, or if it's in a changed
     list and more than one of the saved items could be the same item."""
-    if not has_redacted(value) or value == saved:
+    if not has_redacted(value):
         return value
+    if value == saved:
+        return saved  # it can have the encrypted text
     if value == sensitive.redacted_str and saved is not _MISSING:
         return saved
     if isinstance(value, Mapping):

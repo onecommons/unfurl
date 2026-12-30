@@ -26,7 +26,7 @@ from tests.test_server_job_commits import ENSEMBLE, Request, env_request, resize
 from tests.utils import run_job_cmd
 from unfurl.__main__ import cli
 from unfurl.server import endpoints, serve
-from unfurl.yamlloader import yaml
+from unfurl.yamlloader import make_vault_lib, make_yaml, yaml
 
 pytestmark = RERUN_ON_SERVER_ERROR
 
@@ -550,6 +550,40 @@ def test_a_rejected_push_is_rolled_back(project: Project) -> None:
     res = project.save(ONE, "large", commit)
     assert res.status_code == 500, res.text
     project.assert_clean_at_remote_head(ONE)
+
+
+def test_a_save_keeps_a_secret_encrypted(project: Project) -> None:
+    secrets = {"vault_secrets": {"default": "a test password"}}
+    project.edit(
+        lambda config: config.update(environments={"defaults": {"secrets": secrets}})
+    )
+    # not the ensemble's own password, which the server doesn't have
+    vault = make_vault_lib("a test password")
+    assert vault
+    encrypted = vault.encrypt("a test secret").decode()
+    file = Path("remote", ONE, "ensemble.yaml")
+    lines = "".join(f"\n              {line}" for line in encrypted.splitlines())
+    size = "            size: small"
+    text = file.read_text()
+    assert size in text
+    file.write_text(text.replace(size, f"{size}\n            key: !vault |{lines}"))
+    commit = project.commit(ONE, "add a secret")
+
+    for _ in range(2):  # the second is from the cache
+        exported = project.export(ONE, latest_commit=commit)
+        properties = exported["ResourceTemplate"]["app"]["properties"]
+        assert {"name": "key", "value": "<<REDACTED>>"} in properties
+        assert "ANSIBLE_VAULT" not in str(exported)
+    request = resize_request(ONE, "large")
+    request["patch"][0]["properties"].append({"name": "key", "value": "<<REDACTED>>"})
+    res = project.batch(ONE, commit, request)
+    assert res.status_code == 200, res.text
+    text = Repo("remote.git").git.show(f"refs/heads/{ONE}:ensemble.yaml")
+    saved = make_yaml(vault).load(text)["spec"]["service_template"]
+    app = saved["topology_template"]["node_templates"]["app"]
+    assert app["properties"]["size"] == "large"
+    is_kept = app["properties"]["key"] == "a test secret"
+    assert is_kept
 
 
 @pytest.mark.parametrize("batched", [False, True])

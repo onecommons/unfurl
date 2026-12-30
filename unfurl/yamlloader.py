@@ -24,6 +24,7 @@ from typing import (
     TextIO,
     Union,
     Tuple,
+    Type,
     List,
     cast,
     TYPE_CHECKING,
@@ -364,6 +365,39 @@ def represent_undefined(dumper, data):
         raise RepresenterError(msg)
 
 
+class UndecryptedStr(str):
+    """What an encrypted value loads as if it isn't decrypted: the text
+    ``<<REDACTED>>``, with the encrypted text to save it with."""
+
+    tag: str
+    encrypted: str
+
+    def __new__(cls, tag: str, encrypted: str) -> "UndecryptedStr":
+        self = super().__new__(cls, sensitive_str.redacted_str)
+        self.tag = tag
+        self.encrypted = encrypted
+        return self
+
+    def __reduce__(self) -> Tuple[Type["UndecryptedStr"], Tuple[str, str]]:
+        return UndecryptedStr, (self.tag, self.encrypted)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, UndecryptedStr):
+            return self.encrypted == other.encrypted
+        return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    __hash__ = str.__hash__
+
+
+def represent_undecrypted(dumper, data):
+    if getattr(dumper.vault, "skip_decode", False):
+        return dumper.represent_scalar(data.tag, data.encrypted, style="|")
+    return SafeRepresenter.represent_str(dumper, str(data))
+
+
 def _represent_sensitive(dumper, data, tag):
     if dumper.vault.secrets:
         b_ciphertext = dumper.vault.encrypt(data)
@@ -401,7 +435,7 @@ def represent_sensitive_bytes(dumper, data):
 def _construct_vault(constructor, node, tag):
     value = constructor.construct_scalar(node)
     if getattr(constructor.vault, "skip_decode", False):
-        return sensitive_str.redacted_str
+        return UndecryptedStr(tag, value)
     if not constructor.vault.secrets:
         raise ConstructorError(
             context=None,
@@ -415,7 +449,7 @@ def _construct_vault(constructor, node, tag):
 
 def construct_vault(constructor, node):
     value = _construct_vault(constructor, node, "!vault")
-    if value is sensitive_str.redacted_str:
+    if isinstance(value, UndecryptedStr):
         return value
     cleartext = to_text(constructor.vault.decrypt(value))
     return sensitive_str(cleartext)
@@ -423,7 +457,7 @@ def construct_vault(constructor, node):
 
 def construct_vaultjson(constructor, node):
     value = _construct_vault(constructor, node, "!vault-json")
-    if value is sensitive_str.redacted_str:
+    if isinstance(value, UndecryptedStr):
         return value
     cleartext = to_text(constructor.vault.decrypt(value))
     return wrap_sensitive_value(json.loads(cleartext))
@@ -431,7 +465,7 @@ def construct_vaultjson(constructor, node):
 
 def construct_vaultbinary(constructor, node):
     value = _construct_vault(constructor, node, "!vault-binary")
-    if value is sensitive_str.redacted_str:
+    if isinstance(value, UndecryptedStr):
         return value
     cleartext = constructor.vault.decrypt(value)
     return sensitive_bytes(cleartext)
@@ -467,7 +501,7 @@ class TemplateYamlDumper(AnsibleDumper):
     """The dumper for templates' yaml filters: multi-line strings double-quoted, sensitive values in clear text."""
 
 
-for _str_cls in (str, AnsibleUnsafeText, sensitive_str):
+for _str_cls in (str, AnsibleUnsafeText, sensitive_str, UndecryptedStr):
     TemplateYamlDumper.add_representer(_str_cls, _represent_string(None))
 TemplateYamlDumper.add_representer(sensitive_dict, AnsibleDumper.represent_dict)
 TemplateYamlDumper.add_representer(sensitive_list, AnsibleDumper.represent_list)
@@ -512,6 +546,7 @@ def make_yaml(vault=None):
     yaml.representer.add_representer(sensitive_dict, represent_sensitive_dict)
     yaml.representer.add_representer(sensitive_list, represent_sensitive_list)
     yaml.representer.add_representer(sensitive_bytes, represent_sensitive_bytes)
+    yaml.representer.add_representer(UndecryptedStr, represent_undecrypted)
 
     yaml.representer.add_representer(AnsibleUnsafeText, SafeRepresenter.represent_str)
     yaml.representer.add_representer(

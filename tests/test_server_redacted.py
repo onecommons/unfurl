@@ -1,18 +1,36 @@
 """Saves that send back the text that exports show instead of secrets."""
 
+import io
+import os
+import pickle
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, List, Tuple
 
 import pytest
+import requests
+from click.testing import CliRunner
 from flask import Response
 from git import Repo
 
-from tests.server_utils import delete_ensemble_in_process
+from tests.server_utils import (
+    HOST,
+    RERUN_ON_SERVER_ERROR,
+    _terminate_process,
+    delete_ensemble_in_process,
+    set_up_deployment,
+)
+from tests.test_server_job_commits import ENSEMBLE
 from unfurl.localenv import LocalEnv
 from unfurl.server import endpoints, serve
 from unfurl.server.redacted import RedactedValueError, restore_redacted
-from unfurl.yamlloader import yaml
+from unfurl.yamlloader import (
+    UndecryptedStr,
+    UnfurlVaultLib,
+    make_vault_lib,
+    make_yaml,
+    yaml,
+)
 
 HIDDEN = "<<REDACTED>>"
 A = {"name": "a", "password": "one"}
@@ -240,3 +258,85 @@ def test_a_refused_deployment_save_changes_nothing(
     assert _is_unchanged()
     assert not Path("new").exists()
     assert not project._manifests  # exports would show what was refused
+
+
+def _encrypt(value: str) -> str:
+    vault = make_vault_lib("a test password")
+    assert vault
+    return vault.encrypt(value).decode()
+
+
+def _undecrypted_yaml() -> Any:
+    vault = UnfurlVaultLib(secrets=None)
+    vault.skip_decode = True
+    return make_yaml(vault)
+
+
+@pytest.mark.parametrize("tag", ["!vault", "!vault-json", "!vault-binary"])
+def test_an_undecrypted_value_is_saved_as_it_was(tag: str) -> None:
+    text = "".join(f"  {line}\n" for line in _encrypt("1").splitlines())
+    source = f"a: {tag} |\n{text}b: 1\n"
+    doc = _undecrypted_yaml().load(source)
+    assert doc["a"] == HIDDEN and str(doc["a"]) == HIDDEN
+    for loaded in (doc, deepcopy(doc)):
+        out = io.StringIO()
+        _undecrypted_yaml().dump(loaded, out)
+        assert out.getvalue() == source
+    # other files don't get it
+    out = io.StringIO()
+    yaml.dump(doc, out)
+    assert yaml.load(out.getvalue()) == {"a": HIDDEN, "b": 1}
+
+
+def test_undecrypted_values_differ() -> None:
+    a, b = (UndecryptedStr("!vault", _encrypt(value)) for value in "ab")
+    assert a != b and a == HIDDEN == b
+    assert pickle.loads(pickle.dumps(a)) == a
+    # exports are cached, and shared
+    (exported,) = serve._to_plain_types([a])
+    assert type(exported) is str and exported == HIDDEN
+    kept = restore_redacted({"password": HIDDEN}, {"password": a})
+    assert isinstance(kept, dict) and kept["password"] is a
+    with pytest.raises(RedactedValueError):
+        restore_redacted([HIDDEN, "new"], [a, b])
+
+
+@pytest.mark.parametrize("sent_back", [False, True])
+@RERUN_ON_SERVER_ERROR
+def test_a_server_that_cannot_decrypt_keeps_secrets(sent_back: bool) -> None:
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        process, port, _ = set_up_deployment(runner, ENSEMBLE, None, "encrypted")
+        try:
+            path = Path("remote/ensemble/ensemble.yaml")
+            size = " " * 12 + "size: small\n"
+            secret = "".join(f"{' ' * 14}{line}\n" for line in _encrypt("one").splitlines())
+            text = path.read_text()
+            assert size in text
+            path.write_text(text.replace(size, f"{size}{' ' * 12}key: !vault |\n{secret}"))
+            repo = Repo("remote")
+            repo.git.commit("-qam", "add a secret")
+            repo.git.push("-q", os.path.abspath("remote.git"), "HEAD:main")
+
+            patch = _patch("app", size="large", key=HIDDEN) if sent_back else _patch("other", size="large")
+            res = requests.post(
+                f"http://{HOST}:{port}/update_ensemble?auth_project=remote",
+                json=dict(
+                    branch="main",
+                    latest_commit=repo.head.commit.hexsha,
+                    deployment_path="ensemble",
+                    patch=[{**patch, "type": "tosca:Root", "directives": []}],
+                ),
+            )
+            assert res.status_code == 200, res.text
+            saved = Repo("remote.git").git.show("main:ensemble/ensemble.yaml")
+        finally:
+            _terminate_process(process)
+    assert HIDDEN not in saved
+    is_same = secret in saved
+    assert is_same
+    ensemble = make_yaml(make_vault_lib("a test password")).load(saved)
+    templates = ensemble["spec"]["service_template"]["topology_template"]["node_templates"]
+    assert templates[patch["name"]]["properties"]["size"] == "large"
+    is_kept = templates["app"]["properties"]["key"] == "one"
+    assert is_kept
