@@ -1,0 +1,430 @@
+"""The server with ensembles on their own branches."""
+
+import os
+import shutil
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List
+
+import pytest
+import requests
+from click.testing import CliRunner
+from git import Repo
+
+from tests.server_utils import (
+    HOST,
+    RERUN_ON_SERVER_ERROR,
+    _dump_server_logs,
+    _get_server_params,
+    _start_gui_server,
+    _terminate_process,
+    set_up_deployment,
+)
+from tests.test_ensemble_branches import BLUEPRINT
+from tests.test_server_job_commits import ENSEMBLE, env_request
+from unfurl.__main__ import cli
+from unfurl.yamlloader import yaml
+
+pytestmark = RERUN_ON_SERVER_ERROR
+
+ONE = "environments/defaults/one"
+TWO = "environments/defaults/two"
+
+JSON = Dict[str, Any]
+
+
+def _size(export: JSON) -> str:
+    properties = export["ResourceTemplate"]["app"]["properties"]
+    return next(prop["value"] for prop in properties if prop["name"] == "size")
+
+
+class Project:
+    """``remote``, a project with ``ensemble`` in a folder and two ensembles on branches."""
+
+    def __init__(self) -> None:
+        self.url = ""
+        self.repo = Repo("remote")
+        self.repo.remotes.origin.set_url(os.path.abspath("remote.git"))
+
+    def add_ensemble(self, path: str, template: str = ENSEMBLE) -> None:
+        """Create an ensemble on its own branch, with ``template`` if it isn't empty."""
+        cwd = os.getcwd()
+        os.chdir("remote")
+        try:
+            args = ["--ensemble-branch", "--use-environment", "staging", ".", path]
+            result = CliRunner().invoke(cli, ["--home", "", "clone", *args])
+            assert result.exit_code == 0, result.output
+        finally:
+            os.chdir(cwd)
+        if template:
+            Path("remote", path, "ensemble.yaml").write_text(template)
+        self.commit(path, "add a template")
+
+    def commit(self, path: str, message: str) -> str:
+        """Commit and push what is checked out at ``path``."""
+        repo = Repo(Path("remote", path))
+        repo.git.commit("-qam", message, "--allow-empty")
+        repo.git.push("-q", "-f", "origin", f"HEAD:{self.branch(path)}")
+        return repo.head.commit.hexsha
+
+    def set_environment(self, **environment: JSON) -> None:
+        self.edit(lambda config: config.update(environments={"staging": environment}))
+
+    def edit(self, edit: Callable[[JSON], object]) -> None:
+        """Change the project's ``unfurl.yaml`` with ``edit``, then commit and push it."""
+        path = Path("remote/unfurl.yaml")
+        config = yaml.load(path.read_text())
+        edit(config)
+        with path.open("w") as f:
+            yaml.dump(config, f)
+        self.commit(".", "edit the project")
+
+    @staticmethod
+    def branch(path: str) -> str:
+        return "main" if path == "." else path
+
+    def head(self, path: str) -> str:
+        return Repo("remote.git").commit(f"refs/heads/{self.branch(path)}").hexsha
+
+    def resize(self, path: str, size: str) -> str:
+        file = Path("remote", path, "ensemble.yaml")
+        config = yaml.load(file.read_text())
+        templates = config["spec"]["service_template"]["topology_template"]
+        templates["node_templates"]["app"]["properties"]["size"] = size
+        with file.open("w") as f:
+            yaml.dump(config, f)
+        return self.commit(path, f"make it {size}")
+
+    def get(
+        self, endpoint: str = "export", etag: str = "", **params: str
+    ) -> requests.Response:
+        headers = {"If-None-Match": etag} if etag else {}
+        return requests.get(
+            f"{self.url}/{endpoint}",
+            params=dict(auth_project="remote", **params),
+            headers=headers,
+        )
+
+    def export(self, path: str, **params: str) -> JSON:
+        """Export a deployment on its own branch."""
+        res = self.get(**self.names(path), format="deployment", **params)
+        assert res.status_code == 200, res.text
+        assert res.json()["branch"] == path
+        return res.json()
+
+    @staticmethod
+    def names(path: str) -> Dict[str, str]:
+        return dict(deployment_path=path, branch=path, project_branch="main")
+
+    def dashboard(self, **params: str) -> requests.Response:
+        res = self.get(
+            format="environments",
+            include_all_deployments="1",
+            branch="main",
+            latest_commit=self.head("."),
+            **params,
+        )
+        assert res.status_code in (200, 304), res.text
+        return res
+
+    def report_push(self, path: str) -> requests.Response:
+        """What GitLab sends after a push."""
+        return requests.post(
+            f"{self.url}/populate_cache",
+            params=dict(
+                auth_project="remote",
+                branch=f"refs/heads/{path}",
+                latest_commit=self.head(path),
+                visibility="public",
+                sethead="1",
+            ),
+            json={"files": [{"path": "ensemble.yaml"}]},
+        )
+
+
+def _sizes(dashboard: requests.Response) -> List[str]:
+    deployments = dashboard.json()["deployments"]
+    return [d["error"] if "error" in d else _size(d) for d in deployments]
+
+
+@pytest.fixture(params=_get_server_params())
+def server_env(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+@pytest.fixture
+def project(server_env: str) -> Iterator[Project]:
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        process, port, _ = set_up_deployment(
+            runner, ENSEMBLE, server_env, "ensemble-branches"
+        )
+        try:
+            project = Project()
+            project.url = f"http://{HOST}:{port}"
+            project.set_environment()
+            project.add_ensemble(ONE)
+            project.add_ensemble(TWO)
+            project.repo.git.push("-q", "origin", "HEAD:main")
+            yield project
+        finally:
+            _dump_server_logs(process, "ensemble-branches")
+            _terminate_process(process)
+
+
+def test_exports_a_deployment_at_its_branch_s_commit(project: Project) -> None:
+    exported = project.export(ONE, latest_commit=project.head(ONE))
+    assert exported["latest_commit"] == project.head(ONE)
+    assert _size(exported) == "small"
+
+    commit = project.resize(ONE, "large")
+    exported = project.export(ONE, latest_commit=commit)
+    assert exported["latest_commit"] == commit
+    assert _size(exported) == "large"
+    # from the cache
+    assert project.export(ONE, latest_commit=commit) == exported
+    assert _size(project.export(TWO, latest_commit=project.head(TWO))) == "small"
+
+
+def test_an_export_without_a_commit(project: Project) -> None:
+    exported = project.export(ONE)
+    assert exported["latest_commit"] == project.head(ONE)
+    commit = project.resize(ONE, "large")
+    assert project.export(ONE, stale="never")["latest_commit"] == commit
+
+
+def test_a_commit_fetched_for_another_ensemble_is_checked_out(project: Project) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    clone = Repo("server/public/remote/main")
+    commit = project.resize(ONE, "large")
+    clone.git.fetch("origin", "+refs/heads/*:refs/remotes/origin/*")
+    assert clone.commit(commit)
+    assert _size(project.export(ONE, latest_commit=commit)) == "large"
+
+
+@pytest.mark.parametrize("cloned", [False, True])
+def test_a_shallow_clone_without_the_cached_commit(
+    project: Project, cloned: bool
+) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    commit = project.resize(ONE, "large")
+    shutil.rmtree("server/public/remote/main")
+    if cloned:
+        # git ignores depth when it clones a path
+        Repo.clone_from(
+            Path("remote.git").resolve().as_uri(),
+            "server/public/remote/main",
+            branch="main",
+            depth=1,
+            no_single_branch=True,
+        )
+    exported = project.export(ONE, latest_commit=commit)
+    assert exported["latest_commit"] == commit
+    assert _size(exported) == "large"
+
+
+def test_an_ensemble_that_uses_the_project_s_blueprint(project: Project) -> None:
+    Path("remote/service_template.py").write_text(BLUEPRINT)
+    project.repo.git.add("service_template.py")
+    project.commit(".", "add a blueprint")
+    project.add_ensemble("three", template="")
+    project.repo.git.push("-q", "origin", "HEAD:main")
+    exported = project.export("three", latest_commit=project.head("three"))
+    assert "thing" in exported["ResourceTemplate"]
+
+
+def test_the_dashboard_has_each_ensemble_s_latest_commit(
+    project: Project, server_env: str
+) -> None:
+    first = project.dashboard()
+    paths = first.json()["DeploymentPath"]
+    assert {name: path.get("branch") for name, path in paths.items()} == {
+        ONE: ONE,
+        TWO: TWO,
+    }
+    assert _sizes(first) == ["small", "small"]
+    assert first.json()["latest_commit"] == project.head(".")
+    assert first.headers["Cache-Control"] == "no-cache"
+    etag = first.headers["Etag"]
+    assert project.dashboard(etag=etag).status_code == 304
+
+    # main doesn't change
+    project.resize(TWO, "large")
+    assert project.report_push(TWO).text == "OK"
+    params = {"stale": "never"} if server_env == "no-redis" else {}
+    second = project.dashboard(etag=etag, **params)
+    assert second.status_code == 200
+    assert _sizes(second) == ["small", "large"]
+    assert second.headers["Etag"] != etag
+
+
+def test_environments_come_from_the_project(project: Project) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    project.set_environment(
+        instances={"shared": {"type": "tosca:Root", "imported": "app"}}
+    )
+    project.dashboard()  # pulls main
+
+    commit = project.resize(ONE, "large")
+    exported = project.export(ONE, latest_commit=commit)
+    environment = exported["DeploymentEnvironment"]
+    assert "shared" in str(environment), environment
+
+
+def test_a_branch_made_again_is_exported(project: Project) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    repo = Repo(Path("remote", ONE))
+    tree = repo.head.commit.tree.hexsha
+    repo.git.reset("--hard", repo.git.commit_tree(tree, "-m", "Start again"))
+    commit = project.resize(ONE, "large")
+    assert _size(project.export(ONE, latest_commit=commit)) == "large"
+
+
+def test_an_ensemble_no_longer_recorded_is_removed(project: Project) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    clone = Path("server/public/remote/main")
+    assert (clone / ONE / "ensemble.yaml").exists()
+
+    removed: List[JSON] = []
+
+    def remove(config: JSON) -> None:
+        records = config["ensembles"]
+        index = [record.get("branch") for record in records].index(ONE)
+        removed.append(records.pop(index))
+
+    project.edit(remove)
+    assert _sizes(project.dashboard()) == ["small"]
+    assert not (clone / ONE).exists()
+    assert ONE not in [head.name for head in Repo(clone).heads]
+
+    project.edit(lambda config: config["ensembles"].extend(removed))
+    commit = project.resize(ONE, "large")
+    assert _size(project.export(ONE, latest_commit=commit)) == "large"
+
+
+def test_a_missing_branch_is_one_deployment_s_error(project: Project) -> None:
+    Repo("remote.git").git.branch("-D", ONE)
+    dashboard = project.dashboard()
+    assert _sizes(dashboard) == ["Internal Error", "small"]
+    assert "Etag" not in dashboard.headers
+
+
+@pytest.mark.parametrize(
+    "deployment_path,branch,message",
+    [
+        (ONE, "main", f'is on its own branch, "{ONE}"'),
+        (ONE, TWO, f'has no ensemble in "{ONE}" on the branch "{TWO}"'),
+        ("ensemble", ONE, 'has no ensemble in "ensemble"'),
+        ("../" + ONE, ONE, "has no ensemble in"),
+    ],
+)
+def test_the_branch_has_to_be_the_ensemble_s(
+    project: Project, deployment_path: str, branch: str, message: str
+) -> None:
+    project.dashboard()
+    res = project.get(
+        format="deployment",
+        deployment_path=deployment_path,
+        branch=branch,
+        project_branch="main",
+        latest_commit=project.head(branch if branch != "main" else "."),
+    )
+    assert res.status_code == 400, res.text
+    assert message in res.json()["message"]
+
+
+def test_types_follow_the_ensemble_s_branch(project: Project) -> None:
+    params = dict(file=f"{ONE}/ensemble.yaml", branch=ONE, project_branch="main")
+    res = project.get("types", latest_commit=project.head(ONE), **params)
+    assert res.status_code == 200, res.text
+    file = Path("remote", ONE, "ensemble.yaml")
+    config = yaml.load(file.read_text())
+    config["spec"]["service_template"]["node_types"] = {
+        "Added": {"derived_from": "tosca.nodes.Root"}
+    }
+    with file.open("w") as f:
+        yaml.dump(config, f)
+    commit = project.commit(ONE, "add a type")
+    res = project.get("types", latest_commit=commit, **params)
+    assert res.status_code == 200, res.text
+    assert any(name.startswith("Added") for name in res.json()["ResourceType"])
+
+
+def test_a_push_to_an_ensemble_s_branch_makes_no_clone(project: Project) -> None:
+    project.dashboard()
+    project.resize(ONE, "large")
+    assert project.report_push(ONE).text == "OK"
+    assert os.listdir("server/public/remote") == ["main"]
+
+
+def test_updating_the_record_keeps_its_branch(project: Project) -> None:
+    commit = project.head(".")
+    res = requests.post(
+        f"{project.url}/batch_patch?auth_project=remote",
+        json={
+            "latest_commit": commit,
+            "branch": "main",
+            "requests": [
+                {
+                    **env_request("defaults"),
+                    "latest_commit": commit,
+                    "branch": "main",
+                    "patch": [
+                        {
+                            "__typename": "DeploymentPath",
+                            "name": ONE,
+                            "environment": "defaults",
+                            "pipelines": [{"id": 1}],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    path = project.dashboard().json()["DeploymentPath"][ONE]
+    assert path["pipelines"] == [{"id": 1}]
+    assert path["branch"] == ONE
+
+
+def test_a_deployment_in_a_folder_is_unchanged(project: Project) -> None:
+    res = project.get(
+        format="deployment",
+        deployment_path="ensemble",
+        branch="main",
+        latest_commit=project.head("."),
+    )
+    assert res.status_code == 200, res.text
+    assert _size(res.json()) == "small"
+    assert res.json()["latest_commit"] == project.head(".")
+
+
+@pytest.fixture
+def local_project() -> Iterator[Project]:
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        process, _, _ = set_up_deployment(runner, ENSEMBLE, None, "local-branches")
+        _terminate_process(process)
+        project = Project()
+        project.set_environment()
+        project.add_ensemble(ONE)
+        gui, port = _start_gui_server(os.path.abspath("remote"), "local-branches")
+        try:
+            project.url = f"http://{HOST}:{port}"
+            yield project
+        finally:
+            _dump_server_logs(gui, "local-branches")
+            _terminate_process(gui)
+
+
+def test_the_local_gui_exports_the_checkout(local_project: Project) -> None:
+    local = "local:" + os.path.abspath("remote")
+    for params in (local_project.names(ONE), dict(deployment_path=ONE, branch="main")):
+        res = requests.get(
+            f"{local_project.url}/export",
+            params=dict(params, format="deployment", auth_project=local),
+        )
+        assert res.status_code == 200, res.text
+        assert _size(res.json()) == "small"
+        path = ONE if params["branch"] == ONE else "."
+        checkout = Repo(Path("remote", path))
+        assert res.json()["latest_commit"].startswith(checkout.head.commit.hexsha)

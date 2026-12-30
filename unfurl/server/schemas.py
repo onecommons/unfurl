@@ -173,6 +173,13 @@ class CloudMapAnalyzeQuery(ProjectAuthQuery):
 class ExportBaseQuery(ProjectQuery):
     """Shared query parameters for /export and /types."""
 
+    project_branch: Optional[str] = Field(
+        default=None,
+        description=(
+            "The project's branch, when the ensemble is on its own branch. "
+            "``branch`` and ``latest_commit`` are then the ensemble's."
+        ),
+    )
     queueid: Optional[int] = Field(
         default=None,
         description="Setting this enables asynchronous writes",

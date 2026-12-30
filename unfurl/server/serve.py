@@ -20,8 +20,10 @@ The server manage local clones of remote git repositories and uses a in-memory o
 # When accessing referenced repositories or packages only files in public repositories are cached and the repositories are cloned into the shared "public" directory.
 # But if access fails when attempting to clone the repository, the repository is accessed the using the standard project loader, which makes clone local to the project using the project repository's credentials (if on the same host) (see ``apply_url_credentials``), and the loaded files are not cached.
 
+import dataclasses
 from dataclasses import dataclass, field
 import gc
+import hashlib
 import json
 import logging
 import os
@@ -38,6 +40,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from typing import (
+    ContextManager,
     Dict,
     Generator,
     Iterable,
@@ -101,6 +104,7 @@ from .schemas import (
     declare_conflict_body,
     hoist_cloudmap_definitions,
 )
+from . import ensemble_branches
 from ..packages import (
     Package,
     PackageSpec,
@@ -111,7 +115,7 @@ from ..packages import (
 )
 
 from ..projectpaths import rmtree, Folders
-from ..localenv import LocalEnv, Project
+from ..localenv import LocalEnv, Project, is_ensemble_branch
 from ..yamlloader import FileStamps, files_changed, stamp_files
 from ..repo import (
     GitRepo,
@@ -346,6 +350,22 @@ def set_branch_head(project_id: str, branch: str, commit: str) -> None:
         logger.debug("set branch head %s = %s (ttl=%s)", key, commit, ttl)
     except Exception as exc:
         logger.error("failed to set branch head %s: %s", key, exc)
+
+
+def get_branch_head(project_id: str, branch: str) -> str:
+    """The commit `set_branch_head` recorded for ``branch``, if any."""
+    cache = get_cache()
+    backend = cache and getattr(cache, "cache", None)
+    redis_client = backend and getattr(backend, "_write_client", None)
+    if redis_client is None:
+        return ""
+    prefix = app.config.get("CACHE_KEY_PREFIX", "")
+    try:
+        head = redis_client.get(f"{prefix}head:{project_id}:{branch}")
+    except Exception as exc:
+        logger.error("failed to get branch head of %s %s: %s", project_id, branch, exc)
+        return ""
+    return head.decode() if isinstance(head, bytes) else head or ""
 
 
 def _set_local_projects(
@@ -707,6 +727,27 @@ def _get_project_repo(
     return None
 
 
+def _get_ensemble_repo(
+    project_id: str,
+    project_branch: str,
+    folder: str,
+    branch: str,
+    args: Optional[dict],
+) -> Optional[GitRepo]:
+    """The checkout of the ensemble's ``branch`` in ``folder`` of the project's clone."""
+    repo = _get_project_repo(project_id, project_branch, args)
+    if not isinstance(repo, GitRepo):
+        return None
+    try:
+        found = ensemble_branches.find_worktree(repo, folder, branch)
+        if not found and _get_local_project_dir(project_id):
+            ensemble_branches.add_missing_worktrees(repo)
+            found = ensemble_branches.find_worktree(repo, folder, branch)
+        return found
+    finally:
+        repo.repo.close()
+
+
 def _clone_repo(
     project_id: str, branch: str, shallow_since: Optional[int], args: dict
 ) -> GitRepo:
@@ -983,6 +1024,13 @@ def _get_committed_date(commit: Commit) -> int:
         return commit.committed_date
 
 
+def _with_request_credentials(repo: GitRepo) -> ContextManager[None]:
+    credentials = request_credentials_for(repo.url)
+    if credentials:
+        return repo.with_credentials(repo.url, *credentials)
+    return contextlib.nullcontext()
+
+
 def pull(repo: GitRepo, branch: str, shallow_since=None) -> str:
     action = "pulled"
     if _safe_mode():
@@ -997,13 +1045,8 @@ def pull(repo: GitRepo, branch: str, shallow_since=None) -> str:
         shallow_since = str(min(shallow_since, committed_date))
     else:
         shallow_since = str(committed_date)
-    credentials = request_credentials_for(repo.url)
     try:
-        with (
-            repo.with_credentials(repo.url, *credentials)
-            if credentials
-            else contextlib.nullcontext()
-        ):
+        with _with_request_credentials(repo):
             repo.pull(
                 revision=branch,
                 with_exceptions=True,
@@ -1036,6 +1079,10 @@ def _cant_reach_remote(err: Exception) -> bool:
     return isinstance(err, git.GitCommandError) and bool(
         _UNREACHABLE_REMOTE.search(str(err.stderr))
     )
+
+
+class EnsembleBranchError(UnfurlError):
+    """The request's branch isn't the one its ensemble is on."""
 
 
 class ProjectCredentialsError(UnfurlError):
@@ -1113,6 +1160,9 @@ class CacheEntry:
     dirty: bool = False
     # what the value was made from, set by _do_export()
     files_read: Optional[FileStamps] = None
+    # the project's branch, if the file is an ensemble's on its own ``branch``:
+    # ``repo`` is then the ensemble's checkout in the project's clone
+    project_branch: str = ""
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
@@ -1120,13 +1170,32 @@ class CacheEntry:
         return state
 
     def _set_project_repo(self) -> Optional[Repo]:
-        self.repo = _get_project_repo(
-            self.project_id,
-            self.branch or DEFAULT_BRANCH,
-            self.args,
-        )
+        if self.project_branch:
+            self.repo = _get_ensemble_repo(
+                self.project_id,
+                self.project_branch,
+                self._ensemble_folder,
+                self.branch or "",
+                self.args,
+            )
+        else:
+            self.repo = _get_project_repo(
+                self.project_id,
+                self.branch or DEFAULT_BRANCH,
+                self.args,
+            )
         self.owns_repo = True
         return self.repo
+
+    @property
+    def _ensemble_folder(self) -> str:
+        return os.path.normpath(os.path.dirname(self.file_path))
+
+    def _path_in_repo(self, path: str) -> str:
+        """``path``, relative to the project, relative to ``repo``."""
+        if self.project_branch:
+            return os.path.relpath(path, self._ensemble_folder)
+        return path
 
     def cache_key(self) -> str:
         return f"{self.project_id}:{self.branch or ''}:{self.file_path}:{self.key}"
@@ -1146,7 +1215,40 @@ class CacheEntry:
         assert self.repo, self.project_id
         return self.repo
 
+    def _pull_ensemble(
+        self, cache: Cache, stale_ok_age: int, shallow_since: Optional[int]
+    ) -> Repo:
+        """Pull the project, which updates the checkouts of all of its ensembles."""
+        project = CacheEntry(
+            self.project_id,
+            self.project_branch,
+            "",
+            self.key,
+            args=self.args,
+            do_clone=self.do_clone,
+        )
+        # not the date itself: the project's branch can lack a commit that recent
+        named_commit = None if shallow_since is None else 0
+        try:
+            project.pull(cache, stale_ok_age, named_commit)
+            repo = self._set_project_repo()
+            if not repo and stale_ok_age:
+                # it can have been created since the last pull
+                project.pull(cache, 0, 0)
+                repo = self._set_project_repo()
+            self.pull_state = project.pull_state
+        finally:
+            project._cleanup()
+        if not repo:
+            raise EnsembleBranchError(
+                f'This project has no ensemble in "{self._ensemble_folder}"'
+                f' on the branch "{self.branch}".'
+            )
+        return repo
+
     def pull(self, cache: Cache, stale_ok_age: int = 0, shallow_since=None) -> Repo:
+        if self.project_branch:
+            return self._pull_ensemble(cache, stale_ok_age, shallow_since)
         if local_mode():
             if not self.repo:
                 self._set_project_repo()
@@ -1260,6 +1362,19 @@ class CacheEntry:
                     raise UnfurlError(f"missing repo at {repo_key}")
             if action in ("pulled", "cloned") and self._has_version_tag(repo):
                 action = "detached"  # pulling a tag by name succeeds
+            if (
+                action in ("pulled", "cloned", "diverged")
+                and isinstance(repo, GitRepo)
+                and not local_mode()
+            ):
+                if _safe_mode():
+                    # as in pull(), which a new clone hasn't been through
+                    repo.repo.git.config("core.symlinks", "false")
+                ensemble_branches.update_worktrees(
+                    repo,
+                    _with_request_credentials(repo),
+                    fetch=action != "cloned",
+                )
             self.pull_state = action
             cache.set(repo_key, (time.time(), action))
             return repo
@@ -1270,6 +1385,17 @@ class CacheEntry:
         finally:
             if not nested:
                 _release_git_lock(cache, lock_key)
+
+    def find_ensemble_head(self) -> Optional[str]:
+        """The latest commit known for this entry's ensemble: the one checked out, or
+        one pushed since, or None if it isn't checked out."""
+        repo = self._set_project_repo()
+        if not isinstance(repo, GitRepo):
+            return None
+        pushed = get_branch_head(self.project_id, self.branch or "")
+        if pushed and not ensemble_branches.contains_commit(repo, pushed):
+            return pushed
+        return repo.revision
 
     def _pull_error(self, err: Exception) -> Exception:
         """What to report for ``err``, raised by a clone or a pull."""
@@ -1322,12 +1448,12 @@ class CacheEntry:
             paths = []
             if self.file_path:  # if no file_path, just get the latest commit
                 paths.append(self.file_path)
+        paths = [self._path_in_repo(path) for path in paths]
         repo = self.checked_repo
         if isinstance(repo, GitRepo):
             # note: self.file_path can be a directory
-            commits = list(
-                repo.repo.iter_commits(self.branch or "HEAD", paths, max_count=1)
-            )
+            revision = "HEAD" if self.project_branch else self.branch or "HEAD"
+            commits = list(repo.repo.iter_commits(revision, paths, max_count=1))
             if commits:
                 commitinfo = commits[0]
                 self.last_commit = commitinfo.hexsha
@@ -1403,12 +1529,17 @@ class CacheEntry:
             if not isinstance(repo, GitRepo):
                 return False, repo
             repo.repo.commit(commit)
-            return False, repo
+            # a fetch for the project or another ensemble can have brought it in
+            if not self.project_branch or ensemble_branches.contains_commit(
+                repo, commit
+            ):
+                return False, repo
         except Exception:
-            # commit not in repo, repo probably is out of date
-            return True, self.pull(
-                assert_not_none(get_cache()), shallow_since=commit_date
-            )  # raises if pull fails
+            pass
+        # commit not in repo, repo probably is out of date
+        return True, self.pull(
+            assert_not_none(get_cache()), shallow_since=commit_date
+        )  # raises if pull fails
 
     def is_commit_older_than(self, older: str, newer: str, commit_date: int) -> bool:
         if older == newer:
@@ -1418,6 +1549,14 @@ class CacheEntry:
             pulled, self.repo = self._pull_if_missing_commit(older, commit_date)
             if not pulled:
                 pulled, self.repo = self._pull_if_missing_commit(newer, commit_date)
+        if (
+            self.project_branch
+            and isinstance(self.repo, GitRepo)
+            and not ensemble_branches.contains_commit(self.repo, older)
+            and ensemble_branches.contains_commit(self.repo, newer)
+        ):
+            # a shallow clone made since: pulling the project doesn't deepen it
+            return True
         # if "older..newer" is true iter_commits (git rev-list) will list
         # newer commits up to and including "newer", newest first
         # otherwise the list will be empty
@@ -1655,8 +1794,9 @@ class CacheEntry:
             if not self.repo:
                 self._set_project_repo()
             if self.repo:
+                path = self._path_in_repo(self.file_path)
                 if self.dirty or self.repo.is_dirty(
-                    False, os.path.join(self.repo.working_dir, self.file_path)
+                    False, os.path.join(self.repo.working_dir, path)
                 ):
                     self.dirty = True
                     return False
@@ -1771,7 +1911,9 @@ class CacheEntry:
         key = f"{self.cache_key()}+files+{json.dumps(used)}"
         # git refuses a path with too many ".."
         path = os.path.abspath(
-            os.path.join(self.checked_repo.working_dir, self.file_path)
+            os.path.join(
+                self.checked_repo.working_dir, self._path_in_repo(self.file_path)
+            )
         )
         saved = cast(Optional[ValueFromFiles], cache.get(key))
         if saved and saved.process == _process_id and not files_changed(saved.files):
@@ -2271,6 +2413,27 @@ def _default_branch_of_a_clone(project_id: str) -> str:
     return ""
 
 
+def _pull_ensembles(project_entry: CacheEntry) -> None:
+    """Pull the project, if it's time to, for its ensembles on their own branches."""
+    entry = dataclasses.replace(
+        project_entry, repo=None, owns_repo=False, _deps={}, value=None
+    )
+    try:
+        entry.pull(assert_not_none(get_cache()), entry.stale_pull_age)
+    except Exception:
+        logger.warning(
+            "could not update the ensembles of %s", entry.project_id, exc_info=True
+        )
+    finally:
+        entry._cleanup()
+
+
+def _combine_etags(etag: str, others: List[str]) -> str:
+    if not others:
+        return etag
+    return _make_etag(hashlib.sha256("\n".join([etag, *others]).encode()).hexdigest())
+
+
 def _export(
     request: Request,
     requested_format: str,
@@ -2306,6 +2469,9 @@ def _export(
                 project_id, branch == "(MISSING)", args
             )
     args["include_all"] = include_all
+    project_branch = request.args.get("project_branch") or ""
+    if project_branch == branch or not deployment_path:
+        project_branch = ""
     if include_all:
         extra = "+types"
     else:
@@ -2313,7 +2479,12 @@ def _export(
             extra = "+" + args["environment"]
         else:
             extra = ""
-    repo = _get_project_repo(project_id, branch, args)
+    repo: Optional[Repo]
+    if project_branch:
+        folder = os.path.normpath(os.path.dirname(file_path))
+        repo = _get_ensemble_repo(project_id, project_branch, folder, branch, args)
+    else:
+        repo = _get_project_repo(project_id, branch, args)
     stale = request.args.get("stale")
     if stale == "ok":
         stale_pull_age = -1
@@ -2328,7 +2499,9 @@ def _export(
         and _get_local_project_dir(project_id)
     )
 
-    def get_export(entry: CacheEntry) -> Tuple[CacheError, Any]:
+    def get_export(
+        entry: CacheEntry, latest_commit: Optional[str]
+    ) -> Tuple[CacheError, Any]:
         cache = assert_not_none(get_cache())
         if by_files:
             return entry.get_or_set_by_files(cache, _export_cache_work, latest_commit)
@@ -2342,13 +2515,16 @@ def _export(
         repo,
         args=args,
         stale_pull_age=stale_pull_age,
+        project_branch=project_branch,
     )
     reused = False
+    # of the deployments on their own branches, which the project's commit doesn't cover
+    ensemble_etags: List[str] = []
     try:
         if requested_format == "blueprint":
             # blueprint exports can depend on more than just the file in the key
             cache_entry.directives = CacheDirective(check_file=False)
-        err, json_summary = get_export(cache_entry)
+        err, json_summary = get_export(cache_entry, latest_commit)
         if not err:
             hit = cache_entry.hit and not post_work
             derrors = False
@@ -2367,7 +2543,10 @@ def _export(
                     )
                     if not lerr:
                         args["parent_localenv"] = project_localenv
-                for manifest_path in json_summary["DeploymentPath"]:
+                paths = json_summary["DeploymentPath"]
+                if any(path.get("branch") for path in paths.values()) and not by_files:
+                    _pull_ensembles(cache_entry)
+                for manifest_path, path in paths.items():
                     # XXX if manifest_path in in separate repo, change project_id and branch to match, omit latest_commit
                     dcache_entry = CacheEntry(
                         project_id,
@@ -2381,7 +2560,24 @@ def _export(
                         stale_pull_age=stale_pull_age,
                         # don't need to set root_entry since deployments depend on the same commit
                     )
-                    derr, djson = get_export(dcache_entry)
+                    commit = latest_commit
+                    if path.get("branch"):
+                        dcache_entry = CacheEntry(
+                            project_id,
+                            path["branch"],
+                            _get_filepath("deployment", manifest_path),
+                            "deployment",
+                            args=args,
+                            stale_pull_age=stale_pull_age,
+                            project_branch=branch,
+                        )
+                        commit = dcache_entry.find_ensemble_head()
+                    derr, djson = get_export(dcache_entry, commit)
+                    if path.get("branch"):
+                        value = dcache_entry.value
+                        ensemble_etags.append(
+                            f"{manifest_path} {value.make_etag() if value else ''}"
+                        )
                     if derr:
                         derrors = True
                         error_dict = dict(
@@ -2401,7 +2597,12 @@ def _export(
             reused = by_files and bool(hit)
             if not derrors and (hit or (cache_entry.value and not post_work)):
                 etag = request.headers.get("If-None-Match")
-                if etag and cache_entry.value and cache_entry.value.make_etag() == etag:
+                if (
+                    etag
+                    and cache_entry.value
+                    and _combine_etags(cache_entry.value.make_etag(), ensemble_etags)
+                    == etag
+                ):
                     return Response("Not Modified", status=304)
             elif post_work:
                 post_work(cache_entry, json_summary)
@@ -2433,9 +2634,17 @@ def _export(
             elif not derrors:
                 # don't set caching if there were errors
                 if cache_entry.value:
-                    response.headers["Etag"] = cache_entry.value.make_etag()
+                    response.headers["Etag"] = _combine_etags(
+                        cache_entry.value.make_etag(), ensemble_etags
+                    )
                 serve_stale = app.config["CACHE_CONTROL_SERVE_STALE"]
-                if serve_stale:
+                if ensemble_etags:
+                    # the url doesn't change when an ensemble's branch does
+                    response.headers["Cache-Control"] = "no-cache"
+                elif project_branch and latest_commit != requested_commit:
+                    # updating the ensemble's checkout can have failed
+                    response.headers["Cache-Control"] = "no-cache"
+                elif serve_stale:
                     # only a URL naming a commit can't change
                     if requested_commit or stale_pull_age == -1:
                         response.headers["Cache-Control"] = (
@@ -2524,6 +2733,9 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
         return create_error_response(
             "BAD_REQUEST", "populate_cache needs either a files batch or a path"
         )
+    if req_branch and _is_ensemble_branch(project_id, branch):
+        # its exports are made from the project's clone when they're requested
+        return "OK"
 
     visibility = request.args.get("visibility")
     cache = assert_not_none(get_cache())
@@ -2594,11 +2806,27 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
             else:
                 first_error = err
 
-    if visibility == "public":
+    if visibility == "public" and not is_ensemble_branch(project_dir, branch):
         from .cloudmap import analyze_pushed_files
 
         analyze_pushed_files(project_id, branch, project_dir, analyzable)
     return first_error or "OK"
+
+
+def _is_ensemble_branch(project_id: str, branch: str) -> bool:
+    """Whether a clone of the project has an ensemble recorded on ``branch``."""
+    if local_mode():
+        return False
+    for visibility in ["public", "private"]:
+        project_dir = _get_managed_project_repo_dir(
+            project_id, "", dict(visibility=visibility)
+        )
+        for clone in _clones_under(project_dir):
+            if is_ensemble_branch(clone, branch) or branch in (
+                ensemble_branches.read_branches(clone) or {}
+            ).values():
+                return True
+    return False
 
 
 def _populate_cache_files(request) -> List[Tuple[str, bool]]:
@@ -2973,6 +3201,15 @@ def localenv_from_cache_checked(
     return None, readonly_localEnv
 
 
+def _find_ensemble_branch(cache_entry: CacheEntry, deployment_path: str) -> str:
+    """The branch of the ensemble at ``deployment_path``, if it's checked out from its own."""
+    root = cache_entry.checked_repo.working_dir
+    folder = os.path.normpath(os.path.dirname(deployment_path))
+    if not os.path.isfile(os.path.join(root, folder, ".git")):
+        return ""
+    return (ensemble_branches.read_branches(root) or {}).get(folder, "")
+
+
 def _do_export(
     project_id: str,
     requested_format: str,
@@ -2982,14 +3219,25 @@ def _do_export(
     args: dict,
 ) -> Tuple[CacheError, Optional[Any]]:
     # assert cache_entry.branch
+    if (
+        deployment_path
+        and not cache_entry.project_branch
+        and not app.config.get("UNFURL_GUI_MODE")
+    ):
+        ensemble_branch = _find_ensemble_branch(cache_entry, deployment_path)
+        if ensemble_branch:
+            return EnsembleBranchError(
+                f'"{deployment_path}" is on its own branch, "{ensemble_branch}".'
+            ), None
     parent_localenv = args.get("parent_localenv")
     if not parent_localenv:
+        ensemble = bool(cache_entry.project_branch)
         err, parent_localenv, _ = _localenv_from_cache(
             assert_not_none(get_cache()),
             project_id,
-            cache_entry.branch or "",
-            deployment_path,
-            latest_commit,
+            cache_entry.project_branch or cache_entry.branch or "",
+            DefaultNames.LocalConfig if ensemble else deployment_path,
+            None if ensemble else latest_commit,  # not a commit on the project's branch
             args,
         )
         if err:
@@ -3160,6 +3408,8 @@ def create_exception_response(
     ``err`` has a response of its own."""
     if isinstance(err, ProjectCredentialsError):
         return create_error_response("UNAUTHORIZED", str(err))
+    if isinstance(err, EnsembleBranchError):
+        return create_error_response("BAD_REQUEST", str(err))
     return create_error_response("INTERNAL_ERROR", message, err)
 
 

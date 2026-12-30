@@ -128,6 +128,7 @@ These objects are exported as JSON by the `export` command and by unfurl server 
       project_id: String
       pipelines: [JSON!]
       incremental_deploy: boolean!
+      branch: String
     }
 
     type ApplicationBlueprint {
@@ -499,6 +500,7 @@ class DeploymentPath(GraphqlObject):
     # id, flags {}, commit_id "", variables, upstream_commit_id, upstream_pipeline_id, upstream_project_id
     pipelines: List[JsonType]
     incremental_deploy: bool
+    branch: NotRequired[str]  # only if the ensemble is on its own branch
 
 
 # Python name-mangles __typename → _GraphqlObject__typename in every TypedDict class body.
@@ -585,6 +587,8 @@ class GraphqlDB(Dict[str, GraphqlObjectsByName]):
             environment=ensemble_info.get("environment", "defaults"),
             incremental_deploy=ensemble_info.get("incremental_deploy", False),
         )
+        if ensemble_info.get("branch"):
+            obj["branch"] = ensemble_info["branch"]
 
         return path, obj
 

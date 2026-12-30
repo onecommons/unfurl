@@ -1326,6 +1326,10 @@
             "title": "Typename",
             "type": "string"
           },
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -5710,6 +5714,24 @@
           },
           {
             "in": "query",
+            "name": "project_branch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.",
+              "title": "Project Branch"
+            }
+          },
+          {
+            "in": "query",
             "name": "queueid",
             "required": false,
             "schema": {
@@ -6238,6 +6260,24 @@
               "default": null,
               "description": "Git branch name",
               "title": "Branch"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_branch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.",
+              "title": "Project Branch"
             }
           },
           {

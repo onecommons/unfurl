@@ -1233,6 +1233,7 @@ pub struct ExportResponseDeploymentPath {
     #[serde(rename = "__typename")]
     #[validate(length(min = 1u64))]
     pub typename: String,
+    pub branch: Option<String>,
     pub description: Option<String>,
     #[validate(length(min = 1u64))]
     pub environment: String,
@@ -1801,6 +1802,8 @@ pub struct GetExportRequestQuery {
     pub latest_commit: Option<String>,
     /// Git branch name
     pub branch: Option<String>,
+    /// The project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.
+    pub project_branch: Option<String>,
     /// Setting this enables asynchronous writes
     pub queueid: Option<i64>,
     /// Pretty-print the JSON response
@@ -1929,6 +1932,8 @@ pub struct GetTypesRequestQuery {
     pub latest_commit: Option<String>,
     /// Git branch name
     pub branch: Option<String>,
+    /// The project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.
+    pub project_branch: Option<String>,
     /// Setting this enables asynchronous writes
     pub queueid: Option<i64>,
     /// Pretty-print the JSON response
