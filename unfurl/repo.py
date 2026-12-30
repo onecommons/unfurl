@@ -1867,35 +1867,41 @@ class GitRepo(Repo):
         )
 
     def add_worktree(self, folder: str, branch: str) -> "GitRepo":
-        """Check out ``branch``, or a remote's branch with that name, in ``folder``."""
+        """Check out ``branch``, or a remote's branch with that name, in ``folder``.
+
+        Files already in the folder stay. Raise an error if the branch has one of them too."""
+        error = f'Can not check out "{branch}" in {folder}: '
         ref = self._find_branch(branch)
         if not ref:
-            raise UnfurlError(
-                f'Can not check out "{branch}" in {folder}: there is no such branch in {self.working_dir}'
-            )
-        args = [folder, branch]
-        if not ref.startswith("refs/heads/"):
-            args = ["--track", "-b", branch, folder, ref[len("refs/remotes/") :]]
-        # git needs an empty folder, but deleting an ensemble leaves its private files
-        private = os.listdir(folder) if os.path.isdir(folder) else []
-        moved = ""
-        if private and set(private) <= {"local", "secrets"}:
-            moved = tempfile.mkdtemp(prefix=".private-", dir=os.path.dirname(folder))
-            for name in private:
-                os.rename(os.path.join(folder, name), os.path.join(moved, name))
+            raise UnfurlError(f"{error}there is no such branch in {self.working_dir}")
+        git_file = os.path.join(folder, ".git")
+        if os.path.lexists(git_file):
+            raise UnfurlError(f"{error}it is already a git repository")
+        is_new = not ref.startswith("refs/heads/")
+        new_folder = not os.path.isdir(folder)
+        os.makedirs(folder, exist_ok=True)
+        self.repo.git.worktree("prune")  # forget folders that were deleted
         try:
-            self.repo.git.worktree("prune")  # forget folders that were deleted
-            self.repo.git.worktree("add", *args)
+            # git only adds a worktree to an empty folder, so add it to one and move it
+            with tempfile.TemporaryDirectory(
+                prefix=".worktree-", dir=os.path.dirname(folder)
+            ) as parent:
+                empty = os.path.join(parent, os.path.basename(folder))
+                args = [empty, branch]
+                if is_new:
+                    args = ["--track", "-b", branch, empty, ref[len("refs/remotes/") :]]
+                self.repo.git.worktree("add", "--no-checkout", *args)
+                os.rename(os.path.join(empty, ".git"), git_file)
+            self.repo.git.worktree("repair", folder)
+            git.Repo(folder).git.checkout("--no-overwrite-ignore")
         except git.GitCommandError as e:
-            raise UnfurlError(
-                f'Can not check out "{branch}" in {folder}: {e.stderr}'
-            ) from e
-        finally:
-            if moved:
-                os.makedirs(folder, exist_ok=True)
-                for name in private:
-                    os.rename(os.path.join(moved, name), os.path.join(folder, name))
-                os.rmdir(moved)
+            if os.path.lexists(git_file):
+                self.detach_worktree(folder)
+                if is_new:
+                    self.repo.git.branch("-D", branch)
+            if new_folder and not os.listdir(folder):
+                os.rmdir(folder)
+            raise UnfurlError(f"{error}{e.stderr}") from e
         Repo.ignore_dir(folder)
         return GitRepo(git.Repo(folder))
 

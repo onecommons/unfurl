@@ -2,6 +2,8 @@
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Iterator, List
 
@@ -501,6 +503,89 @@ def test_only_the_local_gui_s_server_generates_a_password(gui: bool) -> None:
 def test_a_deleted_folder_is_checked_out_again(project: Repo, name: str) -> None:
     shutil.rmtree(f"project/{BRANCH}")
     assert _has_node(f"project/{BRANCH}/{name}", "thing")
+
+
+def test_a_job_can_log_to_a_folder_before_it_is_checked_out(
+    project: Repo, name: str
+) -> None:
+    """As Unfurl Cloud's deploy jobs do."""
+    folder = Path("project", BRANCH).absolute()
+    shutil.rmtree(folder)
+    log = folder / "jobs" / "unfurl-ci1.log"
+    for command in (["deploy", "--approve"], ["commit", "-mjob"]):
+        subprocess.run(
+            [sys.executable, "-m", "unfurl", "--home", "", *command, str(folder / name)],
+            env={**os.environ, "UNFURL_LOGFILE": str(log)},
+            check=True,
+            timeout=60,
+        )
+    # written before the checkout and after it
+    lines = log.read_text()
+    assert lines.index("Checking out ensemble branch") < lines.index("Loaded project")
+    checkout = Repo(folder)
+    assert checkout.active_branch.name == BRANCH
+    assert not checkout.git.status("--porcelain")
+    assert not checkout.git.ls_files("jobs")
+
+
+@pytest.mark.parametrize("is_remote", [False, True])
+@pytest.mark.parametrize("in_the_way", ["thing.txt", "ignored.log"])
+def test_checking_out_a_branch_never_overwrites_a_file(
+    tmp_path: Path, in_the_way: str, is_remote: bool
+) -> None:
+    repo = Repo.init(tmp_path / "origin", initial_branch="main")
+    repo.index.commit("main")
+    repo.git.checkout("-b", "envs/one")
+    for tracked in ("thing.txt", "ignored.log"):
+        (tmp_path / "origin" / tracked).write_text("the branch's")
+        repo.git.add("-f", tracked)
+    repo.index.commit("one")
+    repo.git.checkout("main")
+    if is_remote:
+        repo = repo.clone(str(tmp_path / "clone"))
+    # a branch's worktree shares this file but not the .gitignore on main
+    Path(repo.git_dir, "info", "exclude").write_text("*.log\n")
+    folder = Path(repo.working_dir, "envs", "one")
+    folder.mkdir(parents=True)
+    (folder / "notes").write_text("mine")
+    (folder / in_the_way).write_text("mine")
+    branches = repo.git.branch()
+
+    with pytest.raises(UnfurlError, match=in_the_way):
+        GitRepo(repo).add_worktree(str(folder), "envs/one")
+    assert sorted(os.listdir(folder)) == sorted(["notes", in_the_way])
+    assert (folder / in_the_way).read_text() == "mine"
+    assert os.listdir(folder.parent) == ["one"]
+    assert repo.git.branch() == branches
+    assert len(repo.git.worktree("list").splitlines()) == 1
+
+    (folder / in_the_way).unlink()
+    checkout = GitRepo(repo).add_worktree(str(folder), "envs/one").repo
+    assert checkout.git.status("--porcelain") == "?? notes"
+    assert (folder / in_the_way).read_text() == "the branch's"
+    assert not repo.git.status("--porcelain")
+    repo.git.worktree("prune", "--expire", "now")
+    assert checkout.active_branch.name == "envs/one"
+    assert str(folder.resolve()) in repo.git.worktree("list")
+
+
+def test_a_failed_checkout_leaves_only_what_was_there(project: Repo) -> None:
+    folder = Path("project", BRANCH).absolute()
+    shutil.rmtree(folder)
+    folder.mkdir()
+    (folder / "notes").write_text("mine")
+    hook = Path(project.git_dir, "hooks", "post-checkout")
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(UnfurlError, match="Can not check out"):
+        GitRepo(project).add_worktree(str(folder), BRANCH)
+    assert os.listdir(folder) == ["notes"]
+    (folder / "notes").unlink()
+    folder.rmdir()
+    with pytest.raises(UnfurlError, match="Can not check out"):
+        GitRepo(project).add_worktree(str(folder), BRANCH)
+    assert not folder.exists()
 
 
 def test_an_existing_branch_is_not_reused(blueprint: Repo) -> None:
