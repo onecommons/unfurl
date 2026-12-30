@@ -287,6 +287,47 @@ class ToscaSpec:
         self._post_node_filter_validation()
         ExceptionCollector.collecting = False
 
+    def _apply_environment_defaults(self, toscaDef: Dict[str, Any]) -> bool:
+        """Replace imported "default" templates with the environment's instances of the same name.
+
+        Return True if ``toscaDef`` changed. A template that the ensemble declares isn't replaced."""
+        resolver = self.template.import_resolver
+        context = getattr(resolver and resolver.manifest, "context", None) or {}
+        node_templates = toscaDef["topology_template"].setdefault("node_templates", {})
+        added = {
+            name: tpl
+            for name, tpl in (context.get("instances") or {}).items()
+            if name in self.default_templates
+            and name not in node_templates
+            and "imported" not in tpl
+        }
+        if not added:
+            return False
+        assert self.topology
+        imports = list(toscaDef.get("imports") or [])
+        for name, tpl in added.items():
+            logger.info('Using "%s" from the environment instead of the default.', name)
+            default = self.topology.node_templates[name].toscaEntityTemplate
+            node_templates[name] = template = self.instance_to_template(tpl.copy())
+            directives = template.get("directives") or []
+            if "default" not in directives:
+                template["directives"] = [*directives, "default"]
+            template["metadata"] = dict(
+                template.get("metadata") or {},
+                should_implement=default.type_definition.global_name,
+            )
+            for import_tpl in context.get("imports") or []:
+                prefix = import_tpl.get("namespace_prefix")
+                if (
+                    prefix
+                    and template["type"].startswith(prefix + ".")
+                    and import_tpl not in imports
+                ):
+                    imports.append(import_tpl)
+        if imports:
+            toscaDef["imports"] = imports
+        return True
+
     def _patch(self, toscaDef, path, errorsSoFar):
         matches = None
         decorators = self.load_decorators()
@@ -365,6 +406,8 @@ class ToscaSpec:
             logger.info("Validating TOSCA template at %s", path)
             try:
                 self._parse_template(path, inputs, toscaDef, resolver, fragment)
+                if self._apply_environment_defaults(toscaDef):
+                    self._parse_template(path, inputs, toscaDef, resolver, fragment)
             except Exception:
                 if (
                     not ExceptionCollector.exceptionsCaught()

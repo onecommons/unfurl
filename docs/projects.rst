@@ -277,6 +277,33 @@ The properties for each connection type match the environments variables commonl
 
 When environments are merged, you can delete the inherited connection by setting its key to null in the overriding environment.
 
+instances
++++++++++
+
+A map of node templates that customize the defaults an ensemble imports. If an ensemble imports a template with the ``default`` directive, an instance here with the same name replaces it, unless the ensemble declares a template with that name itself. Unfurl ignores the other instances when it runs a job.
+
+For example, this sets annotations on the Ingress of every app in the environment that uses the default Ingress controller in the ``std`` repository:
+
+.. code-block:: YAML
+
+  environments:
+    production:
+      repositories:
+        std:
+          url: https://unfurl.cloud/onecommons/std.git
+      imports:
+        - file: k8s.py
+          repository: std
+          namespace_prefix: k8s
+      instances:
+        k8sDefaultIngressController:
+          type: k8s.KubernetesIngressController
+          properties:
+            annotations:
+              cert-manager.io/cluster-issuer: letsencrypt
+
+The instance's type must be the default template's type or derived from it. Otherwise the ensemble doesn't load.
+
 external
 ++++++++
 
