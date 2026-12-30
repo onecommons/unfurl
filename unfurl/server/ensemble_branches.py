@@ -70,6 +70,15 @@ def find_worktree(repo: GitRepo, folder: str, branch: str) -> Optional[GitRepo]:
     return None
 
 
+def find_branch(repo: GitRepo, branch: str) -> Optional[GitRepo]:
+    """The checkout of the ensemble recorded on ``branch``, which is added if it's missing."""
+    add_missing_worktrees(repo)
+    for folder, recorded in (read_branches(repo.working_dir) or {}).items():
+        if recorded == branch:
+            return find_worktree(repo, folder, branch)
+    return None
+
+
 def contains_commit(repo: GitRepo, commit: str) -> bool:
     """Whether ``commit`` is in the history of what ``repo`` has checked out."""
     try:

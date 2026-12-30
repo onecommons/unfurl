@@ -2205,6 +2205,19 @@
             "description": "Git personal access token or password",
             "title": "Private Token"
           },
+          "project_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "/update_ensemble only: the project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.",
+            "title": "Project Branch"
+          },
           "queueid": {
             "anyOf": [
               {

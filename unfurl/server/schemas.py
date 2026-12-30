@@ -1705,6 +1705,13 @@ class PatchEnsembleBody(PatchEnvironmentBody):
     Extends PatchEnvironmentBody with ensemble-specific fields.
     """
 
+    project_branch: Optional[str] = Field(
+        default=None,
+        description=(
+            "/update_ensemble only: the project's branch, when the ensemble is on "
+            "its own branch. ``branch`` and ``latest_commit`` are then the ensemble's."
+        ),
+    )
     environment: Optional[str] = Field(
         default=None, description="Deployment environment name"
     )

@@ -18,6 +18,7 @@ from ..logs import getLogger
 
 from ..repo import GitRepo, RepoView, normalize_git_url, Repo, split_git_url
 
+from . import ensemble_branches
 from .serve import app, get_project_url
 from ..localenv import LocalEnv
 from ..util import UnfurlError, unique_name
@@ -678,8 +679,15 @@ def create_routes(localenv: LocalEnv):
         else:
             branch = "main"  # XXX
         if name and name != branch:
-            # only the checked out branch is served
-            return jsonify({"message": "404 Branch Not Found"}), 404
+            # only checked out branches are served: the project's and its ensembles'
+            ensemble = (
+                ensemble_branches.find_branch(repo, name)
+                if isinstance(repo, GitRepo)
+                else None
+            )
+            if not ensemble:
+                return jsonify({"message": "404 Branch Not Found"}), 404
+            repo, branch = ensemble, name
         # ISO 8601 e.g. "2012-06-28T03:44:20-07:00"
         committed_date = datetime.datetime.fromtimestamp(
             repo.revision_time, tz=datetime.timezone.utc

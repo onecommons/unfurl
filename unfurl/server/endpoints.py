@@ -31,7 +31,7 @@ from flask import Response, current_app, g, jsonify, make_response, request
 from flask.typing import ResponseReturnValue
 
 from toscaparser.elements.entity_type import Namespace
-from .. import init
+from .. import DefaultNames, init
 from ..graphql import (
     GraphqlObject,
     GraphqlObjectsByName,
@@ -86,7 +86,9 @@ from .serve import (
     localenv_from_cache_checked,
     app,
     create_error_response,
+    create_exception_response,
     ensure_local_config,
+    find_ensemble_branch_error,
     get_cache,
     get_project_id_or_abort,
     git_lock,
@@ -216,6 +218,74 @@ def _branch_from_body(body: dict) -> Tuple[Optional[Response], str]:
     return None, branch
 
 
+def _project_branch_from_body(body: dict) -> str:
+    """The project's branch, if the write is to an ensemble on its own ``branch``."""
+    branch = (body.get("project_branch") or "").strip()
+    return "" if branch == (body.get("branch") or "").strip() else branch
+
+
+def _batch_project_branch(
+    body: dict, batch_requests: List[dict]
+) -> Tuple[Optional[Response], str]:
+    """The project's branch, if the batch is for an ensemble on its own branch, or an
+    error response if its requests aren't all for that ensemble."""
+    # the Rust server's envelope has only what it partitions by
+    named = {
+        (_project_branch_from_body(req), req.get("deployment_path") or "")
+        for req in batch_requests
+        if _project_branch_from_body(req)
+    }
+    if not named:
+        return None, ""
+    if len(named) > 1 or not all(map(_project_branch_from_body, batch_requests)):
+        return create_error_response(
+            "BAD_REQUEST",
+            f'The branch "{body["branch"]}" can only have writes to its ensemble',
+        ), ""
+    return None, named.pop()[0]
+
+
+def _refuse_project_branch(body: dict) -> Optional[Response]:
+    if _project_branch_from_body(body):
+        return create_error_response(
+            "BAD_REQUEST", "only /update_ensemble writes to an ensemble's own branch"
+        )
+    return None
+
+
+def _get_ensemble_for_write(
+    project_id: str, body: dict, deployment_path: str
+) -> Tuple[Optional[Response], Optional[GitRepo]]:
+    """The checkout of the ensemble ``body`` writes to on its own branch, pulled if it
+    lacks the write's commit, or an error response."""
+    entry = CacheEntry(
+        project_id,
+        body["branch"],
+        _get_filepath("deployment", deployment_path),
+        "deployment",
+        args=body,
+        project_branch=_project_branch_from_body(body),
+    )
+    commit = (body.get("latest_commit") or "").removesuffix("-dirty")
+    try:
+        if commit:
+            _, repo = entry._pull_if_missing_commit(commit, 0)
+        else:
+            repo = entry.pull(
+                assert_not_none(get_cache()), app.config["CACHE_DEFAULT_PULL_TIMEOUT"]
+            )
+    except Exception as err:
+        logger.warning("can't get the ensemble in %s", deployment_path, exc_info=True)
+        return create_exception_response(entry._pull_error(err)), None
+    assert isinstance(repo, GitRepo)
+    return None, repo
+
+
+def _has_moved(repo: GitRepo, latest_commit: str) -> bool:
+    commit = latest_commit.removesuffix("-dirty")
+    return bool(commit) and repo.revision != commit
+
+
 def _holds_checkout_lock(
     view: Callable[..., ResponseReturnValue],
 ) -> Callable[..., ResponseReturnValue]:
@@ -227,8 +297,12 @@ def _holds_checkout_lock(
         branch_err, branch = _branch_from_body(body)
         if branch_err:
             return view(*args, **kwargs)  # which refuses it
+        project_branch = _project_branch_from_body(body)
+        if not project_branch and body.get("requests"):
+            project_branch = _project_branch_from_body(body["requests"][0])
+        # an ensemble on its own branch is checked out in the project's clone
         checkout = _get_project_repo_dir(
-            get_project_id_or_abort(request), branch, body
+            get_project_id_or_abort(request), project_branch or branch, body
         )
         # a pull would otherwise move HEAD between the base commit check
         # and the push
@@ -754,6 +828,13 @@ def batch_patch(
         branch,
         len(batch_requests),
     )
+    err, project_branch = _batch_project_branch(body, batch_requests)
+    if err:
+        return _mark_rolled_back(err)
+    if project_branch:
+        return _batch_patch_ensemble(
+            body, batch_requests, project_id, project_branch, latest_commit
+        )
     err, readonly_localEnv = localenv_from_cache_checked(
         assert_not_none(get_cache()),
         project_id,
@@ -774,13 +855,14 @@ def batch_patch(
         assert moved_repo
         head = moved_repo.revision
         deleting = _deleted_deployments(batch_requests)
-        if only_jobs_changed(moved_repo, project, latest_commit, head, deleting):
+        root = project.projectRoot
+        if only_jobs_changed(moved_repo, root, latest_commit, head, deleting):
             logger.info("applying batch for %s on %s", latest_commit, head)
             err, readonly_localEnv = localenv_from_cache_checked(
                 assert_not_none(get_cache()), project_id, branch, "", head, body
             )
         else:
-            err = _moved_error(moved_repo, project, latest_commit, head, deleting)
+            err = _moved_error(moved_repo, root, latest_commit, head, deleting)
     if err:
         return _mark_rolled_back(err)
     assert readonly_localEnv and readonly_localEnv.project
@@ -806,6 +888,76 @@ def batch_patch(
     assert parent_localEnv.project
     repo = parent_localEnv.project.project_repoview.gitrepo
     assert repo
+    return _run_batch(
+        body,
+        batch_requests,
+        project_id,
+        readonly_localEnv,
+        repo,
+        readonly_localEnv.project.projectRoot,
+    )
+
+
+def _batch_patch_ensemble(
+    body: dict,
+    batch_requests: List[dict],
+    project_id: str,
+    project_branch: str,
+    latest_commit: str,
+) -> ResponseReturnValue:
+    """Apply a batch of saves of an ensemble that is on its own branch."""
+    path = batch_requests[0].get("deployment_path") or ""
+    err, repo = _get_ensemble_for_write(
+        project_id, {**body, "project_branch": project_branch}, path
+    )
+    if err:
+        return _mark_rolled_back(err)
+    assert repo
+    # before the check, as it can pull the ensemble too
+    err, project_localenv = _get_project_localenv(project_id, project_branch, body)
+    if err:
+        return _mark_rolled_back(err)
+    assert project_localenv
+    if _has_moved(repo, latest_commit):
+        head = repo.revision
+        if app.config.get("UNFURL_GUI_MODE") or not only_jobs_changed(
+            repo, repo.working_dir, latest_commit, head, []
+        ):
+            return _mark_rolled_back(
+                create_error_response("CONFLICT", PROJECT_CHANGED)
+            )
+        logger.info("applying batch for %s on %s", latest_commit, head)
+    return _run_batch(
+        body, batch_requests, project_id, project_localenv, repo, repo.working_dir
+    )
+
+
+def _get_project_localenv(
+    project_id: str, project_branch: str, body: dict
+) -> Tuple[Optional[Response], Optional[LocalEnv]]:
+    """The project of an ensemble on its own branch."""
+    return localenv_from_cache_checked(
+        assert_not_none(get_cache()),
+        project_id,
+        project_branch,
+        DefaultNames.LocalConfig,
+        "",  # the write's commit isn't on this branch
+        body,
+    )
+
+
+def _run_batch(
+    body: dict,
+    batch_requests: List[dict],
+    project_id: str,
+    readonly_localEnv: LocalEnv,
+    repo: GitRepo,
+    root: str,
+) -> ResponseReturnValue:
+    """Apply and push a batch, or roll it all back.
+
+    ``root`` is the folder in ``repo`` with the ``unfurl.yaml`` that lists its ensembles.
+    """
     start_revision = repo.revision
     # Read before anything is applied: uncommitted work already here isn't
     # this batch's to discard. A patch that finds the repo dirty writes to
@@ -822,6 +974,7 @@ def batch_patch(
             readonly_localEnv,
             repo,
             start_revision,
+            root,
         )
     except BranchMoved as moved:
         # not start_revision: a read that finds the fetched commit in the
@@ -830,7 +983,7 @@ def batch_patch(
         return _mark_rolled_back(
             _moved_error(
                 repo,
-                readonly_localEnv.project,
+                root,
                 start_revision,
                 moved.head,
                 _deleted_deployments(batch_requests),
@@ -851,15 +1004,15 @@ def batch_patch(
 
 
 def _moved_error(
-    repo: GitRepo, project: Project, base: str, head: str, deleting: List[str]
+    repo: GitRepo, root: str, base: str, head: str, deleting: List[str]
 ) -> Response:
     """The response to a batch refused because its branch moved from ``base`` to ``head``."""
     message = PROJECT_CHANGED
-    if deleting and only_jobs_changed(repo, project, base, head, []):
+    if deleting and only_jobs_changed(repo, root, base, head, []):
         names = [
             name
             for name in deleting
-            if not only_jobs_changed(repo, project, base, head, [name])
+            if not only_jobs_changed(repo, root, base, head, [name])
         ]
         if names:
             message = f"A job has run on {', '.join(names)} since it was loaded"
@@ -1066,6 +1219,7 @@ def _apply_batch_requests(
     readonly_localEnv: LocalEnv,
     repo: GitRepo,
     start_revision: str,
+    root: str,
 ) -> ResponseReturnValue:
     """Apply every request in the batch, then push once.
 
@@ -1151,7 +1305,7 @@ def _apply_batch_requests(
             rebase=functools.partial(
                 rebase_on_jobs,
                 repo,
-                assert_not_none(readonly_localEnv.project),
+                root,
                 body["branch"],
                 start_revision,
                 _deleted_deployments(batch_requests),
@@ -1347,6 +1501,8 @@ def _patch_environment(
     assert isinstance(patch, list)
     latest_commit = body.get("latest_commit") or ""
     branch_err, branch = _branch_from_body(body)
+    if not branch_err:
+        branch_err = _refuse_project_branch(body)
     if branch_err:
         return branch_err
     if batched:
@@ -1825,7 +1981,19 @@ def _patch_ensemble(
     branch_err, branch = _branch_from_body(body)
     if branch_err:
         return branch_err
-    existing_repo = _get_project_repo(project_id, branch, body)
+    latest_commit = body.get("latest_commit") or ""
+    project_branch = _project_branch_from_body(body)
+    existing_repo: Optional[Repo]
+    if project_branch:
+        refused = _refuse_project_branch(body) if create else None
+        if not refused:
+            refused, existing_repo = _get_ensemble_for_write(
+                project_id, body, deployment_path
+            )
+        if refused:
+            return refused
+    else:
+        existing_repo = _get_project_repo(project_id, branch, body)
 
     username = body.get("username")
     password = body.get("private_token", body.get("password"))
@@ -1839,9 +2007,17 @@ def _patch_ensemble(
     ):
         return create_error_response("UNAUTHORIZED", "Missing credentials")
 
-    latest_commit = body.get("latest_commit") or ""
     if batched:
         parent_localenv: Optional[LocalEnv] = batched
+    elif project_branch:
+        err, parent_localenv = _get_project_localenv(project_id, project_branch, body)
+        if err:
+            return err
+        # after loading the project, which can pull the ensemble too
+        if isinstance(existing_repo, GitRepo) and _has_moved(
+            existing_repo, latest_commit
+        ):
+            return create_error_response("CONFLICT", PROJECT_CHANGED)
     else:
         err, parent_localenv = localenv_from_cache_checked(
             assert_not_none(get_cache()),
@@ -1880,6 +2056,13 @@ def _patch_ensemble(
             "If the ensemble is in its own repository, save it in that repository's project.",
         )
 
+    if not project_branch and not app.config.get("UNFURL_GUI_MODE"):
+        misnamed = find_ensemble_branch_error(
+            clone_root, _get_filepath("deployment", deployment_path)
+        )
+        if misnamed:
+            return create_exception_response(misnamed)
+
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "deployment", project_id)
     if create:
@@ -1895,15 +2078,17 @@ def _patch_ensemble(
             "localenv",
             project_id,
         )
+    starting_revision = parent_localenv.project.project_repoview.repo.revision
     if existing_repo:
         was_dirty = existing_repo.is_dirty()
+        if project_branch:
+            starting_revision = existing_repo.revision
         if isinstance(existing_repo, GitRepo):
             existing_repo.repo.__del__()
         existing_repo = None
         gc.collect()
     else:
         was_dirty = False
-    starting_revision = parent_localenv.project.project_repoview.repo.revision
 
     current_working_dir: str = app.config.get(
         "UNFURL_CURRENT_WORKING_DIR",
@@ -2014,6 +2199,9 @@ def _patch_ensemble(
                     return err
         else:
             logger.info("no changes where made, nothing committed")
+    if project_branch:
+        assert isinstance(manifest.repo, GitRepo)
+        return _patch_response(manifest.repo)
     # XXX we don't support separate ensemble repositories on the client so we cheat and return the project repo's latest commit
     # instead of this correct response: return _patch_response(manifest.repo)
     assert local_env.project

@@ -2027,6 +2027,8 @@ pub struct PatchEnsembleBody {
     pub patch: Vec<std::collections::HashMap<String, serde_json::Value>>,
     /// Git personal access token or password
     pub private_token: Option<String>,
+    /// /update_ensemble only: the project's branch, when the ensemble is on its own branch. ``branch`` and ``latest_commit`` are then the ensemble's.
+    pub project_branch: Option<String>,
     /// Setting this enables asynchronous writes
     pub queueid: Option<i64>,
     /// Git username for pushing the commit

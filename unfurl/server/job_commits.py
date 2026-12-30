@@ -10,7 +10,6 @@ import git
 import yaml
 
 from .. import DefaultNames
-from ..localenv import Project
 from ..logs import getLogger
 from ..repo import GitRepo
 from ..yamlmanifest import job_output_paths
@@ -102,12 +101,12 @@ def _is_in(path: str, folders: Collection[str]) -> bool:
 
 
 def only_jobs_changed(
-    repo: GitRepo, project: Project, base: str, head: str, deleting: Collection[str]
+    repo: GitRepo, root: str, base: str, head: str, deleting: Collection[str]
 ) -> bool:
     """Whether jobs' results are all that changed in ``repo`` from ``base`` to ``head``.
 
     Args:
-        project: the project in ``repo``.
+        root: the project's folder in ``repo``.
         deleting: deployment folders, relative to the project, that mustn't have changed at all.
     """
     if not re.fullmatch(r"[0-9a-f]{40,64}", base):
@@ -121,7 +120,7 @@ def only_jobs_changed(
         return False
 
     top = os.path.realpath(repo.working_dir)
-    root = os.path.realpath(project.projectRoot)
+    root = os.path.realpath(root)
 
     def in_repo(path: str) -> str:
         return os.path.relpath(os.path.normpath(os.path.join(root, path)), top)
@@ -150,7 +149,7 @@ def only_jobs_changed(
 
 
 def rebase_on_jobs(
-    repo: GitRepo, project: Project, branch: str, base: str, deleting: Collection[str]
+    repo: GitRepo, root: str, branch: str, base: str, deleting: Collection[str]
 ) -> None:
     """Fetch ``branch`` and move the commits made since ``base`` on top of it.
 
@@ -163,7 +162,7 @@ def rebase_on_jobs(
         with_exceptions=True,
     )
     head = repo.repo.git.rev_parse("FETCH_HEAD")
-    if not only_jobs_changed(repo, project, base, head, deleting):
+    if not only_jobs_changed(repo, root, base, head, deleting):
         raise BranchMoved(head)
     committer = repo.repo.head.commit.committer
     with repo.repo.git.custom_environment(

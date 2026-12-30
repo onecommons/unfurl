@@ -3201,13 +3201,18 @@ def localenv_from_cache_checked(
     return None, readonly_localEnv
 
 
-def _find_ensemble_branch(cache_entry: CacheEntry, deployment_path: str) -> str:
-    """The branch of the ensemble at ``deployment_path``, if it's checked out from its own."""
-    root = cache_entry.checked_repo.working_dir
-    folder = os.path.normpath(os.path.dirname(deployment_path))
+def find_ensemble_branch_error(
+    root: str, file_path: str
+) -> Optional[EnsembleBranchError]:
+    """The error for a request on the project's branch if the ensemble in ``file_path``
+    is on its own."""
+    folder = os.path.normpath(os.path.dirname(file_path))
     if not os.path.isfile(os.path.join(root, folder, ".git")):
-        return ""
-    return (ensemble_branches.read_branches(root) or {}).get(folder, "")
+        return None
+    branch = (ensemble_branches.read_branches(root) or {}).get(folder)
+    if not branch:
+        return None
+    return EnsembleBranchError(f'"{folder}" is on its own branch, "{branch}".')
 
 
 def _do_export(
@@ -3224,11 +3229,11 @@ def _do_export(
         and not cache_entry.project_branch
         and not app.config.get("UNFURL_GUI_MODE")
     ):
-        ensemble_branch = _find_ensemble_branch(cache_entry, deployment_path)
-        if ensemble_branch:
-            return EnsembleBranchError(
-                f'"{deployment_path}" is on its own branch, "{ensemble_branch}".'
-            ), None
+        misnamed = find_ensemble_branch_error(
+            cache_entry.checked_repo.working_dir, deployment_path
+        )
+        if misnamed:
+            return misnamed, None
     parent_localenv = args.get("parent_localenv")
     if not parent_localenv:
         ensemble = bool(cache_entry.project_branch)

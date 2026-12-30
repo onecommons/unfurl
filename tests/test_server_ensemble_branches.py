@@ -2,8 +2,10 @@
 
 import os
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List
+from urllib.parse import quote
 
 import pytest
 import requests
@@ -20,8 +22,10 @@ from tests.server_utils import (
     set_up_deployment,
 )
 from tests.test_ensemble_branches import BLUEPRINT
-from tests.test_server_job_commits import ENSEMBLE, env_request
+from tests.test_server_job_commits import ENSEMBLE, Request, env_request, resize_request
+from tests.utils import run_job_cmd
 from unfurl.__main__ import cli
+from unfurl.server import endpoints, serve
 from unfurl.yamlloader import yaml
 
 pytestmark = RERUN_ON_SERVER_ERROR
@@ -114,6 +118,47 @@ class Project:
     @staticmethod
     def names(path: str) -> Dict[str, str]:
         return dict(deployment_path=path, branch=path, project_branch="main")
+
+    def post(self, endpoint: str, body: JSON) -> requests.Response:
+        return requests.post(
+            f"{self.url}/{endpoint}", params=dict(auth_project="remote"), json=body
+        )
+
+    def batch(
+        self, path: str, commit: str, *batch_requests: Request
+    ) -> requests.Response:
+        """Send writes to the ensemble at ``path`` as the Rust server batches them."""
+        base = dict(branch=path, latest_commit=commit)
+        writes = [{**self.names(path), **req, **base} for req in batch_requests]
+        return self.post("batch_patch", {**base, "requests": writes})
+
+    def save(self, path: str, size: str, commit: str, **body: Any) -> requests.Response:
+        write = {**resize_request(path, size), **self.names(path)}
+        return self.post("update_ensemble", {**write, "latest_commit": commit, **body})
+
+    def deploy(self, path: str) -> str:
+        """Run a job that commits its results, and push them."""
+        args = ["--home", "", "deploy", "--approve", "--force", "--commit"]
+        _, _, summary = run_job_cmd(CliRunner(), [*args, f"remote/{path}"])
+        assert summary["job"]["ok"] == 1, summary
+        repo = Repo(Path("remote", path))
+        repo.git.push("-q", "origin", f"HEAD:{path}")
+        return repo.head.commit.hexsha
+
+    def saved(self, path: str) -> JSON:
+        """The ensemble on the remote."""
+        text = Repo("remote.git").git.show(f"refs/heads/{path}:ensemble.yaml")
+        return yaml.load(text)
+
+    def saved_size(self, path: str) -> str:
+        template = self.saved(path)["spec"]["service_template"]["topology_template"]
+        return template["node_templates"]["app"]["properties"]["size"]
+
+    def assert_clean_at_remote_head(self, path: str) -> None:
+        """The server's checkout has the remote's latest commit and nothing else."""
+        checkout = Repo(Path("server/public/remote/main", path))
+        assert checkout.head.commit.hexsha == self.head(path)
+        assert not checkout.is_dirty(untracked_files=True)
 
     def dashboard(self, **params: str) -> requests.Response:
         res = self.get(
@@ -398,6 +443,188 @@ def test_a_deployment_in_a_folder_is_unchanged(project: Project) -> None:
     assert res.json()["latest_commit"] == project.head(".")
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_saves_to_the_ensemble_s_branch(
+    project: Project, server_env: str, batched: bool
+) -> None:
+    main, two, commit = project.head("."), project.head(TWO), project.head(ONE)
+    assert _size(project.export(ONE, latest_commit=commit)) == "small"
+    assert _sizes(project.dashboard()) == ["small", "small"]
+    if batched:
+        res = project.batch(ONE, commit, resize_request(ONE, "large"))
+    else:
+        res = project.save(ONE, "large", commit)
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == project.head(ONE) != commit
+    assert project.saved_size(ONE) == "large"
+    assert (project.head("."), project.head(TWO)) == (main, two)
+    exported = project.export(ONE, latest_commit=project.head(ONE))
+    assert _size(exported) == "large"
+    params = {"stale": "never"} if server_env == "no-redis" else {}
+    assert _sizes(project.dashboard(**params)) == ["large", "small"]
+    project.assert_clean_at_remote_head(ONE)
+
+
+def test_a_batch_of_saves(project: Project) -> None:
+    writes = [resize_request(ONE, size) for size in ("medium", "large")]
+    res = project.batch(ONE, project.head(ONE), *writes)
+    assert res.status_code == 200, res.text
+    assert project.saved_size(ONE) == "large"
+
+
+def test_a_save_after_an_unseen_edit_of_the_project(project: Project) -> None:
+    project.export(ONE, latest_commit=project.head(ONE))
+    project.set_environment(variables={"A": "b"})
+    res = project.save(ONE, "large", project.head(ONE))
+    assert res.status_code == 200, res.text
+
+
+@pytest.mark.parametrize("fetched", [False, True])
+def test_a_save_lands_after_a_job(project: Project, fetched: bool) -> None:
+    commit = project.deploy(ONE)
+    project.export(ONE, latest_commit=commit)
+    job_commit = project.deploy(ONE)
+    if fetched:
+        project.export(ONE, latest_commit=job_commit)
+    res = project.batch(ONE, commit, resize_request(ONE, "large"))
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == project.head(ONE)
+    remote = Repo("remote.git")
+    assert remote.git.rev_parse(f"{project.head(ONE)}~1") == job_commit
+    assert project.saved_size(ONE) == "large"
+    results = yaml.load(remote.git.show(f"{job_commit}:ensemble.yaml"))
+    assert project.saved(ONE)["lastJob"] == results["lastJob"]
+    project.assert_clean_at_remote_head(ONE)
+
+
+@pytest.mark.parametrize("fetched", [False, True])
+def test_a_save_after_an_unseen_edit_is_refused(
+    project: Project, fetched: bool
+) -> None:
+    commit = project.head(ONE)
+    project.export(ONE, latest_commit=commit)
+    edited = project.resize(ONE, "medium")
+    if fetched:
+        project.export(ONE, latest_commit=edited)
+    res = project.batch(ONE, commit, resize_request(ONE, "large"))
+    assert res.status_code == 409, res.text
+    assert project.head(ONE) == edited
+    project.assert_clean_at_remote_head(ONE)
+
+
+@pytest.fixture
+def always_pull(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CACHE_DEFAULT_PULL_TIMEOUT", "0")
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_an_edit_pulled_with_the_project_is_seen(
+    always_pull: None, project: Project, batched: bool
+) -> None:
+    commit = project.head(ONE)
+    project.export(ONE, latest_commit=commit)
+    edited = project.resize(ONE, "medium")
+    if batched:
+        res = project.batch(ONE, commit, resize_request(ONE, "large"))
+    else:
+        res = project.save(ONE, "large", commit)
+    assert res.status_code == 409, res.text
+    assert project.head(ONE) == edited
+
+
+def test_a_stale_direct_save_is_refused(project: Project) -> None:
+    commit = project.head(ONE)
+    edited = project.resize(ONE, "medium")
+    project.export(ONE, latest_commit=edited)
+    res = project.save(ONE, "large", commit)
+    assert res.status_code == 409, res.text
+    assert project.head(ONE) == edited
+
+
+def test_a_rejected_push_is_rolled_back(project: Project) -> None:
+    commit = project.head(ONE)
+    project.export(ONE, latest_commit=commit)
+    hook = Path("remote.git/hooks/pre-receive")
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    res = project.save(ONE, "large", commit)
+    assert res.status_code == 500, res.text
+    project.assert_clean_at_remote_head(ONE)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_save_locks_the_project_s_clone(
+    monkeypatch: pytest.MonkeyPatch, batched: bool
+) -> None:
+    locked: List[str] = []
+
+    @contextmanager
+    def git_lock(cache: object, folder: str) -> Iterator[None]:
+        locked.append(folder)
+        yield
+
+    monkeypatch.setattr(endpoints, "git_lock", git_lock)
+    names = Project.names(ONE)
+    body: JSON = dict(branch=ONE, requests=[names]) if batched else {**names}
+    with serve.app.test_request_context("/?auth_project=remote", json=body):
+        endpoints._holds_checkout_lock(lambda: "")()
+        assert locked == [endpoints._get_project_repo_dir("remote", "main", body)]
+
+
+def test_a_failed_batch_is_rolled_back(project: Project) -> None:
+    commit = project.head(ONE)
+    bad = {**resize_request(ONE, "large"), "cloud_vars_url": "file:///etc/passwd"}
+    res = project.batch(ONE, commit, resize_request(ONE, "large"), bad)
+    assert res.status_code == 400, res.text
+    assert project.head(ONE) == commit
+    project.assert_clean_at_remote_head(ONE)
+
+
+def test_writes_that_name_the_wrong_branch(project: Project) -> None:
+    main, one = project.head("."), project.head(ONE)
+    project.dashboard()
+    res = project.save(ONE, "large", main, branch="main", project_branch="")
+    assert res.status_code == 400, res.text
+    assert f'is on its own branch, "{ONE}"' in res.json()["message"]
+
+    create = {**resize_request(ONE, "large"), "blueprint_url": "https://unfurl.test/a"}
+    create.update(environment="staging", branch="main", latest_commit=main)
+    create["endpoint"] = "create_ensemble"
+    for res in (
+        project.post("create_ensemble", create),
+        project.post("batch_patch", {**create, "requests": [create]}),
+    ):
+        assert res.status_code == 400, res.text
+        assert f'is on its own branch, "{ONE}"' in res.json()["message"]
+    project.assert_clean_at_remote_head(ONE)
+
+    res = project.save(TWO, "large", one, branch=ONE)
+    assert res.status_code == 400, res.text
+
+    environment = {**env_request("staging"), **project.names(ONE)}
+    res = project.post("update_environment", {**environment, "latest_commit": one})
+    assert res.status_code == 400, res.text
+
+    res = project.batch(
+        ONE, one, resize_request(ONE, "large"), {**environment, "project_branch": ""}
+    )
+    assert res.status_code == 400, res.text
+    assert (project.head("."), project.head(ONE)) == (main, one)
+
+
+@pytest.mark.skipif("queue-rust" not in _get_server_params(), reason="needs the queue")
+@pytest.mark.parametrize("server_env", ["queue-rust"], indirect=True)
+def test_a_read_waits_for_a_queued_save(project: Project) -> None:
+    commit = project.head(ONE)
+    project.export(ONE, latest_commit=commit)
+    res = project.save(ONE, "large", commit, queueid=0)
+    assert res.status_code == 200, res.text
+    queueid = str(res.json()["queueid"])
+    exported = project.export(ONE, latest_commit=commit, queueid=queueid)
+    assert _size(exported) == "large"
+    assert exported["latest_commit"] == project.head(ONE) != commit
+
+
 @pytest.fixture
 def local_project() -> Iterator[Project]:
     runner = CliRunner()
@@ -428,3 +655,29 @@ def test_the_local_gui_exports_the_checkout(local_project: Project) -> None:
         path = ONE if params["branch"] == ONE else "."
         checkout = Repo(Path("remote", path))
         assert res.json()["latest_commit"].startswith(checkout.head.commit.hexsha)
+
+
+def test_the_local_gui_saves_and_finds_the_branch(local_project: Project) -> None:
+    local = "local:" + os.path.abspath("remote")
+    repo = Repo(Path("remote", ONE))
+    url = f"{local_project.url}/api/v4/projects/{quote(local, safe='')}"
+
+    def branch(name: str) -> requests.Response:
+        return requests.get(f"{url}/repository/branches/{quote(name, safe='')}")
+
+    assert branch("missing").status_code == 404
+    commit = branch(ONE).json()["commit"]["id"]
+    assert commit == repo.head.commit.hexsha
+    main = branch("main").json()["commit"]["id"]
+    write = {**resize_request(ONE, "large"), **local_project.names(ONE)}
+    res = requests.post(
+        f"{local_project.url}/update_ensemble",
+        params=dict(auth_project=local),
+        json={**write, "latest_commit": commit},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == repo.head.commit.hexsha != commit
+    assert branch(ONE).json()["commit"]["id"] == repo.head.commit.hexsha
+    assert branch("main").json()["commit"]["id"] == main
+    Path("remote", ONE, "ensemble.yaml").open("a").write("# edited\n")
+    assert branch(ONE).json()["commit"]["id"] == f"{repo.head.commit.hexsha}-dirty"

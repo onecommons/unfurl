@@ -991,7 +991,13 @@ def test_a_batched_delete_removes_untracked_files_after_the_push(
     body = {"branch": "main", "requests": [request]}
     with server.app.test_request_context():
         server_endpoints._apply_batch_requests(
-            body, [request], "remote", LocalEnv(project, "", can_be_empty=True), repo, ""
+            body,
+            [request],
+            "remote",
+            LocalEnv(project, "", can_be_empty=True),
+            repo,
+            "",
+            project,
         )
 
     assert at_push == [True]
