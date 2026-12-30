@@ -1777,7 +1777,8 @@ def _rejected_cloud_vars_url(url: str) -> str:
         reason = "not the project-variables endpoint"
     else:
         return ""
-    logger.warning("rejecting cloud_vars_url %s: %s", reason, sanitize_url(url))
+    shown = sanitize_url(url).partition("?")[0]  # the query has a token
+    logger.warning("rejecting cloud_vars_url %s: %s", reason, shown)
     return reason
 
 

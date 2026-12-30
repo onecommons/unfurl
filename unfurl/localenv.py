@@ -1074,13 +1074,14 @@ class Project:
         import urllib.error
         from urllib.request import urlopen
 
-        logger.trace("retrieving cloud vars: %s", url)
+        shown = url.partition("?")[0]  # the query has a token
+        logger.trace("retrieving cloud vars: %s", shown)
         try:
             with urlopen(url) as f:
                 return url, json.load(f)
         except urllib.error.URLError:
             if warnWhenNotFound:
-                logger.warning("cloud vars %s could not be retrieved", url)
+                logger.warning("cloud vars %s could not be retrieved", shown)
                 return url, None
             raise
 

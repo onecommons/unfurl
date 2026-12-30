@@ -209,16 +209,16 @@ def test_a_refused_environment_save_changes_nothing(
 
 
 def _save_ensemble(
-    monkeypatch: pytest.MonkeyPatch, project: LocalEnv, patch: dict, create: str = ""
+    monkeypatch: pytest.MonkeyPatch, project: LocalEnv, patch: dict, create: str = "", **body: str
 ) -> Response:
     monkeypatch.setattr(endpoints, "_get_project_repo", lambda *args: None)
     monkeypatch.setattr(endpoints, "invalidate_cache", lambda *args: None)
     monkeypatch.setitem(serve.app.config, "UNFURL_GUI_MODE", None)
     monkeypatch.setitem(serve.app.config, "UNFURL_OPTIONS", {"home": ""})
-    monkeypatch.setitem(serve.app.config, "UNFURL_CLOUD_SERVER", "")
-    body = {"branch": "main", "patch": [patch], "deployment_path": create or "dep"}
+    monkeypatch.setitem(serve.app.config, "UNFURL_CLOUD_SERVER", "https://unfurl.test")
+    request = {"branch": "main", "patch": [patch], "deployment_path": create or "dep", "password": "a", **body}
     with serve.app.test_request_context():
-        res = endpoints._patch_ensemble(body, bool(create), "remote", batched=project)
+        res = endpoints._patch_ensemble(request, bool(create), "remote", batched=project)
         return serve.app.make_response(res)
 
 
@@ -299,6 +299,16 @@ def test_undecrypted_values_differ() -> None:
     assert isinstance(kept, dict) and kept["password"] is a
     with pytest.raises(RedactedValueError):
         restore_redacted([HIDDEN, "new"], [a, b])
+
+
+def test_a_rejected_cloud_vars_url_is_logged_without_its_token(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    url = "https://example.test/api/v4/projects/1/variables?private_token=a-token"
+    res = _save_ensemble(monkeypatch, project, _patch("app", size=2), cloud_vars_url=url)
+    assert res.status_code == 400
+    assert "rejecting cloud_vars_url" in caplog.text
+    assert "a-token" not in caplog.text + res.get_data(as_text=True)
 
 
 @pytest.mark.parametrize("sent_back", [False, True])
