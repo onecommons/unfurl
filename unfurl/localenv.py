@@ -62,7 +62,7 @@ from .util import (
     wrap_sensitive_value,
     save_to_tempfile,
 )
-from .merge import Path as MergePath, merge_dicts
+from .merge import Path as MergePath, merge_dicts, mergeStrategyKey
 from .yamlloader import (
     FileStamps,
     FileValue,
@@ -851,10 +851,18 @@ class Project:
         secrets = context.get("secrets", {}).get("vault_secrets")
         if not secrets:
             return
+        found = False
         for vaultId, password in secrets.items():
+            if vaultId == mergeStrategyKey:
+                continue
             password = self._check_vault_env_var(context, vaultId, password)
             if password:
+                found = True
                 yield vaultId, password
+        if found:
+            # older versions encrypted with the merge directive as if it was a password:
+            # last, so that it's only used to decrypt
+            yield mergeStrategyKey, "merge"
 
     def make_vault_lib(self, contextName: Optional[str] = None) -> Optional[VaultLib]:
         if self.overrides.get("UNFURL_SKIP_VAULT_DECRYPT"):
@@ -1782,7 +1790,7 @@ class LocalEnv:
             if vault:
                 self.logger.info(
                     "Vault password found, configuring vault ids: %s",
-                    [s[0] for s in vault.secrets if s[0] != "+%"],
+                    [s[0] for s in vault.secrets if s[0] != mergeStrategyKey],
                 )
         else:
             vault = None
