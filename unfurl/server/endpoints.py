@@ -39,7 +39,7 @@ from ..graphql import (
     get_local_type,
 )
 from ..localenv import LocalEnv, Project
-from ..logs import getLogger
+from ..logs import getLogger, sensitive
 from ..manifest import relabel_dict
 from ..packages import PackageSpec, get_package_from_url
 from ..delete_ensemble import DeleteRefused, EnsembleDeletion, remove_untracked
@@ -55,6 +55,7 @@ from ..util import assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
 
 from .job_commits import BranchMoved, only_jobs_changed, rebase_on_jobs
+from .redacted import RedactedValueError, has_redacted, restore_redacted
 from .schemas import (
     BatchPatchBody,
     EventsQuery,
@@ -525,9 +526,33 @@ def _make_requirement(dependency) -> dict:
     return req
 
 
+def _get_properties(environment: dict, section: str, name: str) -> dict:
+    tpl = (environment.get(section) or {}).get(name)
+    properties = tpl.get("properties") if isinstance(tpl, dict) else None
+    return properties if isinstance(properties, dict) else {}
+
+
+def _find_redacted_property(patch: list) -> str:
+    """A description of the first property in an ensemble's patch whose value is redacted."""
+    for patch_inner in patch:
+        templates = [patch_inner]
+        if patch_inner.get("__typename") == "DeploymentTemplate":
+            templates = list((patch_inner.get("ResourceTemplate") or {}).values())
+        for tpl in templates:
+            for prop in tpl.get("properties") or []:
+                if has_redacted(prop["value"]):
+                    return f'property "{prop["name"]}" of "{tpl.get("name")}"'
+    return ""
+
+
 def _patch_node_template(
-    patch: dict, tpl: dict, namespace: Optional[Namespace], prefix=""
+    patch: dict,
+    tpl: dict,
+    namespace: Optional[Namespace],
+    prefix="",
+    inherited: Optional[dict] = None,
 ) -> List[ImportDef]:
+    """Update ``tpl``. ``inherited`` has the properties that other files set on it."""
     imports: List[ImportDef] = []
     title = None
     for key, value in patch.items():
@@ -560,7 +585,18 @@ def _patch_node_template(
                 if prop["value"] == {"__deleted": True}:
                     props.pop(prop["name"], None)
                 else:
-                    props[prop["name"]] = prop["value"]
+                    name = prop["name"]
+                    is_redacted = prop["value"] == sensitive.redacted_str
+                    if is_redacted and name not in props and name in (inherited or {}):
+                        continue
+                    saved = {"saved": props[name]} if name in props else {}
+                    try:
+                        props[name] = restore_redacted(prop["value"], **saved)
+                    except RedactedValueError as e:
+                        raise RedactedValueError(
+                            f'Can\'t save property "{name}" of "{patch.get("name")}": its secret value '
+                            f"was hidden, and {e}. Enter the value again."
+                        ) from e
         elif key == "dependencies":
             requirements = [
                 {dependency["name"]: _make_requirement(dependency)}
@@ -1215,6 +1251,7 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                             f'Cannot create environment with reserved name: "{invalid}"',
                         )
                 environment = environments.setdefault(name, {})
+                merged = project.get_context(name)
                 prefix = re.sub(r"\W", "_", name)
                 for key in patch_inner:
                     if key == "instances" or key == "connections":
@@ -1227,7 +1264,13 @@ def _apply_environment_patch(patch: list, local_env: LocalEnv) -> Optional[Respo
                                 tpl = {}
                             _update_imports(
                                 imports,
-                                _patch_node_template(node_patch, tpl, None, prefix),
+                                _patch_node_template(
+                                    node_patch,
+                                    tpl,
+                                    None,
+                                    prefix,
+                                    _get_properties(merged, key, node_name),
+                                ),
                             )
                             new_target[node_name] = tpl
                         environment[key] = new_target  # replace
@@ -1356,7 +1399,10 @@ def _patch_environment(
             deletion = EnsembleDeletion(localEnv.project, repo, keys)
         except DeleteRefused as refused:
             return create_error_response(refused.code, str(refused))
-    err = _apply_environment_patch(patch, localEnv)
+    try:
+        err = _apply_environment_patch(patch, localEnv)
+    except RedactedValueError as e:
+        err = create_error_response("BAD_REQUEST", str(e))
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "environments", project_id)
     # localenv will have state unfurl.yaml
@@ -1366,6 +1412,8 @@ def _patch_environment(
         project_id,
     )
     if err:
+        # later requests share it, and would save what was applied of this one
+        localConfig.reload_if_changed(readonly=False, force=True)
         return err
     config_path = cast(str, localConfig.config.path)
     committed = False
@@ -1750,6 +1798,14 @@ def _patch_ensemble(
                 "BAD_REQUEST",
                 f'Cannot create deployment with reserved name: "{invalid}"',
             )
+        # before the ensemble is created and committed
+        redacted = _find_redacted_property(patch)
+        if redacted:
+            return create_error_response(
+                "BAD_REQUEST",
+                f"Can't create deployment: the secret value of {redacted} was hidden. "
+                "Enter the value again.",
+            )
     for tpl_patch in _imported_templates(patch):
         ensemble = _external_ensemble(tpl_patch)
         if not isinstance(ensemble, ExternalEnsemble):
@@ -1913,8 +1969,12 @@ def _patch_ensemble(
     # logger.info("vault secrets %s", manifest.manifest.vault.secrets)
     # first, so a renamed import reaches the template
     _add_externals(patch, manifest)
-    refused = _apply_ensemble_patch(patch, manifest)
+    try:
+        refused = _apply_ensemble_patch(patch, manifest)
+    except RedactedValueError as e:
+        refused = create_error_response("BAD_REQUEST", str(e))
     if refused:
+        local_env._manifests.pop(local_env.manifestPath, None)
         return refused
     manifest.manifest.save()
     if was_dirty:

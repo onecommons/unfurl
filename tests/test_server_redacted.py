@@ -1,0 +1,242 @@
+"""Saves that send back the text that exports show instead of secrets."""
+
+from copy import deepcopy
+from pathlib import Path
+from typing import Any, List, Tuple
+
+import pytest
+from flask import Response
+from git import Repo
+
+from tests.server_utils import delete_ensemble_in_process
+from unfurl.localenv import LocalEnv
+from unfurl.server import endpoints, serve
+from unfurl.server.redacted import RedactedValueError, restore_redacted
+from unfurl.yamlloader import yaml
+
+HIDDEN = "<<REDACTED>>"
+A = {"name": "a", "password": "one"}
+B = {"name": "b", "password": "two"}
+
+
+@pytest.mark.parametrize(
+    "value, saved, expected",
+    [
+        (HIDDEN, "secret", "secret"),
+        (HIDDEN, 1234, 1234),
+        (HIDDEN, {"key": "secret"}, {"key": "secret"}),
+        ("new", "secret", "new"),
+        ({"password": HIDDEN, "port": 2}, {"password": "secret", "port": 1}, {"password": "secret", "port": 2}),
+        ({"a": {"b": HIDDEN}, "c": 1}, {"a": {"b": "secret", "d": 1}}, {"a": {"b": "secret"}, "c": 1}),
+        ([HIDDEN, HIDDEN], ["one", "two"], ["one", "two"]),
+        ([{**B, "password": HIDDEN}, {**A, "password": HIDDEN}], [A, B], [B, A]),
+        ([{**B, "password": HIDDEN}, "new"], [A, B], [B, "new"]),
+        (f"see {HIDDEN}", f"see {HIDDEN}", f"see {HIDDEN}"),
+    ],
+)
+def test_the_saved_secret_is_kept(value: Any, saved: Any, expected: Any) -> None:
+    assert restore_redacted(value, saved) == expected
+
+
+@pytest.mark.parametrize(
+    "value, saved",
+    [
+        ({"password": HIDDEN}, {"port": 1}),
+        ({"password": HIDDEN}, "secret"),
+        ([HIDDEN], ["one", "two"]),
+        ([HIDDEN, "new"], ["one", "two"]),
+        ([{"name": "c", "password": HIDDEN}], [A, B]),
+        (f"postgres://user:{HIDDEN}@host", "postgres://user:secret@host"),
+        ("<<REDACTED keys: a, b>>", {"a": 1, "b": 2}),
+    ],
+)
+def test_a_secret_that_cannot_be_found_is_refused(value: Any, saved: Any) -> None:
+    with pytest.raises(RedactedValueError):
+        restore_redacted(value, saved)
+
+
+def test_a_new_property_is_refused() -> None:
+    with pytest.raises(RedactedValueError):
+        restore_redacted(HIDDEN)
+
+
+def _write(path: str, contents: dict) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        yaml.dump(contents, f)
+
+
+def _mail(**properties: Any) -> dict:
+    return {"type": "tosca.nodes.Root", "properties": properties}
+
+
+def _patch(name: str, **properties: Any) -> dict:
+    props = [{"name": key, "value": value} for key, value in properties.items()]
+    return {"__typename": "ResourceTemplate", "name": name, "properties": props}
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalEnv:
+    monkeypatch.setenv("UNFURL_HOME", "")
+    monkeypatch.chdir(tmp_path)
+    instances = {"mail": _mail(host="old", password="secret", login={"user": "me", "password": "nested"})}
+    _write(
+        "unfurl.yaml",
+        {
+            "apiVersion": "unfurl/v1.0.0",
+            "kind": "Project",
+            "+?include": "local/unfurl.yaml",
+            "environments": {"production": {"instances": instances, "connections": deepcopy(instances)}},
+            "ensembles": [{"file": "dep/ensemble.yaml", "environment": "production"}],
+        },
+    )
+    _write(
+        "local/unfurl.yaml",
+        {"environments": {"production": {"instances": {"mail": _mail(token="private")}}}},
+    )
+    Path(".gitignore").write_text("local\n")
+    templates = {"app": _mail(size=1, password="secret")}
+    blueprint = {"resource_templates": {"app": _mail(size=1, password="secret")}}
+    _write(
+        "dep/ensemble.yaml",
+        {
+            "apiVersion": "unfurl/v1.0.0",
+            "kind": "Ensemble",
+            "spec": {
+                "service_template": {"topology_template": {"node_templates": templates}},
+                "deployment_blueprints": {"small": blueprint},
+            },
+        },
+    )
+    repo = Repo.init(".", initial_branch="main")
+    with repo.config_writer() as config:
+        config.set_value("user", "name", "test")
+        config.set_value("user", "email", "test@example.com")
+    repo.git.add(".")
+    repo.git.commit("-m", "start")
+    return LocalEnv(str(tmp_path), "", can_be_empty=True)
+
+
+def _save_environment(
+    monkeypatch: pytest.MonkeyPatch, project: LocalEnv, section: str, *patches: dict
+) -> Response:
+    patch = {
+        "__typename": "DeploymentEnvironment",
+        "name": "production",
+        section: {tpl["name"]: tpl for tpl in patches},
+    }
+    monkeypatch.setattr(endpoints, "_commit_and_push", _commit)
+    return delete_ensemble_in_process(
+        monkeypatch, ".", [], readonly_localenv=project, extra_patch=[patch], delete_files=False
+    )[0]
+
+
+def _commit(repo: Any, path: str, message: str, *args: Any, **kw: Any) -> None:
+    repo.add_all(repo.working_dir)
+    repo.commit(message)
+
+
+def _load(path: str, *keys: str) -> Any:
+    value = yaml.load(Path(path).read_text())
+    for key in keys:
+        value = value[key]
+    return value
+
+
+def _is_unchanged() -> bool:
+    repo = Repo(".")
+    return not repo.is_dirty(untracked_files=True) and repo.head.commit.message.strip() == "start"
+
+
+@pytest.mark.parametrize("section", ["instances", "connections"])
+def test_an_environment_keeps_its_secrets(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    login = {"user": "you", "password": HIDDEN}
+    patch = _patch("mail", host="new", password=HIDDEN, login=login)
+    res = _save_environment(monkeypatch, project, section, patch)
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert _load("unfurl.yaml", "environments", "production", section, "mail", "properties") == {
+        "host": "new",
+        "password": "secret",
+        "login": {"user": "you", "password": "nested"},
+    }
+
+
+def test_a_secret_in_the_private_file_stays_there(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res = _save_environment(monkeypatch, project, "instances", _patch("mail", token=HIDDEN, host="new"))
+    assert res.status_code == 200, res.get_data(as_text=True)
+    path = ("environments", "production", "instances", "mail", "properties")
+    assert _load("unfurl.yaml", *path)["host"] == "new"
+    assert "token" not in _load("unfurl.yaml", *path)
+    assert _load("local/unfurl.yaml", *path) == {"token": "private"}
+
+
+def test_a_refused_environment_save_changes_nothing(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patches = [_patch("mail", host="refused"), _patch("copy", password=HIDDEN)]
+    res = _save_environment(monkeypatch, project, "instances", *patches)
+    assert res.status_code == 400
+    message = res.get_data(as_text=True)
+    assert "password" in message and "copy" in message
+    assert _is_unchanged()
+
+    # and the next save doesn't include any of it
+    res = _save_environment(monkeypatch, project, "connections", _patch("mail", host="new"))
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert "refused" not in Path("unfurl.yaml").read_text()
+
+
+def _save_ensemble(
+    monkeypatch: pytest.MonkeyPatch, project: LocalEnv, patch: dict, create: str = ""
+) -> Response:
+    monkeypatch.setattr(endpoints, "_get_project_repo", lambda *args: None)
+    monkeypatch.setattr(endpoints, "invalidate_cache", lambda *args: None)
+    monkeypatch.setitem(serve.app.config, "UNFURL_GUI_MODE", None)
+    monkeypatch.setitem(serve.app.config, "UNFURL_OPTIONS", {"home": ""})
+    monkeypatch.setitem(serve.app.config, "UNFURL_CLOUD_SERVER", "")
+    body = {"branch": "main", "patch": [patch], "deployment_path": create or "dep"}
+    with serve.app.test_request_context():
+        res = endpoints._patch_ensemble(body, bool(create), "remote", batched=project)
+        return serve.app.make_response(res)
+
+
+def _ensemble_patch(kind: str, name: str, **properties: Any) -> Tuple[dict, List[str]]:
+    """The patch, and where the ensemble keeps the templates it changes."""
+    tpl = _patch(name, **properties)
+    if kind == "ResourceTemplate":
+        return tpl, ["spec", "service_template", "topology_template", "node_templates"]
+    patch = {"__typename": kind, "name": "small", "ResourceTemplate": {name: tpl}}
+    return patch, ["spec", "deployment_blueprints", "small", "resource_templates"]
+
+
+KINDS = ["ResourceTemplate", "DeploymentTemplate"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_deployment_keeps_its_secrets(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    patch, path = _ensemble_patch(kind, "app", size=2, password=HIDDEN)
+    res = _save_ensemble(monkeypatch, project, patch)
+    assert res.status_code == 200, res.get_data(as_text=True)
+    saved = _load("dep/ensemble.yaml", *path, "app", "properties")
+    assert saved == {"size": 2, "password": "secret"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("create", ["", "new"])
+def test_a_refused_deployment_save_changes_nothing(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch, kind: str, create: str
+) -> None:
+    patch, _ = _ensemble_patch(kind, "__mail-server", password=HIDDEN)
+    res = _save_ensemble(monkeypatch, project, patch, create)
+    assert res.status_code == 400
+    message = res.get_data(as_text=True)
+    assert "password" in message and "__mail-server" in message
+    assert _is_unchanged()
+    assert not Path("new").exists()
+    assert not project._manifests  # exports would show what was refused
