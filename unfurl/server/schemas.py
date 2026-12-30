@@ -1712,6 +1712,13 @@ class PatchEnsembleBody(PatchEnvironmentBody):
             "its own branch. ``branch`` and ``latest_commit`` are then the ensemble's."
         ),
     )
+    ensemble_branch: Optional[bool] = Field(
+        default=None,
+        description=(
+            "/create_ensemble only: create the ensemble on its own branch, named after "
+            "``deployment_path``. ``branch`` and ``latest_commit`` are the project's."
+        ),
+    )
     environment: Optional[str] = Field(
         default=None, description="Deployment environment name"
     )

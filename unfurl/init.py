@@ -1157,7 +1157,8 @@ class EnsembleBuilder:
                 destDir,
                 self.options,
                 # without one in the project, give the ensemble its own
-                not dest_project.get_vault_password(self.environment),
+                self.skeleton_vars.get("vaultid") != ""
+                and not dest_project.get_vault_password(self.environment),
             )
         else:
             repo = None

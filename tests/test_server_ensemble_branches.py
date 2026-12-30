@@ -701,6 +701,217 @@ def test_writes_that_name_the_wrong_branch(project: Project) -> None:
     assert (project.head("."), project.head(ONE)) == (main, one)
 
 
+NEW = "environments/staging/new"
+
+
+def _create(project: Project, batched: bool, **body: Any) -> requests.Response:
+    create = {**resize_request(NEW, "large"), "ensemble_branch": True}
+    create.update(environment="staging", branch="main", endpoint="create_ensemble")
+    create.update({"latest_commit": project.head("."), **body})
+    if not batched:
+        return project.post("create_ensemble", create)
+    batch = {key: create[key] for key in ("branch", "latest_commit")}
+    return project.post("batch_patch", {**batch, "requests": [create]})
+
+
+def _assert_nothing_created(project: Project, main: str) -> None:
+    assert project.head(".") == main
+    assert NEW not in Repo("remote.git").git.branch("--list")
+    clone = Repo("server/public/remote/main")
+    assert clone.head.commit.hexsha == main and not clone.is_dirty()
+    assert NEW not in clone.git.branch("--list")
+    assert not Path(clone.working_dir, NEW).exists()
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_create_makes_a_branch(project: Project, batched: bool) -> None:
+    main = project.head(".")
+    res = _create(project, batched)
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == project.head(".") != main
+
+    remote = Repo("remote.git")
+    assert remote.git.diff("--name-only", main, "main") == "unfurl.yaml"
+    config = yaml.load(remote.git.show("main:unfurl.yaml"))
+    record = next(r for r in config["ensembles"] if r.get("branch") == NEW)
+    assert record["file"] == f"{NEW}/ensemble.yaml"
+    assert record["environment"] == "staging"
+    own = yaml.load(remote.git.show(f"{NEW}:unfurl.yaml"))
+    assert [r["branch"] for r in own["ensembles"]] == [NEW]
+    assert own["default_environment"] == "staging"
+    files = remote.git.ls_tree("-r", "--name-only", NEW).splitlines()
+    assert "ensemble.yaml" in files
+    assert not any(name.startswith(("local/", "secrets/")) for name in files)
+    has_password = "vault_secrets" in str(own.get("environments"))
+    assert not has_password
+    project.assert_clean_at_remote_head(NEW)
+
+    exported = project.export(NEW)
+    assert exported["latest_commit"] == project.head(NEW)
+    paths = project.dashboard().json()["DeploymentPath"]
+    assert paths[NEW]["branch"] == NEW
+    # and what the server does with other ensembles works with this one
+    res = project.batch(NEW, project.head(NEW), resize_request(NEW, "small"))
+    assert res.status_code == 200, res.text
+    assert project.saved_size(NEW) == "small"
+    project.assert_clean_at_remote_head(NEW)
+
+
+def test_create_is_refused_if_it_exists(project: Project) -> None:
+    project.dashboard()
+    main = project.head(".")
+    # the server hasn't fetched this one
+    project.repo.git.push("-q", "origin", "HEAD:refs/heads/unknown")
+    for path in (ONE, "has a space", "ensemble", "unknown", "new.yaml"):
+        res = _create(project, True, deployment_path=path)
+        assert res.status_code == 400, res.text
+    assert project.head(".") == main
+    project.assert_clean_at_remote_head(ONE)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_refused_create_leaves_nothing(project: Project, batched: bool) -> None:
+    project.dashboard()
+    main = project.head(".")
+    hook = Path("remote.git/hooks/update")
+    # refuses only the new branch, which is what has to keep main from changing
+    hook.write_text(f'#!/bin/sh\n[ "$1" != "refs/heads/{NEW}" ]\n')
+    hook.chmod(0o755)
+    res = _create(project, batched)
+    assert res.status_code == 500, res.text
+    _assert_nothing_created(project, main)
+
+    project.assert_clean_at_remote_head(ONE)
+
+    hook.unlink()
+    res = _create(project, batched)
+    assert res.status_code == 200, res.text
+    project.assert_clean_at_remote_head(NEW)
+
+
+@pytest.fixture
+def blueprint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """The url of a blueprint that servers started after this can clone."""
+    path = tmp_path / "blueprint"
+    result = CliRunner().invoke(cli, ["--home", "", "init", "--empty", str(path)])
+    assert result.exit_code == 0, result.output
+    (path / "service_template.py").write_text(BLUEPRINT)
+    Repo(path).git.add("service_template.py")
+    Repo(path).git.commit("-qam", "add a blueprint")
+    url = "https://unfurl.test/blueprint"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{path}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    return url
+
+
+def test_create_again_after_a_delete_elsewhere(project: Project) -> None:
+    assert _create(project, True).status_code == 200
+    # as another clone deletes it
+    project.repo.git.pull("-q", "origin", "main")
+    project.edit(
+        lambda config: config["ensembles"].remove(
+            next(r for r in config["ensembles"] if r.get("branch") == NEW)
+        )
+    )
+    project.repo.git.push("-q", "origin", "--delete", NEW)
+    clone = Repo("server/public/remote/main")
+    assert clone.git.rev_parse("--verify", f"refs/remotes/origin/{NEW}")
+    res = _create(project, True)
+    assert res.status_code == 200, res.text
+    project.assert_clean_at_remote_head(NEW)
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_the_first_branch_in_a_shallow_clone(
+    project: Project, server_env: str, single: bool
+) -> None:
+    project.edit(lambda config: config.update(ensembles=[]))
+    for path in (ONE, TWO):
+        project.repo.git.push("-q", "origin", "--delete", path)
+    Repo.clone_from(
+        Path("remote.git").resolve().as_uri(),
+        "server/public/remote/main",
+        branch="main",
+        depth=1,
+        single_branch=single,
+    )
+    res = _create(project, True)
+    assert res.status_code == 200, res.text
+    res = project.batch(NEW, project.head(NEW), resize_request(NEW, "small"))
+    assert res.status_code == 200, res.text
+
+    project.repo.git.fetch("-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    project.repo.git.worktree("add", "-q", NEW, NEW)
+    commit = project.resize(NEW, "medium")
+    exported = project.export(NEW, latest_commit=commit)
+    assert exported["latest_commit"] == commit and _size(exported) == "medium"
+
+    project.repo.git.pull("-q", "origin", "main")
+    project.edit(lambda config: config.update(ensembles=[]))
+    res = project.batch(".", project.head("."), env_request("production"))
+    project.dashboard()
+    clone = Repo("server/public/remote/main")
+    assert not Path(clone.working_dir, NEW).exists()
+    assert NEW not in clone.git.branch("--list")
+
+
+def test_create_from_a_blueprint(blueprint: str, project: Project) -> None:
+    res = _create(project, True, patch=[], blueprint_url=blueprint)
+    assert res.status_code == 200, res.text
+    project.assert_clean_at_remote_head(NEW)
+    assert "thing" in project.export(NEW)["ResourceTemplate"]
+
+
+def test_a_failed_batch_removes_the_new_branch(project: Project) -> None:
+    project.dashboard()
+    main = project.head(".")
+    create = {**resize_request(NEW, "large"), "ensemble_branch": True}
+    create.update(environment="staging", endpoint="create_ensemble")
+    bad = {**resize_request("missing", "large")}
+    base = dict(branch="main", latest_commit=main)
+    writes = [{**req, **base} for req in (create, bad)]
+    res = project.post("batch_patch", {**base, "requests": writes})
+    assert res.status_code == 400, res.text
+    _assert_nothing_created(project, main)
+
+
+def test_a_batch_with_several_new_branches(project: Project) -> None:
+    main = project.head(".")
+    base = dict(branch="main", latest_commit=main)
+    paths = [NEW, "environments/staging/newer"]
+    writes: List[Request] = [env_request("staging")]
+    for path in paths:
+        create = {**resize_request(path, "large"), "ensemble_branch": True}
+        writes.append(
+            {**create, "environment": "staging", "endpoint": "create_ensemble"}
+        )
+    writes.append(env_request("production"))
+    writes = [{**req, **base} for req in writes]
+    res = project.post("batch_patch", {**base, "requests": writes})
+    assert res.status_code == 200, res.text
+    config = yaml.load(Repo("remote.git").git.show("main:unfurl.yaml"))
+    assert {"staging", "production"} <= set(config["environments"])
+    assert {ONE, TWO, *paths} <= {r.get("branch") for r in config["ensembles"]}
+    for path in paths:
+        assert project.saved_size(path) == "large"
+        project.assert_clean_at_remote_head(path)
+
+
+def test_create_after_a_job_changed_the_project(project: Project) -> None:
+    project.dashboard()
+    main = project.head(".")
+    jobs = Path("remote/ensemble/jobs.tsv")
+    jobs.write_text("a job\n")
+    project.repo.git.add("-f", "ensemble/jobs.tsv")
+    moved = project.commit(".", "a job")
+    res = _create(project, True, latest_commit=main)
+    assert res.status_code == 200, res.text
+    assert project.repo.git.ls_remote("origin", "main")
+    assert moved in Repo("remote.git").git.rev_list("main").split()
+    project.assert_clean_at_remote_head(NEW)
+
+
 @pytest.mark.skipif("queue-rust" not in _get_server_params(), reason="needs the queue")
 @pytest.mark.parametrize("server_env", ["queue-rust"], indirect=True)
 def test_a_read_waits_for_a_queued_save(project: Project) -> None:
@@ -730,6 +941,60 @@ def local_project() -> Iterator[Project]:
         finally:
             _dump_server_logs(gui, "local-branches")
             _terminate_process(gui)
+
+
+def test_the_local_gui_creates_a_branch(local_project: Project) -> None:
+    repo = local_project.repo
+    main = repo.head.commit.hexsha
+    pushed = local_project.head(".")
+    create = {**resize_request(NEW, "large"), "ensemble_branch": True}
+    create.update(environment="staging", branch="main", latest_commit=main)
+    local = "local:" + os.path.abspath("remote")
+    res = requests.post(
+        f"{local_project.url}/create_ensemble",
+        params=dict(auth_project=local),
+        json=create,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == repo.head.commit.hexsha != main
+    checkout = Repo(Path("remote", NEW))
+    assert checkout.active_branch.name == NEW and not checkout.is_dirty()
+    assert "large" in checkout.git.show("HEAD:ensemble.yaml")
+    assert not repo.is_dirty()
+    assert local_project.head(".") == pushed
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_the_local_gui_removes_a_failed_create(
+    local_project: Project, monkeypatch: pytest.MonkeyPatch, dirty: bool
+) -> None:
+    create = {**resize_request(NEW, "large"), "ensemble_branch": True}
+    create.update(environment="staging", branch="main")
+    create["latest_commit"] = local_project.repo.head.commit.hexsha
+    params = dict(auth_project="local:" + os.path.abspath("remote"))
+    url = f"{local_project.url}/create_ensemble"
+    bad = {**create, "blueprint_url": os.path.abspath("missing")}
+    hook = Path("remote/.git/hooks/post-checkout")
+    if dirty:
+        with Path("remote/unfurl.yaml").open("a") as f:
+            f.write("# edited\n")
+        create["latest_commit"] += "-dirty"
+        bad["latest_commit"] = create["latest_commit"]
+    else:
+        # fails after the branch exists
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        bad = create
+    res = requests.post(url, params=params, json=bad)
+    assert res.status_code >= 400, res.text
+    assert NEW not in local_project.repo.git.branch("--list")
+    assert not Path("remote", NEW).exists()
+
+    hook.unlink(missing_ok=True)
+    res = requests.post(url, params=params, json=create)
+    assert res.status_code == 200, res.text
+    assert "large" in Path("remote", NEW, "ensemble.yaml").read_text()
+    assert "# edited" in Path("remote/unfurl.yaml").read_text() or not dirty
 
 
 def test_the_local_gui_exports_the_checkout(local_project: Project) -> None:

@@ -2157,6 +2157,19 @@
             "description": "Path for the deployment within the project",
             "title": "Deployment Path"
           },
+          "ensemble_branch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "/create_ensemble only: create the ensemble on its own branch, named after ``deployment_path``. ``branch`` and ``latest_commit`` are the project's.",
+            "title": "Ensemble Branch"
+          },
           "environment": {
             "anyOf": [
               {

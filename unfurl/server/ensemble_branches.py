@@ -9,7 +9,7 @@ from typing import ContextManager, Dict, Optional
 import git
 
 from .. import DefaultNames
-from ..localenv import LocalConfig
+from ..localenv import LocalConfig, Project
 from ..logs import getLogger
 from ..repo import GitRepo
 from ..util import UnfurlError, is_relative_to
@@ -68,6 +68,40 @@ def find_worktree(repo: GitRepo, folder: str, branch: str) -> Optional[GitRepo]:
         return worktree
     worktree.repo.close()
     return None
+
+
+def find_new_branch_error(
+    project: Project, folder: str, credentials: Optional[ContextManager[None]]
+) -> str:
+    """Why the project can't have a new ensemble on a branch named ``folder``, or "".
+
+    Look at the remote's branches with ``credentials`` unless it's None."""
+    repo = project.project_repoview.gitrepo
+    assert repo
+    try:
+        repo.repo.git.check_ref_format("--branch", folder)
+    except git.GitCommandError:
+        return f'"{folder}" can\'t be the name of a branch'
+    if folder.endswith((".yaml", ".yml")):
+        return f'"{folder}" has to be a folder'
+    if credentials:
+        with credentials:
+            if repo.drop_stale_branch(folder):
+                return f'"{folder}" already exists'
+    path = os.path.join(project.projectRoot, folder)
+    if repo.has_branch(folder) or project.get_unique_path(folder) != path:
+        return f'"{folder}" already exists'
+    return ""
+
+
+def remove_new_ensemble(repo: GitRepo, folder: str) -> None:
+    """Remove an ensemble that wasn't pushed: its worktree in ``folder`` and its branch."""
+    if not repo.has_branch(folder):
+        return
+    if os.path.exists(os.path.join(repo.working_dir, folder, ".git")):
+        _remove_worktree(repo, folder, folder, 0)
+    else:
+        repo.repo.git.branch("-D", "--", folder)
 
 
 def find_branch(repo: GitRepo, branch: str) -> Optional[GitRepo]:

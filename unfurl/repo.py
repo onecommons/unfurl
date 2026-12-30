@@ -1847,6 +1847,19 @@ class GitRepo(Repo):
         found = self.repo.git.for_each_ref("--format=%(refname)", *refs).splitlines()
         return next((ref for ref in refs if ref in found), "")
 
+    def has_branch(self, branch: str) -> bool:
+        """Whether there is a local branch, or a fetched one, with this name."""
+        return bool(self._find_branch(branch))
+
+    def drop_stale_branch(self, branch: str) -> bool:
+        """Whether the remote has ``branch``. If not, forget the one fetched from it."""
+        assert self.remote
+        ref = f"refs/heads/{branch}"
+        if self.repo.git.ls_remote("--heads", self.remote.name, ref):
+            return True
+        self.repo.git.update_ref("-d", f"refs/remotes/{self.remote.name}/{branch}")
+        return False
+
     def shares_branches(self, other: "GitRepo") -> bool:
         """Whether both are working directories of the same local repository."""
         return os.path.realpath(self.repo.common_dir) == os.path.realpath(

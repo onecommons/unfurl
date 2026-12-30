@@ -2019,6 +2019,8 @@ pub struct PatchEnsembleBody {
     pub deployment_blueprint: Option<String>,
     /// Path for the deployment within the project
     pub deployment_path: Option<String>,
+    /// /create_ensemble only: create the ensemble on its own branch, named after ``deployment_path``. ``branch`` and ``latest_commit`` are the project's.
+    pub ensemble_branch: Option<bool>,
     /// Deployment environment name
     pub environment: Option<String>,
     /// Latest known commit hash for optimistic concurrency checks

@@ -21,6 +21,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Union,
     cast,
@@ -55,6 +56,7 @@ from ..repo import (
 from ..util import UnfurlError, assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
 
+from . import ensemble_branches
 from .job_commits import BranchMoved, only_jobs_changed, rebase_on_jobs
 from .redacted import Encrypter, RedactedValueError, has_redacted, restore_redacted
 from .schemas import (
@@ -747,7 +749,12 @@ def create_ensemble(
     query: ProjectAuthQuery, body_schema: PatchEnsembleBody
 ) -> ResponseReturnValue:
     body = _get_body(request)
-    return _patch_ensemble(body, True, get_project_id_or_abort(request))
+    project_id = get_project_id_or_abort(request)
+    if body.get("ensemble_branch"):
+        # a batch undoes what it created if it fails
+        create = {**body, "endpoint": "create_ensemble"}
+        return _batch_patch(body, [create], project_id)
+    return _patch_ensemble(body, True, project_id)
 
 
 def _update_queue_key(
@@ -824,8 +831,14 @@ def batch_patch(
     query: ProjectAuthQuery, body_schema: "BatchPatchBody"
 ) -> ResponseReturnValue:
     body = _get_body(request)
-    project_id = get_project_id_or_abort(request)
-    batch_requests = body.get("requests", [])
+    return _batch_patch(
+        body, body.get("requests", []), get_project_id_or_abort(request)
+    )
+
+
+def _batch_patch(
+    body: dict, batch_requests: List[dict], project_id: str
+) -> ResponseReturnValue:
     latest_commit = body.get("latest_commit") or ""
     branch_err, branch = _branch_from_body(body)
     if branch_err:
@@ -980,6 +993,8 @@ def _run_batch(
     # `_patch_environment`) and `/export` serves that state, so a rollback
     # would destroy what the user can already see.
     started_dirty = repo.is_dirty()
+    new_branches: List[str] = []
+    g.new_branches = new_branches  # the requests add to it
 
     try:
         result = _apply_batch_requests(
@@ -994,7 +1009,7 @@ def _run_batch(
     except BranchMoved as moved:
         # not start_revision: a read that finds the fetched commit in the
         # clone doesn't pull, so it has to be checked out
-        _rollback_batch(repo, moved.head, started_dirty)
+        _rollback_batch(repo, moved.head, started_dirty, new_branches)
         return _mark_rolled_back(
             _moved_error(
                 repo,
@@ -1006,14 +1021,14 @@ def _run_batch(
             started_dirty,
         )
     except Exception as exc:
-        _rollback_batch(repo, start_revision, started_dirty)
+        _rollback_batch(repo, start_revision, started_dirty, new_branches)
         logger.error("batch_patch failed", exc_info=True)
         return _mark_rolled_back(
             create_error_response("INTERNAL_ERROR", "Could not apply batch", exc),
             started_dirty,
         )
     if _is_error_response(result):
-        _rollback_batch(repo, start_revision, started_dirty)
+        _rollback_batch(repo, start_revision, started_dirty, new_branches)
         return _mark_rolled_back(result, started_dirty)
     return result
 
@@ -1048,9 +1063,13 @@ def _deleted_deployments(batch_requests: List[dict]) -> List[str]:
 
 
 def _rollback_batch(
-    repo: GitRepo, start_revision: str, started_dirty: bool = False
+    repo: GitRepo,
+    start_revision: str,
+    started_dirty: bool = False,
+    new_branches: Sequence[str] = (),
 ) -> None:
-    """Discard everything a failed batch committed locally.
+    """Discard everything a failed batch committed locally, and the ensembles it
+    created on `new_branches`.
 
     The requests in a batch commit as they are applied, so an error part
     way through leaves the earlier ones committed but unpushed. They sit
@@ -1067,6 +1086,11 @@ def _rollback_batch(
     work this batch never made.
     """
     if not _rolls_back_a_failed_batch(started_dirty):
+        # one that's recorded is as usable as what else the batch leaves
+        recorded = ensemble_branches.read_branches(repo.working_dir)
+        for branch in new_branches:
+            if recorded is not None and branch not in recorded.values():
+                ensemble_branches.remove_new_ensemble(repo, branch)
         logger.warning(
             "not rolling back batch, left at %s: %s",
             repo.revision,
@@ -1075,6 +1099,8 @@ def _rollback_batch(
             else f"the working copy at {repo.working_dir} was already dirty",
         )
         return
+    for branch in new_branches:
+        ensemble_branches.remove_new_ensemble(repo, branch)
     _discard_local_commits(repo, start_revision, "batch")
 
 
@@ -1223,7 +1249,14 @@ def _apply_one_batch_request(
         if _is_error_response(result):
             return result
     if create or endpoint == "update_ensemble":
-        result = _patch_ensemble(req_body, create, project_id, batched=readonly_localEnv)
+        result = _patch_ensemble(
+            req_body,
+            create,
+            project_id,
+            batched=readonly_localEnv,
+            on_branch=endpoint == "create_ensemble"
+            and bool(req_body.get("ensemble_branch")),
+        )
     return result
 
 
@@ -1325,6 +1358,7 @@ def _apply_batch_requests(
                 start_revision,
                 _deleted_deployments(batch_requests),
             ),
+            new_branches=g.get("new_branches", []),
         )
         if err:
             return err
@@ -1944,7 +1978,10 @@ def _patch_ensemble(
     create: bool,
     project_id: str,
     batched: Optional[LocalEnv] = None,
+    on_branch: bool = False,
 ) -> ResponseReturnValue:
+    """Create or update an ensemble. With ``on_branch``, which has to be ``batched``,
+    create it on its own branch."""
     from .cache import ServerCacheResolver
 
     patch = body.get("patch")
@@ -2059,6 +2096,7 @@ def _patch_ensemble(
         and parent_localenv.project
         and parent_localenv.project.project_repoview.repo
     )
+    project_root = parent_localenv.project.projectRoot
     clone_root = parent_localenv.project.project_repoview.repo.working_dir
     clone_location = os.path.join(clone_root, deployment_path)
     # a link in the project can still lead out of it
@@ -2084,6 +2122,23 @@ def _patch_ensemble(
         )
         if misnamed:
             return create_exception_response(misnamed)
+
+    if on_branch:
+        error = ensemble_branches.find_new_branch_error(
+            parent_localenv.project,
+            deployment_path,
+            None
+            if app.config.get("UNFURL_GUI_MODE")
+            else _with_credentials(
+                assert_not_none(parent_localenv.project.project_repoview.gitrepo),
+                username,
+                password,
+            ),
+        )
+        if error:
+            return create_error_response(
+                "BAD_REQUEST", f"Can't create deployment: {error}"
+            )
 
     # XXX if batched is None: else batch invalidations
     invalidate_cache(body, "deployment", project_id)
@@ -2126,6 +2181,9 @@ def _patch_ensemble(
     parent_localenv.make_resolver = make_resolver
     gui_mode = bool(app.config.get("UNFURL_GUI_MODE"))
     if create:
+        if on_branch:
+            # before it exists, so that a failure part way through is undone too
+            g.new_branches.append(deployment_path)
         _create_ensemble(
             environment,
             deployment_path,
@@ -2137,7 +2195,17 @@ def _patch_ensemble(
             gui_mode,
             body.get("blueprint_url"),
             _get_author(request),
+            on_branch,
         )
+        if on_branch:
+            # it was loaded before the ensemble's checkout existed
+            parent_localenv = LocalEnv(
+                project_root,
+                current_working_dir,
+                can_be_empty=True,
+                overrides=parent_localenv.overrides.copy(),
+            )
+            parent_localenv.make_resolver = make_resolver
     # set the UNFURL_CLOUD_VARS_URL because we may need to encrypt with vault secret when we commit changes.
     # set apply_url_credentials=True so that we reuse the credentials when cloning other repositories on this server
     overrides = dict(
@@ -2157,7 +2225,7 @@ def _patch_ensemble(
     if _hosted():
         # the hosted server's clones keep no credentials (see LocalEnv)
         overrides["transient_url_credentials"] = True
-    ensure_local_config(parent_localenv.project.projectRoot)
+    ensure_local_config(project_root)
 
     def load_vault() -> Optional[VaultLib]:
         # without the parent, whose projects are loaded without passwords
@@ -2262,11 +2330,13 @@ def _create_ensemble(
     gui_mode: bool,
     blueprint_url: Optional[str],
     author: Optional[str] = None,
+    on_branch: bool = False,
 ):
     assert parent_localenv.project
     # if current_working_dir is set, use it as the home project so clone uses the local repository if available
     mono = (
-        parent_localenv.instance_repoview
+        not on_branch
+        and parent_localenv.instance_repoview
         and parent_localenv.instance_repoview.repo
         and parent_localenv.instance_repoview.repo.working_dir
         == (
@@ -2274,7 +2344,7 @@ def _create_ensemble(
             and parent_localenv.project.project_repoview.repo.working_dir
         )
     )
-    skeleton = None if gui_mode else "dashboard"
+    skeleton = None if gui_mode or on_branch else "dashboard"
     # don't generate a vault password: a hosted server's checkout is temporary
     skeleton_vars = [] if gui_mode else [("vaultid", "")]
     if blueprint_url:
@@ -2286,8 +2356,9 @@ def _create_ensemble(
         msg = init.clone(
             blueprint_url,
             clone_location,
-            existing=True,
+            existing=not on_branch,
             mono=mono,
+            ensemble_branch=on_branch,
             render=was_dirty,  # don't commit if dirty
             skeleton=skeleton,
             var=skeleton_vars,
@@ -2307,8 +2378,9 @@ def _create_ensemble(
             deployment_path,
             want_init=True,
             no_agents_md=True,  # a deployment's project isn't a user's new project
-            existing=True,
+            existing=not on_branch,
             mono=mono,
+            ensemble_branch=on_branch,
             render=was_dirty,  # don't commit if dirty
             skeleton=skeleton,
             var=skeleton_vars,
@@ -2321,6 +2393,17 @@ def _create_ensemble(
     logger.info(msg)
 
 
+def _with_credentials(
+    repo: GitRepo, username: Optional[str], password: Optional[str]
+) -> ContextManager[None]:
+    """Run ``repo``'s git commands with a request's credentials, if it has any."""
+    if not password:
+        return contextlib.nullcontext()
+    assert username is not None
+    # off the command line
+    return repo.with_credentials(repo.url, username, password)
+
+
 def _push_changes(
     repo: GitRepo,
     username: Optional[str],
@@ -2330,6 +2413,7 @@ def _push_changes(
     branch: str,
     rollback: bool = True,
     rebase: Optional[Callable[[], None]] = None,
+    new_branches: Sequence[str] = (),
 ):
     """Push, discarding the unpushed commit on failure.
 
@@ -2337,23 +2421,32 @@ def _push_changes(
     doesn't get reset twice against two different revisions.
 
     If the branch moved, `rebase` is called and the push is tried once more.
+
+    `new_branches` are pushed too: the remote takes all of the branches or none.
     """
-    credentials: ContextManager[None] = contextlib.nullcontext()
-    if password:
-        assert username is not None
-        # off the command line
-        credentials = repo.with_credentials(repo.url, username, password)
+
+    def push() -> None:
+        # a push rejected because the branch moved isn't merged with
+        # what moved it, which the client hasn't seen
+        if new_branches:
+            repo.push(
+                pull_on_rejected=False,
+                refspec=[branch, *new_branches],
+                atomic=True,
+                set_upstream=True,
+            )
+        else:
+            repo.push(pull_on_rejected=False)
+
     try:
-        with credentials:
-            # a push rejected because the branch moved isn't merged with
-            # what moved it, which the client hasn't seen
+        with _with_credentials(repo, username, password):
             try:
-                repo.push(pull_on_rejected=False)
+                push()
             except git.exc.GitCommandError as rejected:
                 if not rebase or "[rejected]" not in rejected.stderr:
                     raise
                 rebase()
-                repo.push(pull_on_rejected=False)
+                push()
         logger.info("pushed")
     except BranchMoved:
         raise
@@ -2369,6 +2462,9 @@ def _push_changes(
     # Reached only on a successful push, which is the point the commit
     # becomes what a reader would fetch.
     set_branch_head(project_id, branch, repo.revision)
+    for name in new_branches:
+        commit = repo.repo.commit(f"refs/heads/{name}")
+        set_branch_head(project_id, name, commit.hexsha)
     return None
 
 
