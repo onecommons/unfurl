@@ -6,6 +6,7 @@ import os.path
 from pathlib import Path
 import re
 import sys
+import tempfile
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import (
@@ -1555,6 +1556,14 @@ class GitRepo(Repo):
             f.write("\n" + rule + "\n")
         return exclude_path
 
+    def remove_from_local_git_ignore(self, rule: str) -> None:
+        exclude_path = os.path.join(self.repo.common_dir, "info", "exclude")
+        if os.path.exists(exclude_path):
+            with open(exclude_path) as f:
+                lines = f.readlines()
+            with open(exclude_path, "w") as f:
+                f.writelines(line for line in lines if line.strip() != rule)
+
     def show(self, path, commitId, stdout_as_string=True):
         if self.working_dir and os.path.isabs(path):
             path = os.path.abspath(path)[len(self.working_dir) :]
@@ -1854,6 +1863,13 @@ class GitRepo(Repo):
         args = [folder, branch]
         if not ref.startswith("refs/heads/"):
             args = ["--track", "-b", branch, folder, ref[len("refs/remotes/") :]]
+        # git needs an empty folder, but deleting an ensemble leaves its private files
+        private = os.listdir(folder) if os.path.isdir(folder) else []
+        moved = ""
+        if private and set(private) <= {"local", "secrets"}:
+            moved = tempfile.mkdtemp(prefix=".private-", dir=os.path.dirname(folder))
+            for name in private:
+                os.rename(os.path.join(folder, name), os.path.join(moved, name))
         try:
             self.repo.git.worktree("prune")  # forget folders that were deleted
             self.repo.git.worktree("add", *args)
@@ -1861,8 +1877,21 @@ class GitRepo(Repo):
             raise UnfurlError(
                 f'Can not check out "{branch}" in {folder}: {e.stderr}'
             ) from e
+        finally:
+            if moved:
+                os.makedirs(folder, exist_ok=True)
+                for name in private:
+                    os.rename(os.path.join(moved, name), os.path.join(folder, name))
+                os.rmdir(moved)
         Repo.ignore_dir(folder)
         return GitRepo(git.Repo(folder))
+
+    def detach_worktree(self, folder: str) -> None:
+        """Remove the worktree in ``folder`` and its tracked files, but no others."""
+        # `git worktree remove` deletes ignored files, such as the ensemble's vault password
+        git.Repo(folder).git.rm("-r", "-q", "--ignore-unmatch", "--", ".")
+        os.remove(os.path.join(folder, ".git"))
+        self.repo.git.worktree("prune")
 
     def get_git_local_url(self, path, name="", revision=""):
         if os.path.isabs(path):

@@ -125,6 +125,29 @@ Existing repository
 
 Use ``unfurl clone --existing`` to create an ensemble in the repository that the project is already in. The ensemble uses the project's vault password. If the project doesn't have one, Unfurl generates one for the ensemble and saves it in ``local/unfurl.yaml`` in the ensemble's folder. With ``--mono``, Unfurl saves it in the project's ``local/unfurl.yaml`` instead. Git ignores both files. When you clone the project, set the password with ``--var VAULT_PASSWORD``, or set the ``UNFURL_VAULT_<VAULTID>_PASSWORD`` environment variable whenever you run Unfurl.
 
+Delete an ensemble
+------------------
+
+``unfurl delete environments/aws/one`` deletes an ensemble from its project. It doesn't delete the resources that the ensemble deployed: run :cli:`unfurl teardown<unfurl-teardown>` first. If the ensemble's status lists resources that weren't deleted, the command stops, unless you use ``--force``.
+
+It removes the ensemble from the ``ensembles`` section of ``unfurl.yaml`` and ``local/unfurl.yaml``, and its repository from ``localRepositories`` if nothing else in the project uses it. What else it deletes depends on where the ensemble is:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Where the ensemble is
+     - What is deleted
+   * - The project's repository (``--existing`` or ``--mono``)
+     - The files in its folder that git tracks, in the same commit.
+   * - Its own branch (``--ensemble-branch``)
+     - The local branch and its worktree. A ``deleted/<branch>`` tag keeps the history, unless you use ``--no-tag``. The command prints how to restore the ensemble from it.
+   * - Its own repository
+     - Nothing. Delete the repository's folder yourself.
+
+The command stops if the ensemble or ``unfurl.yaml`` has uncommitted changes. It leaves files that git ignores, such as the ensemble's ``local/unfurl.yaml``, because that can be the only copy of its vault password.
+
+Add ``--push`` to push the commit and the tag, and delete the ensemble's branch from the remote.
+
 Mono Repository
 ---------------
 

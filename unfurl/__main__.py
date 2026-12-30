@@ -77,6 +77,7 @@ from .ai import cli as ai_cli
 from .cloudmap import cli as cloudmap_cli
 from .logs import Levels, is_sensitive
 from .result import serialize_value, to_plain
+from .runtime import TopologyInstance, get_nested_root
 from .support import Status
 from .util import (
     UnfurlBadDocumentError,
@@ -2085,6 +2086,129 @@ def get_commit_message(committer, default_message):
     else:
         click.echo("Aborted commit")
         return None
+
+
+def _find_live_instances(root: TopologyInstance) -> List[str]:
+    """The instances that Unfurl created, or may have, and hasn't deleted, including nested ones."""
+    found: List[str] = []
+    for instance in root.get_self_and_descendants():
+        failed = instance.created is None and instance.local_status in (
+            Status.error,
+            Status.unknown,  # its first task failed
+        )
+        if instance is not root and (
+            failed or (instance.created and instance.local_status != Status.absent)
+        ):
+            found.append(instance.nested_name)
+        nested_root = get_nested_root(instance)
+        if nested_root:
+            found.extend(_find_live_instances(nested_root))
+    return found
+
+
+def _check_live_instances(manifest_path: str, home: Optional[str]) -> None:
+    try:
+        manifest = LocalEnv(manifest_path, home).get_manifest(skip_validation=True)
+        live = manifest.rootResource and _find_live_instances(manifest.rootResource)
+    except Exception as e:
+        raise UnfurlError(
+            f"Can't tell if the ensemble has live resources, because it doesn't load: {e}\n"
+            "Use --force to delete it anyway."
+        ) from e
+    if live:
+        raise UnfurlError(
+            f"The ensemble's status lists resources that weren't deleted: {', '.join(live)}\n"
+            f"Run: unfurl teardown {shlex.quote(manifest_path)}\n"
+            "Or use --force to delete the ensemble and leave them running."
+        )
+
+
+@project_cli.command(short_help="Delete an ensemble")
+@click.pass_context
+@click.argument("ensemble", type=click.Path())
+@click.option(
+    "-a", "--approve", default=False, is_flag=True, help="Don't ask before deleting."
+)
+@click.option(
+    "--force",
+    default=False,
+    is_flag=True,
+    help="Delete it even if its status lists live resources. They keep running.",
+)
+@click.option(
+    "--push",
+    default=False,
+    is_flag=True,
+    help="Push the change, and delete the ensemble's branch from the remote.",
+)
+@click.option(
+    "--no-tag",
+    default=False,
+    is_flag=True,
+    help='Don\'t keep the history of the ensemble\'s branch in a "deleted/<branch>" tag.',
+)
+@click.option("-m", "--message", help="Commit message to use")
+def delete(ctx, ensemble, approve, force, push, no_tag, message):
+    """
+    Delete ENSEMBLE, a path to an ensemble or its folder, from its project. This doesn't delete the
+    resources it deployed: run "unfurl teardown" first.
+
+    It removes the ensemble from the project's settings and commits that, along with the removal of
+    its files or its branch. An ensemble in its own repository is only removed from the settings.
+    """
+    from .delete_ensemble import LocalDeletion, find_ensemble
+
+    project, record = find_ensemble(ensemble)
+    repo = project.project_repoview.gitrepo
+    if not repo:
+        raise UnfurlError(f'"{project.projectRoot}" isn\'t in a git repository')
+    if record.get("branch") and repo._find_branch(record["branch"]):
+        project.check_out_ensemble(record)
+    deletion = LocalDeletion(project, repo, record, not no_tag, push)
+    path = deletion.path
+    if not force and os.path.isfile(path):
+        _check_live_instances(path, ctx.obj.get("home"))
+
+    folder = os.path.dirname(path)
+    name = os.path.relpath(folder, project.projectRoot)
+    click.echo(f'Delete the ensemble "{name}" from the project in {project.projectRoot}:')
+    click.echo("- remove it from the project's settings")
+    if deletion.ref:
+        kept = f'after tagging it "{deletion.tag}"' if deletion.tag else "and its history"
+        click.echo(f'- delete the branch "{deletion.branch}" {kept}')
+    elif not deletion.folder.kept_reason:
+        click.echo(f"- delete the files that git tracks in {folder}")
+    if push:
+        click.echo("- push these changes")
+    if not approve and not yesno("Delete it?"):
+        click.echo("Nothing was deleted.")
+        return 1
+
+    deletion.delete(message or f'Delete ensemble "{name}"')
+    click.echo(f'Deleted "{name}".')
+    if deletion.folder.kept_reason and not deletion.ref:
+        if os.path.exists(folder):
+            click.echo(f"Its files are still in {folder}: {deletion.folder.kept_reason}.")
+    elif deletion.get_leftovers():
+        click.echo(
+            f"These files, which git doesn't track, are still in {folder}: "
+            f"{', '.join(deletion.get_leftovers())}\n"
+            "They can include the only copy of the ensemble's vault password."
+        )
+    owner = record.get("project") or record.get("managedBy")
+    if owner:
+        click.echo(
+            f'The project "{owner}" can list it too: run "unfurl delete" in that project\'s folder.'
+        )
+    if deletion.ref and repo.remote and not push:
+        click.echo(f'If you pushed the branch "{deletion.branch}", it\'s still on the remote.')
+    if deletion.tag and deletion.committed:
+        click.echo(
+            "To restore it, run:\n"
+            f"  git branch {shlex.quote(deletion.branch)} {shlex.quote(deletion.tag)}\n"
+            f"  git revert {deletion.committed[:10]}"
+        )
+    return 0
 
 
 @project_cli.command()

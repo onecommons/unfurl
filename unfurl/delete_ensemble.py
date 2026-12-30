@@ -2,8 +2,12 @@
 
 import os
 import re
+import shlex
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Callable, Dict, List, Literal, Optional, Tuple
+
+import git
 
 from . import DefaultNames
 from .localenv import LocalConfig, Project
@@ -217,9 +221,7 @@ class EnsembleDeletion:
         for key in keys:
             _check_path(key, "DeploymentPath name")
             manifest_path = _manifest_path(project, key)
-            entries = entries_for_manifest(
-                project.localConfig.ensembles, project.projectRoot, manifest_path
-            )
+            entries = self._find_entries(key)
             if not entries and key == "ensemble.yaml" and os.path.isfile(manifest_path):
                 entries = [dict(file=key)]  # exports list it without an entry
             if not entries:
@@ -229,11 +231,21 @@ class EnsembleDeletion:
             else:
                 self.folders.append(_resolve_folder(key, entries, project, repo))
 
+    # the caller can have edited its environments too
+    _always_save_main = True
+
+    def _find_entries(self, key: str) -> List[dict]:
+        return entries_for_manifest(
+            self.project.localConfig.ensembles,
+            self.project.projectRoot,
+            _manifest_path(self.project, key),
+        )
+
     def run(self, commit: Callable[[], bool]) -> bool:
         """Remove every entry and stage the removal of the folders' tracked files, save
-        ``unfurl.yaml`` and, unless the repository was already dirty, stage it, then
-        ``commit``. If it raises or returns False, restore the folders and ``unfurl.yaml``
-        as they were."""
+        ``unfurl.yaml`` and the private file it includes and, unless the repository was
+        already dirty, stage ``unfurl.yaml``, then ``commit``. If it raises or returns False,
+        restore the folders and both files as they were."""
         localConfig = self.project.localConfig
         config_path = localConfig.config.path
         assert config_path
@@ -241,17 +253,22 @@ class EnsembleDeletion:
         config_rel_path = os.path.relpath(
             os.path.realpath(config_path), os.path.realpath(self.repo.working_dir)
         )
-        with open(config_path, "rb") as f:
-            saved_config = f.read()
+        saved: Dict[str, bytes] = {}
+        for path in (config_path, localConfig.get_private_path()):
+            if path and os.path.isfile(path):
+                saved[path] = Path(path).read_bytes()
         try:
             for folder in self.folders:
-                for tpl in entries_for_manifest(
-                    localConfig.ensembles,
-                    self.project.projectRoot,
-                    _manifest_path(self.project, folder.key),
-                ):
-                    localConfig.ensembles.remove(tpl)
-            localConfig.config.config["ensembles"] = localConfig.ensembles
+                for tpl in self._find_entries(folder.key):
+                    localConfig.remove_ensemble(tpl, duplicates=True)
+                    owner = tpl.get("project") or tpl.get("managedBy")
+                    if owner:
+                        localConfig.remove_local_repository(project=owner)
+            for folder in self.folders:
+                if folder.rel_path:
+                    localConfig.remove_local_repository(
+                        os.path.join(self.repo.working_dir, folder.rel_path)
+                    )
             removed: Dict[str, int] = {}
             for folder in self.folders:
                 if not folder.kept_reason:
@@ -259,7 +276,7 @@ class EnsembleDeletion:
                     removed[folder.key] = removed.get(folder.key, 0) + count
             for folder in self.folders:
                 folder.files_deleted = removed.get(folder.key, 0)
-            localConfig.config.save()
+            localConfig.save_changes(self._always_save_main)
             if not was_dirty:
                 self.repo.run_cmd(
                     ["--literal-pathspecs", "add", "--", config_rel_path],
@@ -268,31 +285,244 @@ class EnsembleDeletion:
             if commit():
                 return True
         except Exception:
-            self._restore(config_path, config_rel_path, saved_config, was_dirty)
+            self._restore(config_path, config_rel_path, saved, was_dirty)
             raise
-        self._restore(config_path, config_rel_path, saved_config, was_dirty)
+        self._restore(config_path, config_rel_path, saved, was_dirty)
         return False
 
     def _restore(
         self,
         config_path: str,
         config_rel_path: str,
-        saved_config: bytes,
+        saved: Dict[str, bytes],
         was_dirty: bool,
     ) -> None:
-        """Unstage and restore the deleted folders, write back ``unfurl.yaml`` as
-        it was before `run`, and reload it."""
+        """Unstage and restore the deleted folders, write back ``unfurl.yaml`` and the
+        private file as they were, and reload them."""
         folders = [f.rel_path for f in self.folders if not f.kept_reason]
         # one path per command: git refuses the whole command if a path matches nothing
         for path in folders + ([] if was_dirty else [config_rel_path]):
             self._git_restore(["reset", "-q"], path)
         for path in folders:
             self._git_restore(["checkout"], path)
-        with open(config_path, "wb") as f:
-            f.write(saved_config)
+        for path, contents in saved.items():
+            Path(path).write_bytes(contents)
         self.project.localConfig.reload_if_changed(readonly=False, force=True)
 
     def _git_restore(self, cmd: List[str], path: str) -> None:
         status, _out, err = self.repo.run_cmd(["--literal-pathspecs", *cmd, "--", path])
         if status:
             logger.error("could not restore %s with git %s: %s", path, cmd[0], err)
+
+
+def _find_record(project: Project, path: str) -> Optional[dict]:
+    is_file = path.endswith((".yaml", ".yml"))
+    found: Dict[str, dict] = {}
+    for tpl in project.localConfig.ensembles:
+        file = tpl.get("file") and project.localConfig.find_ensemble_file(tpl)
+        file = file and os.path.realpath(file)
+        if file and path == (file if is_file else os.path.dirname(file)):
+            found.setdefault(file, tpl)
+    if len(found) > 1:
+        names = ", ".join(os.path.basename(file) for file in found)
+        raise DeleteRefused(
+            "BAD_REQUEST", f'"{path}" has more than one ensemble, name one of: {names}'
+        )
+    return next(iter(found.values()), None)
+
+
+def find_ensemble(path: str) -> Tuple[Project, dict]:
+    """The project that lists the ensemble at ``path``, a file or its folder, and its record.
+    Search the current folder and its parents, then the ones that contain the ensemble."""
+    path = os.path.realpath(path)
+    folder = os.path.dirname(path) if path.endswith((".yaml", ".yml")) else path
+    current = os.path.realpath(os.getcwd())
+    # not the ensemble's own folder: a project there can list it too
+    parents = [Path(current), *Path(current).parents, *Path(folder).parents]
+    for parent in dict.fromkeys(str(parent) for parent in parents):
+        config_path = os.path.join(parent, DefaultNames.LocalConfig)
+        if parent != folder and os.path.isfile(config_path):
+            project = Project(config_path)
+            record = _find_record(project, path)
+            if record:
+                return project, record
+    raise DeleteRefused("BAD_REQUEST", f'no project lists "{path}" in its "ensembles"')
+
+
+class LocalDeletion(EnsembleDeletion):
+    """Delete one ensemble from a project's checkout, with its branch if it has one."""
+
+    _always_save_main = False
+
+    def __init__(
+        self, project: Project, repo: GitRepo, record: dict, tag: bool = True, push: bool = False
+    ):
+        """Raise `DeleteRefused` if it can't be deleted. If ``push``, fetch its branch to check."""
+        self.record = record
+        super().__init__(project, repo, [record["file"]])
+        self.folder = self.folders[0]
+        self.path = project.localConfig.find_ensemble_file(record) or ""
+        self.push = push
+        self.committed = ""  # the revision
+        self.branch: str = "" if record.get("project") else record.get("branch") or ""
+        self.ref = self.branch and repo._find_branch(self.branch)
+        self.tag = ""
+        self._remote_revision = ""
+        config_path = project.localConfig.config.path
+        assert config_path
+        self._config_rel_path = os.path.relpath(
+            os.path.realpath(config_path), os.path.realpath(repo.working_dir)
+        )
+        if push and not repo.remote:
+            raise DeleteRefused("BAD_REQUEST", "can't push: the project's repository has no remote")
+        if self._git("diff", "--cached", "--name-only"):
+            raise DeleteRefused("CONFLICT", "the project's repository has staged changes")
+        if self._git("status", "--porcelain", "--", self._config_rel_path):
+            raise DeleteRefused("CONFLICT", f'"{config_path}" has uncommitted changes')
+        if self.ref:
+            self._check_worktree()
+            if push:
+                self._check_remote_branch()
+            if tag:
+                self.tag = self._new_tag_name()
+
+    def _find_entries(self, key: str) -> List[dict]:
+        is_same = self.project.localConfig._is_same_ensemble
+        return [
+            tpl for tpl in self.project.localConfig.ensembles if is_same(tpl, self.record)
+        ]
+
+    def _git(self, *args: str) -> str:
+        cmd = ["--literal-pathspecs", *args]
+        return self.repo.run_cmd(cmd, with_exceptions=True)[1].strip()
+
+    @property
+    def _folder_path(self) -> str:
+        return os.path.dirname(self.path)
+
+    def _check_worktree(self) -> None:
+        if not os.path.exists(os.path.join(self._folder_path, ".git")):
+            return
+        worktree = GitRepo(git.Repo(self._folder_path))
+        if (
+            not worktree.shares_branches(self.repo)
+            or worktree.active_branch != self.branch
+        ):
+            raise DeleteRefused(
+                "CONFLICT", f'"{self._folder_path}" isn\'t a checkout of the branch "{self.branch}"'
+            )
+        if worktree.repo.git.status("--porcelain"):
+            raise DeleteRefused("CONFLICT", f'"{self._folder_path}" has uncommitted changes')
+
+    def _check_remote_branch(self) -> None:
+        assert self.repo.remote
+        remote = self.repo.remote.name
+        head = f"refs/heads/{self.branch}"
+        found = self._git("ls-remote", remote, head).split()
+        if not found:
+            return
+        self._git("fetch", "-q", remote, head)
+        if self.repo.run_cmd(["merge-base", "--is-ancestor", found[0], self.ref])[0]:
+            raise DeleteRefused(
+                "CONFLICT",
+                f'the remote\'s branch "{self.branch}" has commits that yours doesn\'t, pull them first',
+            )
+        self._remote_revision = found[0]
+
+    def _new_tag_name(self) -> str:
+        prefix = f"deleted/{self.branch}"
+        used = self._git("tag", "--list").splitlines()
+        if self.push:
+            assert self.repo.remote
+            refs = self._git("ls-remote", "--tags", self.repo.remote.name).splitlines()
+            used.extend(ref.partition("refs/tags/")[2] for ref in refs)
+        name = prefix
+        counter = 1
+        while name in used:
+            counter += 1
+            name = f"{prefix}-{counter}"
+        return name
+
+    def _commit(self, message: str) -> bool:
+        try:
+            self._git("add", "--", self._config_rel_path)
+            if self._git("diff", "--cached", "--name-only"):
+                self.repo.commit(message)
+                self.committed = self.repo.revision
+        except Exception:
+            self._git("reset", "-q", "--", self._config_rel_path)
+            raise
+        return True
+
+    def delete(self, message: str) -> None:
+        """Tag the branch, commit the removal of the record and the files, remove the branch
+        and its worktree, and then push all that if it was asked for."""
+        if self.tag:
+            self._git("tag", self.tag, self.ref)
+        try:
+            self.run(lambda: self._commit(message))
+        except Exception:
+            if self.tag:
+                self._git("tag", "-d", self.tag)
+            raise
+        if self.ref:
+            if os.path.exists(os.path.join(self._folder_path, ".git")):
+                self.repo.detach_worktree(self._folder_path)
+            if self.ref.startswith("refs/heads/"):
+                self._git("branch", "-D", self.branch)
+        if self.ref or not self.folder.kept_reason:
+            self._keep_leftovers_ignored()
+            self._remove_empty_folders()
+        if self.push:
+            self._push()
+
+    def _keep_leftovers_ignored(self) -> None:
+        # what's left can be a vault password that the deleted files made git ignore
+        folder = self.folder.rel_path
+        self.repo.remove_from_local_git_ignore("/" + folder)
+        for name in self.get_leftovers():
+            path = f"{folder}/{name}"
+            if self._git("ls-files", "--others", "--exclude-standard", "--", path):
+                self.repo.add_to_local_git_ignore("/" + path)
+
+    def _remove_empty_folders(self) -> None:
+        folder = self._folder_path
+        root = os.path.realpath(self.project.projectRoot)
+        while os.path.realpath(folder) != root:
+            if os.path.isdir(folder):
+                if os.listdir(folder):
+                    break
+                os.rmdir(folder)
+            folder = os.path.dirname(folder)
+
+    def _push(self) -> None:
+        assert self.repo.remote
+        remote = self.repo.remote.name
+        # the branch last, so that the remote never lists an ensemble whose branch is gone
+        steps: List[Tuple[List[str], Callable[[], object]]] = []
+        if self.tag:
+            tag_args = ["push", remote, f"refs/tags/{self.tag}"]
+            steps.append((tag_args, lambda: self._git(*tag_args)))
+        if self.committed:
+            steps.append((["push", remote, "HEAD"], self.repo.push))
+        if self._remote_revision:
+            # only if nobody pushed to it since it was checked
+            head = f"refs/heads/{self.branch}"
+            lease = f"--force-with-lease={head}:{self._remote_revision}"
+            branch_args = ["push", lease, remote, f":{head}"]
+            steps.append((branch_args, lambda: self._git(*branch_args)))
+        for i, (_, push) in enumerate(steps):
+            try:
+                push()
+            except (git.GitCommandError, UnfurlError) as e:
+                error = e.stderr if isinstance(e, git.GitCommandError) else str(e)
+                rest = "\n".join("  git " + shlex.join(args) for args, _ in steps[i:])
+                raise UnfurlError(
+                    "The ensemble was deleted here, but not everything was pushed: "
+                    f"{error.strip()}\nTo finish, fix that and run:\n{rest}"
+                ) from e
+
+    def get_leftovers(self) -> List[str]:
+        """The names of the files left in the ensemble's folder, which git doesn't track."""
+        folder = self._folder_path
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []

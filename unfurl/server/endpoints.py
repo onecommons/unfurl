@@ -1150,17 +1150,16 @@ def update_deployment(project, key, patch_inner, save, deleted=False):
     tpl = project.find_ensemble_by_path(deployment_path)
     if deleted:
         if tpl:
-            localConfig.ensembles.remove(tpl)
+            localConfig.remove_ensemble(tpl)
     else:
-        if not tpl:
-            tpl = dict(file=deployment_path)
-            localConfig.ensembles.append(tpl)
-        for key in patch_inner:
-            if key not in ["name", "__deleted", "__typename"]:
-                tpl[key] = patch_inner[key]
-    localConfig.config.config["ensembles"] = localConfig.ensembles
+        values = {
+            key: value
+            for key, value in patch_inner.items()
+            if key not in ["name", "__deleted", "__typename"]
+        }
+        localConfig.set_ensemble(tpl or dict(file=deployment_path), values)
     if save:
-        localConfig.config.save()
+        localConfig.save_changes()
 
 
 DeletedEnsemble = Dict[str, Union[str, int]]
@@ -1408,7 +1407,7 @@ def _patch_environment(
             _refresh_gui_localenv()
             raise
     else:
-        localConfig.config.save()
+        localConfig.save_changes()
         commit()
     if err:
         if deletion:

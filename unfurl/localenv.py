@@ -26,6 +26,7 @@ from typing import (
     NamedTuple,
     Optional,
     OrderedDict,
+    Set,
     Tuple,
     Union,
     TYPE_CHECKING,
@@ -1253,6 +1254,103 @@ class LocalConfig:
         self.ensembles = self.config.expanded.get("ensembles") or []
         self.projects = self.config.expanded.get("projects") or {}
         self.localRepositories = self.config.expanded.get("localRepositories") or {}
+        self._changed_files: Set[Optional[str]] = set()  # None is the main file
+
+    def _get_own_files(self) -> List[Tuple[Optional[str], Dict[str, Any]]]:
+        """The contents of the main file and of the private one that it includes, if any."""
+        key, private = self.find_config(True)
+        main: Tuple[Optional[str], Dict[str, Any]] = (None, self.config.config)
+        return [main, (key, private)] if key else [main]
+
+    @staticmethod
+    def _is_same_ensemble(record: dict, tpl: dict) -> bool:
+        # not the other keys: duplicate records are merged when they're loaded
+        return bool(record.get("file")) and [
+            os.path.normpath(record["file"]),
+            record.get("project"),
+        ] == [os.path.normpath(tpl["file"]), tpl.get("project")]
+
+    def remove_ensemble(self, tpl: dict, duplicates: bool = False) -> None:
+        """Remove an ensemble's record, and any ``duplicates``, from the files that have it,
+        without saving them."""
+        for key, contents in self._get_own_files():
+            records = list(contents.get("ensembles") or [])
+            found = [record for record in records if self._is_same_ensemble(record, tpl)]
+            if not found:
+                continue
+            for record in found if duplicates else found[:1]:
+                records.remove(record)
+            contents["ensembles"] = records
+            self._changed_files.add(key)
+            if not duplicates:
+                break
+        found = [record for record in self.ensembles if self._is_same_ensemble(record, tpl)]
+        for record in found if duplicates else found[:1]:
+            self.ensembles.remove(record)
+
+    def set_ensemble(self, tpl: dict, values: dict) -> None:
+        """Update an ensemble's record in the file that has it, or add it to the main file,
+        without saving it."""
+        for key, contents in self._get_own_files():
+            for record in contents.get("ensembles") or []:
+                if self._is_same_ensemble(record, tpl):
+                    record.update(values)
+                    self._changed_files.add(key)
+                    break
+            else:
+                continue
+            break
+        else:
+            main = self.config.config
+            main["ensembles"] = [*(main.get("ensembles") or []), {**tpl, **values}]
+            self._changed_files.add(None)
+        if not any(record is tpl for record in self.ensembles):
+            self.ensembles.append(tpl)
+        tpl.update(values)
+
+    def remove_local_repository(self, folder: str = "", project: str = "") -> None:
+        """Remove the record of the repository in ``folder`` or of the ``project``, without saving
+        the files, unless an ensemble or an environment still uses its project."""
+        folder = folder and os.path.realpath(folder)
+        for path, lock in list(self.localRepositories.items()):
+            name = lock.get("project")
+            if os.path.realpath(path) != folder and (not project or name != project):
+                continue
+            environments = self.config.expanded.get("environments") or {}
+            users = [tpl.get(key) for tpl in self.ensembles for key in ("project", "managedBy")]
+            users.extend(env.get("defaultProject") for env in environments.values() if env)
+            if name and name in users:
+                continue
+            del self.localRepositories[path]
+            for key, contents in self._get_own_files():
+                if contents.get("localRepositories") and path in contents["localRepositories"]:
+                    del contents["localRepositories"][path]
+                    self._changed_files.add(key)
+
+    def find_ensemble_file(self, tpl: dict) -> Optional[str]:
+        """The path of an ensemble's file, or None if it's in a project that isn't on this machine."""
+        name = tpl.get("project")
+        if not name:
+            return os.path.normpath(self.adjust_path(tpl["file"]))
+        for path, lock in self.localRepositories.items():
+            if lock.get("project") == name:
+                root = (self.projects.get(name) or {}).get("file") or ""
+                return os.path.normpath(os.path.join(path, root, tpl["file"]))
+        return None
+
+    def get_private_path(self) -> Optional[str]:
+        """The path of the private file that the main one includes."""
+        key, _ = self.find_config(True)
+        return self.config._cachedDocIncludes[key][0] if key else None
+
+    def save_changes(self, always_main: bool = True) -> None:
+        """Save the files that were changed and, unless ``always_main`` is false, the main one."""
+        if always_main or None in self._changed_files:
+            self.config.save()
+        for key in self._changed_files:
+            if key:
+                self.config.save_include(key)
+        self._changed_files.clear()
 
     def reload_if_changed(self, validate=False, readonly=None, force=False) -> bool:
         """Re-read the config file from disk if its size differs from when
@@ -1662,8 +1760,14 @@ class LocalEnv:
                 os.path.abspath(manifest_path)
             )
             if not foundManifestPath and not project and os.path.isdir(manifest_path):
-                message = f"Can't find an Unfurl ensemble or project in folder {manifest_path}"
-                raise UnfurlError(message)
+                # only private files can be left of an ensemble whose branch isn't checked out
+                parent = self.find_project(
+                    os.path.dirname(os.path.abspath(manifest_path)), stop_at
+                )
+                location = parent and parent.find_missing_ensemble(manifest_path)
+                if not location or not location.get("branch"):
+                    message = f"Can't find an Unfurl ensemble or project in folder {manifest_path}"
+                    raise UnfurlError(message)
         else:
             # manifestPath not specified so search current directory and parents for either a manifest or a project
             # raises if not found and not can_be_empty

@@ -1,16 +1,19 @@
 """`EnsembleDeletion` without the server, as a CLI command would run it."""
 
 import os
+from pathlib import Path
+from typing import List, Optional
 
 import pytest
 from git import Repo
+from ruamel.yaml import YAML
 
 from click.testing import CliRunner
 
 from tests.server_utils import ENSEMBLE_STUB, init_ensembles_project, tracked_files
 from unfurl.__main__ import cli
 from unfurl.delete_ensemble import DeleteRefused, EnsembleDeletion
-from unfurl.localenv import LocalEnv
+from unfurl.localenv import LocalEnv, Project
 
 
 def _project(tmp_path):
@@ -144,3 +147,117 @@ def test_a_project_with_another_ensemble_in_the_folder_is_refused(tmp_path):
     assert project
     with pytest.raises(DeleteRefused, match="another project's"):
         EnsembleDeletion(project, repo, ["dep1"])
+
+
+def _cli(*args: str) -> None:
+    result = CliRunner().invoke(cli, ["--home", "", *args])
+    assert result.exit_code == 0, result.output
+
+
+def _raw_files(folder: str, key: str) -> List[Optional[list]]:
+    """What the project's own file and its private one have for ``key``."""
+    values = []
+    for path in ("unfurl.yaml", "local/unfurl.yaml"):
+        with open(os.path.join(folder, path)) as f:
+            value = YAML(typ="safe").load(f).get(key)
+        values.append(value and [v["file"] for v in value] if key == "ensembles" else value and list(value))
+    return values
+
+
+@pytest.fixture
+def private_and_tracked(tmp_path, monkeypatch):
+    """A project with an ensemble in its own repository, which is only in the private file."""
+    monkeypatch.chdir(tmp_path)
+    _cli("init", "--empty", "p")
+    _cli("clone", "p", "p/private")
+    _cli("clone", "--mono", "p", "p/tracked")
+    assert _raw_files("p", "ensembles") == [["tracked/ensemble.yaml"], ["private/ensemble.yaml"]]
+    project = Project("p/unfurl.yaml")
+    repo = project.project_repoview.gitrepo
+    assert repo
+    return project, repo
+
+
+def _commit(repo) -> bool:
+    if repo.is_dirty():
+        repo.commit("delete it")
+    return True
+
+
+def test_a_private_record_is_removed_from_the_private_file(private_and_tracked):
+    project, repo = private_and_tracked
+    head = repo.revision
+    deletion = EnsembleDeletion(project, repo, ["private"])
+    assert deletion.run(lambda: _commit(repo))
+    assert _raw_files("p", "ensembles") == [["tracked/ensemble.yaml"], []]
+    assert repo.revision == head and not repo.is_dirty()
+    assert os.path.isfile("p/private/ensemble.yaml")
+    # and it's still gone when loaded again
+    assert [e["file"] for e in Project("p/unfurl.yaml").localConfig.ensembles] == ["tracked/ensemble.yaml"]
+
+
+def test_private_records_stay_out_of_the_tracked_file(private_and_tracked):
+    project, repo = private_and_tracked
+    assert EnsembleDeletion(project, repo, ["tracked"]).run(lambda: _commit(repo))
+    assert _raw_files("p", "ensembles") == [[], ["private/ensemble.yaml"]]
+
+
+@pytest.mark.parametrize("name", ["private", "tracked"])
+def test_a_failed_commit_restores_both_files(private_and_tracked, name):
+    project, repo = private_and_tracked
+    files = [Path("p/unfurl.yaml"), Path("p/local/unfurl.yaml")]
+    before = [path.read_bytes() for path in files]
+    assert not EnsembleDeletion(project, repo, [name]).run(lambda: False)
+    is_same = [path.read_bytes() for path in files] == before
+    assert is_same
+    assert not repo.is_dirty()
+    assert len(project.localConfig.ensembles) == 2
+
+
+def _register_repository(project: Project, folder: str) -> None:
+    """Add the ``localRepositories`` record that Unfurl keeps for a project in its own repository."""
+    project.register_project(Project(os.path.join(folder, "unfurl.yaml")), save=True)
+
+
+def test_the_ensemble_s_local_repository_is_removed(private_and_tracked):
+    project, repo = private_and_tracked
+    _cli("init", "--empty", "other")
+    _register_repository(project, "p/private")
+    _register_repository(project, "other")
+    paths = [os.path.join(os.path.abspath(name), "") for name in ("p/private", "other")]
+    assert _raw_files("p", "localRepositories") == [None, paths]
+    repo.commit("register", True)
+
+    project = Project("p/unfurl.yaml")
+    assert EnsembleDeletion(project, repo, ["private"]).run(lambda: _commit(repo))
+    assert _raw_files("p", "localRepositories") == [None, paths[1:]]
+
+
+@pytest.mark.parametrize("key", ["project", "managedBy"])
+def test_a_local_repository_that_another_ensemble_needs_is_kept(private_and_tracked, key):
+    project, repo = private_and_tracked
+    _register_repository(project, "p/private")
+    (record,) = Project("p/unfurl.yaml").localConfig.localRepositories.values()
+    project.localConfig.config.config["ensembles"].append(
+        {"file": "second/ensemble.yaml", key: record["project"]}
+    )
+    project.localConfig.config.save()
+    repo.commit("register", True)
+
+    project = Project("p/unfurl.yaml")
+    assert EnsembleDeletion(project, repo, ["private"]).run(lambda: _commit(repo))
+    assert _raw_files("p", "localRepositories") == [None, [os.path.join(os.path.abspath("p/private"), "")]]
+
+
+def test_the_repository_of_the_managing_project_is_removed(private_and_tracked):
+    project, repo = private_and_tracked
+    _cli("init", "--empty", "other")
+    project.register_ensemble(
+        os.path.abspath("p/tracked/ensemble.yaml"), managedBy=Project("other/unfurl.yaml")
+    )
+    repo.commit("register", True)
+    assert _raw_files("p", "localRepositories")[1]
+
+    project = Project("p/unfurl.yaml")
+    assert EnsembleDeletion(project, repo, ["tracked"]).run(lambda: _commit(repo))
+    assert _raw_files("p", "localRepositories") == [None, {}]
