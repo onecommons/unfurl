@@ -27,6 +27,7 @@ from typing import (
 )
 
 import git
+from ansible.parsing.vault import VaultLib
 from flask import Response, current_app, g, jsonify, make_response, request
 from flask.typing import ResponseReturnValue
 
@@ -51,11 +52,11 @@ from ..repo import (
     sanitize_url,
     split_git_url,
 )
-from ..util import assert_not_none, unique_name
+from ..util import UnfurlError, assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
 
 from .job_commits import BranchMoved, only_jobs_changed, rebase_on_jobs
-from .redacted import RedactedValueError, has_redacted, restore_redacted
+from .redacted import Encrypter, RedactedValueError, has_redacted, restore_redacted
 from .schemas import (
     BatchPatchBody,
     EventsQuery,
@@ -555,7 +556,7 @@ def _add_imports(
 
 
 def _patch_deployment_blueprint(
-    patch: dict, manifest: "YamlManifest", deleted: bool
+    patch: dict, manifest: "YamlManifest", deleted: bool, encrypter: Encrypter
 ) -> List[ImportDef]:
     deployment_blueprint = patch["name"]
     doc = manifest.manifest.config
@@ -587,7 +588,10 @@ def _patch_deployment_blueprint(
                 namespace = manifest.tosca.topology.topology_template.custom_defs
                 for name, val in prop.items():
                     tpl = old_node_templates.get(name, {})
-                    _update_imports(imports, _patch_node_template(val, tpl, namespace))
+                    _update_imports(
+                        imports,
+                        _patch_node_template(val, tpl, namespace, encrypter=encrypter),
+                    )
                     new_node_templates[name] = tpl
                 current["resource_templates"] = new_node_templates
     return imports
@@ -625,6 +629,7 @@ def _patch_node_template(
     namespace: Optional[Namespace],
     prefix="",
     inherited: Optional[dict] = None,
+    encrypter: Optional[Encrypter] = None,
 ) -> List[ImportDef]:
     """Update ``tpl``. ``inherited`` has the properties that other files set on it."""
     imports: List[ImportDef] = []
@@ -671,6 +676,16 @@ def _patch_node_template(
                             f'Can\'t save property "{name}" of "{patch.get("name")}": its secret value '
                             f"was hidden, and {e}. Enter the value again."
                         ) from e
+                    if encrypter and saved:
+                        try:
+                            props[name] = encrypter.encrypt_changed(
+                                props[name], saved["saved"]
+                            )
+                        except RedactedValueError as e:
+                            raise RedactedValueError(
+                                f'Can\'t save property "{name}" of "{patch.get("name")}": '
+                                f"its saved value is encrypted, and {e}."
+                            ) from e
         elif key == "dependencies":
             requirements = [
                 {dependency["name"]: _make_requirement(dependency)}
@@ -1668,7 +1683,9 @@ def invalidate_cache(body: dict, format: str, project_id: str) -> bool:
     return False
 
 
-def _apply_ensemble_patch(patch: list, manifest: YamlManifest) -> Optional[Response]:
+def _apply_ensemble_patch(
+    patch: list, manifest: YamlManifest, encrypter: Encrypter
+) -> Optional[Response]:
     imports: List[ImportDef] = []
     for patch_inner in patch:
         assert isinstance(patch_inner, dict)
@@ -1677,7 +1694,8 @@ def _apply_ensemble_patch(patch: list, manifest: YamlManifest) -> Optional[Respo
         assert isinstance(deleted, bool)
         if typename == "DeploymentTemplate":
             _update_imports(
-                imports, _patch_deployment_blueprint(patch_inner, manifest, deleted)
+                imports,
+                _patch_deployment_blueprint(patch_inner, manifest, deleted, encrypter),
             )
         elif typename == "ResourceTemplate":
             # notes: only update or delete node_templates declared directly in the manifest
@@ -1705,7 +1723,10 @@ def _apply_ensemble_patch(patch: list, manifest: YamlManifest) -> Optional[Respo
                 assert manifest.tosca and manifest.tosca.topology
                 namespace = manifest.tosca.topology.topology_template.custom_defs
                 _update_imports(
-                    imports, _patch_node_template(patch_inner, doc, namespace)
+                    imports,
+                    _patch_node_template(
+                        patch_inner, doc, namespace, encrypter=encrypter
+                    ),
                 )
     assert manifest.manifest and manifest.manifest.config and manifest.repo
     skip_prefixes = ["defaults"]
@@ -2137,6 +2158,25 @@ def _patch_ensemble(
         # the hosted server's clones keep no credentials (see LocalEnv)
         overrides["transient_url_credentials"] = True
     ensure_local_config(parent_localenv.project.projectRoot)
+
+    def load_vault() -> Optional[VaultLib]:
+        # without the parent, whose projects are loaded without passwords
+        try:
+            return LocalEnv(
+                clone_location,
+                current_working_dir,
+                overrides={**vault_overrides, "UNFURL_SEARCH_ROOT": clone_root},
+            ).get_vault()
+        except (UnfurlError, OSError) as e:
+            # its message can have cloud_vars_url, which has a token
+            logger.warning(
+                "can't load the vault passwords of %s: %s",
+                deployment_path,
+                type(e).__name__,
+            )
+            return None
+
+    vault_overrides = dict(overrides)
     local_env = LocalEnv(
         clone_location,
         current_working_dir,
@@ -2156,7 +2196,7 @@ def _patch_ensemble(
     # first, so a renamed import reaches the template
     _add_externals(patch, manifest)
     try:
-        refused = _apply_ensemble_patch(patch, manifest)
+        refused = _apply_ensemble_patch(patch, manifest, Encrypter(load_vault))
     except RedactedValueError as e:
         refused = create_error_response("BAD_REQUEST", str(e))
     if refused:

@@ -1,5 +1,7 @@
 """The server with ensembles on their own branches."""
 
+import io
+import json
 import os
 import shutil
 from contextlib import contextmanager
@@ -9,6 +11,7 @@ from urllib.parse import quote
 
 import pytest
 import requests
+from cachelib import SimpleCache
 from click.testing import CliRunner
 from git import Repo
 
@@ -26,6 +29,7 @@ from tests.test_server_job_commits import ENSEMBLE, Request, env_request, resize
 from tests.utils import run_job_cmd
 from unfurl.__main__ import cli
 from unfurl.server import endpoints, serve
+from unfurl.util import assert_not_none
 from unfurl.yamlloader import make_vault_lib, make_yaml, yaml
 
 pytestmark = RERUN_ON_SERVER_ERROR
@@ -34,6 +38,8 @@ ONE = "environments/defaults/one"
 TWO = "environments/defaults/two"
 
 JSON = Dict[str, Any]
+
+VAULT = assert_not_none(make_vault_lib("a test password"))
 
 
 def _size(export: JSON) -> str:
@@ -552,22 +558,39 @@ def test_a_rejected_push_is_rolled_back(project: Project) -> None:
     project.assert_clean_at_remote_head(ONE)
 
 
-def test_a_save_keeps_a_secret_encrypted(project: Project) -> None:
-    secrets = {"vault_secrets": {"default": "a test password"}}
+def _add_secret(project: Project, password: str) -> str:
+    """Add an encrypted property to an ensemble that's on its own branch.
+
+    ``password`` is what the project has for its vault id."""
+    secrets = {"vault_secrets": {"default": password}}
     project.edit(
         lambda config: config.update(environments={"defaults": {"secrets": secrets}})
     )
     # not the ensemble's own password, which the server doesn't have
-    vault = make_vault_lib("a test password")
-    assert vault
-    encrypted = vault.encrypt("a test secret").decode()
+    encrypted = VAULT.encrypt("a test secret").decode()
     file = Path("remote", ONE, "ensemble.yaml")
     lines = "".join(f"\n              {line}" for line in encrypted.splitlines())
     size = "            size: small"
     text = file.read_text()
     assert size in text
     file.write_text(text.replace(size, f"{size}\n            key: !vault |{lines}"))
-    commit = project.commit(ONE, "add a secret")
+    return project.commit(ONE, "add a secret")
+
+
+def _assert_saved(size: str, key: str) -> None:
+    text = Repo("remote.git").git.show(f"refs/heads/{ONE}:ensemble.yaml")
+    is_leaked = key in text
+    assert not is_leaked
+    saved = make_yaml(VAULT).load(text)["spec"]["service_template"]
+    app = saved["topology_template"]["node_templates"]["app"]
+    assert app["properties"]["size"] == size
+    is_saved = app["properties"]["key"] == key
+    assert is_saved
+
+
+@pytest.mark.parametrize("sent", ["<<REDACTED>>", "a new secret"])
+def test_a_save_keeps_a_secret_encrypted(project: Project, sent: str) -> None:
+    commit = _add_secret(project, "a test password")
 
     for _ in range(2):  # the second is from the cache
         exported = project.export(ONE, latest_commit=commit)
@@ -575,15 +598,47 @@ def test_a_save_keeps_a_secret_encrypted(project: Project) -> None:
         assert {"name": "key", "value": "<<REDACTED>>"} in properties
         assert "ANSIBLE_VAULT" not in str(exported)
     request = resize_request(ONE, "large")
-    request["patch"][0]["properties"].append({"name": "key", "value": "<<REDACTED>>"})
+    request["patch"][0]["properties"].append({"name": "key", "value": sent})
     res = project.batch(ONE, commit, request)
     assert res.status_code == 200, res.text
-    text = Repo("remote.git").git.show(f"refs/heads/{ONE}:ensemble.yaml")
-    saved = make_yaml(vault).load(text)["spec"]["service_template"]
-    app = saved["topology_template"]["node_templates"]["app"]
-    assert app["properties"]["size"] == "large"
-    is_kept = app["properties"]["key"] == "a test secret"
-    assert is_kept
+    _assert_saved("large", "a test secret" if sent == "<<REDACTED>>" else sent)
+
+
+def test_a_new_secret_is_encrypted_with_a_cloud_variable(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = _add_secret(project, "")
+    project.export(ONE, latest_commit=commit)
+    url = "https://unfurl.test/api/v4/projects/1/variables?private_token=a-token"
+    fetched: List[str] = []
+
+    def urlopen(url: str) -> io.BytesIO:
+        fetched.append(url)
+        variable = {"key": "UNFURL_VAULT_DEFAULT_PASSWORD", "value": "a test password"}
+        return io.BytesIO(json.dumps([{**variable, "masked": True}]).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    # the running server's clones, in this process
+    monkeypatch.setattr(endpoints, "_rejected_cloud_vars_url", lambda url: "")
+    monkeypatch.setattr(serve, "_cache", SimpleCache())
+    config = dict(
+        UNFURL_CLONE_ROOT=os.path.abspath("server"),
+        UNFURL_CLOUD_SERVER=os.path.abspath("remote.git"),
+        UNFURL_OPTIONS={"home": ""},
+        UNFURL_GUI_MODE=None,
+        CACHE_DEFAULT_PULL_TIMEOUT=120,
+    )
+    for key, value in config.items():
+        monkeypatch.setitem(serve.app.config, key, value)
+    request = {**resize_request(ONE, "large"), **Project.names(ONE)}
+    request.update(latest_commit=commit, cloud_vars_url=url, environment="staging")
+    request["patch"][0]["properties"].append({"name": "key", "value": "a new secret"})
+    res = serve.app.test_client().post(
+        "/update_ensemble?auth_project=remote", json=request
+    )
+    assert res.status_code == 200, res.get_data(as_text=True)
+    assert url in fetched
+    _assert_saved("large", "a new secret")
 
 
 @pytest.mark.parametrize("batched", [False, True])

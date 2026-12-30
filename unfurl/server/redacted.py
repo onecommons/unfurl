@@ -1,11 +1,19 @@
 # Copyright (c) 2026 Adam Souzis
 # SPDX-License-Identifier: MIT
-"""Saves that include values that an export redacted."""
+"""Saves that include values that an export redacted, or replace encrypted ones."""
 
+import json
 from collections.abc import Mapping, MutableSequence
+from typing import Callable, List, Optional, Tuple
 
+from ansible.errors import AnsibleError
+from ansible.parsing.vault import VaultLib, VaultSecret
+
+from ..eval import Ref
 from ..logs import sensitive
-from ..util import UnfurlError
+from ..merge import mergeStrategyKey
+from ..util import UnfurlError, wrap_sensitive_value
+from ..yamlloader import UndecryptedStr
 
 
 class RedactedValueError(UnfurlError):
@@ -26,6 +34,75 @@ def has_redacted(value: object) -> bool:
     if isinstance(value, MutableSequence):
         return any(has_redacted(v) for v in value)
     return False
+
+
+_REFERENCES = ("get_env", "get_input", "get_property", "get_attribute")
+
+
+def _is_reference(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    if "eval" in value or "ref" in value:
+        return Ref.is_ref(value)
+    return len(value) == 1 and next(iter(value)) in _REFERENCES
+
+
+class Encrypter:
+    """Encrypts the new values of encrypted properties.
+
+    Args:
+        load_vault: returns the vault with the ensemble's passwords, or None if there are none.
+    """
+
+    def __init__(self, load_vault: Callable[[], Optional[VaultLib]]) -> None:
+        self._load_vault = load_vault
+        self._secrets: Optional[List[Tuple[str, VaultSecret]]] = None
+
+    def encrypt(self, value: object, saved: UndecryptedStr) -> UndecryptedStr:
+        """``value``, encrypted with the password of ``saved``, the value it replaces."""
+        if self._secrets is None:
+            vault = self._load_vault()
+            self._secrets = list(vault.secrets or []) if vault else []
+        # older versions used the merge directive as a password
+        usable = [secret for secret in self._secrets if secret[0] != mergeStrategyKey]
+        for secret in self._secrets if usable else []:
+            try:
+                VaultLib(secrets=[secret]).decrypt(saved.encrypted)
+            except AnsibleError:
+                continue
+            if secret not in usable:
+                secret = usable[0]
+            is_text = isinstance(value, str)
+            text = value if is_text else json.dumps(value, sort_keys=True)
+            encrypted = VaultLib(secrets=[secret]).encrypt(text).decode()
+            return UndecryptedStr("!vault" if is_text else "!vault-json", encrypted)
+        raise RedactedValueError("this server doesn't have the password to encrypt it")
+
+    def encrypt_changed(self, value: object, saved: object) -> object:
+        """``value`` with what replaces an encrypted value in ``saved`` encrypted too."""
+        if isinstance(value, UndecryptedStr) or value == saved:
+            return value
+        if isinstance(saved, (UndecryptedStr, sensitive)):
+            if value is None or value == "" or _is_reference(value):
+                return value
+            if isinstance(saved, UndecryptedStr):
+                return self.encrypt(value, saved)
+            return wrap_sensitive_value(value)  # encrypted when it's written
+        if isinstance(value, Mapping) and isinstance(saved, Mapping):
+            return {
+                key: self.encrypt_changed(v, saved[key]) if key in saved else v
+                for key, v in value.items()
+            }
+        if isinstance(value, MutableSequence) and isinstance(saved, MutableSequence):
+            return [self._encrypt_item(item, saved) for item in value]
+        return value
+
+    def _encrypt_item(self, item: object, saved: MutableSequence) -> object:
+        if item in saved:
+            return item
+        for old in saved:  # any of them can be the one it replaces
+            item = self.encrypt_changed(item, old)
+        return item
 
 
 def _matches(value: object, saved: object) -> bool:

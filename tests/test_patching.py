@@ -9,6 +9,7 @@ from unfurl.server.endpoints import (
     _external_ensemble,
     _imported_templates,
 )
+from unfurl.server.redacted import Encrypter
 from click.testing import CliRunner
 from unfurl.testing import run_cmd
 from unfurl.to_json import to_environments
@@ -192,7 +193,7 @@ def test_a_deployments_import_from_a_rewritten_url_reuses_the_repository():
             "__typename": "ResourceTemplate",
             "_sourceinfo": {"file": "k8s.py", "url": REWRITTEN_STD},
         }
-        _apply_ensemble_patch([tpl_patch], manifest)
+        _apply_ensemble_patch([tpl_patch], manifest, Encrypter(lambda: None))
         assert template["repositories"] == {"std": std}
         assert {"file": "k8s.py", "repository": "std"}.items() <= template["imports"][-1].items()
 
@@ -239,7 +240,7 @@ def test_a_deployments_import_outside_its_repository_is_refused(file):
                 "url": "https://unfurl.cloud/onecommons/std.git",
             },
         }
-        refused = _apply_ensemble_patch([tpl_patch], manifest)
+        refused = _apply_ensemble_patch([tpl_patch], manifest, Encrypter(lambda: None))
         assert refused is not None and refused.status_code == 400
         assert not [i for i in template.get("imports") or [] if i["file"] == file]
 
@@ -339,7 +340,7 @@ def _connect(*tpl_patches):
     does, and reload it."""
     manifest = _deployment()
     _add_externals(list(tpl_patches), manifest)
-    _apply_ensemble_patch(list(tpl_patches), manifest)
+    _apply_ensemble_patch(list(tpl_patches), manifest, Encrypter(lambda: None))
     manifest.manifest.save()
     return _deployment()
 

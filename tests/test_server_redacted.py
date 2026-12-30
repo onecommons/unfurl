@@ -1,11 +1,13 @@
 """Saves that send back the text that exports show instead of secrets."""
 
 import io
+import json
 import os
 import pickle
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, List, Tuple
+from urllib.error import URLError
 
 import pytest
 import requests
@@ -22,12 +24,15 @@ from tests.server_utils import (
 )
 from tests.test_server_job_commits import ENSEMBLE
 from unfurl.localenv import LocalEnv
+from unfurl.logs import is_sensitive
 from unfurl.server import endpoints, serve
-from unfurl.server.redacted import RedactedValueError, restore_redacted
+from unfurl.server.redacted import Encrypter, RedactedValueError, restore_redacted
+from unfurl.util import sensitive_dict, sensitive_str
 from unfurl.yamlloader import (
     UndecryptedStr,
     UnfurlVaultLib,
     make_vault_lib,
+    make_vault_lib_ex,
     make_yaml,
     yaml,
 )
@@ -301,6 +306,116 @@ def test_undecrypted_values_differ() -> None:
         restore_redacted([HIDDEN, "new"], [a, b])
 
 
+def _encrypter(*secrets: Tuple[str, str]) -> Encrypter:
+    return Encrypter(lambda: make_vault_lib_ex(list(secrets)) if secrets else None)
+
+
+def _decrypt(value: Any, password: str = "a test password") -> Any:
+    assert isinstance(value, UndecryptedStr)
+    text = make_vault_lib(password).decrypt(value.encrypted).decode()
+    return json.loads(text) if value.tag == "!vault-json" else text
+
+
+SAVED = UndecryptedStr("!vault", _encrypt("old"))
+
+
+@pytest.mark.parametrize("value", ["new", 5, {"a": 1}])
+def test_a_new_value_is_encrypted_like_the_one_it_replaces(value: Any) -> None:
+    # the password that decrypts the old value, even if it isn't the first
+    encrypter = _encrypter(("mine", "another"), ("default", "a test password"))
+    assert _decrypt(encrypter.encrypt_changed(value, SAVED)) == value
+    changed = encrypter.encrypt_changed({"key": value, "b": 1}, {"key": SAVED, "b": 2})
+    assert isinstance(changed, dict)
+    assert _decrypt(changed["key"]) == value and changed["b"] == 1
+    items = [{"name": "b", "key": value}, {"name": "a", "key": SAVED}, "plain"]
+    changed = encrypter.encrypt_changed(items, [{"name": "a", "key": SAVED}])
+    assert isinstance(changed, list)
+    assert _decrypt(changed[0]["key"]) == value and changed[1:] == items[1:]
+
+
+def test_a_new_value_replacing_a_decrypted_one_is_sensitive() -> None:
+    for value in ("new", {"a": 1}, [1]):
+        for saved in (sensitive_str("old"), sensitive_dict(a=2)):
+            changed = _encrypter().encrypt_changed(value, saved)
+            assert is_sensitive(changed) and changed == value
+
+
+@pytest.mark.parametrize("value", [{"token": "new"}, {"concat": ["new", "er"]}])
+def test_a_literal_that_looks_like_a_function_is_encrypted(value: Any) -> None:
+    encrypter = _encrypter(("default", "a test password"))
+    assert _decrypt(encrypter.encrypt_changed(value, SAVED)) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [SAVED, None, "", {"get_env": "A"}, {"eval": "$a", "vars": {"a": 1}}],
+)
+def test_a_value_without_a_secret_is_not_encrypted(value: Any) -> None:
+    assert _encrypter().encrypt_changed(value, SAVED) is value
+
+
+def test_a_new_value_is_refused_without_the_password() -> None:
+    for secrets in ([], [("default", "another")], [("+%", "a test password")]):
+        with pytest.raises(RedactedValueError):
+            _encrypter(*secrets).encrypt_changed("new", SAVED)
+
+
+def test_a_new_value_is_not_encrypted_with_the_merge_directive() -> None:
+    vault = make_vault_lib("merge")
+    assert vault
+    saved = UndecryptedStr("!vault", vault.encrypt("old").decode())
+    encrypter = _encrypter(("default", "a test password"), ("+%", "merge"))
+    assert _decrypt(encrypter.encrypt_changed("new", saved)) == "new"
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_the_password_can_be_a_cloud_variable(
+    project: LocalEnv, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, reachable: bool
+) -> None:
+    url = "https://unfurl.test/api/v4/projects/1/variables?private_token=a-token"
+    include = {"file": "${UNFURL_CLOUD_VARS_URL}", "merge": "maplist"}
+    environment = {
+        "variables": {"+?include": include},
+        "secrets": {"vault_secrets": {"default": ""}},
+    }
+    _write("local/unfurl.yaml", {"environments": {"production": environment}})
+    path = Path("dep/ensemble.yaml")
+    text = path.read_text()
+    old = "password: secret\n"
+    assert text.count(old) == 2
+    secret = "".join(f"{' ' * 14}{line}\n" for line in _encrypt("one").splitlines())
+    path.write_text(text.replace(old, f"password: !vault |\n{secret}", 1))
+    Repo(".").git.commit("-qam", "add a secret")
+    head = Repo(".").head.commit
+    requested: List[str] = []
+
+    def urlopen(url: str) -> io.BytesIO:
+        requested.append(url)
+        if not reachable:
+            raise URLError("unreachable")
+        variable = {"key": "UNFURL_VAULT_DEFAULT_PASSWORD", "value": "a test password", "masked": True}
+        return io.BytesIO(json.dumps([variable]).encode())
+
+    loaded = LocalEnv(".", "", can_be_empty=True, overrides={"UNFURL_SKIP_VAULT_DECRYPT": True})
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    patch, keys = _ensemble_patch("ResourceTemplate", "app", password="a new value")
+    res = _save_ensemble(monkeypatch, loaded, patch, cloud_vars_url=url, environment="production")
+    assert url in requested
+    assert "a-token" not in caplog.text + res.get_data(as_text=True)
+    if not reachable:
+        assert res.status_code == 400
+        assert Repo(".").head.commit == head and not Repo(".").is_dirty()
+        return
+    assert res.status_code == 200, res.get_data(as_text=True)
+    is_leaked = "a new value" in path.read_text()
+    assert not is_leaked
+    saved = make_yaml(make_vault_lib("a test password")).load(path.read_text())
+    for key in keys:
+        saved = saved[key]
+    is_saved = saved["app"]["properties"]["password"] == "a new value"
+    assert is_saved
+
+
 def test_a_rejected_cloud_vars_url_is_logged_without_its_token(
     project: LocalEnv, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -311,9 +426,9 @@ def test_a_rejected_cloud_vars_url_is_logged_without_its_token(
     assert "a-token" not in caplog.text + res.get_data(as_text=True)
 
 
-@pytest.mark.parametrize("sent_back", [False, True])
+@pytest.mark.parametrize("sent", ["", HIDDEN, "a new value", "refused"])
 @RERUN_ON_SERVER_ERROR
-def test_a_server_that_cannot_decrypt_keeps_secrets(sent_back: bool) -> None:
+def test_a_server_saves_encrypted_values(sent: str) -> None:
     runner = CliRunner()
     with runner.isolated_filesystem():
         process, port, _ = set_up_deployment(runner, ENSEMBLE, None, "encrypted")
@@ -324,11 +439,16 @@ def test_a_server_that_cannot_decrypt_keeps_secrets(sent_back: bool) -> None:
             text = path.read_text()
             assert size in text
             path.write_text(text.replace(size, f"{size}{' ' * 12}key: !vault |\n{secret}"))
+            if sent != "refused":
+                config = _load("remote/unfurl.yaml")
+                secrets = {"vault_secrets": {"default": "a test password"}}
+                config["environments"] = {"defaults": {"secrets": secrets}}
+                _write("remote/unfurl.yaml", config)
             repo = Repo("remote")
             repo.git.commit("-qam", "add a secret")
             repo.git.push("-q", os.path.abspath("remote.git"), "HEAD:main")
 
-            patch = _patch("app", size="large", key=HIDDEN) if sent_back else _patch("other", size="large")
+            patch = _patch("app", size="large", key=sent) if sent else _patch("other", size="large")
             res = requests.post(
                 f"http://{HOST}:{port}/update_ensemble?auth_project=remote",
                 json=dict(
@@ -338,15 +458,21 @@ def test_a_server_that_cannot_decrypt_keeps_secrets(sent_back: bool) -> None:
                     patch=[{**patch, "type": "tosca:Root", "directives": []}],
                 ),
             )
+            if sent == "refused":
+                assert res.status_code == 400, res.text
+                assert 'property "key" of "app"' in res.json()["message"]
+                assert repo.git.ls_remote("origin", "main").split()[0] == repo.head.commit.hexsha
+                return
             assert res.status_code == 200, res.text
             saved = Repo("remote.git").git.show("main:ensemble/ensemble.yaml")
         finally:
             _terminate_process(process)
     assert HIDDEN not in saved
+    is_new = sent == "a new value"
     is_same = secret in saved
-    assert is_same
+    assert is_same != is_new and "a new value" not in saved
     ensemble = make_yaml(make_vault_lib("a test password")).load(saved)
     templates = ensemble["spec"]["service_template"]["topology_template"]["node_templates"]
     assert templates[patch["name"]]["properties"]["size"] == "large"
-    is_kept = templates["app"]["properties"]["key"] == "one"
+    is_kept = templates["app"]["properties"]["key"] == ("a new value" if is_new else "one")
     assert is_kept
