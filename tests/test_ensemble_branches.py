@@ -8,9 +8,10 @@ from typing import Iterator, List
 import pytest
 from click.termui import unstyle
 from click.testing import CliRunner, Result
-from git import Repo
+from git import GitConfigParser, Repo
 from ruamel.yaml import YAML
 
+from unfurl import DefaultNames
 from unfurl.__main__ import cli
 from unfurl.init import clone
 from unfurl.localenv import LocalEnv
@@ -335,6 +336,166 @@ def test_an_ensemble_has_its_own_password_if_the_project_has_none() -> None:
         assert not LocalEnv(".", "", can_be_empty=True).get_vault()
         _new_ensemble("one")
         assert LocalEnv("one", "").get_vault()
+
+
+def _vault_ids(path: str) -> List[str]:
+    vault = LocalEnv(path, "").get_vault()
+    return [vault_id for vault_id, _ in vault.secrets if vault_id != "+%"] if vault else []
+
+
+def test_an_ensemble_in_an_existing_repository_has_its_own_password() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        _run("clone", "--existing", ".", "one")
+        (vault_id,) = _vault_ids("one")
+        assert vault_id.startswith("one")
+        assert LocalEnv("one", "").get_manifest()
+        repo = Repo(".")
+        assert not repo.is_dirty(untracked_files=True)
+        tracked = repo.git.ls_files("one").split()
+        assert "one/ensemble.yaml" in tracked
+        assert not [path for path in tracked if path.startswith(("one/local", "one/secrets"))]
+
+        # these don't get one: a copy of an ensemble, and vaults that are turned off
+        for name, *args in (
+            ("copy", "one"),
+            ("off", "--var", "vaultid", "", "."),
+        ):
+            _run("clone", "--existing", *args, name)
+            assert not _vault_ids(name)
+            assert not os.path.exists(f"{name}/local")
+
+
+@pytest.mark.parametrize("args", [["--existing", "--mono"], ["--mono"]])
+def test_mono_saves_a_new_password_in_the_project(args: List[str]) -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        _run("clone", *args, ".", "one")
+        (vault_id,) = _vault_ids("one")
+        assert vault_id.startswith("p")
+        assert not os.path.exists("one/local")
+        private = Path("local", DefaultNames.LocalConfig)
+        is_private = vault_id in private.read_text()
+        assert is_private
+        assert private.stat().st_mode & 0o777 == 0o600
+        assert not Repo(".").is_dirty(untracked_files=True)
+        _run("clone", *args, ".", "two")
+        assert _vault_ids("two") == [vault_id]
+
+
+@pytest.mark.parametrize("use_var", [True, False])
+@pytest.mark.parametrize("args", [["--existing"], ["--mono"]])
+def test_a_clone_reads_secrets_with_the_password_it_is_given(
+    monkeypatch: pytest.MonkeyPatch, args: List[str], use_var: bool
+) -> None:
+    with CliRunner().isolated_filesystem():
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.path.abspath("gitconfig"))
+        with GitConfigParser(os.path.abspath("gitconfig"), read_only=False) as config:
+            config.set_value("user", "name", "test")
+            config.set_value("user", "email", "test@example.com")
+            config.set_value(f'url "{os.path.abspath("p")}"', "insteadOf", URL)
+        _run("init", "p")
+        os.chdir("p")
+        _run("clone", *args, "--var", "VAULT_PASSWORD", PASSWORD, ".", "one")
+        (vault_id,) = _vault_ids("one")
+        vault = LocalEnv("one", "").get_vault()
+        assert vault
+        encrypted = vault.encrypt("a secret")
+        assert not Repo(".").is_dirty(untracked_files=True)
+
+        os.chdir("..")
+        if use_var:
+            _run("clone", "--var", "VAULT_PASSWORD", PASSWORD, URL, "copy")
+        else:
+            _run("clone", URL, "copy")
+            monkeypatch.setenv(f"UNFURL_VAULT_{vault_id.upper()}_PASSWORD", PASSWORD)
+        assert _vault_ids("copy/one") == [vault_id]
+        cloned = LocalEnv("copy/one", "").get_vault()
+        assert cloned and cloned.decrypt(encrypted) == b"a secret"
+        assert not Repo("copy").is_dirty(untracked_files=True)
+
+
+def test_new_private_files_replace_none_and_stay_in_the_project() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        _run("clone", "--existing", ".", "one")
+        private = Path("one", "local", DefaultNames.LocalConfig)
+        before = private.read_bytes()
+        outside = Path("..", "outside")
+        outside.mkdir()
+        shutil.copy(Path("one", DefaultNames.LocalConfigTemplate), outside)
+        config = Path(DefaultNames.LocalConfig)
+        yaml = YAML()
+        contents = yaml.load(config)
+        contents["ensembles"].append({"file": "../outside/ensemble.yaml"})
+        yaml.dump(contents, config)
+        shutil.rmtree("local")
+
+        _run("clone", "--existing", ".", "two")
+        assert Path("local", DefaultNames.LocalConfig).is_file()
+        is_unchanged = private.read_bytes() == before
+        assert is_unchanged
+        assert not (outside / "local").exists()
+
+
+def test_mono_saves_no_password_if_git_does_not_ignore_the_private_file() -> None:
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        Path(".gitignore").write_text("")
+        _run("clone", "--existing", "--mono", ".", "one")
+        assert not _vault_ids("one")
+
+
+@pytest.mark.parametrize("included", [True, False])
+def test_mono_only_saves_a_password_in_a_file_that_git_ignores(included: bool) -> None:
+    """A plain git clone lacks the private file, and the project might not include one."""
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        shutil.rmtree("local")
+        config = Path(DefaultNames.LocalConfig)
+        if not included:
+            lines = config.read_text().splitlines(keepends=True)
+            config.write_text("".join(line for line in lines if "local/" not in line))
+        _run("clone", "--existing", "--mono", ".", "one")
+        assert bool(_vault_ids("one")) == included
+        is_tracked = "vault_secrets" in config.read_text()
+        assert not is_tracked
+        if included:
+            private = Path("local", DefaultNames.LocalConfig)
+            assert private.stat().st_mode & 0o777 == 0o600
+            assert GitRepo(Repo(".")).is_path_excluded(str(private))
+
+
+@pytest.mark.parametrize("args", [["--mono"], ["--empty", "--skeleton", "dashboard"]])
+def test_an_ensemble_in_an_existing_repository_uses_the_project_s_vault(args: List[str]) -> None:
+    """Even if its password isn't set yet, as in a dashboard."""
+    with CliRunner().isolated_filesystem():
+        _run("init", *args, "p")
+        os.chdir("p")
+        _run("clone", "--existing", ".", "one")
+        assert not os.path.exists("one/local")
+
+
+@pytest.mark.parametrize("gui", [True, False])
+def test_only_the_local_gui_s_server_generates_a_password(gui: bool) -> None:
+    """A hosted server's checkout is temporary, so the password would be lost."""
+    from unfurl.server.endpoints import _create_ensemble
+
+    with CliRunner().isolated_filesystem():
+        _run("init", "p")
+        os.chdir("p")
+        project = os.path.abspath(".")
+        path = os.path.join(project, "one")
+        _create_ensemble(
+            "defaults", "one", LocalEnv(".", ""), path, False, None, "", gui, None
+        )
+        assert os.path.isfile("one/ensemble.yaml")
+        assert os.path.exists("one/local") == gui
 
 
 def test_a_deleted_folder_is_checked_out_again(project: Repo, name: str) -> None:

@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Literal, Optional
 
-from .localenv import Project
+from . import DefaultNames
+from .localenv import LocalConfig, Project
 from .logs import getLogger
 from .projectpaths import Folders
 from .repo import GitRepo
@@ -112,15 +113,32 @@ def _tracked_state(repo: GitRepo, rel_path: str, key: str) -> Optional[EnsembleF
     return None
 
 
-def _check_contents(folder: str, project_root: str) -> None:
+def _is_only_for(manifest_path: str) -> bool:
+    """Whether the ``unfurl.yaml`` in the ensemble's folder lists no other ensembles."""
+    folder = os.path.dirname(manifest_path)
+    path = os.path.join(folder, DefaultNames.LocalConfig)
+    try:
+        config = LocalConfig(path, validate=False, readonly=True, safe_mode=True)
+    except UnfurlError:
+        logger.debug("Could not read %s", path, exc_info=True)
+        return False
+    return len(config.ensembles) == len(
+        entries_for_manifest(config.ensembles, folder, manifest_path)
+    )
+
+
+def _check_contents(manifest_path: str, project_root: str) -> None:
     """Refuse a folder holding another project, tracked or not, outside nested repositories."""
+    folder = os.path.dirname(manifest_path)
+    # the ensemble can have its own settings, such as a vault password
+    own_config = [folder, os.path.join(folder, "local")] if _is_only_for(manifest_path) else []
     # `git rm` leaves a nested repository alone unless it's a submodule, which
     # `_tracked_state` refuses, and `git clean -fdx` skips it.
     for dirpath, dirnames, filenames in os.walk(folder):
         if dirpath != folder and (".git" in dirnames or ".git" in filenames):
             dirnames[:] = []
             continue
-        if "unfurl.yaml" in filenames:
+        if "unfurl.yaml" in filenames and dirpath not in own_config:
             raise DeleteRefused(
                 "BAD_REQUEST",
                 f"the ensemble's folder holds another project's \"{os.path.relpath(os.path.join(dirpath, 'unfurl.yaml'), project_root)}\"",
@@ -165,7 +183,7 @@ def _resolve_folder(
     rel_path = os.path.normpath(os.path.join(project_prefix, rel_to_project))
     if os.path.lexists(os.path.join(folder, ".git")):
         return EnsembleFolder(rel_path, key, "the ensemble is in its own repository")
-    _check_contents(folder, project_root)
+    _check_contents(manifest_path, project_root)
     for tpl in project.localConfig.ensembles:
         if tpl.get("project") or not tpl.get("file"):
             continue

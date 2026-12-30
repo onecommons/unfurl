@@ -227,6 +227,13 @@ def add_hidden_git_files(gitDir):
     return [os.path.abspath(gitIgnorePath), os.path.abspath(gitAttributesPath)]
 
 
+def _new_vault_id(projectdir: str) -> str:
+    # use project name plus a couple of random digits to avoid collisions
+    return (
+        Project.get_name_from_dir(projectdir) + get_random_password(2, "", "").upper()
+    )
+
+
 def _warn_about_new_password(localProjectConfig):
     logger.warning(
         "A password was generated and included in the local config file at %s -- "
@@ -285,11 +292,7 @@ def render_project(
             vars["VAULT_PASSWORD"] = get_random_password()
         vaultpass = vars["VAULT_PASSWORD"]
         if "vaultid" not in vars:
-            # use project name plus a couple of random digits to avoid collisions
-            vars["vaultid"] = (
-                Project.get_name_from_dir(projectdir)
-                + get_random_password(2, "", "").upper()
-            )
+            vars["vaultid"] = _new_vault_id(projectdir)
         vaultid = vars["vaultid"]
     else:
         vaultpass = vars["VAULT_PASSWORD"] = ""
@@ -724,7 +727,10 @@ def clone_local_repos(manifest, sourceProject: Project, targetProject: Project):
             targetProject.find_or_clone(repo)
 
 
-def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict, use_vault: bool):
+def _add_ensemble_specific_unfurl_config(
+    repo: GitRepo, kw: dict, use_vault: bool, folder: str = ""
+):
+    folder = folder or repo.working_dir
     # when creating a separate repo, add a stub unfurl.yaml too
     skeleton_vars = dict(kw.get("var", []))
     use_context = kw.get("use_environment")
@@ -735,7 +741,7 @@ def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict, use_vault: boo
         "# The project-level unfurl.yaml configuration can override these and environment-specific configuration should be set there."
     )
     project_config_path, password_vault = render_project(
-        repo.working_dir,
+        folder,
         repo,
         None,
         "",
@@ -748,8 +754,55 @@ def _add_ensemble_specific_unfurl_config(repo: GitRepo, kw: dict, use_vault: boo
     )
     if password_vault:
         yaml = make_yaml(password_vault)
-        commit_secrets(repo.working_dir, yaml, repo)
-    repo.add_all(repo.working_dir)
+        commit_secrets(folder, yaml, repo)
+    repo.add_all(folder)
+
+
+def _declares_vault(project: Project, environment: Optional[str]) -> bool:
+    """Whether the environment has a vault password or says where to find one."""
+    secrets = project.get_context(environment).get("secrets") or {}
+    return bool(secrets.get("vault_secrets"))
+
+
+def _set_vault_password(config: Dict[str, Any], vaultid: str, password: str) -> None:
+    for name in ("environments", "defaults", "secrets"):
+        if not config.get(name):
+            config[name] = {}
+        config = config[name]
+    if not config.get("vault_secrets"):
+        config["vault_secrets"] = {"+%": "merge"}
+    config["vault_secrets"][vaultid] = password
+
+
+def _add_vault_password(project: Project, skeleton_vars: Dict[str, str]) -> None:
+    """Save a vault password for all environments in the project's private config file."""
+    key, config = project.localConfig.find_config(True)
+    path = project.localConfig.config._cachedDocIncludes[key][0] if key else None
+    repo = project.project_repoview.repo
+    if not path or not isinstance(repo, GitRepo) or not repo.is_path_excluded(path):
+        logger.warning(
+            "No vault password was generated: %s has no config file that git ignores.",
+            project.projectRoot,
+        )
+        return
+    vaultid = skeleton_vars.get("vaultid") or _new_vault_id(project.projectRoot)
+    password = skeleton_vars.get("VAULT_PASSWORD")
+    _set_vault_password(config, vaultid, password or get_random_password())
+    project.localConfig.save_config(key, False)
+    if not password:
+        _warn_about_new_password(path)
+
+    # so that a clone's private file has the vault id too
+    template = Path(project.projectRoot, DefaultNames.LocalConfigTemplate)
+    if template.is_file():
+        yaml = make_yaml()
+        contents = yaml.load(template.read_text())
+        _set_vault_password(
+            contents, vaultid, "${VAULT_PASSWORD|generate_new_vault_password}"
+        )
+        with open(template, "w") as f:
+            yaml.dump(contents, f)
+        repo.add_all(str(template))
 
 
 def _create_ensemble_repo(
@@ -757,6 +810,7 @@ def _create_ensemble_repo(
     repo: Optional[GitRepo],
     kw: dict,
     branch: str = "",
+    own_vault: bool = False,
 ) -> None:
     manifest_path = manifest.manifest.path
     assert manifest_path
@@ -770,6 +824,11 @@ def _create_ensemble_repo(
     elif branch:
         # tells a clone of only this branch that it isn't the blueprint's
         paths.append(_register_in_own_project(manifest_path, branch))
+    elif own_vault:
+        add_hidden_git_files(destDir)  # so that git ignores the password
+        _add_ensemble_specific_unfurl_config(repo, kw, True, destDir)
+        if manifest_name != DefaultNames.Ensemble:
+            paths.append(_register_in_own_project(manifest_path))
     elif not os.path.isdir(destDir):
         os.makedirs(destDir)
 
@@ -1139,11 +1198,24 @@ class EnsembleBuilder:
             )
 
         assert manifest
+        mono = bool(self.options.get("mono"))
+        needs_vault = (
+            # not a copy of another ensemble
+            self.ensemble_doc is None
+            and "localEnv" not in template_vars
+            and self.mono
+            and not self.shared_repo
+            and self.skeleton_vars.get("vaultid") != ""
+            and not _declares_vault(dest_project, self.environment)
+        )
+        if needs_vault and mono:
+            _add_vault_password(dest_project, self.skeleton_vars)
         _create_ensemble_repo(
             manifest,
             repo,
             self.options,
             branch,
+            needs_vault and not mono,
         )
         manifest_path: str = assert_not_none(manifest.path)
         register_ensemble(
@@ -1716,10 +1788,22 @@ def clone(
     return builder.set_ensemble(isRemote or from_csar, sourceProject)
 
 
-def _create_local_config(clonedProject, logger, vars):
-    local_template = os.path.join(
-        clonedProject.projectRoot, DefaultNames.LocalConfigTemplate
-    )
+def _create_local_config(clonedProject: Project, logger, vars) -> bool:
+    """Create the private config files of the project and of the ensembles in its repository."""
+    root = os.path.realpath(clonedProject.projectRoot)
+    for ensemble in clonedProject.localConfig.ensembles:
+        if ensemble.get("branch") or ensemble.get("project"):
+            continue
+        folder = os.path.realpath(os.path.join(root, os.path.dirname(ensemble["file"])))
+        if folder.startswith(root + os.sep) and not os.path.exists(
+            os.path.join(folder, "local", DefaultNames.LocalConfig)
+        ):
+            _create_folder_local_config(folder, logger, vars)
+    return _create_folder_local_config(clonedProject.projectRoot, logger, vars)
+
+
+def _create_folder_local_config(folder: str, logger, vars) -> bool:
+    local_template = os.path.join(folder, DefaultNames.LocalConfigTemplate)
     if os.path.isfile(local_template):
         with open(local_template) as s:
             contents = s.read()
@@ -1727,9 +1811,7 @@ def _create_local_config(clonedProject, logger, vars):
         contents = "\n".join([
             line for line in contents.splitlines() if not line.startswith("##")
         ])
-        dest = os.path.join(
-            clonedProject.projectRoot, "local", DefaultNames.LocalConfig
-        )
+        dest = os.path.join(folder, "local", DefaultNames.LocalConfig)
         # log warning if invoked
         vars["generate_new_vault_password"] = (
             lambda: _warn_about_new_password(dest) or get_random_password()
@@ -1738,7 +1820,7 @@ def _create_local_config(clonedProject, logger, vars):
         contents = substitute_env(contents, vars, True)
 
         _write_file(
-            os.path.join(clonedProject.projectRoot, "local"),
+            os.path.join(folder, "local"),
             DefaultNames.LocalConfig,
             contents,
             0o600,

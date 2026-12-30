@@ -120,6 +120,11 @@ These ensembles use the project's vault password. If the project doesn't have on
 
 If you move the project's folder, run ``git worktree repair`` in it with the path of each ensemble's folder.
 
+Existing repository
+-------------------
+
+Use ``unfurl clone --existing`` to create an ensemble in the repository that the project is already in. The ensemble uses the project's vault password. If the project doesn't have one, Unfurl generates one for the ensemble and saves it in ``local/unfurl.yaml`` in the ensemble's folder. With ``--mono``, Unfurl saves it in the project's ``local/unfurl.yaml`` instead. Git ignores both files. When you clone the project, set the password with ``--var VAULT_PASSWORD``, or set the ``UNFURL_VAULT_<VAULTID>_PASSWORD`` environment variable whenever you run Unfurl.
+
 Mono Repository
 ---------------
 

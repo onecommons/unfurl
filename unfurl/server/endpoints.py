@@ -1987,6 +1987,8 @@ def _create_ensemble(
         )
     )
     skeleton = None if gui_mode else "dashboard"
+    # don't generate a vault password: a hosted server's checkout is temporary
+    skeleton_vars = [] if gui_mode else [("vaultid", "")]
     if blueprint_url:
         logger.info(
             "creating deployment at %s for %s",
@@ -2000,6 +2002,7 @@ def _create_ensemble(
             mono=mono,
             render=was_dirty,  # don't commit if dirty
             skeleton=skeleton,
+            var=skeleton_vars,
             use_environment=environment,
             use_deployment_blueprint=deployment_blueprint,
             home=current_working_dir,
@@ -2020,6 +2023,7 @@ def _create_ensemble(
             mono=mono,
             render=was_dirty,  # don't commit if dirty
             skeleton=skeleton,
+            var=skeleton_vars,
             use_environment=environment,
             use_deployment_blueprint=deployment_blueprint,
             home=current_working_dir,

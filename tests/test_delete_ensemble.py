@@ -5,7 +5,10 @@ import os
 import pytest
 from git import Repo
 
+from click.testing import CliRunner
+
 from tests.server_utils import ENSEMBLE_STUB, init_ensembles_project, tracked_files
+from unfurl.__main__ import cli
 from unfurl.delete_ensemble import DeleteRefused, EnsembleDeletion
 from unfurl.localenv import LocalEnv
 
@@ -104,3 +107,40 @@ def test_an_ensemble_at_the_top_of_the_project_is_refused(tmp_path, name, regist
     with pytest.raises(DeleteRefused, match="must be in a folder inside the project"):
         EnsembleDeletion(project, repo, [name])
     assert tracked_files(path) == sorted([name, "unfurl.yaml"])
+
+
+@pytest.mark.parametrize("target", ["dep/one", "dep/one/other.yaml"])
+def test_an_ensemble_with_its_own_settings_is_deleted(tmp_path, monkeypatch, target):
+    monkeypatch.chdir(tmp_path)
+    for args in (["init", "p"], ["clone", "--existing", "p", "p/" + target]):
+        result = CliRunner().invoke(cli, ["--home", "", *args])
+        assert result.exit_code == 0, result.output
+    assert os.path.isfile("p/dep/one/unfurl.yaml")
+    assert os.path.isfile("p/dep/one/local/unfurl.yaml")
+    project = LocalEnv("p", "", can_be_empty=True).project
+    assert project
+    repo = project.project_repoview.gitrepo
+    assert repo
+
+    deletion = EnsembleDeletion(project, repo, [target])
+    assert deletion.run(lambda: bool(repo.commit("delete it")))
+
+    assert not [path for path in tracked_files("p") if path.startswith("dep/")]
+    assert Repo("p").git.status("--porcelain") == ""
+
+
+def test_a_project_with_another_ensemble_in_the_folder_is_refused(tmp_path):
+    path = str(tmp_path / "project")
+    repo = init_ensembles_project(
+        path,
+        [{"file": "dep1/ensemble.yaml"}],
+        {
+            "dep1/ensemble.yaml": ENSEMBLE_STUB,
+            "dep1/unfurl.yaml": "apiVersion: unfurl/v1.0.0\nkind: Project\nensembles:\n- file: other/ensemble.yaml\n",
+            "dep1/other/ensemble.yaml": ENSEMBLE_STUB,
+        },
+    )
+    project = LocalEnv(path, "", can_be_empty=True).project
+    assert project
+    with pytest.raises(DeleteRefused, match="another project's"):
+        EnsembleDeletion(project, repo, ["dep1"])
