@@ -271,6 +271,17 @@ def test_gui_local_repository_outside_project():
             assert branches, res.text
             assert branches[0]["commit"]["id"] == upstream_repo.revision
 
+            # one branch, by name
+            res = requests.get(f"{url}/{branches[0]['name']}")
+            assert res.status_code == 200, f"{res.status_code}: {res.text}"
+            assert res.json() == branches[0]
+            assert requests.get(f"{url}/feature/missing").status_code == 404
+            upstream_repo.repo.git.checkout("-b", "feature/x")
+            res = requests.get(f"{url}/feature/x")
+            assert res.status_code == 200, f"{res.status_code}: {res.text}"
+            assert res.json()["name"] == "feature/x"
+            upstream_repo.repo.git.checkout(branches[0]["name"])
+
             log = _read_log(p._py_log_file)
             # the bug this fixes
             assert "not allowed outside of project" not in log, log[-4000:]

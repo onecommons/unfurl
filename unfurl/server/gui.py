@@ -663,7 +663,13 @@ def create_routes(localenv: LocalEnv):
         merge_slashes=False,
     )
     @app.route("/api/v4/projects/<path:project_path>/repository/branches")
-    def branches(project_path):
+    @app.route(
+        "/api/v4/projects//repository/branches/<path:name>",
+        defaults={"project_path": ""},
+        merge_slashes=False,
+    )
+    @app.route("/api/v4/projects/<path:project_path>/repository/branches/<path:name>")
+    def branches(project_path: str, name: Optional[str] = None):
         repo = get_repo(project_path)
         if not repo:
             return notfound_response(project_path)
@@ -671,6 +677,9 @@ def create_routes(localenv: LocalEnv):
             branch = repo.active_branch
         else:
             branch = "main"  # XXX
+        if name and name != branch:
+            # only the checked out branch is served
+            return jsonify({"message": "404 Branch Not Found"}), 404
         # ISO 8601 e.g. "2012-06-28T03:44:20-07:00"
         committed_date = datetime.datetime.fromtimestamp(
             repo.revision_time, tz=datetime.timezone.utc
@@ -718,7 +727,7 @@ def create_routes(localenv: LocalEnv):
         # for a clone that records no origin/HEAD (see GitRepo.default_branch)
         if branch and isinstance(repo, GitRepo) and repo.default_branch == branch:
             entry["default"] = True
-        return jsonify([entry])
+        return jsonify(entry if name else [entry])
 
     @app.route("/api/v4/<api>")
     def unsupported_api(api):
