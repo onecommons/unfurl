@@ -3,12 +3,19 @@
 """Ensembles on their own branches, checked out as worktrees in the server's clone of their project."""
 
 import os
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import ContextManager, Dict, Optional
+from typing import Collection, ContextManager, Dict, List, Optional, Sequence, Tuple
 
 import git
 
 from .. import DefaultNames
+from ..delete_ensemble import (
+    DELETED_TAG_PREFIX,
+    DeleteRefused,
+    EnsembleFolder,
+    find_free_tag,
+)
 from ..localenv import LocalConfig, Project
 from ..logs import getLogger
 from ..repo import GitRepo
@@ -102,6 +109,76 @@ def remove_new_ensemble(repo: GitRepo, folder: str) -> None:
         _remove_worktree(repo, folder, folder, 0)
     else:
         repo.repo.git.branch("-D", "--", folder)
+
+
+@dataclass
+class DeletedBranch:
+    """An ensemble's branch to delete, and whether to tag it first."""
+
+    folder: str
+    branch: str
+    tag: bool
+
+
+def check_deleted_branches(repo: GitRepo, folders: Collection[EnsembleFolder]) -> None:
+    """Raise `DeleteRefused` if an ensemble's record names a branch that isn't only its own."""
+    recorded = read_branches(repo.working_dir) or {}
+    deleted = {folder.rel_path for folder in folders}
+    in_use = {branch for path, branch in recorded.items() if path not in deleted}
+    in_use.add(repo.active_branch)
+    for folder in folders:
+        branch = folder.branch
+        # an unsafe record isn't in recorded
+        if branch and (branch in in_use or recorded.get(folder.rel_path) != branch):
+            raise DeleteRefused(
+                "BAD_REQUEST",
+                f'can\'t delete the branch "{branch}" with the ensemble of "{folder.key}"',
+            )
+
+
+def prepare_deletion(
+    repo: GitRepo, deleted: Sequence[DeletedBranch]
+) -> Tuple[List[str], List[str]]:
+    """The refspecs that tag and delete the branches as they are on the remote now, and
+    the `git push` leases that make it refuse if they change. Skip any it doesn't have."""
+    assert repo.remote
+    remote = repo.remote.name
+    heads = [f"refs/heads/{each.branch}" for each in deleted]
+    tags = f"refs/tags/{DELETED_TAG_PREFIX}*"
+    out = repo.run_cmd(["ls-remote", remote, *heads, tags], with_exceptions=True)[1]
+    lines = out.splitlines()
+    commits = {ref: commit for commit, ref in (line.split("\t") for line in lines)}
+    used = {ref[len("refs/tags/") :] for ref in commits if ref.startswith("refs/tags/")}
+    refspecs: List[str] = []
+    leases: List[str] = []
+    for each, head in zip(deleted, heads):
+        commit = commits.get(head)
+        if not commit:
+            continue
+        if each.tag:
+            # git can only push a tag of a commit that it has
+            repo.repo.git.fetch("--no-tags", "--update-shallow", remote, head)
+            tag = find_free_tag(each.branch, used)
+            used.add(tag)
+            refspecs.append(f"{commit}:refs/tags/{tag}")
+        refspecs.append(f":{head}")
+        leases.append(f"{head}:{commit}")
+    return refspecs, leases
+
+
+def remove_deleted_ensemble(repo: GitRepo, deleted: DeletedBranch) -> None:
+    """Remove what the server's clone has of an ensemble that was deleted from the remote."""
+    assert repo.remote
+    branch = deleted.branch
+    try:
+        if find_worktree(repo, deleted.folder, branch):
+            _remove_worktree(repo, deleted.folder, branch, 0)
+        elif repo._find_branch(branch).startswith("refs/heads/"):
+            repo.repo.git.branch("-D", "--", branch)
+        repo.repo.git.update_ref("-d", f"refs/remotes/{repo.remote.name}/{branch}")
+    except git.GitCommandError:
+        # it was deleted, whatever is left here
+        logger.warning("could not remove the branch %s", branch, exc_info=True)
 
 
 def find_branch(repo: GitRepo, branch: str) -> Optional[GitRepo]:
@@ -206,6 +283,8 @@ def _remove_worktree(repo: GitRepo, folder: str, branch: str, unpushed: int) -> 
     path = os.path.join(repo.working_dir, folder)
     try:
         repo.repo.git.worktree("remove", "--force", path)
+        # a deployment made there later can be an ordinary folder
+        repo.remove_from_local_git_ignore("/" + folder)
         if branch:
             repo.repo.git.branch("-D", "--", branch)
     except git.GitCommandError:

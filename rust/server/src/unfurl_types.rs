@@ -2025,6 +2025,8 @@ pub struct PatchEnsembleBody {
     pub environment: Option<String>,
     /// Latest known commit hash for optimistic concurrency checks
     pub latest_commit: Option<String>,
+    /// /delete_ensemble only: don't keep the history of an ensemble that is on its own branch in a ``deleted/<branch>`` tag.
+    pub no_tag: Option<bool>,
     /// List of patch operations describing the changes to apply
     pub patch: Vec<std::collections::HashMap<String, serde_json::Value>>,
     /// Git personal access token or password
@@ -2049,6 +2051,8 @@ pub struct PatchEnvironmentBody {
     pub commit_msg: Option<String>,
     /// Latest known commit hash for optimistic concurrency checks
     pub latest_commit: Option<String>,
+    /// /delete_ensemble only: don't keep the history of an ensemble that is on its own branch in a ``deleted/<branch>`` tag.
+    pub no_tag: Option<bool>,
     /// List of patch operations describing the changes to apply
     pub patch: Vec<std::collections::HashMap<String, serde_json::Value>>,
     /// Git personal access token or password

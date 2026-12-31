@@ -44,7 +44,14 @@ from ..localenv import LocalEnv, Project
 from ..logs import getLogger, sensitive
 from ..manifest import relabel_dict
 from ..packages import PackageSpec, get_package_from_url
-from ..delete_ensemble import DeleteRefused, EnsembleDeletion, remove_untracked
+from ..delete_ensemble import (
+    DeleteRefused,
+    EnsembleDeletion,
+    check_worktree,
+    remove_checkout,
+    remove_untracked,
+    tag_branch,
+)
 from ..projectpaths import Folders
 from ..repo import (
     GitRepo,
@@ -97,6 +104,7 @@ from .serve import (
     git_lock,
     queue_key_ttl,
     set_branch_head,
+    delete_branch_head,
     refresh_current_localenv,
 )
 
@@ -995,6 +1003,7 @@ def _run_batch(
     started_dirty = repo.is_dirty()
     new_branches: List[str] = []
     g.new_branches = new_branches  # the requests add to it
+    g.deleted_branches = []  # and to this
 
     try:
         result = _apply_batch_requests(
@@ -1341,6 +1350,8 @@ def _apply_batch_requests(
     username = last_body.get("username")
     password = last_body.get("private_token", last_body.get("password"))
     if not app.config.get("UNFURL_GUI_MODE"):
+        deleted_branches = g.get("deleted_branches", [])
+        deleted_names = {deleted.branch for deleted in deleted_branches}
         # the caller's rollback covers a failed push too
         err = _push_changes(
             repo,
@@ -1358,7 +1369,10 @@ def _apply_batch_requests(
                 start_revision,
                 _deleted_deployments(batch_requests),
             ),
-            new_branches=g.get("new_branches", []),
+            new_branches=[
+                name for name in g.get("new_branches", []) if name not in deleted_names
+            ],
+            deleted_branches=deleted_branches,
         )
         if err:
             return err
@@ -1602,6 +1616,12 @@ def _patch_environment(
             return keys
         try:
             deletion = EnsembleDeletion(localEnv.project, repo, keys)
+            ensemble_branches.check_deleted_branches(repo, deletion.folders)
+            if app.config.get("UNFURL_GUI_MODE"):
+                for folder in deletion.folders:
+                    if folder.branch:
+                        path = os.path.join(repo.working_dir, folder.rel_path)
+                        check_worktree(repo, path, folder.branch)
         except DeleteRefused as refused:
             return create_error_response(refused.code, str(refused))
     try:
@@ -1622,6 +1642,12 @@ def _patch_environment(
         return err
     config_path = cast(str, localConfig.config.path)
     committed = False
+    gui_mode = bool(app.config.get("UNFURL_GUI_MODE"))
+    on_branches = [f for f in deletion.folders if f.branch] if deletion else []
+    deleted_branches = [
+        ensemble_branches.DeletedBranch(f.rel_path, f.branch, not body.get("no_tag"))
+        for f in on_branches
+    ]
 
     def commit() -> bool:
         nonlocal err, committed
@@ -1632,6 +1658,12 @@ def _patch_environment(
             )
             return True
         if repo.is_dirty():
+            for folder in on_branches:
+                folder.files_deleted = repo.count_files(folder.branch)
+            if gui_mode:
+                for deleted in deleted_branches:
+                    if deleted.tag and repo.has_branch(deleted.branch):
+                        tag_branch(repo, deleted.branch)
             err = _commit_and_push(
                 repo,
                 config_path,
@@ -1641,9 +1673,22 @@ def _patch_environment(
                 starting_revision,
                 project_id,
                 branch,
-                batched=bool(batched),
+                batched=bool(batched or (deleted_branches and not gui_mode)),
                 author=_get_author(request),
             )
+            if deleted_branches and not gui_mode:
+                if batched:
+                    g.deleted_branches.extend(deleted_branches)
+                else:
+                    err = _push_changes(
+                        repo,
+                        username,
+                        password,
+                        starting_revision,
+                        project_id,
+                        branch,
+                        deleted_branches=deleted_branches,
+                    )
             committed = not err
         return not err
 
@@ -1666,8 +1711,18 @@ def _patch_environment(
         if deletion:
             _refresh_gui_localenv()
         return err  # err will be an error response
+    for folder in on_branches:
+        if committed:
+            folder.kept_reason = ""
+            if gui_mode:
+                root = localEnv.project.projectRoot
+                remove_checkout(repo, root, folder.rel_path, folder.branch)
+        else:
+            folder.kept_reason = "the project has uncommitted changes"
     if deletion and committed and _hosted():
-        paths = [f.rel_path for f in deletion.folders if not f.kept_reason]
+        paths = [
+            f.rel_path for f in deletion.folders if not f.kept_reason and not f.branch
+        ]
         if batched:
             # a batch can still roll back until it pushes, and `git clean` can't be undone
             g.setdefault("untracked_to_remove", []).append((repo, paths))
@@ -2414,6 +2469,7 @@ def _push_changes(
     rollback: bool = True,
     rebase: Optional[Callable[[], None]] = None,
     new_branches: Sequence[str] = (),
+    deleted_branches: Sequence[ensemble_branches.DeletedBranch] = (),
 ):
     """Push, discarding the unpushed commit on failure.
 
@@ -2422,31 +2478,41 @@ def _push_changes(
 
     If the branch moved, `rebase` is called and the push is tried once more.
 
-    `new_branches` are pushed too: the remote takes all of the branches or none.
+    `new_branches` are pushed too, and `deleted_branches` tagged and deleted: the
+    remote takes all of that or none.
     """
 
-    def push() -> None:
+    def find_deletion() -> Tuple[List[str], List[str]]:
+        if not deleted_branches:
+            return [], []
+        return ensemble_branches.prepare_deletion(repo, deleted_branches)
+
+    def push(refspecs: List[str], leases: List[str]) -> None:
         # a push rejected because the branch moved isn't merged with
         # what moved it, which the client hasn't seen
-        if new_branches:
+        if new_branches or deleted_branches:
             repo.push(
                 pull_on_rejected=False,
-                refspec=[branch, *new_branches],
+                refspec=[branch, *new_branches, *refspecs],
                 atomic=True,
                 set_upstream=True,
+                force_with_lease=leases,
             )
         else:
             repo.push(pull_on_rejected=False)
 
     try:
         with _with_credentials(repo, username, password):
+            deletion = find_deletion()
             try:
-                push()
+                push(*deletion)
             except git.exc.GitCommandError as rejected:
-                if not rebase or "[rejected]" not in rejected.stderr:
+                latest = find_deletion()
+                if rebase and "[rejected]" in rejected.stderr:
+                    rebase()
+                elif latest == deletion:
                     raise
-                rebase()
-                push()
+                push(*latest)
         logger.info("pushed")
     except BranchMoved:
         raise
@@ -2458,13 +2524,25 @@ def _push_changes(
             # write to carry along.
             _discard_local_commits(repo, starting_revision, "push")
         logger.error("push failed", exc_info=True)
-        return create_error_response("INTERNAL_ERROR", "Could not push repository", err)
+        message = "Could not push repository"
+        if isinstance(err, git.exc.GitCommandError):
+            # GitPython quotes it
+            stderr = err.stderr.strip().removeprefix("stderr: '").removesuffix("'")
+            reasons = re.findall(r"^remote: *(\S.*)", stderr, re.MULTILINE)
+            if reasons:
+                message += ": " + " ".join(reason.strip() for reason in reasons)
+        return create_error_response("INTERNAL_ERROR", message, err)
     # Reached only on a successful push, which is the point the commit
     # becomes what a reader would fetch.
     set_branch_head(project_id, branch, repo.revision)
     for name in new_branches:
         commit = repo.repo.commit(f"refs/heads/{name}")
         set_branch_head(project_id, name, commit.hexsha)
+    for deleted in deleted_branches:
+        ensemble_branches.remove_deleted_ensemble(repo, deleted)
+        delete_branch_head(project_id, deleted.branch)
+        entry = {"branch": deleted.branch, "deployment_path": deleted.folder}
+        invalidate_cache(entry, "deployment", project_id)
     return None
 
 

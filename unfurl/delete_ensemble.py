@@ -5,7 +5,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional, Tuple
+from typing import Callable, Container, Dict, List, Literal, Optional, Tuple
 
 import git
 
@@ -17,6 +17,8 @@ from .repo import GitRepo
 from .util import UnfurlError
 
 logger = getLogger("unfurl")
+
+DELETED_TAG_PREFIX = "deleted/"  # followed by the branch of a deleted ensemble
 
 
 class DeleteRefused(UnfurlError):
@@ -35,6 +37,7 @@ class EnsembleFolder:
     key: str
     kept_reason: str  # why the files stay; "" when they go
     files_deleted: int = 0
+    branch: str = ""  # the ensemble's own
 
 
 # git pathspec magic: glob characters, and a leading ":" for magic signatures
@@ -149,6 +152,19 @@ def _check_contents(manifest_path: str, project_root: str) -> None:
             )
 
 
+def _check_no_other_ensembles(project: Project, manifest_path: str) -> None:
+    folder = os.path.dirname(manifest_path)
+    for tpl in project.localConfig.ensembles:
+        if tpl.get("project") or not tpl.get("file"):
+            continue
+        other = os.path.normpath(os.path.join(project.projectRoot, tpl["file"]))
+        if other != manifest_path and os.path.commonpath([folder, other]) == folder:
+            raise DeleteRefused(
+                "BAD_REQUEST",
+                f"the ensemble's folder holds another deployment's \"{tpl['file']}\"",
+            )
+
+
 def _resolve_folder(
     key: str, entries: List[dict], project: Project, repo: GitRepo
 ) -> EnsembleFolder:
@@ -185,18 +201,15 @@ def _resolve_folder(
     if project_prefix.split(os.sep)[0] == os.pardir:
         raise DeleteRefused("BAD_REQUEST", "the project isn't inside its repository")
     rel_path = os.path.normpath(os.path.join(project_prefix, rel_to_project))
+    branch = next((tpl["branch"] for tpl in entries if tpl.get("branch")), "")
+    if branch:
+        _check_no_other_ensembles(project, manifest_path)
+        reason = "the ensemble is on its own branch"
+        return EnsembleFolder(rel_path, key, reason, branch=branch)
     if os.path.lexists(os.path.join(folder, ".git")):
         return EnsembleFolder(rel_path, key, "the ensemble is in its own repository")
     _check_contents(manifest_path, project_root)
-    for tpl in project.localConfig.ensembles:
-        if tpl.get("project") or not tpl.get("file"):
-            continue
-        other = os.path.normpath(os.path.join(project_root, tpl["file"]))
-        if other != manifest_path and os.path.commonpath([folder, other]) == folder:
-            raise DeleteRefused(
-                "BAD_REQUEST",
-                f"the ensemble's folder holds another deployment's \"{tpl['file']}\"",
-            )
+    _check_no_other_ensembles(project, manifest_path)
     return _tracked_state(repo, rel_path, key) or EnsembleFolder(rel_path, key, "")
 
 
@@ -208,6 +221,62 @@ def remove_untracked(repo: GitRepo, rel_paths: List[str]) -> None:
         )
         if status:
             logger.error("could not remove untracked files in %s: %s", rel_path, err)
+
+
+def _run_git(repo: GitRepo, *args: str) -> str:
+    return repo.run_cmd(["--literal-pathspecs", *args], with_exceptions=True)[1].strip()
+
+
+def check_worktree(repo: GitRepo, folder: str, branch: str) -> None:
+    """Refuse if ``folder`` has another branch checked out, or uncommitted changes."""
+    if not os.path.exists(os.path.join(folder, ".git")):
+        return
+    worktree = GitRepo(git.Repo(folder))
+    if not worktree.shares_branches(repo) or worktree.active_branch != branch:
+        raise DeleteRefused(
+            "CONFLICT", f'"{folder}" isn\'t a checkout of the branch "{branch}"'
+        )
+    if worktree.repo.git.status("--porcelain"):
+        raise DeleteRefused("CONFLICT", f'"{folder}" has uncommitted changes')
+
+
+def find_free_tag(branch: str, used: Container[str]) -> str:
+    """The name for the tag that keeps a deleted branch's history."""
+    prefix = name = DELETED_TAG_PREFIX + branch
+    counter = 1
+    while name in used:
+        counter += 1
+        name = f"{prefix}-{counter}"
+    return name
+
+
+def tag_branch(repo: GitRepo, branch: str) -> None:
+    """Tag the last commit of a branch that's about to be deleted."""
+    used = _run_git(repo, "tag", "--list").splitlines()
+    _run_git(repo, "tag", find_free_tag(branch, used), repo._find_branch(branch))
+
+
+def remove_checkout(repo: GitRepo, root: str, rel_path: str, branch: str = "") -> None:
+    """Remove the local ``branch`` and its worktree, if any, and the folders that leaves
+    empty beneath ``root``. Files that git doesn't track stay, and stay ignored."""
+    folder = os.path.join(repo.working_dir, rel_path)
+    if branch:
+        if os.path.exists(os.path.join(folder, ".git")):
+            repo.detach_worktree(folder)
+        if repo._find_branch(branch).startswith("refs/heads/"):
+            _run_git(repo, "branch", "-D", branch)
+    # what's left can be a vault password that the deleted files made git ignore
+    repo.remove_from_local_git_ignore("/" + rel_path)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        path = f"{rel_path}/{name}"
+        if _run_git(repo, "ls-files", "--others", "--exclude-standard", "--", path):
+            repo.add_to_local_git_ignore("/" + path)
+    while os.path.realpath(folder) != os.path.realpath(root):
+        if os.path.isdir(folder):
+            if os.listdir(folder):
+                break
+            os.rmdir(folder)
+        folder = os.path.dirname(folder)
 
 
 class EnsembleDeletion:
@@ -380,7 +449,7 @@ class LocalDeletion(EnsembleDeletion):
         if self._git("status", "--porcelain", "--", self._config_rel_path):
             raise DeleteRefused("CONFLICT", f'"{config_path}" has uncommitted changes')
         if self.ref:
-            self._check_worktree()
+            check_worktree(repo, self._folder_path, self.branch)
             if push:
                 self._check_remote_branch()
             if tag:
@@ -393,26 +462,11 @@ class LocalDeletion(EnsembleDeletion):
         ]
 
     def _git(self, *args: str) -> str:
-        cmd = ["--literal-pathspecs", *args]
-        return self.repo.run_cmd(cmd, with_exceptions=True)[1].strip()
+        return _run_git(self.repo, *args)
 
     @property
     def _folder_path(self) -> str:
         return os.path.dirname(self.path)
-
-    def _check_worktree(self) -> None:
-        if not os.path.exists(os.path.join(self._folder_path, ".git")):
-            return
-        worktree = GitRepo(git.Repo(self._folder_path))
-        if (
-            not worktree.shares_branches(self.repo)
-            or worktree.active_branch != self.branch
-        ):
-            raise DeleteRefused(
-                "CONFLICT", f'"{self._folder_path}" isn\'t a checkout of the branch "{self.branch}"'
-            )
-        if worktree.repo.git.status("--porcelain"):
-            raise DeleteRefused("CONFLICT", f'"{self._folder_path}" has uncommitted changes')
 
     def _check_remote_branch(self) -> None:
         assert self.repo.remote
@@ -430,18 +484,12 @@ class LocalDeletion(EnsembleDeletion):
         self._remote_revision = found[0]
 
     def _new_tag_name(self) -> str:
-        prefix = f"deleted/{self.branch}"
         used = self._git("tag", "--list").splitlines()
         if self.push:
             assert self.repo.remote
             refs = self._git("ls-remote", "--tags", self.repo.remote.name).splitlines()
             used.extend(ref.partition("refs/tags/")[2] for ref in refs)
-        name = prefix
-        counter = 1
-        while name in used:
-            counter += 1
-            name = f"{prefix}-{counter}"
-        return name
+        return find_free_tag(self.branch, used)
 
     def _commit(self, message: str) -> bool:
         try:
@@ -465,35 +513,11 @@ class LocalDeletion(EnsembleDeletion):
             if self.tag:
                 self._git("tag", "-d", self.tag)
             raise
-        if self.ref:
-            if os.path.exists(os.path.join(self._folder_path, ".git")):
-                self.repo.detach_worktree(self._folder_path)
-            if self.ref.startswith("refs/heads/"):
-                self._git("branch", "-D", self.branch)
         if self.ref or not self.folder.kept_reason:
-            self._keep_leftovers_ignored()
-            self._remove_empty_folders()
+            root, folder = self.project.projectRoot, self.folder.rel_path
+            remove_checkout(self.repo, root, folder, self.branch)
         if self.push:
             self._push()
-
-    def _keep_leftovers_ignored(self) -> None:
-        # what's left can be a vault password that the deleted files made git ignore
-        folder = self.folder.rel_path
-        self.repo.remove_from_local_git_ignore("/" + folder)
-        for name in self.get_leftovers():
-            path = f"{folder}/{name}"
-            if self._git("ls-files", "--others", "--exclude-standard", "--", path):
-                self.repo.add_to_local_git_ignore("/" + path)
-
-    def _remove_empty_folders(self) -> None:
-        folder = self._folder_path
-        root = os.path.realpath(self.project.projectRoot)
-        while os.path.realpath(folder) != root:
-            if os.path.isdir(folder):
-                if os.listdir(folder):
-                    break
-                os.rmdir(folder)
-            folder = os.path.dirname(folder)
 
     def _push(self) -> None:
         assert self.repo.remote

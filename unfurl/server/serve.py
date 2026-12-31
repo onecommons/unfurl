@@ -115,6 +115,7 @@ from ..packages import (
 )
 
 from ..projectpaths import rmtree, Folders
+from ..delete_ensemble import DELETED_TAG_PREFIX
 from ..localenv import LocalEnv, Project, is_ensemble_branch
 from ..yamlloader import FileStamps, files_changed, stamp_files
 from ..repo import (
@@ -350,6 +351,20 @@ def set_branch_head(project_id: str, branch: str, commit: str) -> None:
         logger.debug("set branch head %s = %s (ttl=%s)", key, commit, ttl)
     except Exception as exc:
         logger.error("failed to set branch head %s: %s", key, exc)
+
+
+def delete_branch_head(project_id: str, branch: str) -> None:
+    """Forget the commit `set_branch_head` recorded for a branch that was deleted."""
+    cache = get_cache()
+    backend = cache and getattr(cache, "cache", None)
+    redis_client = backend and getattr(backend, "_write_client", None)
+    if redis_client is None:
+        return
+    prefix = app.config.get("CACHE_KEY_PREFIX", "")
+    try:
+        redis_client.delete(f"{prefix}head:{project_id}:{branch}")
+    except Exception as exc:
+        logger.error("failed to delete branch head of %s: %s", branch, exc)
 
 
 def get_branch_head(project_id: str, branch: str) -> str:
@@ -2716,6 +2731,8 @@ def populate_cache(query: PopulateCacheQuery) -> ResponseReturnValue:
     project_id = get_project_id_or_abort(request)
     req_branch = request.args.get("branch")
     branch = req_branch or DEFAULT_BRANCH
+    if branch.startswith("refs/tags/" + DELETED_TAG_PREFIX):
+        return "OK"  # nothing reads a deleted ensemble
     for prefix in ["refs/heads/", "refs/tags/"]:
         if branch.startswith(prefix):
             branch = branch[len(prefix) :]

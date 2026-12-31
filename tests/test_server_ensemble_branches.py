@@ -13,22 +13,31 @@ import pytest
 import requests
 from cachelib import SimpleCache
 from click.testing import CliRunner
-from git import Repo
+from git import GitCommandError, Repo
 
 from tests.server_utils import (
     HOST,
     RERUN_ON_SERVER_ERROR,
+    UNFURL_TEST_REDIS_URL,
     _dump_server_logs,
     _get_server_params,
     _start_gui_server,
     _terminate_process,
+    _variant_prefix,
     set_up_deployment,
 )
 from tests.test_ensemble_branches import BLUEPRINT
-from tests.test_server_job_commits import ENSEMBLE, Request, env_request, resize_request
+from tests.test_server_job_commits import (
+    ENSEMBLE,
+    Request,
+    delete_request,
+    env_request,
+    resize_request,
+)
 from tests.utils import run_job_cmd
 from unfurl.__main__ import cli
-from unfurl.server import endpoints, serve
+from unfurl.repo import GitRepo
+from unfurl.server import endpoints, ensemble_branches, serve
 from unfurl.util import assert_not_none
 from unfurl.yamlloader import make_vault_lib, make_yaml, yaml
 
@@ -912,6 +921,234 @@ def test_create_after_a_job_changed_the_project(project: Project) -> None:
     project.assert_clean_at_remote_head(NEW)
 
 
+def _delete(
+    project: Project, batched: bool, path: str = ONE, **body: Any
+) -> requests.Response:
+    base = {"branch": "main", "latest_commit": project.head(".")}
+    delete = {**delete_request(path), **base, **body}
+    if not batched:
+        return project.post("delete_ensemble", delete)
+    return project.post("batch_patch", {**base, "requests": [delete]})
+
+
+def _remote_refs() -> Dict[str, str]:
+    lines = Repo("remote.git").git.for_each_ref("--format=%(refname) %(objectname)")
+    return dict(line.split() for line in lines.splitlines())
+
+
+def _recorded_branches() -> List[str]:
+    config = yaml.load(Repo("remote.git").git.show("main:unfurl.yaml"))
+    return [r["branch"] for r in config["ensembles"] if "branch" in r]
+
+
+def _assert_removed_from_clone(path: str) -> None:
+    clone = Repo("server/public/remote/main")
+    assert path not in clone.git.for_each_ref("refs/heads", "refs/remotes")
+    assert not Path(clone.working_dir, path).exists()
+    assert path not in Path(clone.git_dir, "info/exclude").read_text()
+    assert not clone.is_dirty(untracked_files=True)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_delete_removes_the_branch(project: Project, batched: bool) -> None:
+    project.export(ONE)
+    # a job the server hasn't fetched
+    last = project.resize(ONE, "large")
+    main = project.head(".")
+    res = _delete(project, batched)
+    assert res.status_code == 200, res.text
+    assert res.json()["commit"] == project.head(".") != main
+    if not batched:
+        [deleted] = res.json()["deleted_ensembles"]
+        assert deleted["deployment_path"] == ONE and deleted["kept_reason"] == ""
+        assert deleted["files_deleted"] > 1
+
+    refs = _remote_refs()
+    assert f"refs/heads/{ONE}" not in refs
+    assert refs[f"refs/tags/deleted/{ONE}"] == last
+    assert _recorded_branches() == [TWO]
+    remote = Repo("remote.git")
+    assert remote.git.diff("--name-only", main, "main") == "unfurl.yaml"
+    _assert_removed_from_clone(ONE)
+    project.assert_clean_at_remote_head(".")
+    assert ONE not in project.dashboard().json()["DeploymentPath"]
+    res = project.save(ONE, "small", last)
+    assert res.status_code >= 400, res.text
+    assert f"refs/heads/{ONE}" not in _remote_refs()
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_delete_without_a_tag(project: Project, batched: bool) -> None:
+    res = _delete(project, batched, no_tag=True)
+    assert res.status_code == 200, res.text
+    assert ONE not in str(_remote_refs())
+
+
+def test_delete_the_same_name_again(project: Project) -> None:
+    for tag in (NEW, f"{NEW}-2"):
+        assert _create(project, True).status_code == 200
+        commit = project.head(NEW)
+        res = _delete(project, True, NEW)
+        assert res.status_code == 200, res.text
+        assert _remote_refs()[f"refs/tags/deleted/{tag}"] == commit
+    # and an ordinary deployment can take its place
+    res = _create(project, True, ensemble_branch=False)
+    assert res.status_code == 200, res.text
+    files = Repo("remote.git").git.ls_tree("-r", "--name-only", "main")
+    assert f"{NEW}/ensemble.yaml" in files.splitlines()
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_refused_delete_changes_nothing(project: Project, batched: bool) -> None:
+    project.dashboard()
+    refs = _remote_refs()
+    hook = Path("remote.git/hooks/update")
+    # refuses only the deletion, which is what has to keep the rest from changing
+    hook.write_text(
+        f'#!/bin/sh\n[ "$1" != "refs/heads/{ONE}" ] || {{ echo is protected; exit 1; }}\n'
+    )
+    hook.chmod(0o755)
+    res = _delete(project, batched)
+    assert res.status_code == 500, res.text
+    assert "is protected" in res.json()["message"]
+    assert _remote_refs() == refs
+    project.assert_clean_at_remote_head(".")
+    project.assert_clean_at_remote_head(ONE)
+
+    hook.unlink()
+    res = _delete(project, batched)
+    assert res.status_code == 200, res.text
+    _assert_removed_from_clone(ONE)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_job_pushes_during_a_delete(project: Project, batched: bool) -> None:
+    project.dashboard()
+    job = project.commit(ONE, "a job")
+    Repo("remote.git").git.update_ref(f"refs/heads/{ONE}", f"{job}~1")
+    # moves the branch once, after the server has looked at it
+    hook = Path("server/public/remote/main/.git/hooks/pre-push")
+    hook.parent.mkdir(exist_ok=True)
+    git_dir = os.path.abspath("remote.git")
+    hook.write_text(
+        f'#!/bin/sh\nrm "$0"\ngit --git-dir={git_dir} update-ref refs/heads/{ONE} {job}\n'
+    )
+    hook.chmod(0o755)
+    res = _delete(project, batched)
+    assert res.status_code == 200, res.text
+    assert not hook.exists()
+    refs = _remote_refs()
+    assert refs[f"refs/tags/deleted/{ONE}"] == job
+    assert f"refs/heads/{ONE}" not in refs
+
+
+@pytest.mark.parametrize("branch", ["main", TWO, "-x"])
+def test_delete_refuses_a_branch_that_isnt_the_ensemble_s(
+    project: Project, branch: str
+) -> None:
+    def edit(config: JSON) -> None:
+        record = next(r for r in config["ensembles"] if r.get("branch") == ONE)
+        record["branch"] = branch
+
+    project.edit(edit)
+    refs = _remote_refs()
+    res = _delete(project, True)
+    assert res.status_code == 400, res.text
+    assert "can't delete the branch" in res.json()["message"]
+    assert _remote_refs() == refs
+
+
+def test_a_failed_batch_keeps_the_deleted_branch(project: Project) -> None:
+    project.dashboard()
+    refs = _remote_refs()
+    base = dict(branch="main", latest_commit=project.head("."))
+    writes = [
+        {**req, **base}
+        for req in (delete_request(ONE), resize_request("missing", "large"))
+    ]
+    res = project.post("batch_patch", {**base, "requests": writes})
+    assert res.status_code == 400, res.text
+    assert _remote_refs() == refs
+    project.assert_clean_at_remote_head(".")
+    project.assert_clean_at_remote_head(ONE)
+
+
+def test_a_batch_that_creates_and_deletes(project: Project) -> None:
+    base = dict(branch="main", latest_commit=project.head("."))
+    create = {**resize_request(NEW, "large"), "ensemble_branch": True}
+    create.update(environment="staging", endpoint="create_ensemble")
+    deletes = [delete_request(path) for path in (NEW, ONE, TWO)]
+    writes = [{**req, **base} for req in (create, *deletes)]
+    res = project.post("batch_patch", {**base, "requests": writes})
+    assert res.status_code == 200, res.text
+    refs = _remote_refs()
+    assert NEW not in str(refs)
+    assert [ref for ref in refs if ref.startswith("refs/heads/")] == ["refs/heads/main"]
+    assert {f"refs/tags/deleted/{ONE}", f"refs/tags/deleted/{TWO}"} <= set(refs)
+    for path in (NEW, ONE, TWO):
+        _assert_removed_from_clone(path)
+
+
+def test_delete_if_the_branch_is_gone(project: Project) -> None:
+    project.dashboard()
+    project.repo.git.push("-q", "origin", "--delete", ONE)
+    res = _delete(project, True)
+    assert res.status_code == 200, res.text
+    assert ONE not in str(_remote_refs())
+    assert _recorded_branches() == [TWO]
+    _assert_removed_from_clone(ONE)
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_delete_in_a_shallow_clone(project: Project, single: bool) -> None:
+    last = project.commit(ONE, "a job")
+    Repo.clone_from(
+        Path("remote.git").resolve().as_uri(),
+        "server/public/remote/main",
+        branch="main",
+        depth=1,
+        single_branch=single,
+    )
+    res = _delete(project, True)
+    assert res.status_code == 200, res.text
+    assert _remote_refs()[f"refs/tags/deleted/{ONE}"] == last
+    assert Repo("remote.git").git.rev_list("--count", last) != "1"
+    _assert_removed_from_clone(ONE)
+
+
+def test_a_deleted_branch_s_head_is_forgotten(
+    project: Project, server_env: str
+) -> None:
+    if server_env == "no-redis":
+        pytest.skip("only recorded in Redis")
+    import redis
+
+    cache = redis.Redis.from_url(assert_not_none(UNFURL_TEST_REDIS_URL))
+    prefix = _variant_prefix(f"ensemble-branches-{server_env}")
+    project.dashboard()
+    assert project.report_push(ONE).status_code == 200
+    assert cache.exists(f"{prefix}head:remote:{ONE}")
+    assert _delete(project, True).status_code == 200
+    assert not cache.exists(f"{prefix}head:remote:{ONE}")
+
+
+def test_a_deleted_ensemble_s_tag_isnt_cloned(project: Project) -> None:
+    assert _delete(project, True).status_code == 200
+    tag = f"refs/tags/deleted/{ONE}"
+    res = requests.post(
+        f"{project.url}/populate_cache",
+        params=dict(
+            auth_project="remote",
+            branch=tag,
+            latest_commit=_remote_refs()[tag],
+            visibility="public",
+        ),
+        json={"files": [{"path": "ensemble.yaml"}]},
+    )
+    assert res.status_code == 200, res.text
+    assert os.listdir("server/public/remote") == ["main"]
+
+
 @pytest.mark.skipif("queue-rust" not in _get_server_params(), reason="needs the queue")
 @pytest.mark.parametrize("server_env", ["queue-rust"], indirect=True)
 def test_a_read_waits_for_a_queued_save(project: Project) -> None:
@@ -923,6 +1160,32 @@ def test_a_read_waits_for_a_queued_save(project: Project) -> None:
     exported = project.export(ONE, latest_commit=commit, queueid=queueid)
     assert _size(exported) == "large"
     assert exported["latest_commit"] == project.head(ONE) != commit
+
+
+@pytest.mark.skipif("queue-rust" not in _get_server_params(), reason="needs the queue")
+@pytest.mark.parametrize("server_env", ["queue-rust"], indirect=True)
+def test_a_save_queued_after_a_delete(project: Project) -> None:
+    main, one = project.head("."), project.head(ONE)
+    project.dashboard()
+    res = _delete(project, False, queueid=0)
+    assert res.status_code == 200, res.text
+    save = project.save(ONE, "large", one, queueid=0)
+    assert save.status_code == 200, save.text
+    queueid = str(res.json()["queueid"])
+    res = project.get(
+        format="environments", branch="main", latest_commit=main, queueid=queueid
+    )
+    assert res.status_code == 200, res.text
+    assert ONE not in res.json()["DeploymentPath"]
+
+    queueid = str(save.json()["queueid"])
+    res = project.get(
+        **project.names(ONE), format="deployment", latest_commit=one, queueid=queueid
+    )
+    assert res.status_code >= 400, res.text
+    refs = _remote_refs()
+    assert f"refs/heads/{ONE}" not in refs
+    assert refs[f"refs/tags/deleted/{ONE}"] == one
 
 
 @pytest.fixture
@@ -1035,3 +1298,73 @@ def test_the_local_gui_saves_and_finds_the_branch(local_project: Project) -> Non
     assert branch("main").json()["commit"]["id"] == main
     Path("remote", ONE, "ensemble.yaml").open("a").write("# edited\n")
     assert branch(ONE).json()["commit"]["id"] == f"{repo.head.commit.hexsha}-dirty"
+
+
+def test_a_deletion_is_only_of_the_commit_it_saw(local_project: Project) -> None:
+    repo = GitRepo(local_project.repo)
+    deleted = [ensemble_branches.DeletedBranch(ONE, ONE, True)]
+    refspecs, leases = ensemble_branches.prepare_deletion(repo, deleted)
+    local_project.commit(ONE, "a job")
+    refs = _remote_refs()
+    with pytest.raises(GitCommandError, match="stale info"):
+        repo.push(
+            pull_on_rejected=False,
+            refspec=refspecs,
+            atomic=True,
+            force_with_lease=leases,
+        )
+    assert _remote_refs() == refs
+
+
+@pytest.mark.parametrize("no_tag", [False, True])
+def test_the_local_gui_deletes_a_branch(local_project: Project, no_tag: bool) -> None:
+    repo = local_project.repo
+    refs = _remote_refs()
+    commit = Repo(Path("remote", ONE)).head.commit.hexsha
+    secret = Path("remote", ONE, "local/unfurl.yaml")
+    secret.parent.mkdir(exist_ok=True)
+    secret.write_text("mine")
+    delete = {**delete_request(ONE), "branch": "main", "no_tag": no_tag}
+    delete["latest_commit"] = repo.head.commit.hexsha
+    params = dict(auth_project="local:" + os.path.abspath("remote"))
+    url = f"{local_project.url}/delete_ensemble"
+
+    ensemble = Path("remote", ONE, "ensemble.yaml")
+    text = ensemble.read_text()
+    ensemble.write_text(text + "# edited\n")
+    res = requests.post(url, params=params, json=delete)
+    assert res.status_code == 409, res.text
+    assert "has uncommitted changes" in res.json()["message"]
+    assert ensemble.exists()
+
+    ensemble.write_text(text)
+    res = requests.post(url, params=params, json=delete)
+    assert res.status_code == 200, res.text
+    assert res.json()["deleted_ensembles"][0]["kept_reason"] == ""
+    assert ONE not in repo.git.branch("--list")
+    tags = repo.git.for_each_ref("--format=%(refname) %(objectname)", "refs/tags/deleted")
+    assert tags == ("" if no_tag else f"refs/tags/deleted/{ONE} {commit}")
+    assert not ensemble.exists() and secret.read_text() == "mine"
+    assert "environments" not in repo.git.status("--porcelain")
+    assert _remote_refs() == refs
+
+
+def test_the_local_gui_keeps_the_branch_if_it_cant_commit(
+    local_project: Project,
+) -> None:
+    with Path("remote/unfurl.yaml").open("a") as f:
+        f.write("# edited\n")
+    repo = local_project.repo
+    delete = {**delete_request(ONE), "branch": "main"}
+    delete["latest_commit"] = f"{repo.head.commit.hexsha}-dirty"
+    res = requests.post(
+        f"{local_project.url}/delete_ensemble",
+        params=dict(auth_project="local:" + os.path.abspath("remote")),
+        json=delete,
+    )
+    assert res.status_code == 200, res.text
+    [deleted] = res.json()["deleted_ensembles"]
+    assert deleted["kept_reason"] == "the project has uncommitted changes"
+    assert ONE in repo.git.branch("--list")
+    assert not repo.git.tag("--list", "deleted/*")
+    assert Path("remote", ONE, "ensemble.yaml").exists()

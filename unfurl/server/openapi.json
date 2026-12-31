@@ -2196,6 +2196,19 @@
             "description": "Latest known commit hash for optimistic concurrency checks",
             "title": "Latest Commit"
           },
+          "no_tag": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "/delete_ensemble only: don't keep the history of an ensemble that is on its own branch in a ``deleted/<branch>`` tag.",
+            "title": "No Tag"
+          },
           "patch": {
             "description": "List of patch operations describing the changes to apply",
             "items": {
@@ -2299,6 +2312,19 @@
             "default": null,
             "description": "Latest known commit hash for optimistic concurrency checks",
             "title": "Latest Commit"
+          },
+          "no_tag": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "/delete_ensemble only: don't keep the history of an ensemble that is on its own branch in a ``deleted/<branch>`` tag.",
+            "title": "No Tag"
           },
           "patch": {
             "description": "List of patch operations describing the changes to apply",

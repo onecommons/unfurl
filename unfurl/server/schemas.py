@@ -1697,6 +1697,13 @@ class PatchEnvironmentBody(BaseModel):
         default=None,
         description="Setting this enables asynchronous writes",
     )
+    no_tag: Optional[bool] = Field(
+        default=None,
+        description=(
+            "/delete_ensemble only: don't keep the history of an ensemble that is on its "
+            "own branch in a ``deleted/<branch>`` tag."
+        ),
+    )
 
 
 class PatchEnsembleBody(PatchEnvironmentBody):

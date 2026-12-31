@@ -1764,15 +1764,20 @@ class GitRepo(Repo):
             if branch and not kw and not self._has_upstream(branch):
                 # a plain push refuses a new branch
                 kw = dict(refspec=branch, set_upstream=True)
-            pushed = self.remote.push(**kw)
+            progress = git.RemoteProgress()
+            pushed = self.remote.push(progress=progress, **kw)
             # porcelain mode reports a rejected ref on stdout, not in the error's stderr
             rejected = [
                 info.summary.strip() for info in pushed if info.flags & info.REJECTED
             ]
+            # the reason a server gives, which GitPython leaves out of the error too
+            reasons = [
+                line for line in progress.other_lines if line.startswith("remote: ")
+            ]
             error = pushed.error
-            if isinstance(error, git.exc.GitCommandError) and rejected:
+            if isinstance(error, git.exc.GitCommandError) and (rejected or reasons):
                 raise git.exc.GitCommandError(
-                    error.command, error.status, "\n".join(rejected)
+                    error.command, error.status, "\n".join(rejected + reasons)
                 )
             pushed.raise_if_error()
 
@@ -1850,6 +1855,12 @@ class GitRepo(Repo):
     def has_branch(self, branch: str) -> bool:
         """Whether there is a local branch, or a fetched one, with this name."""
         return bool(self._find_branch(branch))
+
+    def count_files(self, branch: str) -> int:
+        """The number of files in the last commit of ``branch``, or 0 if it's missing."""
+        ref = self._find_branch(branch)
+        names = self.repo.git.ls_tree("-r", "-z", "--name-only", ref) if ref else ""
+        return names.count("\0")
 
     def drop_stale_branch(self, branch: str) -> bool:
         """Whether the remote has ``branch``. If not, forget the one fetched from it."""
