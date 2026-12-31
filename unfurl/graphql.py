@@ -1059,18 +1059,19 @@ def to_graphql_resource(
 
     if template.get("dependencies"):
         assert "dependencies" in template
-        requirements = {r["name"]: r.copy() for r in template["dependencies"]}
+        # a requirement can have several matches, so names can repeat
+        connections = [req.copy() for req in template["dependencies"]]
 
         # XXX there is a bug where this can't find instances sometimes:
         # so for now just copy match if it exists
         # for req in instance.template.requirements:
         #     # test because it might not be set if the template is incomplete
         #     if req.relationship and req.relationship.target:
-        #         requirements[req.name]["target"] = req.relationship.target.name
-        for req in requirements.values():
+        #         connections[...]["target"] = req.relationship.target.name
+        for req in connections:
             if req.get("match"):
                 req["target"] = req["match"]  # type: ignore
-        resource["connections"] = list(requirements.values())
+        resource["connections"] = connections
     else:
         resource["connections"] = []
     return cast(GraphqlObject, resource)
