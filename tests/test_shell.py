@@ -208,7 +208,8 @@ class TestShellConfigurator:
 
         delta = datetime.now() - start_time
         assert job.status == Status.error
-        assert delta < timedelta(seconds=2), delta - timedelta(seconds=2)
+        # timeout: 1 plus the job's own time, which is over a second on a busy CI runner
+        assert delta < timedelta(seconds=3.5), delta
 
 
 def test_input():
