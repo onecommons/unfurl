@@ -140,6 +140,42 @@ To keep both imports, add ``+%: append`` to the ensemble's import:
         - +%: append
           file: types.yaml  # in the ensemble's directory
 
+.. _merge-tosca:
+
+Requirements in a merged service template
+-----------------------------------------
+
+By default, the requirements of a template that both files define are merged like any other list, so the ensemble can add requirements but can't remove the blueprint's.
+To let the ensemble replace or remove them, set ``merge: tosca`` in the include. New ensembles have this setting.
+
+.. code-block:: YAML
+
+  +include-blueprint:
+    file: ensemble-template.yaml
+    repository: spec
+    merge: tosca
+  spec:
+    service_template:
+      topology_template:
+        node_templates:
+          site:
+            requirements:
+              # these replace all of the blueprint's "plugin" requirements
+              - plugin: seo
+              - plugin: forms
+              # removes the blueprint's "cache" requirements
+              - cache:
+                  +%: whiteout
+
+With this setting:
+
+* The ensemble's requirements replace the blueprint's requirements with the same name.
+* The template inherits the blueprint's other requirements.
+* ``+%: whiteout`` removes the blueprint's requirements with that name.
+* A requirement keeps the settings the blueprint gives it, such as its ``relationship``, if both files set the same target or if each has only one requirement with that name.
+* Everything else in the template merges as usual.
+
+An ensemble created by an older version of Unfurl doesn't have this setting. Before you add it, check for templates that add to the blueprint's requirements of the same name: list the blueprint's there too if you want to keep them.
 
 Restoring merge directives
 --------------------------

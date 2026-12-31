@@ -284,15 +284,83 @@ def _without_directive(item: Mapping, mergeStrategyKey: str) -> Mapping:
 
 
 def _strip_append_directives(value: Any, mergeStrategyKey: str) -> None:
-    """Remove the "append" directives no merge used from the list items in ``value``."""
+    """Remove the list items' directives that no merge used from ``value``."""
     if isinstance(value, MutableMapping):
-        for child in value.values():
+        for key, child in value.items():
+            if key == "requirements" and isinstance(child, MutableSequence):
+                _delete_removed_requirements(child)
             _strip_append_directives(child, mergeStrategyKey)
     elif isinstance(value, MutableSequence):
         for i, item in enumerate(value):
             if isinstance(item, Mapping) and item.get(mergeStrategyKey) == "append":
                 value[i] = item = _without_directive(item, mergeStrategyKey)
             _strip_append_directives(item, mergeStrategyKey)
+
+
+def _split_requirement(item: object) -> Tuple[str, Any]:
+    """The name of a template's requirement and its value, as a map if it's just a target."""
+    items = item.items() if isinstance(item, Mapping) else ()
+    pairs = [(k, v) for k, v in items if k != mergeStrategyKey]
+    if len(pairs) != 1:
+        raise UnfurlError(f"a requirement must be a map with one key, not: {item}")
+    name, value = pairs[0]
+    return name, {"node": value} if isinstance(value, str) else value
+
+
+def _merge_requirements(base: Sequence, new: Sequence) -> List[Any]:
+    """
+    Return the requirements in ``base`` that ``new`` doesn't name, then the ones in ``new``.
+    A requirement in ``new`` keeps the settings of the one it overrides: the one with its name
+    and target or, if each list has only one with its name, that one.
+    One set to "whiteout" just removes the ones in ``base`` with its name.
+    """
+    base_items = [_split_requirement(item) for item in base]
+    new_items = [_split_requirement(item) for item in new]
+    names = [name for name, _ in new_items]
+    merged = [item for item, (name, _) in zip(base, base_items) if name not in names]
+    for name, value in new_items:
+        if _is_whiteout(value):
+            continue
+        overridden = [v for n, v in base_items if n == name and isinstance(v, Mapping)]
+        if isinstance(value, Mapping):
+            if len(overridden) > 1 or names.count(name) > 1:
+                target = value.get("node")
+                overridden = [v for v in overridden if v.get("node") == target]
+            if overridden:
+                value = merge_dicts(overridden[0], value)
+        merged.append({name: value})
+    return merged
+
+
+def _is_whiteout(value: object) -> bool:
+    return isinstance(value, Mapping) and value.get(mergeStrategyKey) == "whiteout"
+
+
+def merge_tosca_template(key: str, old: Mapping, new: Mapping) -> Mapping:
+    """
+    A merge strategy for a template that two service templates define.
+    The requirements in ``new`` replace the ones in ``old`` with the same names.
+    """
+    merged = merge_dicts(old, new)
+    requirements = new.get("requirements")
+    if isinstance(requirements, MutableSequence):
+        merged["requirements"] = _merge_requirements(
+            old.get("requirements") or [], requirements
+        )
+    return merged
+
+
+def _delete_removed_requirements(requirements: MutableSequence) -> None:
+    """Delete the "whiteout" requirements that had nothing to remove."""
+    for i in reversed(range(len(requirements))):
+        item = requirements[i]
+        if isinstance(item, Mapping) and any(map(_is_whiteout, item.values())):
+            del requirements[i]
+
+
+def merges_as_tosca(include: object) -> bool:
+    """True if the value of an include directive sets ``merge: tosca``."""
+    return isinstance(include, Mapping) and include.get("merge") == "tosca"
 
 
 def _cache_anchors(_anchorCache, obj):
@@ -554,6 +622,7 @@ def expand_dict(
     # first merge any includes includes into cp
     templates: List[MutableMapping] = []
     overlays: List[MutableMapping] = []
+    replaceKeys: Optional[List[str]] = None
     assert isinstance(current, Mapping), current
     for key, value in current.items():
         if not isinstance(key, str):
@@ -579,6 +648,8 @@ def expand_dict(
             includes.setdefault(path, []).append((mergeKey, value))
             template = get_template(doc, mergeKey, value, path, cls, includes, mergeStrategyKey)
             if isinstance(template, MutableMapping):
+                if mergeKey.include and merges_as_tosca(value):
+                    replaceKeys = ["node_templates", "resource_templates"]
                 if isinstance(value, str) and "overlay" in value:
                     overlays.append(template)
                 else:
@@ -608,7 +679,12 @@ def expand_dict(
         while templates:
             cls = getattr(templates[0], "mapCtor", cls)
             accum = merge_dicts(
-                accum, templates.pop(0), cls, mergeStrategyKey=mergeStrategyKey
+                accum,
+                templates.pop(0),
+                cls,
+                replaceKeys=replaceKeys,
+                replaceStrategy=merge_tosca_template,
+                mergeStrategyKey=mergeStrategyKey,
             )
     else:
         accum = cp

@@ -375,6 +375,7 @@ class TestEnsembleFromInstantiation:
             "+include-blueprint": {
                 "file": "ensemble-template.yaml",
                 "repository": "spec",
+                "merge": "tosca",
             },
             "spec": {
                 "service_template": {

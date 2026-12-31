@@ -821,7 +821,7 @@ def add_capabilities_as_attributes(schema, nodetype, custom_defs: Namespace):
         schema[cap.name] = tosca_type_to_jsonschema(custom_defs, propdefs, cap.type)
 
 
-def _get_typedef(name: str, custom_defs: Namespace) -> Optional[Dict[str, Any]]:
+def get_typedef(name: str, custom_defs: Namespace) -> Optional[Dict[str, Any]]:
     typedef = custom_defs.get(name)
     if not typedef:
         typedef = StatefulEntityType.TOSCA_DEF.get(name)
@@ -850,7 +850,7 @@ def create_requirement_for_template(
     metadata: Dict[str, Any],
 ) -> Optional[Requirement]:
     visibility = metadata.get("visibility")
-    if _match and not _get_typedef(
+    if _match and not get_typedef(
         _match, nodespec.topology.topology_template.custom_defs
     ):
         # it's not a type, assume it's a node template

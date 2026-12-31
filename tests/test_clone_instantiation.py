@@ -112,6 +112,7 @@ def test_reconstruct_ensemble_from_instantiation(workspace):
     assert doc["+include-blueprint"] == {
         "file": "ensemble-template.yaml",
         "repository": "spec",
+        "merge": "tosca",
     }
     assert doc["spec"]["service_template"]["repositories"]["spec"] == {
         "url": "file://" + str(blueprint),

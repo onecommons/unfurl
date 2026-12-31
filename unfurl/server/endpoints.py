@@ -33,6 +33,7 @@ from flask import Response, current_app, g, jsonify, make_response, request
 from flask.typing import ResponseReturnValue
 
 from toscaparser.elements.entity_type import Namespace
+from toscaparser.relationship_template import RelationshipTemplate
 from .. import DefaultNames, init
 from ..graphql import (
     GraphqlObject,
@@ -43,6 +44,7 @@ from ..graphql import (
 from ..localenv import LocalEnv, Project
 from ..logs import getLogger, sensitive
 from ..manifest import relabel_dict
+from ..merge import lookup_path, merges_as_tosca
 from ..packages import PackageSpec, get_package_from_url
 from ..delete_ensemble import (
     DeleteRefused,
@@ -60,6 +62,7 @@ from ..repo import (
     sanitize_url,
     split_git_url,
 )
+from ..to_json import get_typedef
 from ..util import UnfurlError, assert_not_none, unique_name
 from ..yamlmanifest import YamlManifest
 
@@ -600,11 +603,28 @@ def _patch_deployment_blueprint(
                     tpl = old_node_templates.get(name, {})
                     _update_imports(
                         imports,
-                        _patch_node_template(val, tpl, namespace, encrypter=encrypter),
+                        _patch_node_template(
+                            val,
+                            tpl,
+                            namespace,
+                            encrypter=encrypter,
+                            removable_requirements=_get_removable_requirements(
+                                manifest,
+                                tpl,
+                                "spec",
+                                "deployment_blueprints",
+                                deployment_blueprint,
+                                "resource_templates",
+                                name,
+                            ),
+                        ),
                     )
                     new_node_templates[name] = tpl
                 current["resource_templates"] = new_node_templates
     return imports
+
+
+REMOVED = {"+%": "whiteout"}
 
 
 def _make_requirement(dependency) -> dict:
@@ -612,6 +632,49 @@ def _make_requirement(dependency) -> dict:
     if "constraint" in dependency and "visibility" in dependency["constraint"]:
         req["metadata"] = dict(visibility=dependency["constraint"]["visibility"])
     return req
+
+
+def _get_removable_requirements(
+    manifest: YamlManifest, tpl: dict, *path: str
+) -> List[str]:
+    """
+    The names of the blueprint's requirements for ``tpl``, the template at ``path``,
+    that are removed if a client saves the template without them.
+    """
+    config = manifest.manifest
+    service_template = ("spec", "service_template")
+    if not any(
+        key.startswith("+") and merges_as_tosca(value)
+        for doc in (config.config, lookup_path(config.config, service_template))
+        for key, value in (doc or {}).items()
+    ):
+        return []
+
+    def get_requirements(template: Optional[dict]) -> Dict[str, object]:
+        requirements = (template or {}).get("requirements") or []
+        return {name: value for req in requirements for name, value in req.items()}
+
+    blueprint = lookup_path(config.expand_includes((), service_template), path)
+    loaded = get_requirements(lookup_path(config.expanded, path))
+    saved = get_requirements(tpl)
+    assert manifest.tosca and manifest.tosca.topology
+    namespace = manifest.tosca.topology.topology_template.custom_defs
+    return [
+        name
+        for name in get_requirements(blueprint)
+        if saved.get(name) == REMOVED or _has_target(loaded.get(name), namespace)
+    ]
+
+
+def _has_target(requirement: object, namespace: Optional[Namespace]) -> bool:
+    """False if ``requirement`` is exported without a match."""
+    if isinstance(requirement, dict):
+        if RelationshipTemplate._is_default_connection(requirement):
+            return False
+        requirement = requirement.get("node")
+    return isinstance(requirement, str) and not get_typedef(
+        requirement, namespace or {}
+    )
 
 
 def _get_properties(environment: dict, section: str, name: str) -> dict:
@@ -640,8 +703,12 @@ def _patch_node_template(
     prefix="",
     inherited: Optional[dict] = None,
     encrypter: Optional[Encrypter] = None,
+    removable_requirements: Sequence[str] = (),
 ) -> List[ImportDef]:
-    """Update ``tpl``. ``inherited`` has the properties that other files set on it."""
+    """
+    Update ``tpl``. ``inherited`` has the properties that other files set on it.
+    ``removable_requirements`` has the names of the requirements to remove if ``patch`` leaves them out.
+    """
     imports: List[ImportDef] = []
     title = None
     for key, value in patch.items():
@@ -702,6 +769,12 @@ def _patch_node_template(
                 for dependency in value
                 if "match" in dependency
             ]
+            saved_names = {name for req in requirements for name in req}
+            requirements.extend(
+                {name: dict(REMOVED)}
+                for name in removable_requirements
+                if name not in saved_names
+            )
             if requirements or "requirements" in tpl:
                 tpl["requirements"] = requirements
     if title:  # give "title" priority over "metadata/title"
@@ -1789,13 +1862,14 @@ def _apply_ensemble_patch(
         elif typename == "ResourceTemplate":
             # notes: only update or delete node_templates declared directly in the manifest
             doc = manifest.manifest.config
-            for key in [
+            path = (
                 "spec",
                 "service_template",
                 "topology_template",
                 "node_templates",
                 patch_inner["name"],
-            ]:
+            )
+            for key in path:
                 if deleted:
                     if key not in doc:
                         break
@@ -1814,7 +1888,13 @@ def _apply_ensemble_patch(
                 _update_imports(
                     imports,
                     _patch_node_template(
-                        patch_inner, doc, namespace, encrypter=encrypter
+                        patch_inner,
+                        doc,
+                        namespace,
+                        encrypter=encrypter,
+                        removable_requirements=_get_removable_requirements(
+                            manifest, doc, *path
+                        ),
                     ),
                 )
     assert manifest.manifest and manifest.manifest.config and manifest.repo

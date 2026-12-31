@@ -596,6 +596,7 @@ class RepositoryDef(TypedDict, total=False):
 class IncludeDirective(TypedDict):
     file: str
     repository: str
+    merge: str
 
 
 class ServiceTemplateDef(TypedDict):
@@ -673,6 +674,7 @@ def ensemble_from_instantiation(
         doc["+include-blueprint"] = {
             "file": blueprint_path.partition("#")[0],
             "repository": "spec",
+            "merge": "tosca",
         }
     doc["spec"] = {"service_template": {"repositories": repositories}}
     return doc

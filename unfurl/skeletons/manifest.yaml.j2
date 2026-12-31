@@ -4,6 +4,7 @@ kind: Ensemble
 +include-blueprint:
   file: {{ensembleTemplate}}
   repository: spec
+  merge: tosca
 {%- endif %}
 {%- if ensembleUri is defined %}
 metadata:
@@ -23,6 +24,7 @@ spec:
     +include:
       file: {{ serviceTemplate }}
       repository: spec
+      merge: tosca
     {% endif %}
     {%- if specRepoUrl is defined %}
     repositories:

@@ -69,6 +69,7 @@ from .merge import (
     expand_doc,
     make_map_with_base,
     find_anchor,
+    lookup_path,
     _cache_anchors,
     restore_includes,
     Includes,
@@ -2048,6 +2049,18 @@ class YamlConfig:
             self.config,
             cls=make_map_with_base(self.config, self.baseDirs[0], CommentedMap),
         )
+
+    def expand_includes(self, *paths: Tuple[str, ...]) -> Mapping:
+        """Return what the document includes at ``paths``, without the document's own values."""
+        includes: dict = {}
+        for path in paths:
+            doc = lookup_path(self.config, path)
+            current = includes
+            for key in path:
+                current = current.setdefault(key, {})
+            current.update((k, v) for k, v in (doc or {}).items() if k.startswith("+"))
+        cls = make_map_with_base(self.config, self.baseDirs[0], CommentedMap)
+        return expand_doc(self.config, includes, cls)[1]
 
     def load_yaml(
         self, path: str, baseDir=None, warnWhenNotFound=False
